@@ -111,15 +111,30 @@ impl DeviceHost for LocalDeviceHost {
                 .filter(|d| d.host_id == host_id)
                 .map(|d| d.id.as_str()),
         );
-        match emulator_port::plan_console_port(avd, &used, emulator_port::bind_probe) {
+        let plan = || emulator_port::plan_console_port(avd, &used, emulator_port::bind_probe);
+        let port = match plan() {
             Ok(emulator_port::ConsolePort::Hub(_)) => {
-                operations::boot_device(self.http(), origin, host_id, device).await
+                return operations::boot_device(self.http(), origin, host_id, device).await;
             }
-            Ok(emulator_port::ConsolePort::Own(port)) => {
-                let extra_args = self.emulator_extra_args().await;
-                emulator_port::start_emulator_on_port(avd, port, extra_args.as_deref()).await
+            Ok(emulator_port::ConsolePort::Own(_)) => {
+                let boot = self.direct_boot_lock().lock().await;
+                // Again under the lock: an emulator GOAT started meanwhile holds the port it chose.
+                match plan() {
+                    Ok(emulator_port::ConsolePort::Hub(_)) => {
+                        drop(boot);
+                        return operations::boot_device(self.http(), origin, host_id, device).await;
+                    }
+                    Ok(emulator_port::ConsolePort::Own(port)) => (port, boot),
+                    Err(message) => return Err(DeviceError::boot_failed("launch_failed", message)),
+                }
             }
-            Err(message) => Err(DeviceError::boot_failed("launch_failed", message)),
-        }
+            Err(message) => return Err(DeviceError::boot_failed("launch_failed", message)),
+        };
+        let (port, _boot) = port;
+        let extra_args = self.emulator_extra_args().await;
+        let state_dir = super::toolchain::device_state_dir(self.data_dir());
+        let _ = std::fs::create_dir_all(&state_dir);
+        let log = state_dir.join(format!("emulator-{port}.log"));
+        emulator_port::start_emulator_on_port(avd, port, extra_args.as_deref(), &log).await
     }
 }

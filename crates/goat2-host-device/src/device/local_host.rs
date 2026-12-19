@@ -61,6 +61,8 @@ struct LocalHostRuntime {
 pub struct LocalDeviceHost {
     data_dir: PathBuf,
     start_lock: Arc<Mutex<()>>,
+    /// One Android emulator GOAT starts itself at a time, so two never take the same console port (#6553).
+    direct_boot_lock: Arc<Mutex<()>>,
     runtime: Arc<Mutex<LocalHostRuntime>>,
     http: reqwest::Client,
 }
@@ -71,6 +73,7 @@ impl LocalDeviceHost {
         Self {
             data_dir,
             start_lock: Arc::new(Mutex::new(())),
+            direct_boot_lock: Arc::new(Mutex::new(())),
             runtime: Arc::new(Mutex::new(LocalHostRuntime::default())),
             http,
         }
@@ -78,6 +81,10 @@ impl LocalDeviceHost {
 
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    pub(crate) fn direct_boot_lock(&self) -> &Mutex<()> {
+        &self.direct_boot_lock
     }
 
     pub fn http(&self) -> &reqwest::Client {

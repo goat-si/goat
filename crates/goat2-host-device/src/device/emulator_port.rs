@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::ops::RangeInclusive;
+use std::path::Path;
 use std::time::Duration;
 
 use super::operations::{is_android_emulator_serial, validate_udid};
@@ -145,12 +146,15 @@ pub(crate) fn emulator_args(avd: &str, port: u16, extra_args: Option<&str>) -> V
     args
 }
 
-/// Starts `avd` on console `port` and waits, at most [BOOT_TIMEOUT], until adb lists `emulator-<port>` online.
-/// The emulator outlives this call like one the hub starts; GOAT stops it through adb (`emu kill`).
+/// Starts `avd` on console `port` and waits, at most [BOOT_TIMEOUT], until adb lists `emulator-<port>` online
+/// running `avd` (another emulator that won the port is never taken for this one). The emulator writes to
+/// `log_path` (a file, so it never depends on a pipe to this host) and outlives this call like one the hub starts;
+/// GOAT stops it through adb (`emu kill`). When it exits first, the refusal quotes the end of its log.
 pub(crate) async fn start_emulator_on_port(
     avd: &str,
     port: u16,
     extra_args: Option<&str>,
+    log_path: &Path,
 ) -> Result<String, DeviceError> {
     validate_udid(avd)?;
     let emulator = android_env::find_android_sdk()
@@ -162,6 +166,21 @@ pub(crate) async fn start_emulator_on_port(
             )
         })?;
     let serial = format!("emulator-{port}");
+    let log = std::fs::File::create(log_path).map_err(|err| {
+        DeviceError::boot_failed(
+            "launch_failed",
+            format!(
+                "Could not create the emulator log {}: {err}",
+                log_path.display()
+            ),
+        )
+    })?;
+    let log_err = log.try_clone().map_err(|err| {
+        DeviceError::boot_failed(
+            "launch_failed",
+            format!("Could not open the emulator log twice: {err}"),
+        )
+    })?;
     let mut cmd = tokio::process::Command::new(&emulator);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window();
@@ -169,9 +188,12 @@ pub(crate) async fn start_emulator_on_port(
     cmd.args(emulator_args(avd, port, extra_args))
         .envs(android_env::device_host_env_overrides_os())
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log))
+        .stderr(std::process::Stdio::from(log_err))
         .kill_on_drop(false);
+    // Its own process group, as the hub's detached spawn: a signal to the host's group does not reach it.
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|err| {
         DeviceError::boot_failed(
             "launch_failed",
@@ -186,15 +208,23 @@ pub(crate) async fn start_emulator_on_port(
     let deadline = tokio::time::Instant::now() + BOOT_TIMEOUT;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
-            let message = format!(
+            let mut message = format!(
                 "The emulator process for {avd} on console port {port} exited ({status}) before adb listed {serial} online."
             );
+            if let Some(said) = std::fs::read(log_path)
+                .ok()
+                .and_then(|bytes| log_tail(&String::from_utf8_lossy(&bytes)))
+            {
+                message.push_str(&format!("\n\nThe emulator said: {said}"));
+            }
             return Err(DeviceError::boot_failed(
                 "launch_failed",
                 with_adb_server_problem(message).await,
             ));
         }
-        if android_adb::adb_lists_online(&serial).await {
+        if android_adb::adb_lists_online(&serial).await
+            && android_adb::avd_name(&serial).await.as_deref() == Some(avd)
+        {
             return Ok(serial);
         }
         if tokio::time::Instant::now() >= deadline {
@@ -220,6 +250,30 @@ async fn with_adb_server_problem(message: String) -> String {
         None => message,
     }
 }
+
+/// The last lines of an emulator log, at most [LOG_TAIL_CHARS] characters; `None` when it is empty.
+fn log_tail(log: &str) -> Option<String> {
+    let lines: Vec<&str> = log
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut tail = String::new();
+    for line in lines.iter().rev() {
+        if tail.chars().count() + line.chars().count() + 1 > LOG_TAIL_CHARS {
+            break;
+        }
+        tail = if tail.is_empty() {
+            (*line).to_owned()
+        } else {
+            format!("{line}\n{tail}")
+        };
+    }
+    (!tail.is_empty()).then_some(tail)
+}
+
+/// How much of an emulator's log a refusal quotes.
+const LOG_TAIL_CHARS: usize = 1_500;
 
 #[cfg(test)]
 mod tests {
@@ -329,5 +383,19 @@ mod tests {
         let port = held.local_addr().unwrap().port();
         let err = bind_probe(port).unwrap_err();
         assert_eq!(bind_failure(&err), "in use by another program", "{err:?}");
+    }
+
+    #[test]
+    fn a_refused_direct_boot_quotes_the_end_of_the_emulator_log() {
+        let log = "INFO | Android emulator version 37.3.10.0\n\nERROR | Could not bind console port 5690\nINFO | exiting\n";
+        assert_eq!(
+            log_tail(log).as_deref(),
+            Some(
+                "INFO | Android emulator version 37.3.10.0\nERROR | Could not bind console port 5690\nINFO | exiting"
+            )
+        );
+        assert_eq!(log_tail("\n  \n"), None);
+        let long = format!("{}\nlast line\n", "x".repeat(LOG_TAIL_CHARS));
+        assert_eq!(log_tail(&long).as_deref(), Some("last line"));
     }
 }

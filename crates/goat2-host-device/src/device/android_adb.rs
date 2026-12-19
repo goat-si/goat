@@ -308,7 +308,7 @@ pub async fn hardware_serial(serial: &str) -> Option<String> {
         .remove("ro.serialno")
         .filter(|s| !s.trim().is_empty())
 }
-async fn avd_name(serial: &str) -> Option<String> {
+pub(crate) async fn avd_name(serial: &str) -> Option<String> {
     if !valid_serial(serial) {
         return None;
     }

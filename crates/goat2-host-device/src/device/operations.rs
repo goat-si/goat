@@ -352,6 +352,11 @@ pub async fn list_devices_with_avds(
     }
 
     let mut android_discovery_incomplete = false;
+    // An adb server setting GOAT cannot follow is a refusal on every list, never a quiet fall back to 5037.
+    if android_available && let Err(message) = super::android_env::adb_server_addr() {
+        android_discovery_incomplete = true;
+        details.push(message);
+    }
     if android_available && needs_own_adb_listing(&hub_list.errors) {
         if let Some((found, notes)) = super::android_adb::list_adb_devices(host_id).await {
             for device in found {
