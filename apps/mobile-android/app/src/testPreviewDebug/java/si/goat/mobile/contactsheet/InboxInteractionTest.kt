@@ -45,8 +45,51 @@ import si.goat.mobile.ui.theme.GoatNativeTheme
 class InboxInteractionTest {
     private var activityController: ActivityController<MainActivity>? = null
 
+    // Compose's test dispatcher keeps the first Robolectric Choreographer within a JVM. Run
+    // each independent activity in one test so later cases do not inherit a stopped clock.
+    @Test fun allInboxInteractions() {
+        val cases: List<Pair<String, () -> Unit>> = listOf(
+            "groupedApprovalOffersUndo" to ::groupedApprovalOffersUndo,
+            "groupedApprovalCommitsAfterUndoWindow" to ::groupedApprovalCommitsAfterUndoWindow,
+            "backgroundingFlushesAStagedApproval" to ::backgroundingFlushesAStagedApproval,
+            "navigatingAwayFlushesAStagedApproval" to ::navigatingAwayFlushesAStagedApproval,
+            "openThreadUsesTheRequestEnvironmentRatherThanTheMachineFilter" to ::openThreadUsesTheRequestEnvironmentRatherThanTheMachineFilter,
+            "focusCanRespondWhileAGroupedChoiceIsStaged" to ::focusCanRespondWhileAGroupedChoiceIsStaged,
+            "questionOptionEditsDraftUntilSubmit" to ::questionOptionEditsDraftUntilSubmit,
+            "questionDraftSurvivesSwitchingTabs" to ::questionDraftSurvivesSwitchingTabs,
+            "focusModeSurvivesSwitchingTabs" to ::focusModeSurvivesSwitchingTabs,
+            "focusAdvancesThroughQueue" to ::focusAdvancesThroughQueue,
+            "focusSignInUsesSpecializedApprovalLabels" to ::focusSignInUsesSpecializedApprovalLabels,
+            "focusKeepsTheRequestSelectedInGroupedMode" to ::focusKeepsTheRequestSelectedInGroupedMode,
+            "focusShowsCheckingForAnUnresolvedSelection" to ::focusShowsCheckingForAnUnresolvedSelection,
+            "pausedApprovalExplainsWhyItCannotBeAnswered" to ::pausedApprovalExplainsWhyItCannotBeAnswered,
+            "unavailableApprovalActionsStayDisabled" to ::unavailableApprovalActionsStayDisabled,
+            "nonLiveApprovalActionsStayDisabled" to ::nonLiveApprovalActionsStayDisabled,
+            "failedStagedApprovalShowsErrorEvenAfterRowCollapses" to ::failedStagedApprovalShowsErrorEvenAfterRowCollapses,
+            "focusExplainsWhenApprovalIsNoLongerLive" to ::focusExplainsWhenApprovalIsNoLongerLive,
+            "focusShowsProviderApprovalWarning" to ::focusShowsProviderApprovalWarning,
+            "focusShowsFullAccessExplanationOnRequest" to ::focusShowsFullAccessExplanationOnRequest,
+        )
+        val failures = mutableListOf<Throwable>()
+        for ((name, exercise) in cases) {
+            try { exercise() } catch (failure: Throwable) {
+                failures += AssertionError("Inbox interaction $name failed", failure)
+            } finally {
+                try { closeActivity() } catch (failure: Throwable) {
+                    failures += AssertionError("Inbox interaction $name teardown failed", failure)
+                }
+            }
+        }
+        if (failures.isNotEmpty()) throw AssertionError("${failures.size} Inbox interaction(s) failed").apply {
+            failures.forEach(::addSuppressed)
+        }
+    }
+
     @After fun closeActivity() {
-        activityController?.pause()?.stop()?.destroy()
+        val controller = activityController ?: return
+        activityController = null
+        controller.pause().stop().destroy()
+        ComposeWindowDriver().settle(100)
     }
 
     @OptIn(ExperimentalComposeUiApi::class)
@@ -80,7 +123,7 @@ class InboxInteractionTest {
         return ui to (activity.activeCoreClient as PreviewGoatCoreClient)
     }
 
-    @Test fun groupedApprovalOffersUndo() {
+    private fun groupedApprovalOffersUndo() {
         val (ui, client) = start()
         ui.click("Run release checks, Approval")
         ui.click("Allow once")
@@ -90,7 +133,7 @@ class InboxInteractionTest {
         assertEquals(true, client.inboxQueue.value.items.any { it.id == "approval" })
     }
 
-    @Test fun groupedApprovalCommitsAfterUndoWindow() {
+    private fun groupedApprovalCommitsAfterUndoWindow() {
         val (ui, client) = start()
         ui.click("Run release checks, Approval")
         ui.click("Allow once")
@@ -99,7 +142,7 @@ class InboxInteractionTest {
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "approval" })
     }
 
-    @Test fun backgroundingFlushesAStagedApproval() {
+    private fun backgroundingFlushesAStagedApproval() {
         val (ui, client) = start()
         ui.click("Run release checks, Approval")
         ui.click("Allow once")
@@ -111,7 +154,7 @@ class InboxInteractionTest {
         activityController = null
     }
 
-    @Test fun navigatingAwayFlushesAStagedApproval() {
+    private fun navigatingAwayFlushesAStagedApproval() {
         val client = PreviewGoatCoreClient()
         val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Notes) { Text("Notes") } }
         val navigator = GoatNavigator(GoatNavigationState(), registry)
@@ -134,7 +177,7 @@ class InboxInteractionTest {
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "approval" })
     }
 
-    @Test fun openThreadUsesTheRequestEnvironmentRatherThanTheMachineFilter() {
+    private fun openThreadUsesTheRequestEnvironmentRatherThanTheMachineFilter() {
         val client = PreviewGoatCoreClient()
         val snapshot = client.inboxQueue.value
         client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
@@ -162,7 +205,7 @@ class InboxInteractionTest {
         assertEquals("thread-m3b", target.ref.threadId)
     }
 
-    @Test fun focusCanRespondWhileAGroupedChoiceIsStaged() {
+    private fun focusCanRespondWhileAGroupedChoiceIsStaged() {
         val (ui, client) = start()
         ui.click("Run release checks, Approval")
         ui.click("Allow once")
@@ -171,7 +214,7 @@ class InboxInteractionTest {
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "approval" })
     }
 
-    @Test fun questionOptionEditsDraftUntilSubmit() {
+    private fun questionOptionEditsDraftUntilSubmit() {
         val (ui, client) = start()
         ui.click("Choose release settings, Question")
         ui.click("Preview")
@@ -181,7 +224,7 @@ class InboxInteractionTest {
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "question" })
     }
 
-    @Test fun questionDraftSurvivesSwitchingTabs() {
+    private fun questionDraftSurvivesSwitchingTabs() {
         val (ui, client) = start()
         ui.click("Choose release settings, Question")
         ui.click("Preview")
@@ -193,7 +236,7 @@ class InboxInteractionTest {
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "question" })
     }
 
-    @Test fun focusModeSurvivesSwitchingTabs() {
+    private fun focusModeSurvivesSwitchingTabs() {
         val (ui) = start()
         assertEquals(Role.Tab, node(ui, "Focus").config.getOrNull(SemanticsProperties.Role))
         ui.click("Focus")
@@ -203,7 +246,7 @@ class InboxInteractionTest {
         ui.assertShows("1 of 5")
     }
 
-    @Test fun focusAdvancesThroughQueue() {
+    private fun focusAdvancesThroughQueue() {
         val (ui) = start()
         ui.click("Focus")
         ui.assertShows("1 of 5")
@@ -212,7 +255,7 @@ class InboxInteractionTest {
         ui.assertShows("1 of 5")
     }
 
-    @Test fun focusSignInUsesSpecializedApprovalLabels() {
+    private fun focusSignInUsesSpecializedApprovalLabels() {
         val (ui, client) = start()
         val snapshot = client.inboxQueue.value
         client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
@@ -224,7 +267,7 @@ class InboxInteractionTest {
         ui.assertShows("Cancel")
     }
 
-    @Test fun focusKeepsTheRequestSelectedInGroupedMode() {
+    private fun focusKeepsTheRequestSelectedInGroupedMode() {
         val (ui) = start()
         ui.click("Choose release settings, Question")
         ui.click("Focus")
@@ -232,7 +275,7 @@ class InboxInteractionTest {
         ui.assertShows("Answer to continue")
     }
 
-    @Test fun focusShowsCheckingForAnUnresolvedSelection() {
+    private fun focusShowsCheckingForAnUnresolvedSelection() {
         val (ui, client) = start()
         val snapshot = client.inboxQueue.value
         client.setPreviewInboxQueue(snapshot.copy(checkingItem = snapshot.items.first().copy(id = "checking")))
@@ -245,7 +288,7 @@ class InboxInteractionTest {
         ui.assertShows("1 of 5")
     }
 
-    @Test fun pausedApprovalExplainsWhyItCannotBeAnswered() {
+    private fun pausedApprovalExplainsWhyItCannotBeAnswered() {
         val (ui, client) = start()
         val snapshot = client.inboxQueue.value
         client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
@@ -257,7 +300,7 @@ class InboxInteractionTest {
         assertDisabled(ui, "Allow once")
     }
 
-    @Test fun unavailableApprovalActionsStayDisabled() {
+    private fun unavailableApprovalActionsStayDisabled() {
         val (ui, client) = start()
         val snapshot = client.inboxQueue.value
         client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
@@ -268,7 +311,7 @@ class InboxInteractionTest {
         assertDisabled(ui, "Allow once")
     }
 
-    @Test fun nonLiveApprovalActionsStayDisabled() {
+    private fun nonLiveApprovalActionsStayDisabled() {
         val (ui, client) = start()
         val snapshot = client.inboxQueue.value
         client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
@@ -279,7 +322,7 @@ class InboxInteractionTest {
         assertDisabled(ui, "Allow once")
     }
 
-    @Test fun failedStagedApprovalShowsErrorEvenAfterRowCollapses() {
+    private fun failedStagedApprovalShowsErrorEvenAfterRowCollapses() {
         val (ui, client) = start()
         val snapshot = client.inboxQueue.value
         client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
@@ -292,7 +335,7 @@ class InboxInteractionTest {
         ui.assertShows("This decision is no longer available to answer. Open its thread to continue.")
     }
 
-    @Test fun focusExplainsWhenApprovalIsNoLongerLive() {
+    private fun focusExplainsWhenApprovalIsNoLongerLive() {
         val (ui, client) = start()
         val snapshot = client.inboxQueue.value
         client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
@@ -304,7 +347,7 @@ class InboxInteractionTest {
         assertDisabled(ui, "Allow once")
     }
 
-    @Test fun focusShowsProviderApprovalWarning() {
+    private fun focusShowsProviderApprovalWarning() {
         val (ui, client) = start()
         val snapshot = client.inboxQueue.value
         client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
@@ -316,7 +359,7 @@ class InboxInteractionTest {
         ui.assertShows("Review this command first.")
     }
 
-    @Test fun focusShowsFullAccessExplanationOnRequest() {
+    private fun focusShowsFullAccessExplanationOnRequest() {
         val (ui, client) = start()
         val snapshot = client.inboxQueue.value
         client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {

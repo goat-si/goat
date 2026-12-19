@@ -120,5 +120,24 @@ Approval and question dispatch also rechecks the request kind. Two regressions
 for a request changing kind failed before that check; kind changes now prune
 the former question's drafts as well.
 
-NOT RUN: the three flavor unit-test tasks, contact-sheet gate, preview assemble,
-changed-files discipline check, and Part 2 screenshot inspection remain pending.
+NOT RUN: the repaired head's full three-flavor gate, contact-sheet gate,
+preview assemble and final changed-files discipline check.
+
+At `a449a772abf614d9c294cfb8cb7c7a2c0118e8b0`, the requested full Gradle
+command exited 1 in `contactSheetPreviewDebug`: 47 tests ran, 20 failed. One
+demo walk asserted the fabricated old Inbox label. Nineteen interactions ran
+after a separate test in the same JVM and lost Compose's first Choreographer;
+the first interaction passed, while later failures showed the unchanged Threads
+screen. Preview Debug completed 729 tests, 0 failures/errors and one existing
+opt-in `Wave12GHeadlessRenderTest` skip. Dev, Production and assemble did not
+complete in that run.
+
+The demo walk now asserts the actual preview queue title. The 20 interaction
+cases keep all assertions but run within one JUnit method and tear down each
+activity, following the repository's single-Choreographer test harness. With
+current compiled app resources, direct Robolectric reruns passed the 20-case
+Inbox walk and the demo walk, one JUnit test each. The Inbox contact-sheet walk
+from the failed gate produced 18 in-shell PNGs; all nine states in Light and
+Dark were inspected. Approval, staged Undo, selected question, Focus and
+handoff were populated and readable. A full wrapper-driven rerun on the
+repaired head is still required.

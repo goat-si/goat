@@ -18,7 +18,7 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, shot, _ -> ui.click("Back"); ui.click("Open Terminal"); ui.assertShows("Command or Enter"); shot("11-thread-terminal") },
     { ui, _, back -> ui.click("Back"); back(); ui.assertShows("Load older threads") },
     { ui, shot, _ -> ui.click("Bots"); ui.assertShows("Android Release Bot"); shot("02-bots") },
-    { ui, shot, _ -> ui.click("Inbox"); ui.assertShows("Approve preview release build check"); shot("03-inbox") },
+    { ui, shot, _ -> ui.click("Inbox"); ui.assertShows("Run release checks"); shot("03-inbox") },
     { ui, shot, _ -> ui.click("Library"); ui.assertShows("Workspace library"); shot("04-library") },
     { ui, shot, _ -> ui.click("Pull Requests"); ui.assertShows("fix(relay): tighten reconnect backoff jitter"); shot("05-pull-requests") },
     { ui, shot, _ -> ui.click("#6436"); ui.assertShows("Inspect Diff (18 files)"); shot("06-pull-request-detail") },
