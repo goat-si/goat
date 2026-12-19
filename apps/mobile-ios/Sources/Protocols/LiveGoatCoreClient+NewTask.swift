@@ -256,15 +256,20 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             return cached
         }
         let targetEntryID = Self.newThreadOutboxEntryID(messageId: messageId)
+        guard let match = try newThreadOutboxRecord(entryID: targetEntryID) else { return nil }
+        let ref = GoatThreadRef(environmentId: match.environmentID, threadId: match.scopeID)
+        lock.withLock { newThreadEnqueuedByMessageID[messageId] = ref }
+        return ref
+    }
+
+    func newThreadOutboxRecord(entryID: String) throws -> NativeOutboxEntryRecord? {
         let envIDs = lock.withLock { machineOrder }
         for envID in envIDs {
             let entries = try bridge.listOutbox(environmentID: envID, scopeID: "")
             if let match = entries.first(where: {
-                $0.environmentID == envID && $0.kind == .threadMessage && $0.entryID == targetEntryID
+                $0.environmentID == envID && $0.kind == .threadMessage && $0.entryID == entryID
             }) {
-                let ref = GoatThreadRef(environmentId: match.environmentID, threadId: match.scopeID)
-                lock.withLock { newThreadEnqueuedByMessageID[messageId] = ref }
-                return ref
+                return match
             }
         }
         return nil

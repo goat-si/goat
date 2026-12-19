@@ -191,6 +191,22 @@ final class I12LivePendingOutboxTests: XCTestCase {
         XCTAssertTrue(bridge.recordedRPCs.isEmpty)
     }
 
+    func testCreationRetryReturnsTheActualQueuedMessageAndClearsTheWaitReason() async throws {
+        let client = liveClient()
+        let failed = entry("new-thread-m", "failed", error: uploadError)
+        bridge.outboxEntries = [failed]
+        let projected = LiveGoatCoreClientProjections.projectOutboxEntries([failed])
+        XCTAssertEqual(projected.first?.waitReason, .uploadRetryExhausted)
+        let message = try await client.retryOutboxMessage(entryID: failed.entryID)
+        XCTAssertEqual(message.body, "Hello")
+        XCTAssertEqual(message.createdAt, Date(timeIntervalSince1970: 123.456))
+        guard case .queued(let queued) = message.localTime else { return XCTFail("Retry only requeues the entry") }
+        XCTAssertEqual(queued.id, failed.entryID)
+        XCTAssertEqual(queued.status, .queued)
+        XCTAssertNil(queued.waitReason)
+        XCTAssertTrue(bridge.recordedRPCs.isEmpty)
+    }
+
     func testRefreshFromHiddenSendingThroughBackoffToDelivery() async throws {
         let client = liveClient()
         let pending = list(client)

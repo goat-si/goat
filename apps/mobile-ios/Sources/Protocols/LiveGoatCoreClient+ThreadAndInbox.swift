@@ -538,12 +538,32 @@ extension LiveGoatCoreClient {
     }
 
     public func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem {
+        // Capture the original text and time before retry. The next dispatch can remove the
+        // entry immediately, and a thread start must never be replayed as send_input.
+        let creation: OutboxMessageEntry?
+        if Self.newThreadMessageID(entryID: entryID) != nil {
+            guard let record = try newThreadOutboxRecord(entryID: entryID),
+                  let entry = LiveGoatCoreClientProjections.projectOutboxEntries([record]).first else {
+                throw GoatCoreError.rpcFailure(message: "The pending thread is no longer available.")
+            }
+            creation = entry
+        } else {
+            creation = nil
+        }
         let retried = try bridge.retryOutbox(entryID: entryID)
         guard retried else {
             throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.")
         }
-        if Self.newThreadMessageID(entryID: entryID) != nil {
+        if let creation {
             notifyPendingOutboxChanged()
+            let queued = OutboxMessageEntry(
+                id: entryID, threadID: creation.threadID, text: creation.text,
+                attachments: creation.attachments, createdAt: creation.createdAt
+            )
+            return ThreadMessageItem(
+                id: entryID, role: .user, authorLabel: "You", body: queued.text, timestampLabel: "",
+                isStreaming: false, createdAt: queued.createdAt, localTime: .queued(queued)
+            )
         }
         let tracked = lock.withLock { outboxScopeByEntryID[entryID] }
         var resolvedID = entryID
