@@ -159,3 +159,16 @@ item changes (its lifecycle or revision), and hands each answer to `setToolCall`
 **Activation.** `active` comes from the outer relay only. In this PR no request depends on it (no fullscreen); links, messages,
 downloads and non-read-only tools always ask, so a missing `navigator.userActivation` fails closed. The simulator pass checks the relay
 with a forged message from the demo page.
+
+## Round 4 notes (round 3 audit: FAIL, three P1; the audit cap is reached, so these go to the code review)
+
+- **Late results.** The feed's MCP app item carries a `GoatMcpAppReference` with `sourceThreadID` (RN `entry.sourceThreadId`),
+  `itemID`, `runID?` and `itemRevision?` beside the RN reference fields. The inline view reads the producing call
+  (`get_turn_item {type, reqId, clientRequestId, threadId, machine?, itemId, runId?}`, `client_frame_providers_bots.rs:729-760`) when its
+  host is created and again whenever the item's `itemRevision` changes; with no revision it reads again on every feed update of
+  that item until a result arrives. An absent, explicit-null, bounded or unavailable output gives no result; the app still runs.
+- **Destinations.** Inline, both threads come from the feed, as RN passes them (`renderFeedEntry.tsx:211-224`): app requests and the
+  producing call target the source thread; `ui/message` and `ui/update-model-context` target the conversation, the thread whose feed
+  shows the app. Nothing comes from a route or the app. A message binds the conversation and the host before its confirmation and
+  checks both after (`McpAppWebView.tsx:542-565`). Fullscreen, with its lineage check, stays in the later PR.
+- **Teardown.** Overlapping teardowns share one request (fixed in `6c0f4076dda`, test `testOverlappingTeardownsShareOneRequest`).
