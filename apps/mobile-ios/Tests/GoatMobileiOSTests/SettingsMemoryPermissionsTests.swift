@@ -1,8 +1,15 @@
+import Foundation
 import Testing
 @testable import GoatMobileiOSCore
 
 @Suite("Settings Memory permissions")
 struct SettingsMemoryPermissionsTests {
+    @Test func malformedNullGrantFieldsCannotEnableLegacyFallback() {
+        let permissionsNull = #"{"authenticated":true,"scopes":["orchestration:operate"],"permissions":null,"proxiedByHub":false,"isGoat2Pen":false}"#
+        let markerNull = #"{"authenticated":true,"scopes":["orchestration:operate"],"serverUpdateScope":null,"proxiedByHub":false,"isGoat2Pen":false}"#
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreLegacyMemoryAccessSnapshot.self, from: Data(permissionsNull.utf8)) }
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreLegacyMemoryAccessSnapshot.self, from: Data(markerNull.utf8)) }
+    }
     @Test func explicitPermissionsOverrideLegacyScopesAndAuthenticationIsRequired() {
         let scopes = ["memory:read", "orchestration:read", "orchestration:operate"]
         #expect(!SettingsMemoryPermissions(authenticated: false, scopes: scopes).canReadSource)
