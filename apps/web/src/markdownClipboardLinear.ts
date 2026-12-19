@@ -18,7 +18,7 @@ export function wrapInlineMarker(content: string, marker: string, meter?: Linear
 export function removeHorizontalSpaceBeforeNewlines(text: string, meter?: LinearScanMeter): string {
   let cursor = 0;
   let i = 0;
-  let output = "";
+  const output: string[] = [];
   while (i < text.length) {
     if (meter) meter.steps += 1;
     const ch = text.charAt(i);
@@ -35,11 +35,11 @@ export function removeHorizontalSpaceBeforeNewlines(text: string, meter?: Linear
       i += 1;
     }
     if (text.charAt(i) === "\n") {
-      output += text.slice(cursor, runStart);
+      output.push(text.slice(cursor, runStart));
       cursor = i;
     }
   }
-  return cursor === 0 ? text : output + text.slice(cursor);
+  return cursor === 0 ? text : output.join("") + text.slice(cursor);
 }
 
 /** Length of text.replace(/ +$/, ""), using one backward pass. */
