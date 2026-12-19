@@ -73,6 +73,13 @@ final class PreviewLegacyMemoryCollection: @unchecked Sendable {
     func readSource(environmentID: String, input: GoatCoreLegacyMemoryReadSourceInput) throws -> GoatCoreLegacyMemorySourcePage {
         try lock.withLock { try validate(environmentID, input.memorySpaceId); return try record(input.memoryId).readSource(environmentID: environmentID, input: input) }
     }
+    func confirmSync(environmentID: String, memorySpaceID: String, memoryID: String, expectedRevision: String) throws {
+        try lock.withLock {
+            try validate(environmentID, memorySpaceID)
+            let changed = try record(memoryID).confirmSync(environmentID: environmentID, memorySpaceID: memorySpaceID, expectedRevision: expectedRevision)
+            if changed { emit("invalidate", memoryID) }
+        }
+    }
     func pendingCount(environmentID: String) throws -> Int {
         try lock.withLock { try validate(environmentID, space); return try records.values.reduce(0) { try $0 + $1.pendingCount(environmentID: environmentID) } }
     }

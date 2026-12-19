@@ -229,6 +229,19 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
         }
     }
 
+    func confirmSync(environmentID: String, memorySpaceID: String, expectedRevision: String) throws -> Bool {
+        try lock.withLock {
+            guard environmentID == "synthetic-selected-tunnel", memorySpaceID == "00000000-0000-4000-8000-000000000001" else {
+                throw GoatCoreLegacyMemoryError(code: .unavailable)
+            }
+            guard !forgotten else { throw GoatCoreLegacyMemoryError(code: .forgotten) }
+            guard revision == expectedRevision else { throw GoatCoreLegacyMemoryError(code: .revisionChanged) }
+            let changed = pendingSync
+            pendingSync = false
+            return changed
+        }
+    }
+
     func pendingCount(environmentID: String) throws -> Int {
         try lock.withLock {
             guard environmentID == "synthetic-selected-tunnel" else { throw GoatCoreError.rpcFailure(message: "Unknown Preview memory environment") }
