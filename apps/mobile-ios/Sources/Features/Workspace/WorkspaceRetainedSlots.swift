@@ -97,8 +97,11 @@ struct WorkspaceTabStrip: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                // One `tab` per slot, labelled with RN's tab name and carrying its selected state; the icon and the text are
+                // not elements of their own (`WorkspaceMuseDock.tsx:250-262`).
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibilityLabel(slot))
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             }
         }
         // RN marks the row a tab list and each slot a tab with its selected state (`WorkspaceMuseDock.tsx:217-245`).
