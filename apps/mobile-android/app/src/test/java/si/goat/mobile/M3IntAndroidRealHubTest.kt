@@ -275,7 +275,7 @@ class M3IntAndroidRealHubTest {
             assertEquals(CoreActionResult.Accepted, client.snoozeInboxItem("thr-100", "1h"))
             assertEquals(CoreActionResult.Accepted, client.markInboxItemRead("thr-100"))
             assertEquals(CoreActionResult.Accepted, client.cancelOutboxItem("env-mbp::thr-100", "inp-42"))
-            assertEquals(CoreActionResult.Accepted, client.launchBotQuickPrompt("bot-1", "Run tests").first)
+            assertEquals(CoreActionResult.Accepted, client.createThread("Run tests", null).first)
 
             val resolveParams = JSONObject(bridge.sentRpcs.last { it.method == "resolve_request" }.paramsJson)
             assertEquals("answered", resolveParams.getString("outcome"))
@@ -292,8 +292,8 @@ class M3IntAndroidRealHubTest {
             assertEquals("inp-42", cancelParams.getString("inputId"))
 
             val startParams = JSONObject(bridge.sentRpcs.first { it.method == "start_thread" }.paramsJson)
-            assertEquals("bot", startParams.getString("kind"))
-            assertEquals("Run tests", startParams.getString("text"))
+            assertEquals("user", startParams.getString("kind"))
+            assertEquals("Run tests", startParams.getString("title"))
 
             // M4-A Dev Surfaces: canonical tags + closed-schema fields + fire-and-forget terminal_input.
             assertTrue(client.loadDiffSnapshot("env-mbp::thr-100", DiffScope.WORKING_TREE) is CoreValueResult.Success)

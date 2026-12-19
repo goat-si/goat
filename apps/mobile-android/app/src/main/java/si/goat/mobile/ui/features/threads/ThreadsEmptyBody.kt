@@ -61,7 +61,7 @@ internal fun ThreadsCatalogEmptyBody(
                 .fillMaxSize()
                 .background(colors.screen),
         ) {
-            GoatLoadingSkeleton(label = title, rowCount = 6)
+            GoatLoadingSkeleton(title, 6)
         }
         return
     }
@@ -177,7 +177,7 @@ private fun resolveCatalogEmptyAction(
             EmptyActionSlot(
                 label = stringResource(R.string.threads_empty_action_scan_qr),
                 icon = Icons.Outlined.QrCodeScanner,
-                onClick = { navigator.openAddEnvironment(GoatRouteParams(mapOf("intent" to "hub"))) },
+                onClick = { navigator.openAddEnvironment(si.goat.mobile.core.pairing.ConnectHubIntent.HUB) },
             )
         } else {
             null
@@ -187,7 +187,7 @@ private fun resolveCatalogEmptyAction(
             EmptyActionSlot(
                 label = stringResource(R.string.threads_empty_action_change_hub),
                 icon = Icons.Rounded.Add,
-                onClick = { navigator.openAddEnvironment(GoatRouteParams(mapOf("intent" to "change-hub"))) },
+                onClick = { navigator.openAddEnvironment(si.goat.mobile.core.pairing.ConnectHubIntent.CHANGE_HUB) },
             )
         } else {
             null
