@@ -366,10 +366,10 @@ internal object PreviewFixtures {
             modelLabel = "Claude Sonnet 4",
             isStreaming = true,
             unreadBelowCount = 1,
-            hasMoreHistory = true,
             composerSelection = ComposerSelection("claude-sonnet-4", "Claude Sonnet 4", "High", "Code"),
             availableModels = defaultModels,
             suggestions = defaultSuggestions,
+            hasMoreHistory = true,
             pendingApprovals = listOf(PendingApproval(
                 requestId = "appr-release-1",
                 kind = ProviderRequestKind.COMMAND,

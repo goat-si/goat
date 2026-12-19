@@ -20,7 +20,6 @@ internal class LiveGoatCoreClientActions(
     private val clockMs: () -> Long,
 ) {
     private val lastSyncedSelectionByThread = ConcurrentHashMap<String, ComposerSelection>()
-
     suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
         val meta = runtime.inboxResolutionMeta(itemId)
         val threadTarget = if (meta == null) runtime.threadRequestTarget(itemId) else null
@@ -321,7 +320,8 @@ internal class LiveGoatCoreClientActions(
         if (LiveRequestWire.hasAttachments(attachmentsByQuestionId)) {
             // ResolveRequest in client_frame_thread_lifecycle.rs has no attachment metadata field.
             return CoreActionResult.Rejected(
-                "Files cannot be attached to an answer yet. Send the file as a normal message in this thread.",
+                "Files can't be attached to an answer yet. Answer without the file, " +
+                    "then send the file as a normal message in this thread.",
             )
         }
         return resolveThreadRequest(

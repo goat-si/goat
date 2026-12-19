@@ -100,11 +100,11 @@ data class ThreadSummary(
     val isArchived: Boolean = false,
     val isOwnedByMe: Boolean = true,
     val botId: String? = null,
-    val lastMessagePreview: String = "",
-    val updatedEpochMs: Long = 0L,
     val threadCwd: String? = null,
     val workspaceRoot: String? = null,
     val canOpenTerminal: Boolean = false,
+    val lastMessagePreview: String = "",
+    val updatedEpochMs: Long = 0L,
 )
 
 data class ThreadPageCursor(
