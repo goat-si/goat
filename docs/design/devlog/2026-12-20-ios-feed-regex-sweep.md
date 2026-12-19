@@ -110,3 +110,23 @@ byte-identical (`cmp`).
 
 NOT RUN: simulator or device (the change has no visible effect; renders above), live host.
 
+
+## Review and follow-up
+
+Independent review (Codex gpt-6.1-terra xhigh, read-only, on 139390c667a): PASS, no P0 or P1. It compared old and new
+output for all 1,112,064 Unicode scalars at each boundary (after a tag name, before `on`, inside an event value, after
+`title=`, after `:` in a Mermaid line) and on 80,000 random sanitizer inputs with no difference. One P2: the template
+attribute scanner's `\w` (Swift Unicode properties) disagreed with the system ICU on 39 scalars from U+F870, so
+`::artifact-template{x\u{F870}artifact_kind=document ...}` parsed on this head and not on the trunk. Fixed by asking ICU
+itself for each distinct scalar, cached (`IcuWordClass`), with a test over every scalar in the key position (red: U+F870
+onward).
+
+## Items the pass-19 audit did not classify
+
+- `AttributedString(markdown:)` is not on the thread feed path. It renders reply text in the GOAT Bot chat
+  (`GoatBotChatFeedViews.swift:226`, the S2 lane), the agent awareness rows and the pull request review screens.
+- The Mermaid line patterns (`MermaidDiagramView.swift:559-563, 593, 650, 687, 738`) are in the sweep: 593 was
+  stack-limited and is a scan now (row 10); the rest are linear and within ICU's limits; the parser was timed end to end.
+- The `<details>` fold: the native feed draws no folds (the tags stay text), so there is no fold scan to check.
+- P19G-04 (lazy `.*?</...>` strips in `LiveHtmlSecurityPolicy.swift:142-151`) is row 4.
+
