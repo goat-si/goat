@@ -52,3 +52,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+// Deliberate compile error for the native CI red-run proof (throwaway PR, never merged).
+private val nativeCiProofCompileError: Int = "not an Int"
