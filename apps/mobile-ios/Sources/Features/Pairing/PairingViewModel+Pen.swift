@@ -29,7 +29,10 @@ extension PairingViewModel {
         case .resume(let nodeId):
             invite = nodeId
         }
-        if penHeldInvite == invite { return }
+        if penHeldInvite == invite {
+            revealPairingCard()
+            return
+        }
         penHeldInvite = invite
         penAttempt &+= 1
         let current = penAttempt
@@ -43,6 +46,7 @@ extension PairingViewModel {
         identityState = .idle
         confirmedMachine = machine
         penView = .dialling(replacing: false)
+        revealPairingCard()
 
         activePenTask = Task { [weak self] in
             await self?.runPenAttempt(input, attempt: current)

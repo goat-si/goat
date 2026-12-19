@@ -348,6 +348,7 @@ public final class PairingViewModel: Identifiable {
         penView = nil
         penError = message
         signal(.error)
+        revealPairingCard()
     }
 
     func signal(_ event: PairingFeedback) {
@@ -363,10 +364,14 @@ public final class PairingViewModel: Identifiable {
     /// "Enter link manually" on the scan card (ConnectionsNewRouteScreen.tsx:926-929).
     public func enterManual() {
         advancedExpanded = true
+        scrollRequest = .next(.manualInput, after: scrollRequest)
     }
 
-    /// RN `revealPairingCardAtTop` (ConnectionsNewRouteScreen.tsx:336-350).
-    func revealPairingCard() {}
+    /// RN `revealPairingCardAtTop` (ConnectionsNewRouteScreen.tsx:336-350): the page dismisses the keyboard and
+    /// scrolls up to the pairing card, which sits above the scan card while the Pen field is at the bottom.
+    func revealPairingCard() {
+        scrollRequest = .next(.pairingCard, after: scrollRequest)
+    }
 
     public func hostChanged(_ value: String) {
         lastEditedManualField = .hub
