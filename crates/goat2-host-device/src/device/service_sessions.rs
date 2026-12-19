@@ -449,6 +449,17 @@ impl DeviceService {
                     .unwrap_or_else(|| "Platform toolchain missing.".to_owned()),
             ));
         }
+        // Every adb client (adb, the hub, the phone sidecar) must reach one server: a setting GOAT cannot follow
+        // refuses Android here instead of letting one of them fall back to another server (#6553).
+        if input.platform == DevicePlatform::Android
+            && let Err(message) = super::android_env::adb_server_addr()
+        {
+            return Err(DeviceError::platform_unavailable(
+                host,
+                input.platform,
+                message,
+            ));
+        }
 
         let ready = self.readiness(Some(host)).await?;
         let state = self.refresh(&ready).await?;

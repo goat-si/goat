@@ -251,13 +251,20 @@ async fn with_adb_server_problem(message: String) -> String {
     }
 }
 
-/// The last lines of an emulator log, at most [LOG_TAIL_CHARS] characters; `None` when it is empty.
+/// The last lines of an emulator log, at most [LOG_TAIL_CHARS] characters (the end of the last line when that line
+/// alone is longer); `None` when it is empty.
 fn log_tail(log: &str) -> Option<String> {
     let lines: Vec<&str> = log
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
+    if let Some(last) = lines.last()
+        && last.chars().count() > LOG_TAIL_CHARS
+    {
+        let skip = last.chars().count() - LOG_TAIL_CHARS;
+        return Some(last.chars().skip(skip).collect());
+    }
     let mut tail = String::new();
     for line in lines.iter().rev() {
         if tail.chars().count() + line.chars().count() + 1 > LOG_TAIL_CHARS {
@@ -397,5 +404,9 @@ mod tests {
         assert_eq!(log_tail("\n  \n"), None);
         let long = format!("{}\nlast line\n", "x".repeat(LOG_TAIL_CHARS));
         assert_eq!(log_tail(&long).as_deref(), Some("last line"));
+        let one_long_line = format!("{}error: port 5690 in use", "x".repeat(LOG_TAIL_CHARS));
+        let quoted = log_tail(&one_long_line).unwrap();
+        assert_eq!(quoted.chars().count(), LOG_TAIL_CHARS);
+        assert!(quoted.ends_with("error: port 5690 in use"));
     }
 }
