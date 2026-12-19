@@ -2,6 +2,7 @@
 //! transport, inbound Slack messages into conversation bot threads (commit before ACK, one thread per
 //! conversation, redelivery deduped) and bot notifications back out (ambiguous never resent).
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +21,9 @@ use super::{
 use crate::api::{CommandValue, Reason, WsHost};
 use crate::core::{Host, HostOptions};
 use crate::stall::StallRecorder;
+use goat2_host_channels::app_event_sink::{
+    AppEventAdmission, AppEventEnvelope, AppEventSink, AppEventSinkError,
+};
 use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 
 mod agent;
@@ -39,6 +43,33 @@ struct FakeHelper {
     start_delay: Mutex<Duration>,
     /// How long slack/stop takes (to hold a bridge stop open while shutdown races it).
     stop_delay: Mutex<Duration>,
+}
+
+#[derive(Default)]
+struct RecordingAppEvents {
+    events: Mutex<Vec<AppEventEnvelope>>,
+    fail: AtomicBool,
+    attempts: AtomicUsize,
+}
+
+impl RecordingAppEvents {
+    fn snapshot(&self) -> Vec<AppEventEnvelope> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl AppEventSink for RecordingAppEvents {
+    fn accept_app_event(
+        &self,
+        event: AppEventEnvelope,
+    ) -> Result<AppEventAdmission, AppEventSinkError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(AppEventSinkError::Retryable("test sink busy".into()));
+        }
+        self.events.lock().unwrap().push(event);
+        Ok(AppEventAdmission::default())
+    }
 }
 
 #[async_trait]
@@ -128,6 +159,23 @@ async fn harness() -> Harness {
 }
 
 async fn harness_with(script: crate::engine::fake::FakeScript) -> Harness {
+    harness_build(script, None).await
+}
+
+async fn harness_with_app_events() -> (Harness, Arc<RecordingAppEvents>) {
+    let app_events = Arc::new(RecordingAppEvents::default());
+    let harness = harness_build(
+        crate::engine::fake::FakeScript::default(),
+        Some(app_events.clone()),
+    )
+    .await;
+    (harness, app_events)
+}
+
+async fn harness_build(
+    script: crate::engine::fake::FakeScript,
+    app_events: Option<Arc<RecordingAppEvents>>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let (host, engine) = open_host_with(dir.path(), script).await;
     let helper = Arc::new(FakeHelper {
@@ -145,7 +193,13 @@ async fn harness_with(script: crate::engine::fake::FakeScript) -> Harness {
             Ok(helper.clone() as Arc<dyn SlackTransport>)
         })
     };
-    install(&host, Some(factory)).expect("slack runtime opens");
+    super::install_with_factory(&host, move |slot| {
+        if let Some(app_events) = app_events {
+            slot.install(app_events);
+        }
+        Some(factory)
+    })
+    .expect("slack runtime opens");
     Harness {
         _dir: dir,
         host,
@@ -195,6 +249,37 @@ fn mention(event_id: &str, ts: &str, user: &str, lease_seq: u64) -> Value {
             "channelId": "C0123456789",
             "userId": user,
             "teamId": "T0123",
+            "conversationKey": format!("T0123:C0123456789:{ts}"),
+        },
+    })
+}
+
+fn app_event_only(event_id: &str, ts: &str, user: &str, lease_seq: u64) -> Value {
+    let mut envelope = mention(event_id, ts, user, lease_seq);
+    envelope["appEventKind"] = json!("message");
+    envelope["surface"] = json!("channel");
+    envelope
+}
+
+fn reaction(event_id: &str, ts: &str, user: &str, lease_seq: u64) -> Value {
+    json!({
+        "connectionId": DEFAULT_CONNECTION_ID,
+        "leaseSeq": lease_seq,
+        "envelopeId": format!("env-{event_id}"),
+        "appEventKind": "reaction_added",
+        "surface": "reaction",
+        "isDirectMessage": false,
+        "text": ":thumbsup:",
+        "reaction": "thumbsup",
+        "itemChannel": "C0123456789",
+        "itemTs": ts,
+        "dedup": {
+            "eventId": event_id,
+            "messageTs": ts,
+            "channelId": "C0123456789",
+            "userId": user,
+            "teamId": "T0123",
+            "conversationKey": format!("T0123:C0123456789:{ts}"),
         },
     })
 }
@@ -534,6 +619,187 @@ async fn a_linked_mention_becomes_one_bot_thread_input_committed_before_the_ack(
     .await;
     assert_eq!(answer["ok"], true);
     assert_eq!(inputs(&h.host).len(), 1);
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_events_require_sender_authorization_and_skip_link_code_dms() {
+    let (h, app_events) = harness_with_app_events().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    let lease = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+
+    super::flow::handle_inbound(
+        &h.host,
+        &rt,
+        DEFAULT_CONNECTION_ID,
+        &mention("EvAppDenied", "1700000400.000001", "U0DENIED", lease),
+    )
+    .await
+    .unwrap();
+    assert!(app_events.snapshot().is_empty());
+
+    let code = slack(
+        handle_command(
+            &h.host,
+            SlackChannelOp::IssueLinkCode {
+                connection_id: DEFAULT_CONNECTION_ID.into(),
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .link_code
+    .unwrap();
+    let mut link = mention("EvAppLink", "1700000400.000002", "U0LINK", lease);
+    link["isDirectMessage"] = json!(true);
+    link["surface"] = json!("dm");
+    link["text"] = json!(format!("link {}", code.code));
+    link["dedup"]["channelId"] = json!("D0DM");
+    link["dedup"]["conversationKey"] = json!("T0123:D0DM:1700000400.000002");
+    let mut app_event_link = link.clone();
+    app_event_link["appEventKind"] = json!("message");
+    super::flow::handle_inbound(&h.host, &rt, DEFAULT_CONNECTION_ID, &app_event_link)
+        .await
+        .unwrap();
+    assert!(
+        rt.manager()
+            .auth()
+            .lookup_linked_account(DEFAULT_CONNECTION_ID, "T0123", "U0LINK")
+            .unwrap()
+            .is_none(),
+        "read-only app-event authorization does not redeem the code"
+    );
+    super::flow::handle_inbound(&h.host, &rt, DEFAULT_CONNECTION_ID, &link)
+        .await
+        .unwrap();
+    assert_eq!(
+        rt.manager()
+            .auth()
+            .lookup_linked_account(DEFAULT_CONNECTION_ID, "T0123", "U0LINK")
+            .unwrap()
+            .as_deref(),
+        Some("owner")
+    );
+    assert!(app_events.snapshot().is_empty());
+
+    for envelope in [
+        app_event_only("EvOnlyDenied", "1700000400.000003", "U0DENIED", lease),
+        reaction("EvReactionDenied", "1700000400.000004", "U0DENIED", lease),
+    ] {
+        super::flow::handle_inbound(&h.host, &rt, DEFAULT_CONNECTION_ID, &envelope)
+            .await
+            .unwrap();
+    }
+    assert!(app_events.snapshot().is_empty());
+
+    rt.manager()
+        .auth()
+        .link_user(DEFAULT_CONNECTION_ID, "T0123", "U0ALLOWED", "owner", 1)
+        .unwrap();
+    let only = app_event_only("EvOnlyAllowed", "1700000400.000005", "U0ALLOWED", lease);
+    super::flow::handle_inbound(&h.host, &rt, DEFAULT_CONNECTION_ID, &only)
+        .await
+        .unwrap();
+    assert!(
+        rt.conversations()
+            .by_key(DEFAULT_CONNECTION_ID, "T0123:C0123456789:1700000400.000005")
+            .unwrap()
+            .is_none(),
+        "an app-event-only message creates no chat conversation"
+    );
+    super::flow::handle_inbound(
+        &h.host,
+        &rt,
+        DEFAULT_CONNECTION_ID,
+        &reaction("EvReactionAllowed", "1700000400.000006", "U0ALLOWED", lease),
+    )
+    .await
+    .unwrap();
+
+    let events = app_events.snapshot();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].event_type, "message");
+    assert_eq!(events[0].sender_id.as_deref(), Some("U0ALLOWED"));
+    assert_eq!(
+        events[0].dedup_key,
+        "slack:T0123:C0123456789:1700000400.000005"
+    );
+    assert_eq!(events[1].event_type, "reaction_added");
+    assert_eq!(events[1].text, ":thumbsup:");
+    assert_eq!(
+        events[1].dedup_key,
+        "slack:T0123:reaction:C0123456789:1700000400.000006:U0ALLOWED:thumbsup"
+    );
+    assert_eq!(
+        events[1].payload,
+        json!({"reaction":"thumbsup","itemChannel":"C0123456789","itemTs":"1700000400.000006","user":"U0ALLOWED"})
+    );
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retryable_app_event_sink_skips_chat_dedup_commit_and_redelivery_offers_again() {
+    let (h, app_events) = harness_with_app_events().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    let lease = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    rt.manager()
+        .auth()
+        .link_user(DEFAULT_CONNECTION_ID, "T0123", "U0RETRY", "owner", 1)
+        .unwrap();
+    app_events.fail.store(true, Ordering::SeqCst);
+    let envelope = mention("EvAppRetry", "1700000401.000001", "U0RETRY", lease);
+
+    let error = super::flow::handle_inbound(&h.host, &rt, DEFAULT_CONNECTION_ID, &envelope)
+        .await
+        .unwrap_err();
+    assert!(error.contains("retry"), "{error}");
+    assert_eq!(app_events.attempts.load(Ordering::SeqCst), 1);
+    assert!(app_events.snapshot().is_empty());
+    assert_eq!(
+        rt.manager().dedup().active_count(super::now_ms()).unwrap(),
+        0
+    );
+
+    let conversation = rt
+        .conversations()
+        .by_key(DEFAULT_CONNECTION_ID, "T0123:C0123456789:1700000401.000001")
+        .unwrap()
+        .expect("chat delivery happened before the sink failed");
+    let thread = goat2_contracts::ThreadId::new(conversation.thread_id);
+    let input_count = || {
+        h.host
+            .store()
+            .read_after(&thread, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|line| matches!(line.event, LogEvent::InputAccepted(_)))
+            .count()
+    };
+    assert_eq!(input_count(), 1);
+
+    app_events.fail.store(false, Ordering::SeqCst);
+    super::flow::handle_inbound(&h.host, &rt, DEFAULT_CONNECTION_ID, &envelope)
+        .await
+        .unwrap();
+    assert_eq!(app_events.attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(input_count(), 1, "chat input remains idempotent");
+    assert!(rt.manager().dedup().active_count(super::now_ms()).unwrap() > 0);
+    let events = app_events.snapshot();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event_type, "app_mention");
+    assert_eq!(events[0].sender_id.as_deref(), Some("U0RETRY"));
+    assert_eq!(
+        events[0].conversation_key.as_deref(),
+        Some("T0123:C0123456789:1700000401.000001")
+    );
+    assert_eq!(
+        events[0].dedup_key,
+        "slack:T0123:C0123456789:1700000401.000001"
+    );
+    assert_eq!(events[0].payload["text"], "deploy staging");
+    assert!(events[0].ingress_signature_verified);
     h.host.shutdown().await;
 }
 
@@ -1182,5 +1448,60 @@ async fn workspace_tool_saves_are_write_only_and_never_restart_the_bridge() {
         assert!(rt.manager.user_token(cid).unwrap().is_none());
     }
     assert_eq!(h.helper.calls.lock().unwrap().len(), before);
+    h.host.shutdown().await;
+}
+
+/// Fleet Hub decision 2a: a message with attachments stores its app event before the ACK,
+/// independent of the attachment delivery that follows it; a retryable failure is redelivered and
+/// the redelivery does not fire twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_with_attachments_stores_its_app_event_before_the_ack() {
+    let (h, app_events) = harness_with_app_events().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    let lease = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    rt.manager()
+        .auth()
+        .link_user(DEFAULT_CONNECTION_ID, "T0123", "U0FILES", "owner", 1)
+        .unwrap();
+    let mut envelope = mention("EvAppFiles", "1700000402.000001", "U0FILES", lease);
+    envelope["attachments"] = json!([{
+        "id": "F-APP-1",
+        "filename": "report.png",
+        "mimeType": "image/png",
+        "sizeBytes": 128,
+        "downloadUrl": "https://files.slack.com/files-pri/T0123-F1/report.png"
+    }]);
+
+    app_events.fail.store(true, Ordering::SeqCst);
+    let error = super::flow::handle_inbound(&h.host, &rt, DEFAULT_CONNECTION_ID, &envelope)
+        .await
+        .unwrap_err();
+    assert!(error.contains("retry"), "{error}");
+    assert_eq!(app_events.attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        rt.manager().dedup().active_count(super::now_ms()).unwrap(),
+        0,
+        "no chat deduplication before the app event is stored"
+    );
+
+    app_events.fail.store(false, Ordering::SeqCst);
+    super::flow::handle_inbound(&h.host, &rt, DEFAULT_CONNECTION_ID, &envelope)
+        .await
+        .unwrap();
+    assert!(rt.manager().dedup().active_count(super::now_ms()).unwrap() > 0);
+    let events = app_events.snapshot();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].dedup_key,
+        "slack:T0123:C0123456789:1700000402.000001"
+    );
+
+    // A Slack retry of the same event is a chat duplicate and offers nothing more.
+    super::flow::handle_inbound(&h.host, &rt, DEFAULT_CONNECTION_ID, &envelope)
+        .await
+        .unwrap();
+    assert_eq!(app_events.attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(app_events.snapshot().len(), 1);
     h.host.shutdown().await;
 }

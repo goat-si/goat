@@ -122,6 +122,62 @@ pub enum EmailRejectReason {
     DuplicateDelivery,
 }
 
+impl EmailRejectReason {
+    /// Stable snake_case code for attempt histories (no message content).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::PayloadTooLarge => "payload_too_large",
+            Self::MalformedEmail(_) => "malformed_email",
+            Self::EmptyAllowlist => "empty_allowlist",
+            Self::UnverifiedAuth => "unverified_auth",
+            Self::AutoResponderLoop(_) => "auto_responder_loop",
+            Self::SenderNotAllowed => "sender_not_allowed",
+            Self::RecipientMismatch => "recipient_mismatch",
+            Self::SubjectMismatch => "subject_mismatch",
+            Self::DuplicateDelivery => "duplicate_delivery",
+        }
+    }
+}
+
+impl EmailTriggerRule {
+    /// Pure policy check without deduplication: non-empty allowlist, trusted-ingress
+    /// verification when required, auto-responder and self-loop guards, sender allowlist,
+    /// recipient and subject filters. Durable callers deduplicate in their own transaction.
+    pub fn check(&self, msg: &EmailTriggerMessage) -> Result<(), EmailRejectReason> {
+        if self.allowed_senders.is_empty() {
+            return Err(EmailRejectReason::EmptyAllowlist);
+        }
+        if self.require_verified_auth && !msg.auth_verified {
+            return Err(EmailRejectReason::UnverifiedAuth);
+        }
+        if let Some(reason) = detect_auto_responder_or_loop(msg, self.self_address.as_deref()) {
+            return Err(EmailRejectReason::AutoResponderLoop(reason));
+        }
+        if !sender_matches_allowlist(&msg.sender_address, &self.allowed_senders) {
+            return Err(EmailRejectReason::SenderNotAllowed);
+        }
+        if let Some(expected_rcpt) = self.recipient_filter.as_deref().map(str::trim)
+            && !expected_rcpt.is_empty()
+            && !msg
+                .recipients
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(expected_rcpt))
+        {
+            return Err(EmailRejectReason::RecipientMismatch);
+        }
+        if let Some(needle) = self.subject_contains.as_deref().map(str::trim)
+            && !needle.is_empty()
+            && !msg
+                .subject
+                .to_ascii_lowercase()
+                .contains(&needle.to_ascii_lowercase())
+        {
+            return Err(EmailRejectReason::SubjectMismatch);
+        }
+        Ok(())
+    }
+}
+
 /// Decision returned by [`EmailTriggerAdapter::evaluate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmailTriggerDecision {
@@ -174,35 +230,8 @@ impl EmailTriggerAdapter {
         msg: EmailTriggerMessage,
         nonce: &str,
     ) -> EmailTriggerDecision {
-        if rule.allowed_senders.is_empty() {
-            return EmailTriggerDecision::Reject(EmailRejectReason::EmptyAllowlist);
-        }
-        if rule.require_verified_auth && !msg.auth_verified {
-            return EmailTriggerDecision::Reject(EmailRejectReason::UnverifiedAuth);
-        }
-        if let Some(reason) = detect_auto_responder_or_loop(&msg, rule.self_address.as_deref()) {
-            return EmailTriggerDecision::Reject(EmailRejectReason::AutoResponderLoop(reason));
-        }
-        if !sender_matches_allowlist(&msg.sender_address, &rule.allowed_senders) {
-            return EmailTriggerDecision::Reject(EmailRejectReason::SenderNotAllowed);
-        }
-        if let Some(expected_rcpt) = rule.recipient_filter.as_deref().map(str::trim)
-            && !expected_rcpt.is_empty()
-            && !msg
-                .recipients
-                .iter()
-                .any(|r| r.eq_ignore_ascii_case(expected_rcpt))
-        {
-            return EmailTriggerDecision::Reject(EmailRejectReason::RecipientMismatch);
-        }
-        if let Some(needle) = rule.subject_contains.as_deref().map(str::trim)
-            && !needle.is_empty()
-            && !msg
-                .subject
-                .to_ascii_lowercase()
-                .contains(&needle.to_ascii_lowercase())
-        {
-            return EmailTriggerDecision::Reject(EmailRejectReason::SubjectMismatch);
+        if let Err(reason) = rule.check(&msg) {
+            return EmailTriggerDecision::Reject(reason);
         }
         if !self.dedup.check_and_insert(&msg.dedup_key) {
             return EmailTriggerDecision::Reject(EmailRejectReason::DuplicateDelivery);

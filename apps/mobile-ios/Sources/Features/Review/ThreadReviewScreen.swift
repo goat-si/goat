@@ -7,6 +7,7 @@ public struct ThreadReviewScreen: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.threadHeaderLayout) private var threadHeaderLayout
+    @Environment(\.openURL) private var openURL
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: ThreadReviewViewModel
@@ -351,7 +352,12 @@ public struct ThreadReviewScreen: View {
                 canOpenGitConfirm: canOpenConfirm
             ) {
                 Button {
-                    Task { await viewModel.runQuickGitAction(navigator: navigator) }
+                    Task {
+                        await viewModel.runQuickGitAction(
+                            navigator: navigator,
+                            openExternalURL: { openURL($0) }
+                        )
+                    }
                 } label: {
                     Text(quick.label)
                     if let hint = quick.hint, !hint.isEmpty {

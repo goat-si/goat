@@ -175,6 +175,38 @@ pub enum ScheduledTaskSchedule {
         #[ts(optional)]
         capture_mode: Option<bool>,
     },
+    /// Runs when an event happens in a connected app (email, chat, repository, sidecar,
+    /// connector). The event reaches the prompt only inside a nonce-delimited untrusted frame.
+    AppEvent {
+        provider: crate::AppEventProvider,
+        /// The connection the event comes from: a chat connection, a gateway webhook endpoint
+        /// (email, GitHub push), a sidecar slot or a connector id. See `list_app_event_catalog`.
+        #[schemars(length(min = 1, max = 256))]
+        connection_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 256))]
+        account_id: Option<String>,
+        /// Event type, such as `message`, `app_mention`, `pull_request` or `*` for every type.
+        #[schemars(length(min = 1, max = 128))]
+        event_type: String,
+        #[serde(default)]
+        config: crate::AppEventSourceConfig,
+        /// JSON-path filters over the event payload (`body.<path>`), all must match.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(max = 16))]
+        filters: Option<Vec<ScheduledTaskWebhookFilter>>,
+        /// Collect events for this many seconds into one run (at most 20 events). Omitted or 0:
+        /// run per event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(range(min = 0, max = 3600))]
+        coalesce_window_seconds: Option<u32>,
+        /// Keep one chat per source conversation instead of one per run.
+        #[serde(default)]
+        same_conversation: bool,
+    },
 }
 
 /// Summary of a single firing/run of a scheduled task.
@@ -299,6 +331,49 @@ pub struct ScheduledTaskRunResult {
     pub run_id: Option<String>,
     pub dispatch_status: String,
     pub task: ScheduledTaskView,
+}
+
+/// Outcome of `rotate_scheduled_task_webhook_token`: the signed webhook routine with its new signing
+/// secret in place (its URL token unchanged).
+///
+/// `webhook_secret_once` carries the new plaintext signing secret only in the live reply to the
+/// request that minted it. The host never stores it: the routine keeps a digest, and the
+/// clientRequestId receipt keeps this result with `webhook_secret_once: None` and
+/// `secret_already_revealed: true`, so a retry, a duplicate request or a crash recovery answers
+/// without the secret and never mints a second one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RotateWebhookTokenResult {
+    pub task: ScheduledTaskView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 256))]
+    pub webhook_secret_once: Option<String>,
+    pub secret_already_revealed: bool,
+}
+
+impl RotateWebhookTokenResult {
+    /// The same result without the one-time secret, as receipts and repeats keep it.
+    pub fn scrubbed(&self) -> Self {
+        Self {
+            task: self.task.clone(),
+            webhook_secret_once: None,
+            secret_already_revealed: true,
+        }
+    }
+}
+
+impl std::fmt::Debug for RotateWebhookTokenResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RotateWebhookTokenResult")
+            .field("task", &self.task.scheduled_task_id)
+            .field(
+                "webhook_secret_once",
+                &self.webhook_secret_once.as_ref().map(|_| "<redacted>"),
+            )
+            .field("secret_already_revealed", &self.secret_already_revealed)
+            .finish()
+    }
 }
 
 /// How a team routine reacts when an individual step fails.

@@ -642,6 +642,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     () => ({ accent, canSend, sendGeneration, eventsKey, focusDivider, streamingKey, workspaceRoot, title, botEmoji, profilePhoto }),
     [accent, canSend, sendGeneration, eventsKey, focusDivider, streamingKey, workspaceRoot, title, botEmoji, profilePhoto],
   );
+  const draft = useCallback((request: string) => composerPaneRef.current?.draft(request) ?? false, []);
   const renderItem = useCallback(
     ({ item }: { item: GoatBotChatItem }) => {
       if (item.kind === "unread")
@@ -672,6 +673,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
           executionText={modelPolicy.captions.get(item.id)}
           executionLocale={modelPolicy.locale}
           onPressMediaPreview={setMediaPreview}
+          onComposerPrefill={session.canSend ? draft : undefined}
         />
       );
     },
@@ -697,6 +699,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
       streaming,
       session.streamingReplySources,
       modelPolicy.captions, modelPolicy.locale,
+      draft,
     ],
   );
   // Edit bot from the home sheet opens once the sheet has gone.
@@ -719,7 +722,6 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
   useEffect(() => {
     if (Platform.OS === "android" && !homeOpen) sheetGone();
   }, [homeOpen, sheetGone]);
-  const draft = useCallback((request: string) => composerPaneRef.current?.draft(request) ?? false, []);
   const support = session.attachmentSupport;
   const taskCard = taskId
     ? session.rows.find((row): row is TaskRow => row.kind === "task" && row.card.key === taskId)

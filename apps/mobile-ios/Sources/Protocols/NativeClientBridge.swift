@@ -461,6 +461,9 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
         request: PenHttpUploadRequest,
         progress: @escaping @Sendable (_ bytesSent: UInt64, _ totalBytes: UInt64) -> Void
     ) async throws -> PenHttpUploadResponse
+    func penHttpRequest(request: PenHttpRequest) async throws -> PenHttpUploadResponse
+    func penHttpUploadBytes(request: PenHttpRequest, body: Data) async throws -> PenHttpUploadResponse
+    func penHttpFetchData(request: PenHttpRequest, maxBytes: UInt64) async throws -> PenHttpBinaryResponse
 }
 
 public extension NativeClientBridgeProtocol {
@@ -473,6 +476,15 @@ public extension NativeClientBridgeProtocol {
         progress: @escaping @Sendable (_ bytesSent: UInt64, _ totalBytes: UInt64) -> Void
     ) async throws -> PenHttpUploadResponse {
         throw GoatCoreError.coreBindingNotAttached(operation: "penHttpUpload")
+    }
+    func penHttpRequest(request: PenHttpRequest) async throws -> PenHttpUploadResponse {
+        throw GoatCoreError.coreBindingNotAttached(operation: "penHttpRequest")
+    }
+    func penHttpUploadBytes(request: PenHttpRequest, body: Data) async throws -> PenHttpUploadResponse {
+        throw GoatCoreError.coreBindingNotAttached(operation: "penHttpUploadBytes")
+    }
+    func penHttpFetchData(request: PenHttpRequest, maxBytes: UInt64) async throws -> PenHttpBinaryResponse {
+        throw GoatCoreError.coreBindingNotAttached(operation: "penHttpFetchData")
     }
 }
 

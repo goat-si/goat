@@ -166,11 +166,16 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.sshWorkspaceLaunch]: AuthSourceControlWriteScope,
   [WS_METHODS.sshWorkspaceFetchBack]: AuthSourceControlWriteScope,
 
-  [WS_METHODS.scheduledTasksUpsert]: AuthOrchestrationOperateScope,
+  // Routine create/edit/delete and a new webhook secret change what this machine runs unattended:
+  // GOAT 2 hosts admit them from a phone with orchestration:operate and settings:write
+  // (phone_policy.rs ROUTINE_WRITE_SCOPES); the client guards the stricter of the two.
+  [WS_METHODS.scheduledTasksUpsert]: AuthSettingsWriteScope,
   [WS_METHODS.scheduledTasksSetEnabled]: AuthOrchestrationOperateScope,
-  [WS_METHODS.scheduledTasksDelete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.scheduledTasksDelete]: AuthSettingsWriteScope,
   [WS_METHODS.scheduledTasksRunNow]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
+  [WS_METHODS.scheduledTasksRotateWebhookSecret]: AuthSettingsWriteScope,
+  [WS_METHODS.scheduledTasksTestAppEvent]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksTestWebhook]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksReplayWebhookDelivery]: AuthOrchestrationOperateScope,
   // scheduledTasks.list, listWebhookDeliveries and getWebhookDelivery stay unguarded.

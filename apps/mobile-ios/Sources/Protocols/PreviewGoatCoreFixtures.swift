@@ -409,6 +409,34 @@ public enum PreviewGoatCoreFixtures {
                     )
                 ),
             ],
+            "thr-ci-nightly": [
+                ThreadMessageItem(
+                    id: "msg-ci-1",
+                    role: .user,
+                    authorLabel: "You",
+                    body: "Compare the simulator screenshot against the build report before retrying the nightly lane.",
+                    timestampLabel: "",
+                    isStreaming: false,
+                    createdAt: feedReferenceDate.addingTimeInterval(-3_540),
+                    updatedAt: feedReferenceDate.addingTimeInterval(-3_540),
+                    attachments: [
+                        ThreadMessageAttachment(
+                            id: "att-ci-img-1",
+                            kind: .image,
+                            name: "nightly-sim-failure.png",
+                            mimeType: "image/png",
+                            sizeBytes: 248_320
+                        ),
+                        ThreadMessageAttachment(
+                            id: "att-ci-file-1",
+                            kind: .file,
+                            name: "nightly-build-report.pdf",
+                            mimeType: "application/pdf",
+                            sizeBytes: 1_572_864
+                        ),
+                    ]
+                ),
+            ],
         ]
     }
 }

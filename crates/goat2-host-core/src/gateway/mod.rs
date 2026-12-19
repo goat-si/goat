@@ -40,6 +40,8 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
 struct RegisterWebhook {
     config: WebhookIngressConfig,
     secret: String,
+    #[serde(default)]
+    scheme: webhooks::RegistrationScheme,
 }
 
 /// Construct the production gateway and its public ingress and authenticated administration.
@@ -102,7 +104,11 @@ async fn register(State(s): State<GatewayHttp>, headers: HeaderMap, body: Bytes)
     };
     match webhooks::WebhookSecret::new(input.secret.into_bytes()).and_then(|secret| {
         s.webhooks
-            .register_endpoint(webhooks::WebhookEndpoint::new(input.config, secret))
+            .register_endpoint(webhooks::WebhookEndpoint::registered(
+                input.config,
+                secret,
+                input.scheme,
+            ))
     }) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(_) => StatusCode::BAD_REQUEST.into_response(),

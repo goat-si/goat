@@ -475,10 +475,12 @@ describe("webhook auth, capture, and queued deliveries", () => {
       "captured",
     );
     const decodeTest = Schema.decodeUnknownSync(ScheduledTaskTestWebhookInput);
-    expect(decodeTest({ id: "task", body: "a".repeat(WEBHOOK_TEST_BODY_MAX_LENGTH) }).body).toHaveLength(
-      WEBHOOK_TEST_BODY_MAX_LENGTH,
-    );
-    expect(() => decodeTest({ id: "task", body: "a".repeat(WEBHOOK_TEST_BODY_MAX_LENGTH + 1) })).toThrow();
+    expect(
+      decodeTest({ id: "task", body: "a".repeat(WEBHOOK_TEST_BODY_MAX_LENGTH) }).body,
+    ).toHaveLength(WEBHOOK_TEST_BODY_MAX_LENGTH);
+    expect(() =>
+      decodeTest({ id: "task", body: "a".repeat(WEBHOOK_TEST_BODY_MAX_LENGTH + 1) }),
+    ).toThrow();
     const queued = Schema.decodeUnknownSync(ScheduledTaskWebhookQueuedDeliveryResult)({
       deliveryId: "del-1",
     });
@@ -490,5 +492,27 @@ describe("webhook auth, capture, and queued deliveries", () => {
     ).toBe("del-1");
     expect(WsRpcGroup.requests.has(WS_METHODS.scheduledTasksTestWebhook)).toBe(true);
     expect(WsRpcGroup.requests.has(WS_METHODS.scheduledTasksReplayWebhookDelivery)).toBe(true);
+  });
+});
+
+describe("app event schedules", () => {
+  it("round trips upserts while keeping the legacy view closed", () => {
+    const value = {
+      type: "app_event",
+      provider: "slack",
+      connectionId: "c",
+      eventType: "message",
+      config: { keywords: ["hello"] },
+      sameConversation: true,
+    };
+    const decoded = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule)(value);
+    expect(Schema.encodeSync(ScheduledTaskUpsertSchedule)(decoded)).toEqual(value);
+    expect(() => Schema.decodeUnknownSync(ScheduledTaskSchedule)(value)).toThrow();
+    expect(() =>
+      Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule)({
+        ...value,
+        config: { keywords: Array(33).fill("x") },
+      }),
+    ).toThrow();
   });
 });

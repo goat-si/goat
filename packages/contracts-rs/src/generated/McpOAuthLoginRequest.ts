@@ -27,6 +27,6 @@ scopes?: Array<string>,
  */
 returnToMobileApp?: boolean,
 /**
- * Registered mobile build scheme (`goat2`, `goat2-dev`, `goat2-preview`) when returning to mobile.
+ * Registered mobile build scheme (`goat2`, `goat2-dev`, `goat2-preview`, `goat2-native`, `goat2-native-dev`) when returning to mobile.
  */
 mobileScheme?: string, };
