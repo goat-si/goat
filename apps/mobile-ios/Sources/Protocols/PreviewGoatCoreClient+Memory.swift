@@ -21,6 +21,19 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    func subscribeLegacyMemoryConversationSettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryConversationSettings, any Error> {
+        try checkForcedError()
+        return try legacyMemoryAccess.withVisibleMemory(environmentID: environmentID) {
+            try legacyMemoryConversation.subscribe(environmentID: environmentID)
+        }
+    }
+    func updateLegacyMemoryConversationSettings(environmentID: String, patch: GoatCoreLegacyMemoryConversationPatch) async throws {
+        try checkForcedError()
+        try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .administer) {
+            try legacyMemoryConversation.update(environmentID: environmentID, patch: patch)
+        }
+    }
+
     func loadLegacyMemoryOwnerPolicy(environmentID: String) async throws -> GoatCoreLegacyMemoryOwnerPolicyView {
         try checkForcedError()
         return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .administer) {
@@ -49,6 +62,7 @@ public extension PreviewGoatCoreClient {
     func setPreviewLegacyMemoryAccess(environmentID: String, snapshot: GoatCoreLegacyMemoryAccessSnapshot) throws {
         try legacyMemoryAccess.set(environmentID: environmentID, snapshot: snapshot)
         if !snapshot.allows(.read) { legacyMemory.finishChangeSubscriptions() }
+        if !snapshot.allows(.read) && !snapshot.allows(.write) && !snapshot.allows(.administer) { legacyMemoryConversation.finish() }
     }
     func readLegacyMemorySource(environmentID: String, input: GoatCoreLegacyMemoryReadSourceInput) async throws -> GoatCoreLegacyMemorySourcePage {
         try checkForcedError()

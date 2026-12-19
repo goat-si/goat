@@ -40,5 +40,17 @@ final class PreviewLegacyMemoryAccessBacking: @unchecked Sendable {
         }
     }
 
+    /// The legacy screen can open with read, write, or settings administration access.
+    func withVisibleMemory<Value>(environmentID: String, _ body: () throws -> Value) throws -> Value {
+        try validate(environmentID)
+        return try lock.withLock {
+            guard snapshot.allows(.read) || snapshot.allows(.write) || snapshot.allows(.administer) else {
+                if let failure = snapshot.authorizationFailure(for: .read) { throw failure }
+                throw GoatCoreError.rpcFailure(message: "Memory is unavailable")
+            }
+            return try body()
+        }
+    }
+
     private func remove(_ id: UUID) { lock.withLock { _ = subscribers.removeValue(forKey: id) } }
 }
