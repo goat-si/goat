@@ -1,0 +1,51 @@
+package si.goat.mobile.ui.features.bots
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.unit.Dp
+import si.goat.mobile.ui.theme.GoatTheme
+
+internal data class BotArtPath(val data: String, val color: Color)
+internal data class BotAvatarArt(val left: Float, val top: Float, val width: Float, val height: Float,
+    val scale: Float, val paths: List<BotArtPath>)
+
+private fun composePath(ops: List<RosterPathOp>) = Path().apply {
+    ops.forEach { when (it) {
+        is RosterPathOp.Move -> moveTo(it.x.toFloat(), it.y.toFloat())
+        is RosterPathOp.Line -> lineTo(it.x.toFloat(), it.y.toFloat())
+        is RosterPathOp.Cubic -> cubicTo(it.x1.toFloat(), it.y1.toFloat(), it.x2.toFloat(), it.y2.toFloat(), it.x.toFloat(), it.y.toFloat())
+        is RosterPathOp.Quad -> quadraticTo(it.x1.toFloat(), it.y1.toFloat(), it.x.toFloat(), it.y.toFloat())
+        RosterPathOp.Close -> close()
+    } }
+}
+
+/** RN MobileBotRosterNativeView.tsx:70-109; native RosterAvatarView.kt:127-181. */
+@Composable
+internal fun BotAvatar(art: BotAvatarArt, size: Dp, needsYou: Boolean, modifier: Modifier = Modifier) {
+    val colors = GoatTheme.colors
+    val paths = remember(art) { art.paths.map { composePath(requireNotNull(RosterSvgPath.parse(it.data))) to it.color } }
+    Canvas(modifier.size(size)) {
+        val side = this.size.width * art.scale
+        val dx = (this.size.width - side) / 2f
+        val dy = (this.size.height - side) / 2f
+        translate(dx, dy) {
+            scale(side / art.width, side / art.height, Offset.Zero) {
+                translate(-art.left, -art.top) { paths.forEach { (path, color) -> drawPath(path, color) } }
+            }
+        }
+        if (needsYou) {
+            val radius = if (size.value >= 66) 6f * density else 5f * density
+            val center = Offset(this.size.width - radius + 2 * density, radius - 2 * density)
+            drawCircle(colors.screen, radius, center)
+            drawCircle(colors.attention, (radius - 2 * density).coerceAtLeast(0f), center)
+        }
+    }
+}
