@@ -233,9 +233,12 @@ public enum GoatAppDestinations {
     ) -> PairingViewModel {
         if presentation == .card, !delivered, route.penDeepLink == nil, let active = workspace.activePairingViewModel,
            AddEnvironmentRoute(settingsParams: active.route.settingsParams) == route {
+            active.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
             return active
         }
-        return PairingViewModel(client: workspace.client, identity: workspace.identity, route: route)
+        let model = PairingViewModel(client: workspace.client, identity: workspace.identity, route: route)
+        model.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
+        return model
     }
 
     // MARK: - Add Environment (RN `SettingsEnvironmentNew`, lane S1b)
@@ -284,6 +287,7 @@ public enum GoatAppDestinations {
     static func connectionsModel(workspace: WorkspaceViewModel) -> ConnectionsSheetModel {
         let model = ConnectionsSheetModel(
             client: GoatCoreMachinesClient(client: workspace.client),
+            routing: DevicePullRequestRoutingStore { [weak workspace] in workspace?.snapshot?.machines ?? [] },
             onRemoved: { [weak workspace] in await workspace?.refresh() },
             onAdd: { [weak workspace] in workspace?.navigator.navigate(.connectionsNew(.none)) }
         )

@@ -47,6 +47,10 @@ public final class PairingViewModel: Identifiable {
     @ObservationIgnored public var onApprovalQR: ((String) -> Void)?
     /// Leaves Add Environment after a finished pairing (RN leaveSettingsPage / replace Home).
     @ObservationIgnored public var onFinished: (() -> Void)?
+    /// Runs when the paired machines change after the first load (a pairing, a replaced hub), so the workspace and
+    /// every list that follows it show the same machines as this page without waiting for Done.
+    @ObservationIgnored public var onMachinesChanged: (@MainActor () async -> Void)?
+    var pairedMachinesLoaded = false
 
     public private(set) var pairingReady = false
     public private(set) var machines: [MachineSummary] = []
@@ -186,7 +190,12 @@ public final class PairingViewModel: Identifiable {
 
     /// Every scanned, pasted or typed string is classified here, after the build's own scheme is moved onto the Pen one.
     func classifyPairingInput(_ raw: String) -> ClassifiedPairingInput {
-        PairingInputClassifier.classify(withPenScheme(raw), currentChannel: currentChannel)
+        let classified = PairingInputClassifier.classify(withPenScheme(raw), currentChannel: currentChannel)
+        if case .unrecognized(.notGoatQR) = classified,
+           PairingInputClassifier.isAppSchemePairLinkWithoutPen(raw, appScheme: identity.urlScheme) {
+            return .unrecognized(.missingPenParam)
+        }
+        return classified
     }
 
     var replaceEnvironmentId: String? {

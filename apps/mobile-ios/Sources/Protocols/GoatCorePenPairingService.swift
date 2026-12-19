@@ -44,16 +44,24 @@ extension CutoverGatedGoatCoreClient: PenPairingLiveClient {
 @MainActor
 public final class GoatCorePenPairingService: PenPairingService {
     private let client: any GoatCoreClientProtocol
-    /// Each attempt and each cancel moves this on; an attempt pairs only while it is still the current one, so a
-    /// superseded or cancelled attempt never adds a machine (a shared flag was reset by the next attempt).
+    /// Each attempt and each cancel moves this on, and only the current attempt reports a result to the screen. On the
+    /// preview/unbound path a superseded or cancelled attempt ends before `pairMachine`, so it adds no machine. On the
+    /// live path it is only ignored here: closing it on the wire belongs to the live client.
     private var generation: UInt64 = 0
     /// The client without live Pen pairing (preview, unbound) answers at once, where a real host waits for the 6-digit
     /// confirm. The attempt waits this long first, so the next edit of the Pen field (RN `handlePenLinkChange`,
     /// `ConnectionsNewRouteScreen.tsx:649-657`, starts an attempt per edit) supersedes it before anything pairs.
     private let previewSettle: Duration
+    private let live: (any PenPairingLiveClient)?
 
-    public init(client: any GoatCoreClientProtocol, previewSettle: Duration = .milliseconds(800)) {
+    /// `live` defaults to the client's own live Pen pairing, when it has one; tests pass a fake.
+    public init(
+        client: any GoatCoreClientProtocol,
+        live: (any PenPairingLiveClient)? = nil,
+        previewSettle: Duration = .milliseconds(800)
+    ) {
         self.client = client
+        self.live = live ?? (client as? any PenPairingLiveClient)
         self.previewSettle = previewSettle
     }
 
@@ -67,14 +75,15 @@ public final class GoatCorePenPairingService: PenPairingService {
         onView(.requesting)
         do {
             let machine: MachineSummary
-            if let live = client as? any PenPairingLiveClient {
+            if let live {
                 machine = try await live.pairPenLink(payload) { code in
                     Task { @MainActor in
                         onView(.code(code))
                     }
                 }
             } else {
-                try? await Task.sleep(for: previewSettle)
+                // A cancelled task ends the attempt here; it must not fall through to pairMachine.
+                do { try await Task.sleep(for: previewSettle) } catch { return nil }
                 guard attempt == generation else { return nil }
                 machine = try await client.pairMachine(input: .pairingURI(payload))
             }

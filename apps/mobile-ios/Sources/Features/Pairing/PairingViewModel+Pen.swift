@@ -233,9 +233,13 @@ extension PairingViewModel {
         if showLoading { pairedMachinesLoading = true }
         defer { pairedMachinesLoading = false }
         do {
+            let before = pairedMachines.map(\.nodeId)
             pairedMachines = try await services.pen.pairedMachines()
             pendingNodeIds = await services.pen.pendingNodeIds()
             pairedMachinesError = nil
+            let changed = pairedMachinesLoaded && before != pairedMachines.map(\.nodeId)
+            pairedMachinesLoaded = true
+            if changed { await onMachinesChanged?() }
         } catch {
             pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? "Could not load paired machines."
         }
