@@ -2,6 +2,7 @@ import { findThreadSearchOccurrences } from "@goat2/client/thread-search";
 
 import { BoundedLruCache } from "../../lib/boundedLruCache";
 import type { ThreadFeedEntry } from "../../lib/threadActivityTypes";
+import { stripConversationLinkTargets } from "./conversationFindLinks";
 
 /** One searchable message: its id (the jump target) and the text the reader sees. */
 export interface FindEntry {
@@ -36,10 +37,10 @@ export const plainCache = new BoundedLruCache<string, string>(
 export function plainFindText(markdown: string): string {
   const cached = plainCache.get(markdown);
   if (cached !== undefined) return cached;
-  const plain = markdown
-    .replace(/^[ \t]*(?:```|~~~)[^\n]*(?:\n|$)/gm, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+  const withoutTargets = stripConversationLinkTargets(
+    markdown.replace(/^[ \t]*(?:```|~~~)[^\n]*(?:\n|$)/gm, ""),
+  );
+  const plain = withoutTargets
     .replace(/^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?)/gm, "")
     .replace(/\*\*|__|~~|`/g, "");
   plainCache.set(markdown, plain);
