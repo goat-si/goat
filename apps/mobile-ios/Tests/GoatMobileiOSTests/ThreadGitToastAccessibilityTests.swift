@@ -111,6 +111,37 @@ final class ThreadGitToastAccessibilityTests: XCTestCase {
         #endif
     }
 
+    /// P18B-08: RN selects the query when the field takes focus (`ConversationFindBar.tsx:162` selectTextOnFocus), so
+    /// reopening Find over a previous query lets the next keystroke replace it.
+    func testReopeningFindSelectsThePreviousQuery() async throws {
+        #if canImport(UIKit)
+        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { _ in })
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
+        await workspace.refresh()
+        let model = workspace.detailViewModel(for: ref.threadId, machineID: ref.environmentId)
+        let chrome = ThreadChromeViewModel(threadID: ref.threadId, client: model.client)
+        chrome.openFind(messages: [])
+        let screen = ThreadDetailView(viewModel: model, destinations: workspace.threadChromeDestinations(for: ref), chrome: chrome)
+        let host = try host(NavigationStack { screen })
+        settle(1.5)
+        chrome.findViewModel?.query = "Keychain"
+        settle(0.6)
+        let field = try XCTUnwrap(focusedTextField(in: host.view), "Find should hold focus after opening")
+        field.resignFirstResponder()
+        settle(0.6)
+
+        chrome.openFind(messages: [])
+        settle(1.0)
+        let refocused = try XCTUnwrap(focusedTextField(in: host.view), "Reopening Find must focus its field")
+        XCTAssertEqual(refocused.text, "Keychain")
+        let selection = try XCTUnwrap(refocused.selectedTextRange)
+        XCTAssertEqual(refocused.offset(from: refocused.beginningOfDocument, to: selection.start), 0, "The query is not selected")
+        XCTAssertEqual(refocused.offset(from: refocused.beginningOfDocument, to: selection.end), 8, "The query is not selected")
+        #else
+        throw XCTSkip("Needs UIKit (iOS Simulator)")
+        #endif
+    }
+
     #if canImport(UIKit)
     private var windows: [UIWindow] = []
 

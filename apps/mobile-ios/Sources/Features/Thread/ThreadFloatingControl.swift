@@ -94,14 +94,41 @@ public enum ThreadFloatingControlLogic {
     /// RN lifts the control above the card by the card's coverage (`ThreadDetailScreen.tsx:1186-1197`); native keeps
     /// the band at the card's top edge and caps the card so the band stays below the header.
     /// An open find bar at the feed's top edge keeps its own height above the band, so the two never overlap.
+    /// The scroll-to-end circle alone gives the feed no coverage, but it still floats over the feed's bottom edge, so
+    /// the card keeps its room as well (P18B-06).
     static func pendingTopReserve(_ state: FloatingControlState, hasStatus: Bool, findBarHeight: CGFloat = 0) -> CGFloat {
-        (reservesCoverage(state, hasStatus: hasStatus) ? coverage : 0) + max(0, findBarHeight)
+        pendingTopReserve(state, hasStatus: hasStatus, findBarHeight: findBarHeight, capsuleHeight: controlHeight)
+    }
+
+    /// The same with the capsule's measured height.
+    static func pendingTopReserve(
+        _ state: FloatingControlState, hasStatus: Bool, findBarHeight: CGFloat, capsuleHeight: CGFloat
+    ) -> CGFloat {
+        let bandShows = reservesCoverage(state, hasStatus: hasStatus) || state.showsScrollToEnd
+        return (bandShows ? coverage(capsuleHeight: capsuleHeight) : 0) + max(0, findBarHeight)
+    }
+
+    /// RN's control height (`floating-working-control.tsx:39-72`).
+    static let controlHeight: CGFloat = 44
+
+    /// The band's coverage for a capsule of `capsuleHeight`: RN's coverage, grown by what a larger Dynamic Type size
+    /// adds to the 44 pt control, so the feed's last row and the room above the card are never short (P18B-06).
+    static func coverage(capsuleHeight: CGFloat) -> CGFloat {
+        coverage + max(0, capsuleHeight - controlHeight)
     }
 
     /// RN `composerPopoverLift` (`ThreadDetailScreen.tsx:1180-1184`): an open '@' or '/' menu lifts the control by its
     /// height plus 8 pt, so the control never sits over the menu's rows; nothing while the composer slot is hidden.
     static func popoverLift(popoverHeight: CGFloat, composerHidden: Bool) -> CGFloat {
-        !composerHidden && popoverHeight > 0 ? popoverHeight + 8 : 0
+        popoverLift(popoverHeight: popoverHeight, composerHidden: composerHidden, pendingSlotHeight: 0)
+    }
+
+    /// The same with the pending card slot between the composer and the band. RN lifts the control by the larger of the
+    /// card's coverage and the menu lift (`ThreadDetailScreen.tsx:1186-1197`); the band already sits on the card's top
+    /// edge, so it moves only by what the menu reaches above the card (P18B-07).
+    static func popoverLift(popoverHeight: CGFloat, composerHidden: Bool, pendingSlotHeight: CGFloat) -> CGFloat {
+        guard !composerHidden, popoverHeight > 0 else { return 0 }
+        return max(0, popoverHeight + 8 - max(0, pendingSlotHeight))
     }
 
     /// RN `threadMachineKey` (`fleet/threadMachine.ts:6-21`): a relayed thread's id is `goat2-remote:<node>:<id>`. The native
@@ -197,6 +224,9 @@ struct ThreadFloatingControlBand: View {
     var onWidth: (CGFloat) -> Void = { _ in }
     /// How far an open composer menu lifts the control (RN `floatingControlLift`), a move, not coverage.
     var lift: CGFloat = 0
+    /// The capsule's measured height (P18B-06).
+    var onCapsuleHeight: (CGFloat) -> Void = { _ in }
+    var capsuleHeight: CGFloat = ThreadFloatingControlLogic.controlHeight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -205,9 +235,10 @@ struct ThreadFloatingControlBand: View {
         let reserves = ThreadFloatingControlLogic.reservesCoverage(state, hasStatus: status != nil)
         Color.clear
             .frame(maxWidth: .infinity)
-            .frame(height: reserves ? ThreadFloatingControlLogic.coverage : 0)
+            .frame(height: reserves ? ThreadFloatingControlLogic.coverage(capsuleHeight: capsuleHeight) : 0)
             .overlay(alignment: .bottom) {
                 capsule
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: onCapsuleHeight)
                     .padding(.bottom, ThreadFloatingControlLogic.bottomGap)
                     .fixedSize(horizontal: false, vertical: true)
                     .offset(y: -lift)
