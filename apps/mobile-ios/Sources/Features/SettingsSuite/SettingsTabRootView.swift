@@ -8,6 +8,8 @@ import SwiftUI
 public struct SettingsTabRootView: View {
     @State private var model: SettingsHubViewModel
     @State private var router: SettingsRouter
+    private let isOpen: Bool
+    private let embedsNavigationStack: Bool
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -16,8 +18,13 @@ public struct SettingsTabRootView: View {
         capabilities: SettingsHostCapabilities = .notExposed,
         destinations: SettingsPageDestinations? = nil,
         onOpenFleet: @escaping @MainActor () -> Void = {},
+        isOpen: Bool = true,
+        embedsNavigationStack: Bool = true,
+        onOpenInShell: (@MainActor (SettingsRouteRequest) -> Void)? = nil,
         onExternalRoute: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
+        self.isOpen = isOpen
+        self.embedsNavigationStack = embedsNavigationStack
         let box = SettingsHubModelBox()
         let resolved = destinations ?? .live(SettingsPageContext(
             client: client,
@@ -27,12 +34,14 @@ public struct SettingsTabRootView: View {
             onOpenFleet: onOpenFleet
         ))
         let router = SettingsRouter(destinations: resolved, onExternalRoute: onExternalRoute)
+        // Hosted in the workspace shell, the hub's rows open pages through the shell's navigator.
+        let open: @MainActor (SettingsRouteRequest) -> Void = onOpenInShell ?? { router.open($0) }
         let model = SettingsHubViewModel(
             loadMachines: SettingsHubViewModel.machinesLoader(client: client),
             preferences: preferences,
             capabilities: capabilities,
             permissionReader: SettingsTabRootView.permissionReader,
-            onOpen: { router.open($0) }
+            onOpen: open
         )
         box.model = model
         _router = State(initialValue: router)
@@ -40,6 +49,23 @@ public struct SettingsTabRootView: View {
     }
 
     public var body: some View {
+        Group {
+            if embedsNavigationStack {
+                standaloneStack
+            } else {
+                // Hosted as the workspace's Settings tab: the shell's NavigationStack (typed [GoatRoute]) already
+                // encloses this view; a second stack nested inside it crashes SwiftUI on the next push
+                // (NavigationColumnState.boundPathChange). Pages push through onOpenInShell instead.
+                SettingsHubView(model: model)
+            }
+        }
+        // The workspace keeps the tab mounted while hidden, so closing is a change of isOpen, not a disappear.
+        .onChange(of: isOpen) { _, open in
+            if !open { settingsClosed() }
+        }
+    }
+
+    private var standaloneStack: some View {
         NavigationStack(path: $router.path) {
             SettingsHubView(model: model)
                 .navigationDestination(for: SettingsRouteRequest.self) { request in

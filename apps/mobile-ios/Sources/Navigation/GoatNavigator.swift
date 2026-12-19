@@ -1,0 +1,277 @@
+import Foundation
+import Observation
+import os
+
+/// A tab-bar slot of the workspace: the four RN tabs plus the hidden Settings tab
+/// (`NATIVE_WORKSPACE_TAB_SLOTS`, `workspace-tabs-state.ts:236-242`).
+public enum WorkspaceSlot: Hashable, Sendable {
+    case tab(WorkspaceTab)
+    case settings
+}
+
+/// A sheet or full-screen modal on top of the workspace. Card routes pushed while it is up go on its own
+/// stack, the way react-native-screens nests pushes inside a presented modal.
+public struct GoatPresentedLayer: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public let root: GoatRoute
+    public var path: [GoatRoute]
+
+    init(root: GoatRoute) {
+        self.id = UUID()
+        self.root = root
+        self.path = []
+    }
+}
+
+/// Side effects the navigator triggers, injectable for tests.
+public struct GoatNavigatorEffects: Sendable {
+    /// RN `Keyboard.dismiss()` before a tab change (`useSelectWorkspaceTab.ts:31-34`).
+    public var dismissKeyboard: @MainActor @Sendable () -> Void
+    /// RN `Haptics.selectionAsync()` on a dock tab change or composer tap (`WorkspaceMuseDock.tsx:154-181`).
+    public var selectionHaptic: @MainActor @Sendable () -> Void
+
+    public init(dismissKeyboard: @escaping @MainActor @Sendable () -> Void, selectionHaptic: @escaping @MainActor @Sendable () -> Void) {
+        self.dismissKeyboard = dismissKeyboard
+        self.selectionHaptic = selectionHaptic
+    }
+
+    public static var none: GoatNavigatorEffects { GoatNavigatorEffects(dismissKeyboard: {}, selectionHaptic: {}) }
+}
+
+/// The one navigation object of the app, in the SwiftUI environment as `@Environment(GoatNavigator.self)`.
+///
+/// It mirrors RN's root stack (`Stack.tsx`): the workspace (`Home`) at the root with its selected tab, the
+/// hidden Settings tab, the card routes pushed above it (`path`; on iPad these fill the detail column), and
+/// sheet or full-screen layers on top (`presentations`). Every route opens with the presentation RN declares
+/// for its name (`GoatRouteName.presentation`).
+@MainActor
+@Observable
+public final class GoatNavigator {
+    public let registry: GoatDestinationRegistry
+    @ObservationIgnored public var effects: GoatNavigatorEffects
+    /// Called when a route has no registered screen. Default: log a fault, then `assertionFailure`.
+    @ObservationIgnored public var onUnregisteredRoute: @MainActor (GoatRoute) -> Void
+
+    /// RN default tab is Bots (`workspace-tabs-state.ts:51-52`); neither app stores the last tab.
+    public private(set) var selectedTab: WorkspaceTab = .bots
+    /// RN `settingsOpen`: the Settings list replaces the selected tab's and the dock shows no selection.
+    public private(set) var isSettingsOpen = false
+    /// Slots visited this session. Their views stay mounted so scroll and search survive a tab switch
+    /// (RN `RetainedWorkspaceTab`, `WorkspaceNativeTabs.ios.tsx:76-79,141-143`).
+    public private(set) var mountedSlots: [WorkspaceSlot] = [.tab(.bots)]
+    /// Card routes above the workspace. On iPad split these fill the detail column.
+    public var path: [GoatRoute] = [] {
+        didSet { rememberDetail() }
+    }
+    public var presentations: [GoatPresentedLayer] = []
+    /// True when the window shows the workspace in columns (iPad split). Set by the shell from its layout rule.
+    public var usesColumns = false
+    /// The Settings page the Settings tab opens beside its list in columns when it has none remembered
+    /// (RN `DEFAULT_SETTINGS_PAGE`, `workspace-tab-navigation.ts:18`).
+    public let defaultSettingsPage: GoatRoute = .settingsPage(.settingsEnvironments, .none)
+
+    private var rememberedThreadsDetail: GoatRoute?
+    private var rememberedSettingsPage: GoatRoute?
+
+    private static let logger = Logger(subsystem: "app.goat.mobile", category: "navigation")
+
+    public init(
+        registry: GoatDestinationRegistry,
+        effects: GoatNavigatorEffects = .platformDefault,
+        onUnregisteredRoute: (@MainActor (GoatRoute) -> Void)? = nil
+    ) {
+        self.registry = registry
+        self.effects = effects
+        self.onUnregisteredRoute = onUnregisteredRoute ?? { route in
+            GoatNavigator.logger.fault("No native screen is registered for RN route \(route.name.rawValue, privacy: .public)")
+            assertionFailure("No native screen is registered for RN route \(route.name.rawValue)")
+        }
+    }
+
+    public var activeSlot: WorkspaceSlot {
+        isSettingsOpen ? .settings : .tab(selectedTab)
+    }
+
+    public func isMounted(_ slot: WorkspaceSlot) -> Bool {
+        mountedSlots.contains(slot)
+    }
+
+    /// Whether this route name has a registered screen. Entry points RN shows only when their screen exists
+    /// (account menu rows) read this.
+    public func canOpen(_ name: GoatRouteName) -> Bool {
+        registry.isRegistered(name)
+    }
+
+    // MARK: - Opening routes
+
+    /// RN `navigation.navigate(name, params)`: opens the route with its declared presentation. Cards push on
+    /// the topmost stack; sheets and full-screen modals present a new layer. Returns `false` (and reports
+    /// through `onUnregisteredRoute`) when no screen draws the route.
+    @discardableResult
+    public func navigate(_ route: GoatRoute) -> Bool {
+        guard ensureDrawable(route) else { return false }
+        switch route.presentation {
+        case .card:
+            if presentations.isEmpty {
+                path.append(route)
+            } else {
+                presentations[presentations.count - 1].path.append(route)
+            }
+        case .formSheet, .fullScreenModal:
+            presentations.append(GoatPresentedLayer(root: route))
+        }
+        return true
+    }
+
+    /// RN `selectWorkspaceDetail` (`AdaptiveWorkspaceLayout.tsx:478-499`): makes the route the workspace page
+    /// (phone: the one card above the tabs; iPad: the detail column) and selects the tab it belongs to.
+    @discardableResult
+    public func selectDetail(_ route: GoatRoute) -> Bool {
+        guard ensureDrawable(route) else { return false }
+        let tab = Self.workspaceTab(of: route.name)
+        // RN `workspaceDetailState` rebuilds the root stack as Home + the page, so open sheets close
+        // (`workspace-detail-selection.ts:220-236`).
+        presentations = []
+        isSettingsOpen = false
+        selectedTab = tab
+        mount(.tab(tab))
+        path = [route]
+        return true
+    }
+
+    /// RN `openSettings(navigation, page)` (`settings-navigation.ts:121-127`): opens the Settings tab with
+    /// `page` above its list. Open sheets close because RN resets the root stack.
+    @discardableResult
+    public func openSettings(_ page: GoatRoute) -> Bool {
+        precondition(page.name.isSettingsPage, "openSettings takes a Settings page, got \(page.name.rawValue)")
+        guard ensureDrawable(page) else { return false }
+        presentations = []
+        isSettingsOpen = true
+        mount(.settings)
+        path = [page]
+        return true
+    }
+
+    // MARK: - Tabs
+
+    /// RN `useSelectWorkspaceTab` for one of the four tabs. Dismisses the keyboard, closes Settings, and
+    /// resets the stack to the workspace; in columns Threads reopens the thread it last showed
+    /// (`workspace-tab-navigation.ts:186-210`). Returns `false` when the tab was already showing.
+    @discardableResult
+    public func selectTab(_ tab: WorkspaceTab) -> Bool {
+        showTab(tab, force: false)
+    }
+
+    /// `force` reapplies the selection even when the tab already shows (links reset the stack).
+    @discardableResult
+    func showTab(_ tab: WorkspaceTab, force: Bool) -> Bool {
+        guard force || isSettingsOpen || selectedTab != tab else { return false }
+        effects.dismissKeyboard()
+        isSettingsOpen = false
+        selectedTab = tab
+        mount(.tab(tab))
+        if usesColumns, tab == .threads, let remembered = rememberedThreadsDetail, registry.canDraw(remembered) {
+            path = [remembered]
+        } else {
+            path = []
+        }
+        return true
+    }
+
+    /// RN `selectTab("settings")`: the account menu's Settings row and the iPad tab bar's Settings item select
+    /// the Settings tab in place (`AccountMenuPopover.tsx:206-212`). In columns its detail shows the
+    /// remembered page, else the default page when that screen exists, else the empty detail.
+    @discardableResult
+    public func selectSettingsTab() -> Bool {
+        showSettingsTab(force: false)
+    }
+
+    @discardableResult
+    func showSettingsTab(force: Bool) -> Bool {
+        guard ensureDrawable(.settings) else { return false }
+        guard force || !isSettingsOpen else { return false }
+        effects.dismissKeyboard()
+        isSettingsOpen = true
+        mount(.settings)
+        let remembered = rememberedSettingsPage.flatMap { registry.canDraw($0) ? $0 : nil }
+        if usesColumns, let page = remembered ?? defaultSettingsPageIfDrawable {
+            path = [page]
+        } else {
+            path = []
+        }
+        return true
+    }
+
+    /// A tap on a dock tab (`WorkspaceMuseDock.tsx:172-181`): a re-tap of the selected tab does nothing,
+    /// a change fires the selection haptic first.
+    public func dockSelect(_ tab: WorkspaceTab) {
+        guard isSettingsOpen || selectedTab != tab else { return }
+        effects.selectionHaptic()
+        selectTab(tab)
+    }
+
+    // MARK: - Back and dismiss
+
+    /// Back: pops the topmost stack, or dismisses the top layer when its stack is at its root.
+    public func goBack() {
+        if let last = presentations.indices.last {
+            if presentations[last].path.isEmpty {
+                presentations.removeLast()
+            } else {
+                presentations[last].path.removeLast()
+            }
+        } else if !path.isEmpty {
+            path.removeLast()
+        }
+    }
+
+    /// Dismisses the topmost sheet or full-screen modal with everything pushed inside it.
+    public func dismissPresentation() {
+        if !presentations.isEmpty {
+            presentations.removeLast()
+        }
+    }
+
+    public func popToWorkspace() {
+        presentations = []
+        path = []
+    }
+
+    // MARK: - Helpers
+
+    /// RN `workspaceTabOf` (`workspace-tabs-state.ts:45-50`): the list a workspace page belongs to.
+    public static func workspaceTab(of name: GoatRouteName) -> WorkspaceTab {
+        switch name {
+        case .goatBot: return .bots
+        case .decisions: return .inbox
+        default: return .threads
+        }
+    }
+
+    private var defaultSettingsPageIfDrawable: GoatRoute? {
+        registry.canDraw(defaultSettingsPage) ? defaultSettingsPage : nil
+    }
+
+    private func ensureDrawable(_ route: GoatRoute) -> Bool {
+        if registry.canDraw(route) { return true }
+        onUnregisteredRoute(route)
+        return false
+    }
+
+    private func mount(_ slot: WorkspaceSlot) {
+        if !mountedSlots.contains(slot) {
+            mountedSlots.append(slot)
+        }
+    }
+
+    private func rememberDetail() {
+        guard let first = path.first else { return }
+        if isSettingsOpen {
+            // Project overview is not remembered: its project scope resets when Settings closes
+            // (`workspace-tab-navigation.ts:21-30`).
+            if first.name.isSettingsPage && first.name != .settingsProjectOverview { rememberedSettingsPage = first }
+        } else if first.name == .thread {
+            rememberedThreadsDetail = first
+        }
+    }
+}

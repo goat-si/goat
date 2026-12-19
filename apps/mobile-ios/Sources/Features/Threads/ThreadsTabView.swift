@@ -27,11 +27,15 @@ public struct ThreadsTabView: View {
                     }
                 }
             ) {
-                WorkspaceCompactBrandTitle(connectionSubtitle: quietConnectionSubtitle)
+                WorkspaceCompactBrandTitle(
+                    connectionSubtitle: quietConnectionSubtitle,
+                    isDegraded: workspace.connectionIsDegraded,
+                    onStatusTap: workspace.openEnvironmentSettingsAction
+                )
             }
 
             if viewModel.isSearchPresented {
-                WorkspaceSearchField("Search threads", text: $viewModel.searchQuery)
+                WorkspaceSearchField("Search threads", text: $viewModel.searchQuery, autoFocus: true)
             }
 
             ThreadsFilterBarView(
