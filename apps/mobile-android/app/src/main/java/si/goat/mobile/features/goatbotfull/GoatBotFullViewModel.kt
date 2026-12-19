@@ -264,7 +264,8 @@ class GoatBotFullViewModel(
         edit { it.copy(actionErrorMessage = null, statusBannerMessage = null) }
     }
 
-    fun openHomeSheet() = edit { it.copy(homeSheetOpen = true, findOpen = false) }
+    // An error left in the chat stays there; the sheet alerts only for its own actions (RN MobileBotFollowedThread.tsx:48-50).
+    fun openHomeSheet() = edit { it.copy(homeSheetOpen = true, findOpen = false, actionErrorMessage = null) }
 
     fun dismissActionError() = edit { it.copy(actionErrorMessage = null) }
 

@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
@@ -165,7 +167,7 @@ private fun MediaConnectHostEmpty(onBack: () -> Unit) {
             .background(colors.screen)
             .statusBarsPadding(),
     ) {
-        DomainHeader(title = "Media", onBack = onBack)
+        DomainHeader(title = stringResource(R.string.a8_media_title), onBack = onBack)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -189,9 +191,13 @@ private fun MediaConnectHostEmpty(onBack: () -> Unit) {
                     modifier = Modifier.size(24.dp),
                 )
             }
-            Text("Connect a host", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             Text(
-                text = "Connect to a GOAT host to browse your library and generate media.",
+                stringResource(R.string.a8_media_connect_host_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.foreground,
+            )
+            Text(
+                text = stringResource(R.string.a8_media_connect_host_message),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
                 textAlign = TextAlign.Center,
@@ -285,19 +291,19 @@ private fun MediaStudioContent(
                 .statusBarsPadding(),
         ) {
             DomainHeader(
-                title = if (picking) "Choose image" else "Media",
+                title = stringResource(if (picking) R.string.a8_media_choose_image else R.string.a8_media_title),
                 onBack = { if (picking) picking = false else onBack() },
                 trailing = {
                     if (picking) {
                         DomainHeaderIconButton(
                             icon = Icons.Filled.Close,
-                            contentDescription = "Cancel",
+                            contentDescription = stringResource(R.string.a8_media_cancel),
                             onClick = { picking = false },
                         )
                     } else if (hasProviders) {
                         DomainHeaderIconButton(
                             icon = Icons.Rounded.Tune,
-                            contentDescription = "Providers",
+                            contentDescription = stringResource(R.string.a8_media_providers),
                             onClick = { providersOpen = true },
                         )
                     }
@@ -323,7 +329,7 @@ private fun MediaStudioContent(
                             .semantics { selected = isSelected },
                     ) {
                         Text(
-                            text = filter.label,
+                            text = stringResource(filter.labelRes()),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             ),
@@ -517,9 +523,13 @@ private fun MediaLoadErrorCard(onRetry: () -> Unit) {
                 tint = colors.foregroundMuted,
                 modifier = Modifier.size(22.dp),
             )
-            Text("Load failed", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             Text(
-                text = "Check your host connection and try again.",
+                stringResource(R.string.a8_media_load_failed),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.foreground,
+            )
+            Text(
+                text = stringResource(R.string.a8_media_load_failed_message),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 textAlign = TextAlign.Center,
@@ -533,7 +543,7 @@ private fun MediaLoadErrorCard(onRetry: () -> Unit) {
                     .clickable(role = Role.Button, onClick = onRetry),
             ) {
                 Text(
-                    text = "Retry",
+                    text = stringResource(R.string.a8_media_retry),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foreground,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

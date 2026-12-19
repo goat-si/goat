@@ -555,6 +555,10 @@ impl ExternalTabEngine for ChromeExtensionEngine {
         BrowserEngine::Chrome
     }
 
+    fn tab_profile(&self, tab_id: &str) -> Option<String> {
+        self.tab_profiles.lock().ok()?.get(tab_id).cloned()
+    }
+
     fn chrome_bridge_broker(
         &self,
     ) -> Option<crate::chrome_bridge::broker::ChromeBridgeBrokerHandle> {

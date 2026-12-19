@@ -14,6 +14,7 @@ import java.io.InputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.MediaHostCalls
 import si.goat.mobile.core.MediaKind
@@ -44,9 +45,9 @@ internal sealed interface PickedImageReadResult {
         }
     }
 
-    data class TooLarge(val displayName: String, val message: String) : PickedImageReadResult
-    data class UnsupportedType(val displayName: String, val message: String) : PickedImageReadResult
-    data class Unreadable(val displayName: String, val message: String) : PickedImageReadResult
+    data class TooLarge(val displayName: String, val message: MediaText) : PickedImageReadResult
+    data class UnsupportedType(val displayName: String, val message: MediaText) : PickedImageReadResult
+    data class Unreadable(val displayName: String, val message: MediaText) : PickedImageReadResult
 }
 
 /**
@@ -60,7 +61,7 @@ suspend fun shareMediaItem(
     item: MediaLibraryItem,
 ): Result<Unit> = withContext(Dispatchers.IO) {
     val url = item.url?.takeIf { it.isNotBlank() }
-        ?: return@withContext Result.failure(IllegalStateException("Media unavailable"))
+        ?: return@withContext Result.failure(IllegalStateException(context.getString(R.string.a8_media_unavailable)))
     val payload = when (val fetched = hostCalls.fetchMediaBytes(environmentId, url)) {
         is CoreValueResult.Success -> fetched.value
         is CoreValueResult.Failure -> return@withContext Result.failure(IllegalStateException(fetched.message))
@@ -73,7 +74,7 @@ suspend fun shareMediaItem(
         fileName = sanitizeShareFileName(item.fileName),
         mimeType = mimeType,
         kind = item.kind,
-    ) ?: return@withContext Result.failure(IllegalStateException("Unable to prepare media for sharing"))
+    ) ?: return@withContext Result.failure(IllegalStateException(context.getString(R.string.a8_media_err_share_prepare)))
 
     withContext(Dispatchers.Main) {
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -146,13 +147,13 @@ internal fun readBoundedImageStream(
     if (normalizedMime !in SUPPORTED_PICKED_IMAGE_MIMES) {
         return PickedImageReadResult.UnsupportedType(
             displayName = name,
-            message = "Unsupported file type for '$name'.",
+            message = MediaText.Res(R.string.a8_media_pick_unsupported_type, name),
         )
     }
     if (maxBytes <= 0) {
         return PickedImageReadResult.TooLarge(
             displayName = name,
-            message = "'$name' exceeds the 10 MB attachment limit.",
+            message = MediaText.Res(R.string.a8_media_pick_too_large, name),
         )
     }
     return try {
@@ -167,7 +168,7 @@ internal fun readBoundedImageStream(
             if (totalRead + read > maxBytes) {
                 return PickedImageReadResult.TooLarge(
                     displayName = name,
-                    message = "'$name' exceeds the 10 MB attachment limit.",
+                    message = MediaText.Res(R.string.a8_media_pick_too_large, name),
                 )
             }
             out.write(buffer, 0, read)
@@ -176,7 +177,7 @@ internal fun readBoundedImageStream(
         if (totalRead <= 0) {
             PickedImageReadResult.Unreadable(
                 displayName = name,
-                message = "Failed to read '$name'.",
+                message = MediaText.Res(R.string.a8_media_pick_unreadable, name),
             )
         } else {
             PickedImageReadResult.Success(
@@ -188,7 +189,7 @@ internal fun readBoundedImageStream(
     } catch (_: Throwable) {
         PickedImageReadResult.Unreadable(
             displayName = name,
-            message = "Failed to read '$name'.",
+            message = MediaText.Res(R.string.a8_media_pick_unreadable, name),
         )
     }
 }
@@ -224,19 +225,19 @@ internal suspend fun readPickedImageFromUri(
     if (mime !in SUPPORTED_PICKED_IMAGE_MIMES) {
         return@withContext PickedImageReadResult.UnsupportedType(
             displayName = displayName,
-            message = "Unsupported file type for '$displayName'.",
+            message = MediaText.Res(R.string.a8_media_pick_unsupported_type, displayName),
         )
     }
     if (reportedSize != null && reportedSize!! > maxBytes.toLong()) {
         return@withContext PickedImageReadResult.TooLarge(
             displayName = displayName,
-            message = "'$displayName' exceeds the 10 MB attachment limit.",
+            message = MediaText.Res(R.string.a8_media_pick_too_large, displayName),
         )
     }
     val stream = runCatching { resolver.openInputStream(uri) }.getOrNull()
         ?: return@withContext PickedImageReadResult.Unreadable(
             displayName = displayName,
-            message = "Failed to read '$displayName'.",
+            message = MediaText.Res(R.string.a8_media_pick_unreadable, displayName),
         )
     stream.use { input ->
         readBoundedImageStream(

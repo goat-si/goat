@@ -22,6 +22,7 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
 ) : GoatCoreClient,
+    GoatRichContentHost by PreviewRichContentHost(),
     PullRequestCoreCalls by PreviewPullRequestCalls(),
     GitHostCalls by PreviewGitHostCalls(),
     NotesHostCalls by PreviewNotesHostCalls(),
@@ -393,10 +394,14 @@ class PreviewGoatCoreClient(
         threadId: String,
         askId: String,
         answer: String,
+        attachments: List<ComposerAttachment>,
     ): CoreActionResult {
-        val result = threadStore.answerInlineAsk(threadId, askId, answer)
+        val result = threadStore.answerInlineAsk(threadId, askId, answer, attachments)
         if (result is CoreActionResult.Accepted) {
-            resolveInboxDecision(askId, threadId, "Answered: ${answer.trim()}")
+            val summary = answer.trim().ifEmpty {
+                "${attachments.size} attachment${if (attachments.size == 1) "" else "s"}"
+            }
+            resolveInboxDecision(askId, threadId, "Answered: $summary")
         }
         return result
     }

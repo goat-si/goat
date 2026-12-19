@@ -74,6 +74,20 @@ class Wave12F4FixForwardTest {
         assertNull(vm.uiState.value.homeSheetAlert())
     }
 
+    /** Pass-13 N14-104: an error left in the chat does not pop up as an alert when Home opens (RN alerts only Home actions). */
+    @Test
+    fun aStaleChatErrorDoesNotAlertWhenHomeOpens() = runTest(dispatcher) {
+        val vm = failingBot()
+        vm.load()
+        advanceUntilIdle()
+        val followed = vm.uiState.value.snapshot!!.followedThreads.first()
+        vm.stopFollowingThread(followed.environmentId, followed.threadId) // fails while the chat shows, sheet closed
+        advanceUntilIdle()
+        assertEquals("Could not stop following this thread.", vm.uiState.value.actionErrorMessage)
+        vm.openHomeSheet()
+        assertNull(vm.uiState.value.homeSheetAlert())
+    }
+
     @Test
     fun aFailedPeekLoadIsAFailureNotAnEmptyConversation() = runTest(dispatcher) {
         val vm = failingBot()

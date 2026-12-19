@@ -2,6 +2,7 @@ package si.goat.mobile.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 
 /**
  * Local durable store for [AppPreferences] so appearance and privacy settings survive process
@@ -10,6 +11,7 @@ import android.content.SharedPreferences
 interface AppPreferencesStore {
     fun load(): AppPreferences
     fun save(preferences: AppPreferences)
+    fun isSystemDarkTheme(): Boolean = false
 }
 
 /**
@@ -19,8 +21,13 @@ class SharedPreferencesAppPreferencesStore(
     context: Context,
     prefsName: String = PREFS_NAME,
 ) : AppPreferencesStore {
+    private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+
+    override fun isSystemDarkTheme(): Boolean =
+        (appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 
     override fun load(): AppPreferences {
         val mode = prefs.getString(KEY_THEME_MODE, null)

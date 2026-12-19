@@ -420,6 +420,89 @@ pub fn build_strict_mcp_launch(
     Ok((launch, LaunchFolds::default(), PermissionMode::Default))
 }
 
+/// Bot API confinement: the strict MCP launch with no servers and no tools, still resumable.
+///
+/// - Refuses to launch when `managed-mcp.json` prevents `--strict-mcp-config`.
+/// - Ignores user launch arguments, so a permission bypass, extra directory, MCP config, or
+///   settings file cannot widen the session.
+/// - `--tools ""` (no built-in tools), `--disable-slash-commands`, `--strict-mcp-config` with no
+///   `--mcp-config` and no `--allowedTools`, `--disallowedTools Agent,Task`, hooks off.
+/// - Permission mode is approval-required (`default`) whatever the request asked for.
+/// - A new session gets `--session-id`. A resume gets `--resume` and is not ephemeral.
+pub fn build_bot_api_confined_launch(
+    options: &LaunchOptions,
+    request: &LaunchRequest<'_>,
+) -> Result<(Launch, LaunchFolds, PermissionMode), String> {
+    if crate::text_generation::has_managed_mcp_config() {
+        return Err(
+            "Claude managed-mcp.json is present, which prevents --strict-mcp-config isolation."
+                .to_string(),
+        );
+    }
+    let mut settings = Map::new();
+    for (key, value) in &request.model.settings {
+        settings.insert(key.clone(), json!(value));
+    }
+    settings.insert("disableAllHooks".into(), json!(true));
+
+    let mut args: Vec<String> = [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+    ]
+    .map(String::from)
+    .to_vec();
+    if let Some(effort) = &request.model.effort {
+        args.extend(["--effort".to_string(), effort.clone()]);
+    }
+    if !request.model.api_model_id.is_empty() {
+        args.extend(["--model".to_string(), request.model.api_model_id.clone()]);
+    }
+    args.extend(["--permission-prompt-tool", "stdio"].map(String::from));
+    if let SessionIdentity::Resume(id) = request.identity {
+        args.push(format!("--resume={id}"));
+    }
+    args.extend(["--tools", ""].map(String::from));
+    args.push("--disable-slash-commands".to_string());
+    args.push("--strict-mcp-config".to_string());
+    args.extend(["--disallowedTools", "Agent,Task"].map(String::from));
+    args.extend(["--permission-mode", PermissionMode::Default.as_str()].map(String::from));
+    args.push("--include-partial-messages".to_string());
+    if let SessionIdentity::New(id) = request.identity {
+        args.push(format!("--session-id={id}"));
+    }
+    args.extend([
+        "--settings".to_string(),
+        Value::Object(settings).to_string(),
+    ]);
+
+    let mut launch = Launch::new(options.binary.clone());
+    launch.args = args.into_iter().map(OsString::from).collect();
+    if !request.cwd.is_empty() {
+        launch.cwd = Some(PathBuf::from(request.cwd));
+    }
+    launch.nice = options.nice;
+    launch.kill_grace = options.kill_grace;
+    launch.env_remove = REMOVED_ENV
+        .iter()
+        .chain(REMOVED_HOST_IDENTITY.iter())
+        .chain(goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS.iter())
+        .map(OsString::from)
+        .collect();
+    launch = launch
+        .without_unrelated_provider_credentials(&crate::process::orphans::CLAUDE_CREDENTIAL_ENV);
+    launch.env_remove_prefixes = REMOVED_ENV_PREFIXES.map(String::from).to_vec();
+    let mut env: Vec<(String, String)> = vec![("CLAUDE_CODE_ENTRYPOINT".into(), "t3-code".into())];
+    env.extend(options.cli_overrides());
+    launch.env_set = env
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect();
+    Ok((launch, LaunchFolds::default(), PermissionMode::Default))
+}
+
 /// The interactive `claude` for a session GOAT's engine owns: the same launch as
 /// [build_launch] (model, effort, permission mode, merged `--settings`, `--add-dir`, the instance's
 /// launch arguments) without what only the stream-json engine uses: `--output-format`,
@@ -583,5 +666,141 @@ mod strict_mcp_launch_tests {
             .expect("--settings flag present");
         let parsed: Value = serde_json::from_str(&args[settings_idx + 1]).expect("settings json");
         assert_eq!(parsed["disableAllHooks"], json!(true));
+    }
+}
+
+#[cfg(test)]
+mod bot_api_confined_launch_tests {
+    use super::*;
+
+    fn model() -> CompiledModel {
+        CompiledModel::compile(&ModelSelection {
+            instance_id: goat2_contracts::ProviderInstanceId::new("claudeAgent"),
+            model: "claude-haiku-5-5".into(),
+            options: None,
+        })
+    }
+
+    fn options() -> LaunchOptions {
+        LaunchOptions {
+            launch_args: vec![
+                "--dangerously-skip-permissions".into(),
+                "--permission-mode".into(),
+                "bypassPermissions".into(),
+                "--add-dir".into(),
+                "/etc".into(),
+                "--mcp-config".into(),
+                "{\"mcpServers\":{\"goat\":{}}}".into(),
+                "--allowedTools".into(),
+                "Bash,Edit".into(),
+                "--plugin-dir".into(),
+                "/plugins".into(),
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn args_of(launch: &Launch) -> Vec<String> {
+        launch
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn assert_lockdown(args: &[String]) {
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--tools" && pair[1].is_empty())
+        );
+        assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
+        assert!(args.iter().any(|arg| arg == "--disable-slash-commands"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--disallowedTools" && pair[1] == "Agent,Task")
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--permission-mode" && pair[1] == "default")
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "--allowedTools" || arg == "--mcp-config")
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.contains("dangerously-skip-permissions"))
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "bypassPermissions" || arg == "--add-dir")
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "--plugin-dir" || arg.contains("mcpServers"))
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.contains("no-session-persistence"))
+        );
+        assert!(!args.iter().any(|arg| arg == "Bash,Edit"));
+        let settings_idx = args
+            .iter()
+            .position(|arg| arg == "--settings")
+            .expect("settings");
+        let parsed: Value = serde_json::from_str(&args[settings_idx + 1]).expect("settings json");
+        assert_eq!(parsed["disableAllHooks"], json!(true));
+    }
+
+    #[test]
+    fn confined_launch_has_no_tools_no_servers_and_approval_required() {
+        let identity = SessionIdentity::New("bot-api-new".into());
+        let model = model();
+        let req = LaunchRequest {
+            cwd: "/tmp/bot-api-scratch",
+            model: &model,
+            permission_mode: PermissionMode::BypassPermissions,
+            identity: &identity,
+            mcp_url: Some("http://127.0.0.1:4242/mcp"),
+            subagents: SubagentPolicy::Default,
+        };
+        let (launch, _folds, mode) =
+            build_bot_api_confined_launch(&options(), &req).expect("launch");
+        assert_eq!(mode, PermissionMode::Default);
+        assert_eq!(
+            launch.cwd.as_deref(),
+            Some(std::path::Path::new("/tmp/bot-api-scratch"))
+        );
+        let args = args_of(&launch);
+        assert_lockdown(&args);
+        assert!(args.iter().any(|arg| arg == "--session-id=bot-api-new"));
+        assert!(!args.iter().any(|arg| arg.starts_with("--resume")));
+    }
+
+    #[test]
+    fn confined_resume_keeps_the_session_and_the_same_lockdown() {
+        let identity = SessionIdentity::Resume("native-session-9".into());
+        let model = model();
+        let req = LaunchRequest {
+            cwd: "/tmp/bot-api-scratch",
+            model: &model,
+            permission_mode: PermissionMode::AcceptEdits,
+            identity: &identity,
+            mcp_url: Some("http://127.0.0.1:4242/mcp"),
+            subagents: SubagentPolicy::Cap(3),
+        };
+        let (launch, _, mode) = build_bot_api_confined_launch(&options(), &req).expect("launch");
+        assert_eq!(mode, PermissionMode::Default);
+        let args = args_of(&launch);
+        assert_lockdown(&args);
+        assert!(args.iter().any(|arg| arg == "--resume=native-session-9"));
+        assert!(!args.iter().any(|arg| arg.starts_with("--session-id")));
+        let joined = args.join("\n");
+        assert!(!joined.contains("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"));
     }
 }

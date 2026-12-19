@@ -105,8 +105,8 @@ pub use provision::{
     is_packaged_host, provision_sidecar, provision_sidecar_with_ops,
 };
 pub use refusal::{
-    is_transient_busy_code, recovery_next_step, secure_fill_refusal_code,
-    sensitive_surface_refusal_code, transient_busy_code,
+    extract_embedded_policy_subcode, is_transient_busy_code, recovery_next_step,
+    secure_fill_refusal_code, sensitive_surface_refusal_code, transient_busy_code,
 };
 pub use sidecar::{
     GRACEFUL_SHUTDOWN_GRACE, MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle,

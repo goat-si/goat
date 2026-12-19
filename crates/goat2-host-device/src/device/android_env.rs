@@ -1,105 +1,585 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AndroidSdkInfo {
     pub root: PathBuf,
     pub adb: PathBuf,
     pub emulator: Option<PathBuf>,
     pub avdmanager: Option<PathBuf>,
+    pub(crate) has_sdk_root: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidTool {
+    Adb,
+    Emulator,
+    AvdManager,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AndroidDiscoveryContext {
+    pub platform: &'static str,
+    pub system_prefixes: Vec<PathBuf>,
+    pub system_sdk_roots: Vec<PathBuf>,
+}
+
+impl AndroidDiscoveryContext {
+    pub(crate) fn for_platform(platform: &'static str) -> Self {
+        match platform {
+            "macos" => Self {
+                platform,
+                system_prefixes: vec![PathBuf::from("/opt/homebrew"), PathBuf::from("/usr/local")],
+                system_sdk_roots: Vec::new(),
+            },
+            "linux" => Self {
+                platform,
+                system_prefixes: vec![
+                    PathBuf::from("/home/linuxbrew/.linuxbrew"),
+                    PathBuf::from("/usr/local"),
+                ],
+                system_sdk_roots: vec![
+                    PathBuf::from("/opt/android-sdk"),
+                    PathBuf::from("/usr/lib/android-sdk"),
+                ],
+            },
+            _ => Self {
+                platform,
+                system_prefixes: Vec::new(),
+                system_sdk_roots: Vec::new(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AndroidSdkDiscovery {
+    pub sdk: Option<AndroidSdkInfo>,
+    pub env_hints: Vec<(&'static str, Option<PathBuf>)>,
+    pub adb_tried: Vec<PathBuf>,
+    pub emulator_tried: Vec<PathBuf>,
+    pub avdmanager_tried: Vec<PathBuf>,
+    pub path_dir_count: usize,
+    pub platform: &'static str,
+}
+
+impl AndroidSdkDiscovery {
+    pub fn missing_tool_message(&self, tool: AndroidTool) -> String {
+        let windows = self.platform == "windows";
+        let (tool_name, tried, guidance) = match tool {
+            AndroidTool::Adb => (
+                if windows { "adb.exe" } else { "adb" },
+                &self.adb_tried,
+                "Install Android SDK Platform-Tools (for example via Android Studio or Homebrew), or set ANDROID_HOME to your SDK directory in the environment the GOAT host starts with (for a goat2-host service, add ANDROID_HOME=/path/to/sdk to <data-dir>/service.env and restart the host).",
+            ),
+            AndroidTool::Emulator => (
+                if windows { "emulator.exe" } else { "emulator" },
+                &self.emulator_tried,
+                "Install the Android Emulator package under your SDK directory, or set ANDROID_HOME to the SDK containing emulator (for a goat2-host service, add ANDROID_HOME=/path/to/sdk to <data-dir>/service.env and restart the host).",
+            ),
+            AndroidTool::AvdManager => (
+                if windows {
+                    "avdmanager.bat"
+                } else {
+                    "avdmanager"
+                },
+                &self.avdmanager_tried,
+                "Install Android SDK Command-line Tools (cmdline-tools/latest or Homebrew android-commandlinetools), or set ANDROID_HOME to the SDK containing cmdline-tools (for a goat2-host service, add ANDROID_HOME=/path/to/sdk to <data-dir>/service.env and restart the host).",
+            ),
+        };
+        let mut places: Vec<String> = self
+            .env_hints
+            .iter()
+            .map(|(name, value)| match value {
+                Some(path) => format!("{name}={}", path.display()),
+                None => format!("{name} (unset)"),
+            })
+            .collect();
+        const MAX_TRIED_SHOWN: usize = 16;
+        for path in tried.iter().take(MAX_TRIED_SHOWN) {
+            places.push(path.display().to_string());
+        }
+        if tried.len() > MAX_TRIED_SHOWN {
+            places.push(format!("(+{} more)", tried.len() - MAX_TRIED_SHOWN));
+        }
+        places.push(match self.path_dir_count {
+            0 => "PATH (unset or empty)".to_owned(),
+            1 => "PATH (1 directory)".to_owned(),
+            n => format!("PATH ({n} directories)"),
+        });
+        format!(
+            "Android SDK tool `{tool_name}` was not found. Tried: {}. {guidance}",
+            places.join(", ")
+        )
+    }
 }
 
 fn var(name: &str) -> Option<OsString> {
     std::env::var_os(name).filter(|v| !v.is_empty())
 }
 
-fn sdk_at(root: PathBuf, windows: bool) -> Option<AndroidSdkInfo> {
-    let adb = root
-        .join("platform-tools")
-        .join(if windows { "adb.exe" } else { "adb" });
-    if !adb.is_file() {
-        return None;
+fn push_unique(list: &mut Vec<PathBuf>, path: PathBuf) {
+    if !path.as_os_str().is_empty() && !list.contains(&path) {
+        list.push(path);
     }
-    let emulator = root
-        .join("emulator")
-        .join(if windows { "emulator.exe" } else { "emulator" });
-    let name = if windows {
+}
+
+fn is_safe_exec_dir(dir: &Path, windows: bool) -> bool {
+    if windows {
+        dir.to_str().map_or(dir.is_absolute(), |s| {
+            goat2_engine_api::path_env::windows_absolute(s)
+                || (cfg!(not(windows)) && goat2_engine_api::path_env::is_safe_posix_exec_dir(dir))
+        })
+    } else {
+        goat2_engine_api::path_env::is_safe_posix_exec_dir(dir)
+    }
+}
+
+fn safe_path_dirs(raw: &std::ffi::OsStr, windows: bool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if windows {
+        if let Some(text) = raw.to_str() {
+            for entry in goat2_engine_api::path_env::split_windows(text) {
+                let dir = PathBuf::from(entry);
+                if is_safe_exec_dir(&dir, true) {
+                    push_unique(&mut out, dir);
+                }
+            }
+            return out;
+        }
+    } else if let Some(text) = raw.to_str() {
+        for dir in goat2_engine_api::path_env::posix_safe_executable_folders(text) {
+            push_unique(&mut out, dir);
+        }
+        return out;
+    }
+    for dir in goat2_engine_api::path_env::split_paths(raw) {
+        if is_safe_exec_dir(&dir, windows) {
+            push_unique(&mut out, dir);
+        }
+    }
+    out
+}
+
+fn raw_path_dirs(raw: &std::ffi::OsStr, windows: bool) -> Vec<PathBuf> {
+    if windows {
+        if let Some(text) = raw.to_str() {
+            return goat2_engine_api::path_env::split_windows(text)
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect();
+        }
+    } else if let Some(text) = raw.to_str() {
+        return text
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect();
+    }
+    goat2_engine_api::path_env::split_paths(raw)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect()
+}
+
+fn join_paths_for_platform(dirs: &[PathBuf], windows: bool) -> Option<OsString> {
+    if windows == cfg!(windows) {
+        return std::env::join_paths(dirs).ok();
+    }
+    let sep = if windows { ";" } else { ":" };
+    let mut joined = OsString::new();
+    for (idx, dir) in dirs.iter().enumerate() {
+        if idx > 0 {
+            joined.push(sep);
+        }
+        joined.push(dir.as_os_str());
+    }
+    Some(joined)
+}
+
+fn infer_sdk_root_from_path(tool_path: &Path, tool: AndroidTool) -> Option<PathBuf> {
+    let parent = tool_path.parent()?;
+    let parent_name = parent.file_name()?.to_str()?;
+    match tool {
+        AndroidTool::Adb => parent_name
+            .eq_ignore_ascii_case("platform-tools")
+            .then(|| parent.parent().map(Path::to_path_buf))
+            .flatten(),
+        AndroidTool::Emulator => parent_name
+            .eq_ignore_ascii_case("emulator")
+            .then(|| parent.parent().map(Path::to_path_buf))
+            .flatten(),
+        AndroidTool::AvdManager => {
+            if !parent_name.eq_ignore_ascii_case("bin") {
+                return None;
+            }
+            let gp = parent.parent()?;
+            let gp_name = gp.file_name()?.to_str()?;
+            if gp_name.eq_ignore_ascii_case("tools") {
+                return gp.parent().map(Path::to_path_buf);
+            }
+            let ggp = gp.parent()?;
+            let ggp_name = ggp.file_name()?.to_str()?;
+            ggp_name
+                .eq_ignore_ascii_case("cmdline-tools")
+                .then(|| ggp.parent().map(Path::to_path_buf))
+                .flatten()
+        }
+    }
+}
+
+fn infer_sdk_root(tool_path: &Path, tool: AndroidTool) -> Option<PathBuf> {
+    infer_sdk_root_from_path(tool_path, tool).or_else(|| {
+        std::fs::canonicalize(tool_path)
+            .ok()
+            .and_then(|resolved| infer_sdk_root_from_path(&resolved, tool))
+    })
+}
+
+fn compare_version_dir_names(a: &str, b: &str) -> std::cmp::Ordering {
+    #[derive(PartialEq, Eq)]
+    enum Seg<'a> {
+        Num(u64),
+        Text(&'a str),
+    }
+    fn parse(s: &str) -> Vec<Seg<'_>> {
+        s.split(['.', '-', '_'])
+            .filter(|seg| !seg.is_empty())
+            .map(|seg| match seg.parse::<u64>() {
+                Ok(n) => Seg::Num(n),
+                Err(_) => Seg::Text(seg),
+            })
+            .collect()
+    }
+    let pa = parse(a);
+    let pb = parse(b);
+    let len = pa.len().max(pb.len());
+    for i in 0..len {
+        let ord = match (pa.get(i), pb.get(i)) {
+            (Some(Seg::Num(x)), Some(Seg::Num(y))) => x.cmp(y),
+            (Some(Seg::Num(_)), Some(Seg::Text(_))) => std::cmp::Ordering::Greater,
+            (Some(Seg::Text(_)), Some(Seg::Num(_))) => std::cmp::Ordering::Less,
+            (Some(Seg::Text(x)), Some(Seg::Text(y))) => x.cmp(y),
+            // A trailing numeric segment (e.g. 19.0.1 vs 19.0) is newer; a trailing text suffix (19.0-rc1 vs 19.0) is older.
+            (Some(Seg::Num(x)), None) => x.cmp(&0),
+            (None, Some(Seg::Num(y))) => 0u64.cmp(y),
+            (Some(Seg::Text(_)), None) => std::cmp::Ordering::Less,
+            (None, Some(Seg::Text(_))) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        };
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.cmp(b)
+}
+
+fn find_avdmanager_in_root(
+    root: &Path,
+    avdmanager_name: &str,
+    tried: &mut Vec<PathBuf>,
+) -> Option<PathBuf> {
+    let latest = root.join("cmdline-tools/latest/bin").join(avdmanager_name);
+    push_unique(tried, latest.clone());
+    if latest.is_file() {
+        return Some(latest);
+    }
+    let cmdline_dir = root.join("cmdline-tools");
+    if let Ok(entries) = std::fs::read_dir(&cmdline_dir) {
+        let mut version_dirs: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_str()?.to_owned();
+                if name == "latest" || name.starts_with('.') {
+                    return None;
+                }
+                let path = entry.path();
+                path.is_dir().then_some((name, path))
+            })
+            .collect();
+        version_dirs.sort_by(|(a, _), (b, _)| compare_version_dir_names(b, a));
+        for (_, dir) in version_dirs {
+            let cand = dir.join("bin").join(avdmanager_name);
+            push_unique(tried, cand.clone());
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    let legacy = root.join("tools/bin").join(avdmanager_name);
+    push_unique(tried, legacy.clone());
+    legacy.is_file().then_some(legacy)
+}
+
+fn homebrew_prefixes_for(
+    get: &impl Fn(&str) -> Option<OsString>,
+    ctx: &AndroidDiscoveryContext,
+    windows: bool,
+) -> Vec<PathBuf> {
+    let mut prefixes = Vec::new();
+    if let Some(raw) = get("HOMEBREW_PREFIX") {
+        let prefix = PathBuf::from(raw);
+        if is_safe_exec_dir(&prefix, windows) {
+            push_unique(&mut prefixes, prefix);
+        }
+    }
+    for prefix in &ctx.system_prefixes {
+        push_unique(&mut prefixes, prefix.clone());
+    }
+    prefixes
+}
+
+pub(crate) fn discover_android_sdk_with(
+    get: &impl Fn(&str) -> Option<OsString>,
+    ctx: &AndroidDiscoveryContext,
+) -> AndroidSdkDiscovery {
+    let windows = ctx.platform == "windows";
+    let adb_name = if windows { "adb.exe" } else { "adb" };
+    let emulator_name = if windows { "emulator.exe" } else { "emulator" };
+    let avdmanager_name = if windows {
         "avdmanager.bat"
     } else {
         "avdmanager"
     };
-    let latest = root.join("cmdline-tools/latest/bin").join(name);
-    let legacy = root.join("tools/bin").join(name);
-    Some(AndroidSdkInfo {
-        root,
-        adb,
-        emulator: emulator.is_file().then_some(emulator),
-        avdmanager: if latest.is_file() {
-            Some(latest)
-        } else {
-            legacy.is_file().then_some(legacy)
-        },
-    })
-}
 
-fn find_android_sdk_with(
-    get: &impl Fn(&str) -> Option<OsString>,
-    platform: &str,
-) -> Option<AndroidSdkInfo> {
-    let windows = platform == "windows";
+    let android_home = get("ANDROID_HOME").map(PathBuf::from);
+    let android_sdk_root = get("ANDROID_SDK_ROOT").map(PathBuf::from);
+    let env_hints = vec![
+        ("ANDROID_HOME", android_home.clone()),
+        ("ANDROID_SDK_ROOT", android_sdk_root.clone()),
+    ];
     let home = get("HOME")
         .or_else(|| get("USERPROFILE"))
         .map(PathBuf::from);
-    let mut candidates: Vec<PathBuf> = [get("ANDROID_HOME"), get("ANDROID_SDK_ROOT")]
-        .into_iter()
-        .flatten()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .collect();
-    match platform {
+    let homebrew_prefixes = homebrew_prefixes_for(get, ctx, windows);
+
+    let path_env = get("PATH").or_else(|| windows.then(|| get("Path")).flatten());
+    let path_dirs = path_env
+        .as_deref()
+        .map(|raw| safe_path_dirs(raw, windows))
+        .unwrap_or_default();
+    let path_dir_count = path_dirs.len();
+
+    let mut extra_bin_dirs = Vec::new();
+    for prefix in &homebrew_prefixes {
+        push_unique(&mut extra_bin_dirs, prefix.join("bin"));
+    }
+    if ctx.platform == "linux"
+        && let Some(h) = &home
+        && is_safe_exec_dir(h, false)
+    {
+        push_unique(&mut extra_bin_dirs, h.join(".local/bin"));
+    }
+
+    let mut tool_bin_dirs = path_dirs;
+    for dir in &extra_bin_dirs {
+        push_unique(&mut tool_bin_dirs, dir.clone());
+    }
+
+    let mut candidate_roots = Vec::new();
+    if let Some(ref root) = android_home {
+        push_unique(&mut candidate_roots, root.clone());
+    }
+    if let Some(ref root) = android_sdk_root {
+        push_unique(&mut candidate_roots, root.clone());
+    }
+    match ctx.platform {
         "macos" => {
             if let Some(h) = &home {
-                candidates.push(h.join("Library/Android/sdk"));
+                push_unique(&mut candidate_roots, h.join("Library/Android/sdk"));
+                push_unique(&mut candidate_roots, h.join("Android/Sdk"));
+                push_unique(&mut candidate_roots, h.join("Android/sdk"));
             }
         }
         "linux" => {
             if let Some(h) = &home {
-                candidates.push(h.join("Android/Sdk"));
+                push_unique(&mut candidate_roots, h.join("Android/Sdk"));
+                push_unique(&mut candidate_roots, h.join("Android/sdk"));
             }
         }
         "windows" => {
             if let Some(h) = get("LOCALAPPDATA")
                 .map(PathBuf::from)
-                .or_else(|| get("USERPROFILE").map(|h| PathBuf::from(h).join("AppData/Local")))
+                .or_else(|| get("USERPROFILE").map(|u| PathBuf::from(u).join("AppData/Local")))
             {
-                candidates.push(h.join("Android/Sdk"));
+                push_unique(&mut candidate_roots, h.join("Android/Sdk"));
+            }
+            for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+                if let Some(pf) = get(key) {
+                    push_unique(
+                        &mut candidate_roots,
+                        PathBuf::from(pf).join("Android/android-sdk"),
+                    );
+                }
             }
         }
         _ => {}
     }
-    for root in candidates {
-        if let Some(sdk) = sdk_at(root, windows) {
-            return Some(sdk);
-        }
+    for sys_root in &ctx.system_sdk_roots {
+        push_unique(&mut candidate_roots, sys_root.clone());
     }
-    let path = get("PATH").or_else(|| get("Path"))?;
-    for dir in goat2_engine_api::path_env::executable_folders(&path) {
-        let adb = dir.join(if windows { "adb.exe" } else { "adb" });
-        if adb.is_file() {
-            let resolved = std::fs::canonicalize(&adb).unwrap_or(adb);
-            if let Some(root) = resolved.parent().and_then(Path::parent)
-                && let Some(sdk) = sdk_at(root.to_path_buf(), windows)
+    for prefix in &homebrew_prefixes {
+        push_unique(
+            &mut candidate_roots,
+            prefix.join("share/android-commandlinetools"),
+        );
+        push_unique(&mut candidate_roots, prefix.join("share/android-sdk"));
+    }
+
+    // Derive additional candidate SDK roots from any adb, emulator, or avdmanager on PATH / Homebrew.
+    for dir in &tool_bin_dirs {
+        for (name, tool) in [
+            (adb_name, AndroidTool::Adb),
+            (emulator_name, AndroidTool::Emulator),
+            (avdmanager_name, AndroidTool::AvdManager),
+        ] {
+            let cand = dir.join(name);
+            if cand.is_file()
+                && let Some(root) = infer_sdk_root(&cand, tool)
             {
-                return Some(sdk);
+                push_unique(&mut candidate_roots, root);
             }
         }
     }
-    None
+
+    // 1. Resolve adb.
+    let mut adb_tried = Vec::new();
+    let mut adb_found: Option<(PathBuf, Option<PathBuf>)> = None;
+    for root in &candidate_roots {
+        let cand = root.join("platform-tools").join(adb_name);
+        push_unique(&mut adb_tried, cand.clone());
+        if adb_found.is_none() && cand.is_file() {
+            adb_found = Some((cand, Some(root.clone())));
+        }
+    }
+    for dir in &extra_bin_dirs {
+        push_unique(&mut adb_tried, dir.join(adb_name));
+    }
+    if adb_found.is_none() {
+        for dir in &tool_bin_dirs {
+            let cand = dir.join(adb_name);
+            if cand.is_file() {
+                let inferred = infer_sdk_root(&cand, AndroidTool::Adb);
+                adb_found = Some((cand, inferred));
+                break;
+            }
+        }
+    }
+
+    // 2. Resolve emulator (preferring adb's SDK root first when present).
+    let mut ordered_roots = Vec::new();
+    if let Some((_, Some(ref adb_root))) = adb_found {
+        push_unique(&mut ordered_roots, adb_root.clone());
+    }
+    for root in &candidate_roots {
+        push_unique(&mut ordered_roots, root.clone());
+    }
+
+    let mut emulator_tried = Vec::new();
+    let mut emulator_found: Option<(PathBuf, Option<PathBuf>)> = None;
+    for root in &ordered_roots {
+        let cand = root.join("emulator").join(emulator_name);
+        push_unique(&mut emulator_tried, cand.clone());
+        if emulator_found.is_none() && cand.is_file() {
+            emulator_found = Some((cand, Some(root.clone())));
+        }
+    }
+    for dir in &extra_bin_dirs {
+        push_unique(&mut emulator_tried, dir.join(emulator_name));
+    }
+    if emulator_found.is_none() {
+        for dir in &tool_bin_dirs {
+            let cand = dir.join(emulator_name);
+            if cand.is_file() {
+                let inferred = infer_sdk_root(&cand, AndroidTool::Emulator);
+                emulator_found = Some((cand, inferred));
+                break;
+            }
+        }
+    }
+
+    // 3. Resolve avdmanager (cmdline-tools/latest, versioned cmdline-tools/*, tools/bin, PATH, Homebrew).
+    let mut avdmanager_tried = Vec::new();
+    let mut avdmanager_found: Option<(PathBuf, Option<PathBuf>)> = None;
+    for root in &ordered_roots {
+        if let Some(found) = find_avdmanager_in_root(root, avdmanager_name, &mut avdmanager_tried)
+            && avdmanager_found.is_none()
+        {
+            avdmanager_found = Some((found, Some(root.clone())));
+        }
+    }
+    for dir in &extra_bin_dirs {
+        push_unique(&mut avdmanager_tried, dir.join(avdmanager_name));
+    }
+    if avdmanager_found.is_none() {
+        for dir in &tool_bin_dirs {
+            let cand = dir.join(avdmanager_name);
+            if cand.is_file() {
+                let inferred = infer_sdk_root(&cand, AndroidTool::AvdManager);
+                avdmanager_found = Some((cand, inferred));
+                break;
+            }
+        }
+    }
+
+    let sdk = adb_found.map(|(adb, adb_root)| {
+        let emu_root = emulator_found.as_ref().and_then(|(_, r)| r.clone());
+        let avd_root = avdmanager_found.as_ref().and_then(|(_, r)| r.clone());
+        let is_env_root =
+            |r: &PathBuf| android_home.as_ref() == Some(r) || android_sdk_root.as_ref() == Some(r);
+        let (root, has_sdk_root) = match (adb_root, emu_root, avd_root) {
+            (Some(ar), emu, avd)
+                if is_env_root(&ar) || emu.as_ref() == Some(&ar) || avd.as_ref() == Some(&ar) =>
+            {
+                (ar, true)
+            }
+            (_, Some(er), _) => (er, true),
+            (Some(ar), None, _) => (ar, true),
+            (None, None, Some(avr)) => (avr, true),
+            (None, None, None) => (
+                adb.parent().unwrap_or_else(|| Path::new("")).to_path_buf(),
+                false,
+            ),
+        };
+        AndroidSdkInfo {
+            root,
+            adb,
+            emulator: emulator_found.map(|(p, _)| p),
+            avdmanager: avdmanager_found.map(|(p, _)| p),
+            has_sdk_root,
+        }
+    });
+
+    AndroidSdkDiscovery {
+        sdk,
+        env_hints,
+        adb_tried,
+        emulator_tried,
+        avdmanager_tried,
+        path_dir_count,
+        platform: ctx.platform,
+    }
+}
+
+#[cfg(test)]
+fn find_android_sdk_with(
+    get: &impl Fn(&str) -> Option<OsString>,
+    platform: &'static str,
+) -> Option<AndroidSdkInfo> {
+    discover_android_sdk_with(get, &AndroidDiscoveryContext::for_platform(platform)).sdk
+}
+
+pub fn discover_android_sdk() -> AndroidSdkDiscovery {
+    discover_android_sdk_with(
+        &var,
+        &AndroidDiscoveryContext::for_platform(std::env::consts::OS),
+    )
 }
 
 pub fn find_android_sdk() -> Option<AndroidSdkInfo> {
-    find_android_sdk_with(&var, std::env::consts::OS)
+    discover_android_sdk().sdk
 }
+
 pub fn android_avds_available() -> bool {
     find_android_sdk().is_some_and(|s| s.emulator.is_some())
 }
@@ -122,6 +602,17 @@ fn find_android_java_home_with(
                 candidates
                     .push(h.join("Applications/Android Studio.app/Contents/jbr/Contents/Home"));
             }
+            if let Some(brew) = get("HOMEBREW_PREFIX").map(PathBuf::from)
+                && is_safe_exec_dir(&brew, false)
+            {
+                candidates.push(brew.join("opt/openjdk/libexec/openjdk.jdk/Contents/Home"));
+            }
+            candidates.push(PathBuf::from(
+                "/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home",
+            ));
+            candidates.push(PathBuf::from(
+                "/usr/local/opt/openjdk/libexec/openjdk.jdk/Contents/Home",
+            ));
         }
         "linux" => {
             candidates.extend([
@@ -152,42 +643,59 @@ pub fn find_android_java_home() -> Option<PathBuf> {
     find_android_java_home_with(&var, std::env::consts::OS)
 }
 
-pub fn device_host_env_overrides_os() -> Vec<(OsString, OsString)> {
+pub(crate) fn device_host_env_overrides_with(
+    get: &impl Fn(&str) -> Option<OsString>,
+    ctx: &AndroidDiscoveryContext,
+) -> Vec<(OsString, OsString)> {
+    let windows = ctx.platform == "windows";
     let mut out = vec![
         ("FORCE_COLOR".into(), "0".into()),
         ("NO_COLOR".into(), "1".into()),
     ];
-    if let Some(sdk) = find_android_sdk() {
-        out.push(("ANDROID_HOME".into(), sdk.root.as_os_str().to_owned()));
-        if var("ANDROID_SDK_ROOT").is_none() {
-            out.push(("ANDROID_SDK_ROOT".into(), sdk.root.as_os_str().to_owned()));
+    if let Some(sdk) = discover_android_sdk_with(get, ctx).sdk {
+        if sdk.has_sdk_root {
+            out.push(("ANDROID_HOME".into(), sdk.root.as_os_str().to_owned()));
+            if get("ANDROID_SDK_ROOT").is_none() {
+                out.push(("ANDROID_SDK_ROOT".into(), sdk.root.as_os_str().to_owned()));
+            }
         }
-        let (key, path) = if let Some(p) = std::env::var_os("PATH") {
+        let (key, path) = if let Some(p) = get("PATH") {
             ("PATH", p)
-        } else if let Some(p) = std::env::var_os("Path") {
+        } else if windows && let Some(p) = get("Path") {
             ("Path", p)
         } else {
             ("PATH", OsString::new())
         };
-        let mut dirs = vec![sdk.root.join("platform-tools")];
-        if sdk.emulator.is_some() {
-            dirs.push(sdk.root.join("emulator"));
+        let mut dirs = Vec::new();
+        if let Some(parent) = sdk.adb.parent() {
+            push_unique(&mut dirs, parent.to_path_buf());
         }
-        for dir in goat2_engine_api::path_env::split_paths(&path) {
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
+        if let Some(parent) = sdk.emulator.as_deref().and_then(Path::parent) {
+            push_unique(&mut dirs, parent.to_path_buf());
         }
-        if let Ok(path) = std::env::join_paths(dirs) {
+        if let Some(parent) = sdk.avdmanager.as_deref().and_then(Path::parent) {
+            push_unique(&mut dirs, parent.to_path_buf());
+        }
+        for dir in raw_path_dirs(&path, windows) {
+            push_unique(&mut dirs, dir);
+        }
+        if let Some(path) = join_paths_for_platform(&dirs, windows) {
             out.push((key.into(), path));
         }
     }
-    if let Some(java) = find_android_java_home()
-        && var("JAVA_HOME").as_deref() != Some(java.as_os_str())
+    if let Some(java) = find_android_java_home_with(get, ctx.platform)
+        && get("JAVA_HOME").as_deref() != Some(java.as_os_str())
     {
         out.push(("JAVA_HOME".into(), java.into_os_string()));
     }
     out
+}
+
+pub fn device_host_env_overrides_os() -> Vec<(OsString, OsString)> {
+    device_host_env_overrides_with(
+        &var,
+        &AndroidDiscoveryContext::for_platform(std::env::consts::OS),
+    )
 }
 
 pub fn parse_emulator_version(output: &str) -> Option<(u32, u32, u32)> {
@@ -417,198 +925,5 @@ fn loopback_tcp_socket(socket: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn adb_server_addr_follows_the_environment_adb_reads() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |key: &str| {
-                pairs
-                    .iter()
-                    .find(|(name, _)| *name == key)
-                    .map(|(_, value)| OsString::from(value))
-            }
-        };
-        let ok = |pairs| adb_server_addr_from(env(pairs)).unwrap();
-        assert_eq!(ok(&[]), "127.0.0.1:5037");
-        assert_eq!(ok(&[("ANDROID_ADB_SERVER_PORT", "")]), "127.0.0.1:5037");
-        assert_eq!(
-            ok(&[("ANDROID_ADB_SERVER_PORT", "15037")]),
-            "127.0.0.1:15037"
-        );
-        assert_eq!(
-            ok(&[("ANDROID_ADB_SERVER_PORT", " 15037 ")]),
-            "127.0.0.1:15037"
-        );
-        // adb reads ADB_SERVER_SOCKET first.
-        assert_eq!(
-            ok(&[
-                ("ADB_SERVER_SOCKET", "tcp:localhost:15038"),
-                ("ANDROID_ADB_SERVER_PORT", "15037")
-            ]),
-            "127.0.0.1:15038"
-        );
-        assert_eq!(
-            ok(&[("ADB_SERVER_SOCKET", "tcp::15039")]),
-            "127.0.0.1:15039"
-        );
-        assert_eq!(
-            ok(&[("ADB_SERVER_SOCKET", "tcp:[::1]:15040")]),
-            "[::1]:15040"
-        );
-        // Values GOAT cannot follow are refused by name, never replaced by 5037.
-        for (name, value) in [
-            ("ANDROID_ADB_SERVER_PORT", "abc"),
-            ("ANDROID_ADB_SERVER_PORT", "0"),
-            ("ANDROID_ADB_SERVER_PORT", "65536"),
-            ("ADB_SERVER_SOCKET", "tcp:192.168.1.5:5037"),
-            ("ADB_SERVER_SOCKET", "local:/tmp/adb"),
-            ("ADB_SERVER_SOCKET", "tcp:localhost:x"),
-        ] {
-            let err = adb_server_addr_from(env(Box::leak(Box::new([(name, value)])))).unwrap_err();
-            assert!(
-                err.contains(name) && err.contains(value),
-                "{name}={value}: {err}"
-            );
-        }
-    }
-    #[test]
-    fn emulator_version_and_args() {
-        assert_eq!(
-            build_emulator_extra_args(
-                Some("-snapshot 'my snapshot' -verbose -name 'hello world'"),
-                false,
-                false,
-                None,
-                &[],
-                Some(16)
-            ),
-            "-verbose -name 'hello world' -no-audio -cores 4 -no-snapshot-save"
-        );
-        assert_eq!(
-            parse_emulator_version("INFO | Android emulator version 36.4.9.0"),
-            Some((36, 4, 9))
-        );
-        assert_eq!(
-            software_gpu_flag_for_emulator_version(Some((36, 4, 8))),
-            "-gpu swiftshader_indirect"
-        );
-        assert_eq!(
-            software_gpu_flag_for_emulator_version(None),
-            "-gpu software"
-        );
-        assert_eq!(
-            build_emulator_extra_args(
-                Some("-snapshot foo -verbose"),
-                true,
-                false,
-                None,
-                &[],
-                Some(16)
-            ),
-            "-verbose -gpu host -no-audio -cores 4 -no-snapshot-save"
-        );
-    }
-    /// QEMU runs one host thread per guest core; an AVD with `hw.cpu.ncore=8` measured 803% CPU.
-    #[test]
-    fn emulator_args_cap_cores_at_four_and_at_host_cores_unless_operator_set_them() {
-        let args =
-            |existing, cores| build_emulator_extra_args(existing, true, false, None, &[], cores);
-        assert_eq!(
-            args(None, Some(16)),
-            "-gpu host -no-audio -cores 4 -no-snapshot-save"
-        );
-        assert_eq!(
-            args(None, Some(2)),
-            "-gpu host -no-audio -cores 2 -no-snapshot-save"
-        );
-        assert_eq!(
-            args(None, Some(0)),
-            "-gpu host -no-audio -cores 1 -no-snapshot-save"
-        );
-        assert_eq!(
-            args(None, None),
-            "-gpu host -no-audio -cores 4 -no-snapshot-save"
-        );
-        // The operator's own value wins, even above the cap and however it is quoted.
-        assert_eq!(
-            args(Some("-cores 8 -gpu swangle"), Some(16)),
-            "-cores 8 -gpu swangle -no-audio -no-snapshot-save"
-        );
-        assert_eq!(
-            args(Some("\"-cores\" 6"), Some(16)),
-            "\"-cores\" 6 -gpu host -no-audio -no-snapshot-save"
-        );
-        assert_eq!(
-            args(Some("'-cores' 6"), Some(16)),
-            "'-cores' 6 -gpu host -no-audio -no-snapshot-save"
-        );
-        assert_eq!(
-            args(Some("\\-cores 6"), Some(16)),
-            "\\-cores 6 -gpu host -no-audio -no-snapshot-save"
-        );
-    }
-    /// QEMU's audio backend keeps a host thread polling even while the guest is silent.
-    #[test]
-    fn emulator_args_disable_audio_unless_operator_chose_an_audio_backend() {
-        let args = |existing| build_emulator_extra_args(existing, false, false, None, &[], Some(4));
-        assert_eq!(args(None), "-no-audio -cores 4 -no-snapshot-save");
-        assert_eq!(
-            args(Some("-no-audio")),
-            "-no-audio -cores 4 -no-snapshot-save"
-        );
-        assert_eq!(
-            args(Some("-audio pa")),
-            "-audio pa -cores 4 -no-snapshot-save"
-        );
-        assert_eq!(
-            args(Some("'-audio' none")),
-            "'-audio' none -cores 4 -no-snapshot-save"
-        );
-    }
-    #[test]
-    fn discovery_skips_invalid_hints_and_supports_physical_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        let sdk = tmp.path().join("Android/Sdk");
-        std::fs::create_dir_all(sdk.join("platform-tools")).unwrap();
-        std::fs::write(sdk.join("platform-tools/adb"), "").unwrap();
-        let get = |key: &str| match key {
-            "HOME" => Some(tmp.path().as_os_str().to_owned()),
-            "ANDROID_HOME" => Some("/missing".into()),
-            _ => None,
-        };
-        let found = find_android_sdk_with(&get, "linux").unwrap();
-        assert_eq!(found.root, sdk);
-        assert!(found.emulator.is_none() && found.avdmanager.is_none());
-    }
-    #[test]
-    fn existing_java_and_gpu_camera_rules() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("bin")).unwrap();
-        std::fs::write(tmp.path().join("bin/java"), "").unwrap();
-        let get = |key: &str| (key == "JAVA_HOME").then(|| tmp.path().as_os_str().to_owned());
-        assert_eq!(
-            find_android_java_home_with(&get, "linux"),
-            Some(tmp.path().to_path_buf())
-        );
-        assert_eq!(
-            software_gpu_flag_for_emulator_version(Some((36, 4, 9))),
-            "-gpu software"
-        );
-        assert_eq!(
-            software_gpu_flag_for_emulator_version(Some((37, 0, 0))),
-            "-gpu software"
-        );
-        assert_eq!(
-            build_emulator_extra_args(
-                Some("-gpu guest -camera-front webcam0"),
-                false,
-                true,
-                None,
-                &["-camera-front emulated", "-camera-back emulated"],
-                Some(4)
-            ),
-            "-gpu guest -camera-front webcam0 -camera-back emulated -no-audio -cores 4 -no-snapshot-save"
-        );
-    }
-}
+#[path = "android_env_tests.rs"]
+mod tests;

@@ -140,7 +140,8 @@ class A8GitRenderTest {
             }
         }
 
-        val env = "env-mac-studio"
+        // Lane A7's preview pull request store knows env-office; the linked pull requests come from it (N8-501).
+        val env = "env-office"
 
         // 1. GitOverview states
         renderPair("overview-loading", "Loading branch status") {

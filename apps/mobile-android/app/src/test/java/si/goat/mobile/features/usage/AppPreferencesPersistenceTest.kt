@@ -84,4 +84,23 @@ class AppPreferencesPersistenceTest {
         assertEquals("ocean", loaded.darkThemeId)
         assertEquals(NotificationPrivacyMode.SAFE_GENERIC, loaded.notificationPrivacy)
     }
+
+    @Suppress("DEPRECATION")
+    @Test
+    @Config(sdk = [34], qualifiers = "night")
+    fun legacySetThemeIdInSystemDarkModeRoutesToDarkAppearanceAndPersists() = runTest {
+        val store = SharedPreferencesAppPreferencesStore(context)
+        assertTrue(store.isSystemDarkTheme())
+        val client = UnboundGoatCoreClient(preferencesStore = store)
+        assertEquals(CoreActionResult.Accepted, client.setThemeIdForAppearance(darkTheme = false, themeId = "grove"))
+        assertEquals(CoreActionResult.Accepted, client.setThemeIdForAppearance(darkTheme = true, themeId = "ember"))
+
+        assertEquals(CoreActionResult.Accepted, client.setThemeId("ocean"))
+        assertEquals("grove", client.preferences.value.lightThemeId)
+        assertEquals("ocean", client.preferences.value.darkThemeId)
+
+        val restored = UnboundGoatCoreClient(preferencesStore = SharedPreferencesAppPreferencesStore(context)).preferences.value
+        assertEquals("grove", restored.lightThemeId)
+        assertEquals("ocean", restored.darkThemeId)
+    }
 }

@@ -185,6 +185,7 @@ it("wraps unbroken text in a creation card and hosted thread preview without nes
 
 it("bounds webhook metadata and errors independently of the prompt", async () => {
   const url = "https://example.invalid/" + token;
+  const maskedUrl = "https://example.invalid/••••••••xxxx";
   const entry: RoutineEntry = { ...routine, title: "Title " + token, projectTitle: "Project " + token, schedule: {type: "webhook", webhookUrl: url, signatureHeader: token}, lastRunStatus: "failed", lastRunError: prompt + " failed" };
   const store: RoutinesStorePort = {
     listRoutines: async () => ({ok: true, routines: [entry, {...entry, id: "offline", schedule: {type: "webhook", webhookUrlUnavailableReason: token + " missing"}}]}),
@@ -193,7 +194,12 @@ it("bounds webhook metadata and errors independently of the prompt", async () =>
   };
   const host = await mount(<RoutinesSettingsMain store={store} />, "light", 480);
   const first = host.querySelector<HTMLElement>("[data-routine-row=morning]")!;
-  for (const value of [url, prompt + " failed", token, "Title " + token, "Project " + token]) await verifyPreview(first, value);
+  // Secret URL path token stays masked in the DOM (never leaks the raw secret URL).
+  const urlField = first.querySelector<HTMLElement>("[data-webhook-url=morning]")!;
+  expect(urlField.textContent).toBe(maskedUrl);
+  expect(first.textContent).not.toContain(url);
+  expect(urlField.scrollWidth).toBeLessThanOrEqual(urlField.clientWidth + 1);
+  for (const value of [prompt + " failed", token, "Title " + token, "Project " + token]) await verifyPreview(first, value);
   await verifyPreview(host, token + " missing");
   expect(first.scrollWidth).toBe(first.clientWidth);
 });

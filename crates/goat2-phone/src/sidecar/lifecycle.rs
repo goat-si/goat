@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use goat2_engine_api::process::StderrTail;
+use goat2_engine_api::spawn_guard::ProcessTree;
 #[cfg(unix)]
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
 use tokio::io::AsyncReadExt;
@@ -84,11 +85,26 @@ pub(crate) fn spawn_stderr_drain(
     })
 }
 
+/// Synchronously terminates the sidecar process tree: sends `SIGKILL` to the Unix process group
+/// while the leader is unreaped (without `unsafe`), closes the Windows kill-on-close Job Object,
+/// and sends a direct kill to the child handle.
+pub(crate) fn kill_child_tree_now(child: &mut tokio::process::Child, tree: &ProcessTree) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id()
+        && pid > 1
+    {
+        send_unix_signal(pid, "-KILL");
+    }
+    tree.close();
+    let _ = child.start_kill();
+}
+
 /// Sends `SIGTERM` to the spawned sidecar's process group on Unix (without `unsafe` code),
 /// waits up to [`GRACEFUL_SHUTDOWN_GRACE`] (`1.5s`) for clean exit, and escalates to `SIGKILL`
-/// + bounded reap if still alive.
-pub(crate) async fn graceful_shutdown_child(child: &mut tokio::process::Child) {
+/// (process group on Unix, Job Object close on Windows) + bounded reap if still alive.
+pub(crate) async fn graceful_shutdown_child(child: &mut tokio::process::Child, tree: &ProcessTree) {
     if matches!(child.try_wait(), Ok(Some(_))) {
+        tree.close();
         return;
     }
 
@@ -97,29 +113,30 @@ pub(crate) async fn graceful_shutdown_child(child: &mut tokio::process::Child) {
         if let Some(pid) = child.id()
             && pid > 1
         {
-            send_unix_sigterm(pid);
+            send_unix_signal(pid, "-TERM");
             if tokio::time::timeout(GRACEFUL_SHUTDOWN_GRACE, child.wait())
                 .await
                 .is_ok()
             {
+                tree.close();
                 return;
             }
         }
     }
 
-    let _ = child.start_kill();
+    kill_child_tree_now(child, tree);
     let _ = tokio::time::timeout(FORCE_KILL_REAP_TIMEOUT, child.wait()).await;
 }
 
 #[cfg(unix)]
-fn send_unix_sigterm(pid: u32) {
+fn send_unix_signal(pid: u32, signal: &str) {
     // Sidecar children are spawned with `process_group(0)`, so `-pid` targets the process group
     // led by the unreaped child. Fall back to signalling `pid` directly if group signal fails.
     let pgid_arg = format!("-{pid}");
     let mut group_cmd = std::process::Command::new("kill");
     group_cmd
         .no_console_window()
-        .args(["-TERM", "--", &pgid_arg])
+        .args([signal, "--", &pgid_arg])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -131,7 +148,7 @@ fn send_unix_sigterm(pid: u32) {
         let mut pid_cmd = std::process::Command::new("kill");
         pid_cmd
             .no_console_window()
-            .args(["-TERM", "--", &pid_arg])
+            .args([signal, "--", &pid_arg])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());

@@ -28,6 +28,7 @@ use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_rou
 mod issuer;
 mod lifecycle;
 mod records;
+mod tiers;
 
 const REDIRECT: &str = "http://127.0.0.1:4999/api/mcp/oauth/callback";
 

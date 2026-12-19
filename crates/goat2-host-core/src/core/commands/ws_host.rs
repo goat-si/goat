@@ -32,6 +32,9 @@ impl WsHost for Host {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
+    fn bot_api_data_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
     fn codex_hooks_served(&self) -> bool {
         true
     }

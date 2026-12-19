@@ -5,15 +5,16 @@ import android.view.View
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.test.core.app.ApplicationProvider
-import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
 import si.goat.mobile.core.CoreValueResult
@@ -46,6 +47,8 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatNativeTheme
+import java.io.File
+import java.time.Duration
 
 /**
  * Headless Light and Dark evidence renders for lane A8 Media (`MediaStudioDestination`).
@@ -65,9 +68,18 @@ class A8MediaRenderTest {
         ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
     }
 
+    // The capsule's + menu is a DropdownMenu; with Robolectric's unpaused Choreographer its frame loop spins until the
+    // heap runs out. Paused, frames advance only in settle().
+    @Before
+    fun pauseChoreographer() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+    }
+
     @After
     fun closeWindows() {
         removeWindowsExcept(keep = null)
+        ShadowChoreographer.reset()
     }
 
     private fun launchHost() = Robolectric.buildActivity(
@@ -205,14 +217,7 @@ class A8MediaRenderTest {
             }
 
             // 4. Capsule disabled/enabled per mode
-            renderState(
-                name = "capsule-image-disabled",
-                darkTheme = dark,
-                client = PreviewGoatCoreClient(),
-                initialDraft = EMPTY_MEDIA_STUDIO_DRAFT.copy(mode = MediaStudioMode.IMAGE, prompt = ""),
-            ) {
-                ui.assertShows("Describe…")
-            }
+            // The empty-prompt (disabled Generate) capsule is the default screen: see grid-all.
             renderState(
                 name = "capsule-image-enabled",
                 darkTheme = dark,
@@ -281,6 +286,23 @@ class A8MediaRenderTest {
                 ui.click("1:1")
                 ui.assertShows("Ratio")
                 ui.assertShows("Widescreen")
+            }
+
+            // 5b. The capsule's + menu (RN MobileMediaPromptCapsule.tsx:169-178) and its Library item, which switches the
+            // grid to images for picking a reference (RN MobileMediaStudioScreen.tsx:333-336).
+            renderState("capsule-add-menu", dark, PreviewGoatCoreClient()) {
+                ui.click("Add image")
+                ui.settle(3_000)
+                ui.assertShows("Library")
+                ui.assertShows("Photos")
+            }
+            renderState("pick-from-library", dark, PreviewGoatCoreClient()) {
+                ui.click("Add image")
+                ui.settle(3_000)
+                ui.click("Library")
+                ui.settle()
+                ui.assertShows("Choose image")
+                ui.assertShows("Cancel")
             }
 
             // 6. Providers sheet

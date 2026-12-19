@@ -16,12 +16,20 @@
 //!   and neutralizes benign numeric JSON counter keys (`tokenCount`, `maxTokens`, etc.).
 //! - Never echoes matched secret values in error messages or logs.
 
+use std::borrow::Cow;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path};
 use std::sync::LazyLock;
 
+use goat2_secret_redaction::SecretMatchScope;
 use regex::Regex;
+
+use crate::outbound_upload_archive::{
+    MAX_ARCHIVE_MEMBER_BYTES, inspect_payload_bytes, try_inspect_zip,
+};
+use crate::outbound_upload_binary::{has_compiled_binary_magic, has_zip_magic};
+use crate::outbound_upload_zip_meta::tail_has_eocd;
 
 /// Stable non-retryable error code emitted when an outbound upload is blocked for secret content.
 pub const ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED: &str = "outbound_upload_secret_blocked";
@@ -51,13 +59,30 @@ impl OutboundUploadFindingKind {
     }
 }
 
+/// Safe, value-free location where an outbound upload secret finding matched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundUploadLocation {
+    /// Archive member path when matched inside an archive (e.g. `assets/config.txt` or
+    /// `libs/inner.jar!config.properties`).
+    pub archive_member: Option<String>,
+    /// 0-based byte offset in the payload (or archive member).
+    pub byte_offset: Option<u64>,
+    /// 1-based line number for text payloads.
+    pub line: Option<u64>,
+}
+
 /// Structured fail-closed refusal returned by `outbound_upload_guard`.
 ///
-/// Security invariant: `message` never quotes matched secret bytes or raw file content.
+/// Security invariant: `message`, `pattern`, and `location` never quote matched secret bytes or
+/// raw file content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboundUploadViolation {
     pub code: &'static str,
     pub kind: OutboundUploadFindingKind,
+    /// Stable name of the rule or pattern that triggered the refusal (never the matched value).
+    pub pattern: Option<String>,
+    /// Where in the payload or archive the match occurred.
+    pub location: Option<Box<OutboundUploadLocation>>,
     pub message: String,
 }
 
@@ -69,17 +94,18 @@ impl std::fmt::Display for OutboundUploadViolation {
 
 impl std::error::Error for OutboundUploadViolation {}
 
-/// Raw ASCII byte markers identifying private key material even inside binary/mixed blobs.
-const PRIVATE_KEY_MARKERS: &[&[u8]] = &[
-    b"-----BEGIN RSA PRIVATE KEY-----",
-    b"-----BEGIN OPENSSH PRIVATE KEY-----",
-    b"-----BEGIN EC PRIVATE KEY-----",
-    b"-----BEGIN DSA PRIVATE KEY-----",
-    b"-----BEGIN PRIVATE KEY-----",
-    b"-----BEGIN ENCRYPTED PRIVATE KEY-----",
-    b"-----BEGIN PGP PRIVATE KEY BLOCK-----",
-    b"PuTTY-User-Key-File-",
-    b"AGE-SECRET-KEY-1",
+/// Raw ASCII byte markers identifying private key material even inside binary/mixed blobs, paired
+/// with safe pattern labels that never echo raw header strings.
+const PRIVATE_KEY_MARKERS: &[(&str, &[u8])] = &[
+    ("pem_private_key", b"-----BEGIN RSA PRIVATE KEY-----"),
+    ("pem_private_key", b"-----BEGIN OPENSSH PRIVATE KEY-----"),
+    ("pem_private_key", b"-----BEGIN EC PRIVATE KEY-----"),
+    ("pem_private_key", b"-----BEGIN DSA PRIVATE KEY-----"),
+    ("pem_private_key", b"-----BEGIN PRIVATE KEY-----"),
+    ("pem_private_key", b"-----BEGIN ENCRYPTED PRIVATE KEY-----"),
+    ("pem_private_key", b"-----BEGIN PGP PRIVATE KEY BLOCK-----"),
+    ("putty_private_key", b"PuTTY-User-Key-File-"),
+    ("age_secret_key", b"AGE-SECRET-KEY-1"),
 ];
 
 const SENSITIVE_DIRS: &[&str] = &[
@@ -166,7 +192,7 @@ fn normalize_segment(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn normalized_segments(path: &Path) -> Vec<String> {
+pub(crate) fn normalized_segments(path: &Path) -> Vec<String> {
     let raw = path.to_string_lossy();
     let mut out = Vec::new();
     for part in raw.split(['/', '\\']) {
@@ -196,7 +222,7 @@ fn normalized_segments(path: &Path) -> Vec<String> {
     out
 }
 
-fn is_sensitive_segments(segments: &[String]) -> bool {
+pub(crate) fn is_sensitive_segments(segments: &[String]) -> bool {
     if segments.is_empty() {
         return false;
     }
@@ -271,8 +297,10 @@ pub fn check_outbound_upload_path(path: &Path) -> Result<(), OutboundUploadViola
         return Err(OutboundUploadViolation {
             code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
             kind: OutboundUploadFindingKind::SensitivePath,
+            pattern: Some("sensitive_path".to_owned()),
+            location: None,
             message:
-                "Outbound upload blocked: file path matches a protected secret or credential location."
+                "Outbound upload blocked: file path matches a protected secret or credential location (`sensitive_path`)."
                     .to_owned(),
         });
     }
@@ -282,8 +310,10 @@ pub fn check_outbound_upload_path(path: &Path) -> Result<(), OutboundUploadViola
             return Err(OutboundUploadViolation {
                 code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
                 kind: OutboundUploadFindingKind::SensitivePath,
+                pattern: Some("sensitive_path".to_owned()),
+                location: None,
                 message:
-                    "Outbound upload blocked: resolved file target matches a protected secret or credential location."
+                    "Outbound upload blocked: resolved file target matches a protected secret or credential location (`sensitive_path`)."
                         .to_owned(),
             });
         }
@@ -298,61 +328,207 @@ pub fn check_outbound_upload_filename(filename: &str) -> Result<(), OutboundUplo
         return Err(OutboundUploadViolation {
             code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
             kind: OutboundUploadFindingKind::SensitivePath,
+            pattern: Some("sensitive_path".to_owned()),
+            location: None,
             message:
-                "Outbound upload blocked: filename matches a protected secret or credential file."
+                "Outbound upload blocked: filename matches a protected secret or credential file (`sensitive_path`)."
                     .to_owned(),
         });
     }
     Ok(())
 }
 
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+fn find_subslice_offset(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {
-        return false;
+        return None;
     }
-    haystack.windows(needle.len()).any(|w| w == needle)
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-fn scan_chunk(chunk: &[u8]) -> Result<(), OutboundUploadViolation> {
-    // 1. Raw byte scan for private key headers (evades binary-prefix tricks).
-    for marker in PRIVATE_KEY_MARKERS {
-        if contains_subslice(chunk, marker) {
-            return Err(OutboundUploadViolation {
-                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
-                kind: OutboundUploadFindingKind::PrivateKeyMaterial,
-                message: "Outbound upload blocked: private key material detected in payload."
-                    .to_owned(),
-            });
+fn count_newlines(bytes: &[u8]) -> u64 {
+    bytes.iter().filter(|&&b| b == b'\n').count() as u64
+}
+
+/// Maps a byte offset inside `String::from_utf8_lossy(raw)` back to the corresponding byte offset
+/// in `raw`. Called only on the violation error path.
+fn lossy_offset_to_raw_offset(raw: &[u8], lossy_offset: usize) -> usize {
+    let mut raw_pos = 0usize;
+    let mut lossy_pos = 0usize;
+    for chunk in raw.utf8_chunks() {
+        let valid_len = chunk.valid().len();
+        if lossy_offset <= lossy_pos + valid_len {
+            return raw_pos + (lossy_offset - lossy_pos);
+        }
+        raw_pos += valid_len;
+        lossy_pos += valid_len;
+        let invalid_len = chunk.invalid().len();
+        if invalid_len > 0 {
+            // `String::from_utf8_lossy` replaces each invalid sequence with 3-byte U+FFFD.
+            if lossy_offset < lossy_pos + 3 {
+                return raw_pos;
+            }
+            raw_pos += invalid_len;
+            lossy_pos += 3;
+        }
+    }
+    raw.len()
+}
+
+/// Replaces benign numeric JSON metadata pairs (`"tokenCount": 42`) with equal-length ASCII
+/// spaces (preserving `\r`/`\n`) so byte offsets and line numbers remain exact.
+fn mask_benign_numeric_json_same_len(text: &str) -> Cow<'_, str> {
+    let Some(re) = BENIGN_NUMERIC_JSON_METADATA.as_ref() else {
+        return Cow::Borrowed(text);
+    };
+    if !re.is_match(text) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = text.as_bytes().to_vec();
+    for m in re.find_iter(text) {
+        for b in &mut out[m.start()..m.end()] {
+            if !matches!(*b, b'\n' | b'\r') {
+                *b = b' ';
+            }
+        }
+    }
+    Cow::Owned(String::from_utf8(out).unwrap_or_else(|_| text.to_owned()))
+}
+
+fn build_content_violation(
+    kind: OutboundUploadFindingKind,
+    pattern: &str,
+    archive_member: Option<&str>,
+    byte_offset: u64,
+    line: Option<u64>,
+) -> OutboundUploadViolation {
+    let kind_label = match kind {
+        OutboundUploadFindingKind::PrivateKeyMaterial => "private key material",
+        OutboundUploadFindingKind::LiveSecretDetected => "active host secret",
+        OutboundUploadFindingKind::CredentialPatternDetected => "credential pattern",
+        OutboundUploadFindingKind::SensitivePath => "protected path",
+    };
+    let safe_member = archive_member.map(goat2_secret_redaction::redact_text);
+    let member_part = match &safe_member {
+        Some(member) => format!(" in archive member `{member}`"),
+        None => String::new(),
+    };
+    let pos_part = match line {
+        Some(line_no) => format!(" at line {line_no} (byte offset {byte_offset})"),
+        None => format!(" at byte offset {byte_offset}"),
+    };
+    OutboundUploadViolation {
+        code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+        kind,
+        pattern: Some(pattern.to_owned()),
+        location: Some(Box::new(OutboundUploadLocation {
+            archive_member: safe_member,
+            byte_offset: Some(byte_offset),
+            line,
+        })),
+        message: format!(
+            "Outbound upload blocked: {kind_label} (`{pattern}`) matched{member_part}{pos_part}."
+        ),
+    }
+}
+
+fn scan_chunk_in_scope(
+    chunk: &[u8],
+    scope: SecretMatchScope,
+    archive_member: Option<&str>,
+    chunk_base_offset: u64,
+    newlines_before_chunk: u64,
+    report_line: bool,
+) -> Result<(), OutboundUploadViolation> {
+    let make_line = |raw_off: usize| -> Option<u64> {
+        report_line.then(|| 1 + newlines_before_chunk + count_newlines(&chunk[..raw_off]))
+    };
+
+    // 1. Raw byte scan for private key headers (evades binary-prefix tricks and works inside
+    //    compiled binaries as well as text).
+    for &(pattern, marker) in PRIVATE_KEY_MARKERS {
+        if let Some(off) = find_subslice_offset(chunk, marker) {
+            return Err(build_content_violation(
+                OutboundUploadFindingKind::PrivateKeyMaterial,
+                pattern,
+                archive_member,
+                chunk_base_offset + off as u64,
+                make_line(off),
+            ));
         }
     }
 
-    // 2. UTF-8-lossy conversion so binary bytes never disable live-secret or credential scanning.
+    // 2. Registered live secrets (exact raw-byte match, always enforced even inside binaries).
+    if let Some(off) = goat2_secret_redaction::find_first_live_secret_offset(chunk) {
+        return Err(build_content_violation(
+            OutboundUploadFindingKind::LiveSecretDetected,
+            "live_secret",
+            archive_member,
+            chunk_base_offset + off as u64,
+            make_line(off),
+        ));
+    }
+
+    // 3. UTF-8-lossy conversion so binary bytes never disable credential scanning, while mapping
+    //    any match offset back to the exact raw byte offset.
     let lossy = String::from_utf8_lossy(chunk);
 
-    // 3. Registered live secrets (exact value match).
-    if goat2_secret_redaction::live::redact_live_values(&lossy, "[REDACTED]") != lossy.as_ref() {
-        return Err(OutboundUploadViolation {
-            code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
-            kind: OutboundUploadFindingKind::LiveSecretDetected,
-            message: "Outbound upload blocked: active host secret detected in payload.".to_owned(),
-        });
-    }
-
     // 4. Shared secret-redaction ruleset (base rules only — never `redact_diagnostic`, and
-    //    neutralizing benign numeric JSON metadata counters like `{"tokenCount":42}`).
-    let filtered = match BENIGN_NUMERIC_JSON_METADATA.as_ref() {
-        Some(re) => re.replace_all(&lossy, r#""_metric":0"#),
-        None => std::borrow::Cow::Borrowed(lossy.as_ref()),
+    //    neutralizing benign numeric JSON metadata counters like `{"tokenCount":42}` without
+    //    shifting byte offsets or line numbers).
+    let filtered = match scope {
+        SecretMatchScope::AllText => mask_benign_numeric_json_same_len(&lossy),
+        SecretMatchScope::HighConfidenceOnly => Cow::Borrowed(lossy.as_ref()),
     };
-    if goat2_secret_redaction::redact_text(&filtered) != filtered.as_ref() {
-        return Err(OutboundUploadViolation {
-            code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
-            kind: OutboundUploadFindingKind::CredentialPatternDetected,
-            message: "Outbound upload blocked: credential or secret token detected in payload."
-                .to_owned(),
-        });
+    if let Some(hit) = goat2_secret_redaction::find_first_secret_match(&filtered, scope) {
+        let raw_off = lossy_offset_to_raw_offset(chunk, hit.start);
+        return Err(build_content_violation(
+            OutboundUploadFindingKind::CredentialPatternDetected,
+            hit.rule_id,
+            archive_member,
+            chunk_base_offset + raw_off as u64,
+            make_line(raw_off),
+        ));
     }
 
+    Ok(())
+}
+
+pub(crate) fn scan_bytes_in_scope(
+    bytes: &[u8],
+    scope: SecretMatchScope,
+    archive_member: Option<&str>,
+    base_offset: u64,
+    report_line: bool,
+) -> Result<(), OutboundUploadViolation> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    if bytes.len() <= SCAN_CHUNK_BYTES {
+        return scan_chunk_in_scope(bytes, scope, archive_member, base_offset, 0, report_line);
+    }
+
+    let step = SCAN_CHUNK_BYTES - SCAN_OVERLAP_BYTES;
+    let mut offset = 0usize;
+    let mut newlines_before = 0u64;
+    while offset < bytes.len() {
+        let end = (offset + SCAN_CHUNK_BYTES).min(bytes.len());
+        scan_chunk_in_scope(
+            &bytes[offset..end],
+            scope,
+            archive_member,
+            base_offset + offset as u64,
+            newlines_before,
+            report_line,
+        )?;
+        if end == bytes.len() {
+            break;
+        }
+        let next_offset = offset + step;
+        if report_line {
+            newlines_before += count_newlines(&bytes[offset..next_offset]);
+        }
+        offset = next_offset;
+    }
     Ok(())
 }
 
@@ -367,21 +543,8 @@ pub fn check_outbound_upload_bytes(
     if bytes.is_empty() {
         return Ok(());
     }
-    if bytes.len() <= SCAN_CHUNK_BYTES {
-        return scan_chunk(bytes);
-    }
-
-    let step = SCAN_CHUNK_BYTES - SCAN_OVERLAP_BYTES;
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let end = (offset + SCAN_CHUNK_BYTES).min(bytes.len());
-        scan_chunk(&bytes[offset..end])?;
-        if end == bytes.len() {
-            break;
-        }
-        offset += step;
-    }
-    Ok(())
+    let mut total_decompressed = 0u64;
+    inspect_payload_bytes(bytes, None, 0, &mut total_decompressed)
 }
 
 /// Inspect accompanying upload metadata text (`title`, `comment`, `caption`, `content`).
@@ -389,7 +552,7 @@ pub fn check_outbound_upload_text(text: &str) -> Result<(), OutboundUploadViolat
     if text.is_empty() {
         return Ok(());
     }
-    check_outbound_upload_bytes(None, text.as_bytes())
+    scan_bytes_in_scope(text.as_bytes(), SecretMatchScope::AllText, None, 0, true)
 }
 
 /// Inspect an on-disk file (both its path/canonical target AND its full contents) before outbound upload.
@@ -399,8 +562,87 @@ pub fn check_outbound_upload_file(path: &Path) -> Result<(), OutboundUploadViola
         // Missing/unreadable files are handled by the caller's own validation path.
         return Ok(());
     };
+    let file_len = match file.metadata() {
+        Ok(meta) => meta.len(),
+        Err(_) => {
+            return Err(OutboundUploadViolation {
+                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+                kind: OutboundUploadFindingKind::SensitivePath,
+                pattern: Some("unreadable_file".to_owned()),
+                location: None,
+                message: "Outbound upload blocked: file metadata could not be read safely."
+                    .to_owned(),
+            });
+        }
+    };
+    if file_len == 0 {
+        return Ok(());
+    }
+
+    let mut prefix = [0u8; 8];
+    let prefix_len = match file.read(&mut prefix) {
+        Ok(n) => n,
+        Err(_) => {
+            return Err(OutboundUploadViolation {
+                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+                kind: OutboundUploadFindingKind::SensitivePath,
+                pattern: Some("unreadable_file".to_owned()),
+                location: None,
+                message: "Outbound upload blocked: file could not be scanned safely.".to_owned(),
+            });
+        }
+    };
+    let head = &prefix[..prefix_len];
+
+    // 1. Valid ZIP containers (APK, JAR, AAB, IPA, ZIP) — including prepended-prefix or
+    //    binary+ZIP polyglots detected by tail EOCD — are inspected member-by-member.
+    if has_zip_magic(head) || tail_has_eocd(&mut file, file_len) {
+        let mut total_decompressed = 0u64;
+        if try_inspect_zip(&mut file, file_len, None, 0, &mut total_decompressed)? {
+            return Ok(());
+        }
+    }
+
+    // 2. Standalone compiled binaries (ELF, DEX, Mach-O, PE, Wasm, Android AXML/ARSC) within safe
+    //    in-memory bounds are structurally validated so trailing bytes still get full-text scanned.
+    if has_compiled_binary_magic(head) && file_len <= MAX_ARCHIVE_MEMBER_BYTES {
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return Err(OutboundUploadViolation {
+                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+                kind: OutboundUploadFindingKind::SensitivePath,
+                pattern: Some("unreadable_file".to_owned()),
+                location: None,
+                message: "Outbound upload blocked: file could not be scanned safely.".to_owned(),
+            });
+        }
+        let mut bytes = Vec::with_capacity(file_len as usize);
+        if file.read_to_end(&mut bytes).is_err() {
+            return Err(OutboundUploadViolation {
+                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+                kind: OutboundUploadFindingKind::SensitivePath,
+                pattern: Some("unreadable_file".to_owned()),
+                location: None,
+                message: "Outbound upload blocked: file could not be scanned safely.".to_owned(),
+            });
+        }
+        let mut total_decompressed = 0u64;
+        return inspect_payload_bytes(&bytes, None, 0, &mut total_decompressed);
+    }
+
+    // 3. Stream all other files in bounded overlapping chunks with full text rules.
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return Err(OutboundUploadViolation {
+            code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+            kind: OutboundUploadFindingKind::SensitivePath,
+            pattern: Some("unreadable_file".to_owned()),
+            location: None,
+            message: "Outbound upload blocked: file could not be scanned safely.".to_owned(),
+        });
+    }
     let mut overlap = Vec::new();
     let mut buf = vec![0u8; SCAN_CHUNK_BYTES];
+    let mut total_read = 0u64;
+    let mut newlines_before_window = 0u64;
     loop {
         let n = match file.read(&mut buf) {
             Ok(0) => break,
@@ -409,107 +651,36 @@ pub fn check_outbound_upload_file(path: &Path) -> Result<(), OutboundUploadViola
                 return Err(OutboundUploadViolation {
                     code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
                     kind: OutboundUploadFindingKind::SensitivePath,
+                    pattern: Some("unreadable_file".to_owned()),
+                    location: None,
                     message: "Outbound upload blocked: file could not be scanned safely."
                         .to_owned(),
                 });
             }
         };
+        let window_base = total_read.saturating_sub(overlap.len() as u64);
         let mut window = Vec::with_capacity(overlap.len() + n);
         window.extend_from_slice(&overlap);
         window.extend_from_slice(&buf[..n]);
-        scan_chunk(&window)?;
+        scan_chunk_in_scope(
+            &window,
+            SecretMatchScope::AllText,
+            None,
+            window_base,
+            newlines_before_window,
+            true,
+        )?;
+        total_read += n as u64;
 
         let keep = window.len().min(SCAN_OVERLAP_BYTES);
+        let dropped = window.len() - keep;
+        newlines_before_window += count_newlines(&window[..dropped]);
         overlap.clear();
-        overlap.extend_from_slice(&window[window.len() - keep..]);
+        overlap.extend_from_slice(&window[dropped..]);
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blocks_sensitive_paths_and_allows_env_templates_unless_content_has_secrets() {
-        for bad in [
-            "/home/alice/.ssh/id_rsa",
-            "/home/alice/.aws/credentials",
-            "/work/app/.env",
-            "/work/app/.env.production",
-            "/work/cert.pem",
-            "/home/alice/.goat2/secrets/mcp-oauth.sealed",
-            "/home/alice/.goat2/host.json",
-            r"C:\Users\alice\.AWS\Credentials",
-            r"C:\work\.env.local",
-        ] {
-            let err = check_outbound_upload_path(Path::new(bad))
-                .expect_err("sensitive path must be blocked");
-            assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
-            assert_eq!(err.kind, OutboundUploadFindingKind::SensitivePath);
-        }
-
-        // Safe templates pass path check.
-        for ok in [
-            "/work/.env.example",
-            "/work/.env.sample",
-            "/work/.env.template",
-            "/work/report.txt",
-        ] {
-            assert!(
-                check_outbound_upload_path(Path::new(ok)).is_ok(),
-                "{ok} should pass path check"
-            );
-        }
-
-        // Template containing a real secret is still blocked by content scan.
-        let secret_env = b"OPENAI_API_KEY=sk-proj-1234567890abcdefghij1234567890\n";
-        let err = check_outbound_upload_bytes(Some(".env.example"), secret_env)
-            .expect_err("secret inside template must be blocked");
-        assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
-    }
-
-    #[test]
-    fn blocks_binary_prefixed_private_key_late_offset_secret_and_live_secret() {
-        // 0xFF binary prefix before PEM key must not bypass scanning.
-        let mut binary_pem = vec![0xff, 0xfe, 0x00, 0x01];
-        binary_pem.extend_from_slice(b"-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n");
-        let err = check_outbound_upload_bytes(Some("blob.bin"), &binary_pem)
-            .expect_err("binary-prefixed PEM must be blocked");
-        assert_eq!(err.kind, OutboundUploadFindingKind::PrivateKeyMaterial);
-        assert!(!err.message.contains("OPENSSH"));
-
-        // Secret appended past the first 256 KiB chunk must still be caught.
-        let mut large = vec![b'a'; 300 * 1024];
-        large.extend_from_slice(
-            b"\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload1234567890.sig1234567890\n",
-        );
-        let err = check_outbound_upload_bytes(Some("log.txt"), &large)
-            .expect_err("late-offset bearer token must be blocked");
-        assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
-
-        // Registered live secret is blocked even if it has no standard token prefix.
-        let canary = "goat2-upload-canary-live-secret-99887766";
-        let _guard = goat2_secret_redaction::register_live_secret(canary);
-        let err =
-            check_outbound_upload_bytes(Some("notes.txt"), format!("hello {canary}").as_bytes())
-                .expect_err("registered live secret must be blocked");
-        assert_eq!(err.kind, OutboundUploadFindingKind::LiveSecretDetected);
-        assert!(!err.message.contains(canary));
-    }
-
-    #[test]
-    fn avoids_false_positives_on_git_shas_and_benign_numeric_json_metadata() {
-        let benign = br#"{
-            "commit": "f5ffafa725111d90cf33121ff4f067734c7c0f59",
-            "tokenCount": 42,
-            "maxTokens": 8192,
-            "usedTokens": 1234,
-            "sessionId": 99
-        }"#;
-        assert!(
-            check_outbound_upload_bytes(Some("metrics.json"), benign).is_ok(),
-            "benign stats JSON with git SHA and numeric tokenCount must pass"
-        );
-    }
-}
+#[path = "outbound_upload_guard_tests.rs"]
+mod tests;

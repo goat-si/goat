@@ -21,6 +21,7 @@ import {
 import {
   runSuite4HumanYieldAndMustLookAgain,
   runSuite5SecurityNegativesAndLargeChunking,
+  runSuite6SensitiveSurfaceRefusals,
 } from "./suites-security.ts";
 
 // ---------------------------------------------------------------------------
@@ -166,9 +167,9 @@ async function runSuite1LifecycleAndRedaction(
 }
 
 // ---------------------------------------------------------------------------
-// Suite 2: User Tab Claim & Blind-Fill
+// Suite 2: User Tab Claim & Secret Fill Refusal
 // ---------------------------------------------------------------------------
-async function runSuite2UserClaimAndBlindFill(
+async function runSuite2UserClaimAndSecretFillRefusal(
   harness: ChromeExtensionE2EHarness,
   fixtures: FixtureServers,
 ): Promise<string> {
@@ -249,7 +250,7 @@ async function runSuite2UserClaimAndBlindFill(
     assert.equal(badClose.ok, false);
     assert.equal(badClose.error?.code, "user_owned_tab");
 
-    // Isolated-world blind-fill (and verify grantUniversalAccess: true is blocked by firewall)
+    // Isolated-world secret fill is refused (and grantUniversalAccess: true is blocked by firewall)
     const frameTree = assertOkResult(
       await harness.cdpCall(userTabId, "Page.getFrameTree"),
       "Page.getFrameTree",
@@ -280,30 +281,26 @@ async function runSuite2UserClaimAndBlindFill(
 
     const secretValue = "sk-e2e-blind-99887766";
     harness.clearEvents();
-    const fillRes = assertOkResult(
-      await harness.cdpCall(userTabId, "Runtime.evaluate", {
-        contextId,
-        expression: `(() => {
-          const el = document.getElementById("secret-input");
-          el.value = ${JSON.stringify(secretValue)};
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          document.getElementById("submit-secret").click();
-          return { filled: true, length: el.value.length };
-        })()`,
-        returnByValue: true,
-      }),
-      "isolated-world blind fill",
-    );
-    const fillInner = isRecord(fillRes["result"]) ? fillRes["result"] : {};
-    const fillVal = isRecord(fillInner["value"]) ? fillInner["value"] : {};
-    assert.equal(fillVal["filled"], true);
-    assert.equal(fillVal["length"], secretValue.length);
+    const fillRes = await harness.cdpCall(userTabId, "Runtime.evaluate", {
+      contextId,
+      expression: `(() => {
+        const el = document.getElementById("secret-input");
+        el.value = ${JSON.stringify(secretValue)};
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("submit-secret").click();
+        return { filled: true, length: el.value.length };
+      })()`,
+      returnByValue: true,
+    });
+    assert.equal(fillRes.ok, false, "agent secret fill must be refused");
+    assert.equal(fillRes.error?.code, "sensitive_surface");
+    assert.equal(fillRes.error?.nothingSent, true);
 
     const bodyText = await evalTabValue<string>(harness, userTabId, `document.body.innerText`, {
       readOnly: true,
     });
     assert.equal(bodyText.includes(secretValue), false, "DOM innerText must not echo plaintext secret");
-    assert.ok(bodyText.includes(String(secretValue.length)), "page should observe filled length");
+    assert.ok(bodyText.includes("0"), "page must retain an empty secret field");
 
     assertOkResult(await harness.cdpCall(userTabId, "Accessibility.enable"), "Accessibility.enable");
     const axTree = assertOkResult(
@@ -328,7 +325,7 @@ async function runSuite2UserClaimAndBlindFill(
       .catch(() => {});
   }
 
-  return "in-place user claim (no group move) + stale_tab_mention + isolated-world blind-fill (0 plaintext echo)";
+  return "in-place user claim (no group move) + stale_tab_mention + isolated-world secret fill refused (0 plaintext echo)";
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +515,11 @@ async function main(): Promise<void> {
     console.log(
       `E2E Chromium launched (${activeHarness.chromeBin}), extensionId=${activeHarness.extensionId}, profileKey=${activeHarness.handshake.profileKey}`,
     );
+    // Queue behind the authentication-time session write before issuing the first lifecycle RPC.
+    await activeHarness.oracle.evalInExtensionServiceWorker(
+      activeHarness.extensionId,
+      `chrome.storage.session.get(null).then(() => true)`,
+    );
 
     // Explicit loopback allowlist for local E2E fixture servers (default UrlGuard fails closed on loopback).
     assertOkValue(
@@ -536,8 +538,8 @@ async function main(): Promise<void> {
         run: () => runSuite1LifecycleAndRedaction(activeHarness, fixtures),
       },
       {
-        name: "Suite 2: User Tab Claim & Blind-Fill",
-        run: () => runSuite2UserClaimAndBlindFill(activeHarness, fixtures),
+        name: "Suite 2: User Tab Claim & Secret Fill Refusal",
+        run: () => runSuite2UserClaimAndSecretFillRefusal(activeHarness, fixtures),
       },
       {
         name: "Suite 3: OOPIF + Closed Shadow DOM + COOP Survival",
@@ -550,6 +552,10 @@ async function main(): Promise<void> {
       {
         name: "Suite 5: Security Negatives & > 2 MiB Chunked Transfer",
         run: () => runSuite5SecurityNegativesAndLargeChunking(activeHarness, fixtures),
+      },
+      {
+        name: "Suite 6: Sensitive Surface Refusals",
+        run: () => runSuite6SensitiveSurfaceRefusals(activeHarness, fixtures),
       },
     ];
 

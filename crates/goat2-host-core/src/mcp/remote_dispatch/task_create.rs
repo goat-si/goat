@@ -40,6 +40,9 @@ pub async fn task_create(
     };
 
     if let Some(peer_host) = remote_host {
+        if let Some(why) = crate::bot::tools::remote_refusal(host, &caller.thread_id) {
+            return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
+        }
         // A keyed task's receipt on this machine decides first, as a launch's (SentLaunch).
         let sent = match SentLaunch::check(host, caller, args.client_request_id.as_deref(), {
             let mut unkeyed = args.clone();
