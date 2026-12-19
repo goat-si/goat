@@ -36,7 +36,7 @@ Codex GPT-6.1 Terra xhigh, round 1 FAIL:
   so on every root disposal would also end dictation on an activity recreation; it needs the app-root owner (A1).
 - Round 2 PASS (scope answer accepted). Its P2 on Stop and send calling a callback captured at the tap is fixed: the
   button now calls the controller's send, which reads the latest callback after transcription. Open P2: a new
-  \`draft\` binding or \`label\` still recreates the composer controller and drops a pending Stop and send; callers must
+  `draft` binding or `label` still recreates the composer controller and drops a pending Stop and send; callers must
   remember the binding (the mount table row does).
 - The new Compose test runs on SDK 35 in its own Robolectric sandbox: on SDK 34 it bound Compose's main dispatcher
   first and broke 22 later Compose tests in the same JVM (as the A1 devlog describes).
