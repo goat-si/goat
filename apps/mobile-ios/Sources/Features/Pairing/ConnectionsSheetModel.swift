@@ -36,6 +36,7 @@ public final class ConnectionsSheetModel {
 
     @ObservationIgnored private let client: any SettingsMachinesClienting
     @ObservationIgnored private let routing: DevicePullRequestRoutingStore?
+    @ObservationIgnored private let showsRouting: Bool
     @ObservationIgnored private let onAdd: @MainActor () -> Void
     /// Runs after a successful removal so the workspace (and the next sheet) no longer lists the machine.
     @ObservationIgnored private let onRemoved: @MainActor () async -> Void
@@ -43,11 +44,13 @@ public final class ConnectionsSheetModel {
     public init(
         client: any SettingsMachinesClienting,
         routing: DevicePullRequestRoutingStore? = nil,
+        showsRouting: Bool = PullRequestRoutingSwitch.showsSection,
         onRemoved: @escaping @MainActor () async -> Void = {},
         onAdd: @escaping @MainActor () -> Void
     ) {
         self.client = client
         self.routing = routing
+        self.showsRouting = showsRouting
         self.onRemoved = onRemoved
         self.onAdd = onAdd
     }
@@ -135,7 +138,7 @@ public final class ConnectionsSheetModel {
 
     /// Hidden with no environment (RN returns null for an empty catalog, `PullRequestRoutingSettings.tsx:30`).
     public var pullRequestRouting: SettingsPullRequestRoutingPresentation? {
-        guard !routingMachines.isEmpty, !records.isEmpty else { return nil }
+        guard showsRouting, !routingMachines.isEmpty, !records.isEmpty else { return nil }
         let rows = routingMachines.map { machine in
             SettingsPullRequestRoutingRow(
                 id: machine.id,

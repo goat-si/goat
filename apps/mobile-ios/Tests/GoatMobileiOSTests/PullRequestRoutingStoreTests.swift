@@ -6,18 +6,19 @@ import XCTest
 /// Environments sheet shows the section whenever an environment is paired.
 @MainActor
 final class PullRequestRoutingStoreTests: XCTestCase {
-    private var suite = ""
-    private var defaults: UserDefaults!
+    private let suite = "routing-tests-\(UUID().uuidString)"
+    private lazy var defaults: UserDefaults = UserDefaults(suiteName: suite)!
 
-    override func setUp() {
-        super.setUp()
-        suite = "routing-tests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suite)
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
+        try await super.tearDown()
     }
 
-    override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
-        super.tearDown()
+    /// The paired machines a store reads; tests change them between loads.
+    @MainActor
+    private final class Machines {
+        var list: [MachineSummary]
+        init(_ list: [MachineSummary]) { self.list = list }
     }
 
     private static func machine(_ id: String, address: String = "192.168.1.4:47021", route: ConnectionRouteKind? = .directLAN) -> MachineSummary {
@@ -25,20 +26,51 @@ final class PullRequestRoutingStoreTests: XCTestCase {
     }
 
     func testAChoicePersistsPerEnvironmentAndAChangedAddressRevokesIt() async throws {
-        var machines = [Self.machine("mac-studio"), Self.machine("cc-linux-01", address: "100.64.0.9:47021", route: .tailscaleDirect)]
-        let store = DevicePullRequestRoutingStore(defaults: defaults) { machines }
+        let machines = Machines([Self.machine("mac-studio"), Self.machine("cc-linux-01", address: "100.64.0.9:47021", route: .tailscaleDirect)])
+        let store = DevicePullRequestRoutingStore(defaults: defaults) { machines.list }
         let first = try await store.load()
         XCTAssertEqual(first.map(\.permission), [.off, .off])
         XCTAssertEqual(first.first?.subtitle, "192.168.1.4:47021")
         try await store.save(environmentID: "mac-studio", permission: .read)
 
-        let reopened = DevicePullRequestRoutingStore(defaults: defaults) { machines }
+        let reopened = DevicePullRequestRoutingStore(defaults: defaults) { machines.list }
         let again = try await reopened.load()
         XCTAssertEqual(again.map(\.permission), [.read, .off], "the choice outlives the store")
 
-        machines[0] = Self.machine("mac-studio", address: "192.168.1.99:47021")
+        machines.list[0] = Self.machine("mac-studio", address: "192.168.1.99:47021")
         let moved = try await reopened.load()
         XCTAssertEqual(moved.first?.permission, .off, "a changed address revokes the trust")
+
+        machines.list[0] = Self.machine("mac-studio")
+        let back = try await reopened.load()
+        XCTAssertEqual(back.first?.permission, .off, "returning to the old address does not bring the trust back")
+    }
+
+    /// A save trusts the endpoint the row showed; if the address moved since, it refuses.
+    func testASaveForAnAddressThatMovedSinceTheRowLoadedIsRefused() async throws {
+        let machines = Machines([Self.machine("mac-studio")])
+        let store = DevicePullRequestRoutingStore(defaults: defaults) { machines.list }
+        _ = try await store.load()
+        machines.list[0] = Self.machine("mac-studio", address: "10.0.0.7:47021")
+        do {
+            try await store.save(environmentID: "mac-studio", permission: .readWrite)
+            XCTFail("the save must not trust an address the row never showed")
+        } catch {}
+        let rows = try await store.load()
+        XCTAssertEqual(rows.first?.permission, .off)
+    }
+
+    /// A machine removed elsewhere (Settings detail) leaves the list; its trust goes with it.
+    func testAMachineRemovedElsewhereLosesItsTrust() async throws {
+        let machines = Machines([Self.machine("mac-studio"), Self.machine("cc-linux-01", address: "100.64.0.9:47021")])
+        let store = DevicePullRequestRoutingStore(defaults: defaults) { machines.list }
+        _ = try await store.load()
+        try await store.save(environmentID: "mac-studio", permission: .read)
+        machines.list.removeFirst()
+        _ = try await store.load()
+        machines.list.insert(Self.machine("mac-studio"), at: 0)
+        let rows = try await store.load()
+        XCTAssertEqual(rows.first?.permission, .off, "pairing it again starts untrusted")
     }
 
     func testAMachineWithoutAnAddressCannotBeTrustedAndRemovalForgets() async throws {
@@ -57,11 +89,11 @@ final class PullRequestRoutingStoreTests: XCTestCase {
     func testTheEnvironmentsSheetShowsRoutingWhenAMachineIsPaired() async throws {
         let machines = [Self.machine("mac-studio")]
         let store = DevicePullRequestRoutingStore(defaults: defaults) { machines }
-        let empty = ConnectionsSheetModel(client: NoMachines(), routing: store, onAdd: {})
+        let empty = ConnectionsSheetModel(client: NoMachines(), routing: store, showsRouting: true, onAdd: {})
         await empty.load()
         XCTAssertNil(empty.pullRequestRouting)
 
-        let model = ConnectionsSheetModel(client: NoMachines(), routing: store, onAdd: {})
+        let model = ConnectionsSheetModel(client: NoMachines(), routing: store, showsRouting: true, onAdd: {})
         model.adopt(machines)
         await model.refreshRouting()
         let section = try XCTUnwrap(model.pullRequestRouting)
@@ -72,6 +104,16 @@ final class PullRequestRoutingStoreTests: XCTestCase {
         XCTAssertEqual(model.pullRequestRouting?.rows.first?.valueLabel, "Read PRs")
         let persisted = try await store.load()
         XCTAssertEqual(persisted.first?.permission, .read)
+    }
+
+    /// Coordinator ruling on P15B-06: unmounted until the PR lane reads the choice (`PullRequestRoutingSwitch`).
+    func testTheSectionStaysUnmountedByDefault() async {
+        XCTAssertFalse(PullRequestRoutingSwitch.showsSection)
+        let store = DevicePullRequestRoutingStore(defaults: defaults) { [Self.machine("mac-studio")] }
+        let model = ConnectionsSheetModel(client: NoMachines(), routing: store, onAdd: {})
+        model.adopt([Self.machine("mac-studio")])
+        await model.refreshRouting()
+        XCTAssertNil(model.pullRequestRouting)
     }
 
     private final class NoMachines: SettingsMachinesClienting {

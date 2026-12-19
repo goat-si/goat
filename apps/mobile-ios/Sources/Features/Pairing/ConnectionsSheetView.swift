@@ -77,7 +77,9 @@ public struct ConnectionsSheetView: View {
             }
         }
         .task { if model.phase == .loading { await model.load() } }
-        .task(id: model.records.map(\.id)) { await model.refreshRouting() }
+        // Any change of a row (an address included) reloads the routing rows, so a choice never trusts an endpoint
+        // the row did not show.
+        .task(id: model.records) { await model.refreshRouting() }
         .alert(model.routingSaveAlert?.title ?? "", isPresented: routingAlertPresented) {
             Button("OK", role: .cancel) { model.dismissRoutingAlert() }
         } message: {
