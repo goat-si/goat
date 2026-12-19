@@ -38,6 +38,9 @@ class NewTaskSendBlockedRobolectricTest {
         assertTrue("an enabled Send while blocked", ui.enabledStates("Send message").none { it })
         assertTrue("the disabled Send names the reason", false in ui.enabledStates(reason))
         assertTrue(noBranches.startRequests.isEmpty())
+        // N7-211: while the start runs, the project control is off too.
+        worktree.edit { it.copy(submitting = true) }
+        assertTrue("an enabled project control while starting", ui.enabledStates("goat").none { it })
         worktree.close()
 
         val readOnly = DelayedNewTaskClient().apply {

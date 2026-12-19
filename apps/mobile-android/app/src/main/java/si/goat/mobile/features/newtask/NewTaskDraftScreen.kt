@@ -163,7 +163,7 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
             if (!draftContextIsCompact(maxHeight.value)) {
                 Column(Modifier.fillMaxSize().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Spacer(Modifier.weight(1f))
-                    DraftHero(project, chooseProject, environmentControl)
+                    DraftHero(project, !state.submitting, chooseProject, environmentControl)
                     Spacer(Modifier.weight(2f))
                 }
             } else {
@@ -176,6 +176,7 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
                         label = label,
                         accessibilityLabel = label,
                         icon = Icons.Outlined.Folder,
+                        enabled = !state.submitting,
                         onClick = chooseProject,
                         modifier = Modifier.weight(1f, fill = false),
                     )
@@ -236,7 +237,7 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
 
 /** RN hero (NewTaskDraftScreen.tsx:1052-1110): "What should we build in {project}?" or, with no project, "What should we work on?". */
 @Composable
-private fun DraftHero(project: NewTaskProject, onChooseProject: () -> Unit, environmentControl: @Composable () -> Unit) {
+private fun DraftHero(project: NewTaskProject, enabled: Boolean, onChooseProject: () -> Unit, environmentControl: @Composable () -> Unit) {
     val colors = GoatTheme.colors
     val heroStyle = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp, fontWeight = FontWeight.Medium)
     Column(
@@ -247,7 +248,7 @@ private fun DraftHero(project: NewTaskProject, onChooseProject: () -> Unit, envi
         if (project.isScratch) {
             Text("What should we work on?", style = heroStyle, color = colors.foreground, textAlign = TextAlign.Center)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                NewTaskInlineControl(label = "No project", accessibilityLabel = "No project", icon = Icons.Outlined.Folder, onClick = onChooseProject)
+                NewTaskInlineControl(label = "No project", accessibilityLabel = "No project", icon = Icons.Outlined.Folder, enabled = enabled, onClick = onChooseProject)
                 environmentControl()
             }
         } else {
@@ -258,13 +259,13 @@ private fun DraftHero(project: NewTaskProject, onChooseProject: () -> Unit, envi
                     Text(
                         text = project.title,
                         style = heroStyle.copy(textDecoration = TextDecoration.Underline),
-                        color = colors.foreground,
+                        color = if (enabled) colors.foreground else colors.foregroundTertiary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .widthIn(max = 250.dp)
                             .semantics { contentDescription = project.title }
-                            .clickable(role = Role.Button, onClickLabel = "Opens the project picker", onClick = onChooseProject),
+                            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Opens the project picker", onClick = onChooseProject),
                     )
                     Text("?", style = heroStyle, color = colors.foreground)
                 }
