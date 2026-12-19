@@ -18,6 +18,7 @@ public final class SettingsMachineDetailViewModel {
     @ObservationIgnored private let providerClient: (any GoatCoreClientProtocol)?
     @ObservationIgnored private let scope: SettingsScopeStore?
     @ObservationIgnored private let scopeMachines: @MainActor () -> [SettingsMachineRecord]
+    @ObservationIgnored private var loadGeneration = 0
     private var providerEnvironment: SettingsProviderEnvironment?
     @ObservationIgnored private let onRemoved: @MainActor (String) -> Void
     private var loaded = false
@@ -43,23 +44,52 @@ public final class SettingsMachineDetailViewModel {
         self.scopeMachines = scopeMachines
     }
 
+    var providerConnected: Bool {
+        providerClient?.canLoadProviderAccounts == true && canOpen(.settingsProviderAccounts)
+            && scopeMachines().contains { $0.id == environmentID && $0.isOnline }
+    }
+
     public func load() async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        providerEnvironment = nil
+        actionError = nil
         do {
-            records = try await client.loadMachines()
+            let machines = try await client.loadMachines()
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            records = machines
             loaded = true
-            providerEnvironment = nil
-            if machine?.isOnline == true, let providerClient, providerClient.canLoadProviderAccounts {
-                do {
-                    let environment = try await providerClient.loadProviderAccounts(environmentID: environmentID)
-                    if environment.id == environmentID { providerEnvironment = environment }
-                } catch {
-                    actionError = SettingsHostErrorText.message(error)
-                }
+        } catch {
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            records = []
+            loaded = false
+            actionError = SettingsHostErrorText.message(error)
+            return
+        }
+        guard machine?.isOnline == true, providerConnected, let providerClient else { return }
+        do {
+            let environment = try await providerClient.loadProviderAccounts(environmentID: environmentID)
+            guard generation == loadGeneration, !Task.isCancelled, providerConnected else { return }
+            if environment.id == environmentID { providerEnvironment = environment }
+        } catch {
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            actionError = SettingsHostErrorText.message(error)
+        }
+    }
+
+    func observeProviders() async {
+        guard machine?.isOnline == true, providerConnected, let providerClient else { return }
+        let generation = loadGeneration
+        do {
+            let updates = try await providerClient.subscribeProviderAccounts(environmentID: environmentID)
+            for try await environment in updates {
+                guard generation == loadGeneration, !Task.isCancelled, providerConnected else { return }
+                providerEnvironment = environment.id == environmentID ? environment : nil
+                actionError = nil
             }
         } catch {
-            records = []
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             providerEnvironment = nil
-            loaded = false
             actionError = SettingsHostErrorText.message(error)
         }
     }
@@ -74,8 +104,7 @@ public final class SettingsMachineDetailViewModel {
 
     public var providerSignInActions: [SettingsMachineProviderSignInAction] {
         guard let environment = providerEnvironment, environment.isOutdated == false,
-              machine?.isOnline == true, scope != nil,
-              providerClient?.canLoadProviderAccounts == true, canOpen(.settingsProviderAccounts) else { return [] }
+              machine?.isOnline == true, scope != nil, providerConnected else { return [] }
         return environment.providers.compactMap { provider in
             guard provider.enabled, let sourceID = provider.authSourceInstanceID,
                   let status = provider.status, status != "ready" else { return nil }

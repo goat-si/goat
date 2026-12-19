@@ -139,7 +139,10 @@ public struct SettingsMachineDetailPage: View {
         } message: {
             Text(model.removePrompt?.message ?? "")
         }
-        .task { await model.load() }
+        .task(id: model.providerConnected) {
+            await model.load()
+            if !Task.isCancelled { await model.observeProviders() }
+        }
     }
 
     private var promptPresented: Binding<Bool> {

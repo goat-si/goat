@@ -62,7 +62,9 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     let mediaStudioBacking = PreviewMediaStudioClient()
     let newTask = PreviewNewTaskBacking()
     let providerAccounts = PreviewProviderAccountsBacking()
-    let macStudioProviderAccounts = PreviewProviderAccountsBacking(macStudio: true)
+    let workspaceProviderAccounts = Dictionary(uniqueKeysWithValues: PreviewGoatCoreFixtures.sampleMachines.map {
+        ($0.id, PreviewProviderAccountsBacking(machine: $0))
+    })
     let backgroundWork = PreviewBackgroundWorkBacking()
     let hostNotifications = PreviewHostNotificationsBacking()
     let threadSettings = PreviewThreadSettingsBacking()

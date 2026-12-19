@@ -92,3 +92,42 @@ extension SettingsMachineProviderSignInTests {
         #expect(model.providerSignInActions == [action])
     }
 }
+
+extension SettingsMachineProviderSignInTests {
+    @Test func providerStreamRequiresFreshEnabledSiblingAndRegisteredDestination() async throws {
+        let client = PreviewGoatCoreClient()
+        let machines = PreviewGoatCoreFixtures.sampleMachines.map(SettingsMachineRecord.init(summary:))
+        let backing = try #require(client.workspaceProviderAccounts["mac-studio"])
+        let context = SettingsPageContext(client: client, preferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
+            identity: .preview, machines: { machines }, scope: SettingsScopeStore())
+        let model = SettingsPageDestinations.machineDetailModel(context, environmentID: "mac-studio", open: { _ in })
+        await model.load()
+        let original = try #require(model.providerSignInActions.first)
+        let fresh = try await client.loadProviderAccounts(environmentID: "mac-studio")
+        for (outdated, enabled, status, source) in [
+            (true, true, "needs_auth", "codex"), (false, false, "needs_auth", "codex"),
+            (false, true, "ready", "codex"), (false, true, "needs_auth", nil),
+            (nil, true, "needs_auth", "codex"), (false, true, nil, "codex")
+        ] as [(Bool?, Bool, String?, String?)] {
+            let provider = SettingsProviderAccount(instanceID: original.id, driver: "codex", displayName: nil,
+                enabled: enabled, installed: true, authStatus: "unauthenticated", authType: nil, email: nil,
+                canLogout: nil, canAuthenticate: nil, documentationURL: nil, modelRoute: nil, status: status,
+                authSourceInstanceID: source)
+            backing.lock.withLock {
+                backing.environment = SettingsProviderEnvironment(id: fresh.id, label: fresh.label, canManageProviders: true,
+                    canMutateProviderInstance: true, canRefreshProviders: true, canRemoveAuthMethod: true,
+                    supportsProviderInstancePreconditions: true, providerInstances: [:], providers: [provider], isOutdated: outdated)
+            }
+            await model.observeProviders()
+            #expect(!model.showsProviders)
+            backing.lock.withLock { backing.environment = fresh }
+            await model.observeProviders()
+            #expect(model.providerSignInActions == [original])
+        }
+        let unavailable = SettingsPageContext(client: client, preferences: context.preferences,
+            identity: .preview, machines: { machines }, hostedByNavigator: true, canOpenExternal: { _ in false })
+        let hidden = SettingsPageDestinations.machineDetailModel(unavailable, environmentID: fresh.id, open: { _ in })
+        await hidden.load()
+        #expect(!hidden.showsProviders)
+    }
+}

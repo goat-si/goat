@@ -11,8 +11,9 @@ final class PreviewProviderAccountsBacking: @unchecked Sendable {
                                            installed: true, authStatus: "unauthenticated", authType: nil, email: nil,
                                            canLogout: true, canAuthenticate: true, documentationURL: nil, modelRoute: "default")]
     )
-    init(macStudio: Bool = false) {
-        if macStudio {
+    init(machine: MachineSummary? = nil) {
+        guard let machine else { return }
+        if machine.id == "mac-studio" {
             environment = SettingsProviderEnvironment(
                 id: "mac-studio", label: "Mac Studio", canManageProviders: true, canMutateProviderInstance: true,
                 canRefreshProviders: true, canRemoveAuthMethod: true, supportsProviderInstancePreconditions: true,
@@ -26,6 +27,11 @@ final class PreviewProviderAccountsBacking: @unchecked Sendable {
                         installed: true, authStatus: "unauthenticated", authType: nil, email: nil, canLogout: true,
                         canAuthenticate: true, documentationURL: nil, modelRoute: nil, status: "needs_auth", authSourceInstanceID: "codex")
                 ], isOutdated: false)
+        } else {
+            environment = SettingsProviderEnvironment(
+                id: machine.id, label: machine.name, canManageProviders: false, canMutateProviderInstance: false,
+                canRefreshProviders: false, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
+                providerInstances: [:], providers: [], isOutdated: false)
         }
     }
     var states: [String: SettingsProviderAuthState] = [:]
@@ -44,18 +50,18 @@ final class PreviewProviderAccountsBacking: @unchecked Sendable {
 extension PreviewGoatCoreClient {
     public var canLoadProviderAccounts: Bool { true }
     public func loadProviderAccounts(environmentID: String) async throws -> SettingsProviderEnvironment {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         return try providerAccounts.lock.withLock { try providerAccounts.check(environmentID); return providerAccounts.environment }
     }
     public func subscribeProviderAuth(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error> {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         let state = try providerAccounts.lock.withLock { try providerAccounts.check(environmentID, instanceID); return providerAccounts.state(instanceID) }
         return AsyncThrowingStream { continuation in continuation.yield(state); continuation.finish() }
     }
     public func startProviderAuth(environmentID: String, instanceID: String, methodID: String?) async throws -> SettingsProviderAuthState {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
@@ -66,7 +72,7 @@ extension PreviewGoatCoreClient {
         }
     }
     public func respondProviderAuth(environmentID: String, instanceID: String, flowID: String, interactionID: String, response: SettingsProviderAuthResponse) async throws -> SettingsProviderAuthState {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
@@ -82,7 +88,7 @@ extension PreviewGoatCoreClient {
         return try await completeProviderAuth(environmentID: environmentID, instanceID: instanceID, flowID: flowID, callbackURL: "")
     }
     public func completeProviderAuth(environmentID: String, instanceID: String, flowID: String, callbackURL: String) async throws -> SettingsProviderAuthState {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
@@ -99,7 +105,7 @@ extension PreviewGoatCoreClient {
         }
     }
     public func cancelProviderAuth(environmentID: String, instanceID: String, flowID: String) async throws -> SettingsProviderAuthState {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
@@ -110,7 +116,7 @@ extension PreviewGoatCoreClient {
         }
     }
     public func logoutProviderAuth(environmentID: String, instanceID: String) async throws -> SettingsProviderAuthState {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
@@ -126,7 +132,7 @@ extension PreviewGoatCoreClient {
         }
     }
     public func removeProviderAuthMethod(environmentID: String, instanceID: String, methodID: String) async throws -> SettingsProviderAuthState {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
@@ -134,7 +140,7 @@ extension PreviewGoatCoreClient {
         }
     }
     public func mutateProviderInstance(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID)
@@ -165,7 +171,7 @@ extension PreviewGoatCoreClient {
         }
     }
     public func refreshProviderStatus(environmentID: String, instanceID: String, fresh: Bool, refreshModels: Bool) async throws -> SettingsProviderEnvironment {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
@@ -174,7 +180,7 @@ extension PreviewGoatCoreClient {
         }
     }
     public func subscribeProviderAccounts(environmentID: String) async throws -> AsyncThrowingStream<SettingsProviderEnvironment, any Error> {
-        let providerAccounts = environmentID == "mac-studio" ? macStudioProviderAccounts : self.providerAccounts
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()
         let environment = try providerAccounts.lock.withLock { try providerAccounts.check(environmentID); return providerAccounts.environment }
         return AsyncThrowingStream { $0.yield(environment); $0.finish() }

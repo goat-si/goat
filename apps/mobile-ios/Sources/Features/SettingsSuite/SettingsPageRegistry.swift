@@ -190,7 +190,12 @@ extension SettingsPageDestinations {
                                    open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> SettingsMachineDetailViewModel {
         SettingsMachineDetailViewModel(
             environmentID: environmentID, client: GoatCoreMachinesClient(client: context.client),
-            canOpen: context.canOpenExternal, onOpen: open,
+            canOpen: { name in
+                if name == .settingsProviderAccounts && !context.hostedByNavigator {
+                    return context.client.canLoadProviderAccounts
+                }
+                return context.canOpenExternal(name)
+            }, onOpen: open,
             onRemoved: { DevicePullRequestRoutingStore.forget(environmentID: $0) },
             providerClient: context.client, scope: context.scope, scopeMachines: context.machines
         )
@@ -204,7 +209,6 @@ extension SettingsPageDestinations {
             })
         }
     }
-
 }
 
 /// Legal as a full-screen modal with its own close (RN LEGAL_DOCUMENT_HEADER_OPTIONS).
