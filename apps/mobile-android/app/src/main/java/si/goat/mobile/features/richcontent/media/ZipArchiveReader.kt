@@ -3,11 +3,7 @@ package si.goat.mobile.features.richcontent.media
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import si.goat.mobile.R
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.util.Locale
-import java.util.zip.ZipException
-import java.util.zip.ZipInputStream
 
 /**
  * Hostile-input-hardened ZIP archive reader and read-only tree model.
@@ -172,9 +168,10 @@ sealed interface ZipReadResult {
 }
 
 /**
- * Reads a ZIP byte array using [checkZipDirectory] + [ZipInputStream] with strict hostile-input
- * bounds matching RN `boundedZip` (`packages/client-runtime/src/zip/boundedZip.ts`) and
- * `zipDirectory.ts` / `zipArchiveSafety.ts`.
+ * Reads a ZIP byte array using [checkZipDirectory] plus direct bounded local-span extraction
+ * (STORE copy or raw `Inflater(nowrap = true)` with live CRC-32 verification), matching RN
+ * `boundedZip` (`packages/client-runtime/src/zip/boundedZip.ts`) and
+ * `zipDirectory.ts` / `zipArchiveSafety.ts` without `ZipInputStream`'s single-charset limit.
  */
 fun readBoundedZipArchive(
     bytes: ByteArray,
@@ -206,113 +203,69 @@ fun readBoundedZipArchive(
     }
 
     val cdByOffset = cdEntries.sortedBy { it.localHeaderOffset }
+    if (cdByOffset.size > maxEntries) {
+        return ZipReadResult.Corrupt(R.string.files_zip_error_too_many_entries)
+    }
     val ratioCeiling = maxOf(ratioFloor, maxOf(1L, bytes.size.toLong()) * maxRatio)
     val entries = ArrayList<ZipEntryData>(cdByOffset.size)
     val seenAny = HashMap<String, Boolean>()
     val seenFiles = HashSet<String>()
     val seenDirs = HashSet<String>()
+    val buffer = ByteArray(ZIP_READ_BUFFER_BYTES)
 
-    var entryIndex = 0
     var totalExpanded = 0L
 
-    return try {
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-            val buffer = ByteArray(ZIP_READ_BUFFER_BYTES)
-            while (true) {
-                val zipEntry = zis.nextEntry ?: break
-                if (entryIndex >= cdByOffset.size) {
-                    return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
-                }
-                val cdEntry = cdByOffset[entryIndex++]
-                if (entryIndex > maxEntries) {
-                    return ZipReadResult.Corrupt(R.string.files_zip_error_too_many_entries)
-                }
-
-                val localRawName = zipEntry.name.orEmpty()
-                if (localRawName != cdEntry.headerRawName) {
-                    return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
-                }
-                val pathCheck = validateArchiveEntryPath(localRawName)
-                if (pathCheck is ArchivePathValidationResult.Invalid) {
-                    return ZipReadResult.Corrupt(pathCheck.reasonRes)
-                }
-                val valid = pathCheck as ArchivePathValidationResult.Valid
-                val isDir = valid.isDirectory || zipEntry.isDirectory
-                if (isDir != cdEntry.isDirectory) {
-                    return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
-                }
-
-                val collisionErrorRes = checkPathCollision(
-                    normalized = cdEntry.normalizedPath,
-                    isDirectory = isDir,
-                    seenAny = seenAny,
-                    seenFiles = seenFiles,
-                    seenDirs = seenDirs,
-                )
-                if (collisionErrorRes != null) {
-                    return ZipReadResult.Corrupt(collisionErrorRes)
-                }
-
-                val declaredSize = zipEntry.size
-                if (declaredSize > maxEntryBytes) {
-                    return ZipReadResult.Corrupt(R.string.files_zip_error_ratio_limit)
-                }
-                if (isDir && declaredSize > 0L) {
-                    return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
-                }
-
-                val isXml = cdEntry.normalizedPath.lowercase(Locale.US).endsWith(".xml")
-                val entryOut = if (isDir) null else ByteArrayOutputStream()
-                var entryBytesRead = 0L
-                // Read every entry (directories included) through the counted bounded loop so
-                // ZipInputStream.closeEntry() never drains an unbounded payload.
-                while (true) {
-                    val read = zis.read(buffer)
-                    if (read <= 0) break
-                    entryBytesRead += read
-                    totalExpanded += read
-                    if (totalExpanded > maxTotalBytes ||
-                        totalExpanded > ratioCeiling ||
-                        entryBytesRead > maxEntryBytes ||
-                        (isXml && entryBytesRead > xmlEntryMaxBytes)
-                    ) {
-                        return ZipReadResult.Corrupt(R.string.files_zip_error_ratio_limit)
-                    }
-                    if (isDir) {
-                        return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
-                    }
-                    entryOut!!.write(buffer, 0, read)
-                }
-                zis.closeEntry()
-                if (entryBytesRead != cdEntry.uncompressedSize) {
-                    return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
-                }
-
-                val name = cdEntry.normalizedPath.substringAfterLast('/')
-                val entryBytes = if (isDir) ByteArray(0) else entryOut!!.toByteArray()
-                entries += ZipEntryData(
-                    path = cdEntry.normalizedPath,
-                    name = name,
-                    isDirectory = isDir,
-                    sizeBytes = entryBytes.size.toLong(),
-                    mimeType = if (isDir) "inode/directory" else inferZipEntryMimeType(name),
-                    bytes = entryBytes,
-                )
-            }
+    for (cdEntry in cdByOffset) {
+        val pathCheck = validateArchiveEntryPath(cdEntry.rawName)
+        if (pathCheck is ArchivePathValidationResult.Invalid) {
+            return ZipReadResult.Corrupt(pathCheck.reasonRes)
         }
-        if (entryIndex != cdByOffset.size) {
+        val valid = pathCheck as ArchivePathValidationResult.Valid
+        if (valid.isDirectory != cdEntry.isDirectory || valid.normalized != cdEntry.normalizedPath) {
             return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
         }
-        val fileCount = entries.count { !it.isDirectory }
-        ZipReadResult.Ready(ZipArchiveData(entries = entries, fileCount = fileCount))
-    } catch (error: ZipException) {
-        ZipReadResult.Corrupt(
-            reasonRes = R.string.files_zip_corrupt_default_reason,
-            rawReason = error.message?.takeIf { it.isNotBlank() },
+
+        val collisionErrorRes = checkPathCollision(
+            normalized = cdEntry.normalizedPath,
+            isDirectory = cdEntry.isDirectory,
+            seenAny = seenAny,
+            seenFiles = seenFiles,
+            seenDirs = seenDirs,
         )
-    } catch (_: Exception) {
-        ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
+        if (collisionErrorRes != null) {
+            return ZipReadResult.Corrupt(collisionErrorRes)
+        }
+
+        val extracted = when (
+            val res = extractCheckedZipEntryPayload(
+                bytes = bytes,
+                entry = cdEntry,
+                buffer = buffer,
+                totalExpandedBefore = totalExpanded,
+                maxEntryBytes = maxEntryBytes,
+                maxTotalBytes = maxTotalBytes,
+                ratioCeiling = ratioCeiling,
+                xmlEntryMaxBytes = xmlEntryMaxBytes,
+            )
+        ) {
+            is ZipEntryExtractResult.Ok -> res
+            is ZipEntryExtractResult.Corrupt -> return ZipReadResult.Corrupt(res.reasonRes)
+        }
+        totalExpanded = extracted.totalExpandedAfter
+
+        val name = cdEntry.normalizedPath.substringAfterLast('/')
+        entries += ZipEntryData(
+            path = cdEntry.normalizedPath,
+            name = name,
+            isDirectory = cdEntry.isDirectory,
+            sizeBytes = extracted.bytes.size.toLong(),
+            mimeType = if (cdEntry.isDirectory) "inode/directory" else inferZipEntryMimeType(name),
+            bytes = extracted.bytes,
+        )
     }
+
+    val fileCount = entries.count { !it.isDirectory }
+    return ZipReadResult.Ready(ZipArchiveData(entries = entries, fileCount = fileCount))
 }
 
 @StringRes
