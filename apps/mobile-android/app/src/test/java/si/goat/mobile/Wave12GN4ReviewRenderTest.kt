@@ -1,9 +1,12 @@
 package si.goat.mobile
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -211,8 +214,23 @@ class Wave12GN4ReviewRenderTest {
             val navigator = Wave12GN4RenderHarness.workspaceNavigator(client)
             val content: @Composable () -> Unit = {
                 si.goat.mobile.navigation.GoatNavigationHost(navigator = navigator) {
-                    androidx.compose.foundation.layout.Column(Modifier.statusBarsPadding()) {
-                        DecisionInboxEntry(coreClient = client)
+                    // Mounted the way a thread list group shows it: one card, the live entry first, then the
+                    // "with agents" wording (RN DecisionInboxRow.tsx count == 0 branch).
+                    androidx.compose.material3.Surface(
+                        modifier = Modifier
+                            .statusBarsPadding()
+                            .padding(16.dp)
+                            .fillMaxWidth(),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                        color = si.goat.mobile.ui.theme.GoatTheme.colors.secondarySurface,
+                    ) {
+                        androidx.compose.foundation.layout.Column {
+                            DecisionInboxEntry(coreClient = client)
+                            si.goat.mobile.features.reviewdecisions.DecisionInboxRow(
+                                summary = si.goat.mobile.core.DecisionInboxSummary(count = 0, total = 2),
+                                onClick = {},
+                            )
+                        }
                     }
                 }
             }
