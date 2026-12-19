@@ -8,6 +8,8 @@ public protocol PenPairingLiveClient: Sendable {
         _ link: String,
         onVerificationCode: @escaping @Sendable (String) -> Void
     ) async throws -> MachineSummary
+
+    func cancelActivePenPairing() async
 }
 
 extension LiveGoatCoreClient: PenPairingLiveClient {}
@@ -23,6 +25,15 @@ extension DeferredLiveGoatCoreClient: PenPairingLiveClient {
         }
         return try await client.pairMachine(input: .pairingURI(link))
     }
+
+    func cancelActivePenPairing() async {
+        // Never initialize SQLite/FFI pre-cutover just to cancel a pairing that cannot be live yet.
+        guard let ready = resolvedClientIfReady(),
+              let live = ready as? any PenPairingLiveClient else {
+            return
+        }
+        await live.cancelActivePenPairing()
+    }
 }
 
 extension CutoverGatedGoatCoreClient: PenPairingLiveClient {
@@ -35,6 +46,12 @@ extension CutoverGatedGoatCoreClient: PenPairingLiveClient {
                 return try await live.pairPenLink(link, onVerificationCode: onVerificationCode)
             }
             return try await underlying.pairMachine(input: .pairingURI(link))
+        }
+    }
+
+    public func cancelActivePenPairing() async {
+        if let live = underlying as? any PenPairingLiveClient {
+            await live.cancelActivePenPairing()
         }
     }
 }
@@ -68,8 +85,11 @@ public final class GoatCorePenPairingService: PenPairingService {
         do {
             let machine: MachineSummary
             if let live = client as? any PenPairingLiveClient {
-                machine = try await live.pairPenLink(payload) { code in
-                    Task { @MainActor in
+                await live.cancelActivePenPairing()
+                guard attempt == generation else { return nil }
+                machine = try await live.pairPenLink(payload) { [weak self] code in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.generation == attempt else { return }
                         onView(.code(code))
                     }
                 }
@@ -81,7 +101,10 @@ public final class GoatCorePenPairingService: PenPairingService {
             guard attempt == generation else { return nil }
             onView(.checking)
             return .paired(machineNodeId: machine.id)
+        } catch is CancellationError {
+            return nil
         } catch let failure as PenPairingFailure {
+            guard attempt == generation else { return nil }
             throw failure
         } catch {
             guard attempt == generation else { return nil }
@@ -97,12 +120,32 @@ public final class GoatCorePenPairingService: PenPairingService {
         nodeId: String,
         onView: @escaping @MainActor (PenPairingView) -> Void
     ) async throws -> PenPairingView? {
-        let machine = try await client.reconnectMachine(id: nodeId)
-        return .paired(machineNodeId: machine.id)
+        generation &+= 1
+        let attempt = generation
+        if let live = client as? any PenPairingLiveClient {
+            await live.cancelActivePenPairing()
+            guard attempt == generation else { return nil }
+        }
+        do {
+            let machine = try await client.reconnectMachine(id: nodeId)
+            guard attempt == generation else { return nil }
+            return .paired(machineNodeId: machine.id)
+        } catch is CancellationError {
+            return nil
+        } catch let failure as PenPairingFailure {
+            guard attempt == generation else { return nil }
+            throw failure
+        } catch {
+            guard attempt == generation else { return nil }
+            throw error
+        }
     }
 
     public func cancelActivePairing(discardPending: Bool) async {
         generation &+= 1
+        if let live = client as? any PenPairingLiveClient {
+            await live.cancelActivePenPairing()
+        }
     }
 
     public func discardPending(nodeId: String?) async {}
