@@ -60,7 +60,7 @@ public struct PullRequestMergeButtonPresentation: Sendable, Equatable {
         stackCount: Int
     ) -> PullRequestMergeButtonPresentation {
         if mergeability == .conflicting {
-            return .init(title: "Resolve conflicts to merge", systemImage: "exclamationmark.triangle.fill")
+            return .init(title: "Resolve conflicts to merge", systemImage: "exclamationmark.triangle")
         }
         if let autoMergeMethod {
             return .init(title: "Auto-merge pending (\(autoMergeMethod.rawValue))", systemImage: "clock")

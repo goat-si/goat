@@ -89,7 +89,7 @@ final class S12PullRequestsPass14Tests: XCTestCase {
             stackCount: 1
         )
         XCTAssertEqual(conflicting.title, "Resolve conflicts to merge")
-        XCTAssertEqual(conflicting.systemImage, "exclamationmark.triangle.fill")
+        XCTAssertEqual(conflicting.systemImage, "exclamationmark.triangle")
 
         // Conflicts also take precedence over pending auto-merge (matching RN `mergeControlStatus`).
         let conflictingWithAutoMerge = PullRequestMergeButtonPresentation.resolve(
