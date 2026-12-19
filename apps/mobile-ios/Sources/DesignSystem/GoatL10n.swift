@@ -743,6 +743,16 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     case richThreadLinkUnavailableTitle = "rich_thread_link_unavailable_title"
     case richThreadLinkAmbiguous = "rich_thread_link_ambiguous"
     case richThreadLinkUnplaced = "rich_thread_link_unplaced"
+    case scheduledTasksWebhookSigningSecretTitle = "scheduled_tasks_webhook_signing_secret_title"
+    case scheduledTasksWebhookSecretOnceWarning = "scheduled_tasks_webhook_secret_once_warning"
+    case scheduledTasksCopySecret = "scheduled_tasks_copy_secret"
+    case scheduledTasksRotateSigningSecret = "scheduled_tasks_rotate_signing_secret"
+    case scheduledTasksRotateSigningSecretTitle = "scheduled_tasks_rotate_signing_secret_title"
+    case scheduledTasksRotateSigningSecretDetail = "scheduled_tasks_rotate_signing_secret_detail"
+    case scheduledTasksRotateSigningSecretFailed = "scheduled_tasks_rotate_signing_secret_failed"
+    case scheduledTasksRotateSigningSecretAlreadyRevealed = "scheduled_tasks_rotate_signing_secret_already_revealed"
+    case scheduledTasksFixedContextNote = "scheduled_tasks_fixed_context_note"
+    case scheduledTasksWebhookScheduleReadOnly = "scheduled_tasks_webhook_schedule_read_only"
 
     /// Canonical English fallback value used if the key is absent from the active bundle table.
     public var defaultValue: String {
@@ -1378,6 +1388,16 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
         case .richThreadLinkUnavailableTitle: return "Thread unavailable"
         case .richThreadLinkAmbiguous: return "More than one machine has a thread with this id."
         case .richThreadLinkUnplaced: return "This app can't tell which machine this thread runs on."
+        case .scheduledTasksWebhookSigningSecretTitle: return "Webhook signing secret"
+        case .scheduledTasksWebhookSecretOnceWarning: return "This secret will not be shown again. Copy it now."
+        case .scheduledTasksCopySecret: return "Copy secret"
+        case .scheduledTasksRotateSigningSecret: return "Rotate signing secret"
+        case .scheduledTasksRotateSigningSecretTitle: return "Rotate signing secret?"
+        case .scheduledTasksRotateSigningSecretDetail: return "Senders using the current secret are refused immediately."
+        case .scheduledTasksRotateSigningSecretFailed: return "Could not rotate signing secret"
+        case .scheduledTasksRotateSigningSecretAlreadyRevealed: return "This rotation already happened. Rotate again for a new secret."
+        case .scheduledTasksFixedContextNote: return "Runs with the bound thread's model and folder, or this machine's default model in the project folder."
+        case .scheduledTasksWebhookScheduleReadOnly: return "This host supports rotating this webhook's URL, but not editing its schedule."
         }
     }
 }

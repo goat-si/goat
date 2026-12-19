@@ -689,4 +689,14 @@
     <string name="rich_thread_link_unavailable_title">Hilo no disponible</string>
     <string name="rich_thread_link_ambiguous">Más de una máquina tiene un hilo con este ID.</string>
     <string name="rich_thread_link_unplaced">Esta app no puede saber en qué máquina se ejecuta este hilo.</string>
+    <string name="scheduled_tasks_webhook_signing_secret_title">Secreto de firma del webhook</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">Este secreto no se volverá a mostrar. Cópialo ahora.</string>
+    <string name="scheduled_tasks_copy_secret">Copiar secreto</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Rotar secreto de firma</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">¿Rotar secreto de firma?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Los remitentes que usan el secreto actual se rechazan de inmediato.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">No se pudo rotar el secreto de firma</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">Esta rotación ya se realizó. Rota de nuevo para obtener un nuevo secreto.</string>
+    <string name="scheduled_tasks_fixed_context_note">Se ejecuta con el modelo y la carpeta del hilo vinculado, o con el modelo predeterminado de este equipo en la carpeta del proyecto.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">Este host permite rotar la URL de este webhook, pero no editar su programación.</string>
 </resources>

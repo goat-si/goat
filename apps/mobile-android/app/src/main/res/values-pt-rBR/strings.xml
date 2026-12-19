@@ -689,4 +689,14 @@
     <string name="rich_thread_link_unavailable_title">Tópico indisponível</string>
     <string name="rich_thread_link_ambiguous">Mais de uma máquina tem um tópico com este ID.</string>
     <string name="rich_thread_link_unplaced">Este app não consegue identificar em qual máquina este tópico é executado.</string>
+    <string name="scheduled_tasks_webhook_signing_secret_title">Segredo de assinatura do webhook</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">Este segredo não será mostrado novamente. Copie-o agora.</string>
+    <string name="scheduled_tasks_copy_secret">Copiar segredo</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Rotacionar segredo de assinatura</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">Rotacionar segredo de assinatura?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Remetentes que usam o segredo atual são recusados imediatamente.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">Não foi possível rotacionar o segredo de assinatura</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">Esta rotação já aconteceu. Rotacione novamente para obter um novo segredo.</string>
+    <string name="scheduled_tasks_fixed_context_note">Executa com o modelo e a pasta do thread vinculado, ou com o modelo padrão deste computador na pasta do projeto.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">Este host permite rotacionar a URL deste webhook, mas não editar seu agendamento.</string>
 </resources>

@@ -59,6 +59,11 @@ data class SettingsEnvironment(
     val penTarget: String? = null,
     val platform: String? = null,
     val computerUseToolsAvailable: Boolean? = null,
+    val mobileRoutineCrud: Boolean = false,
+    val settingsWrite: Boolean = false,
+    val canOperateRoutines: Boolean = false,
+    val canToggleRoutines: Boolean = false,
+    val canRunRoutines: Boolean = false,
     val computerUseRunning: Boolean? = null,
 )
 

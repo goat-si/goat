@@ -241,6 +241,8 @@ object SettingsSuiteFixtures {
             id = "env-studio",
             label = PREVIEW_STUDIO_LABEL,
             kind = SettingsEnvironmentKind.GOAT2,
+            mobileRoutineCrud = true, settingsWrite = true, canOperateRoutines = true,
+            canToggleRoutines = true, canRunRoutines = true,
             displayUrl = "studio.local",
             connected = true,
             penTarget = "pen-studio",
@@ -251,6 +253,8 @@ object SettingsSuiteFixtures {
             id = "env-build",
             label = PREVIEW_BUILDER_LABEL,
             kind = SettingsEnvironmentKind.GOAT2,
+            mobileRoutineCrud = true, settingsWrite = true, canOperateRoutines = true,
+            canToggleRoutines = true, canRunRoutines = true,
             connected = true,
             penTarget = "pen-build",
         )

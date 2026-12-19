@@ -458,7 +458,11 @@ class Wave12F2RoutesTest {
             SettingsActionEffect.External(ScheduledTaskControlIds.editTaskKey("task-daily-checks")).target(),
         )
 
-        val service = PreviewSettingsSuiteService()
+        // URL token rotation remains a v1 operation. GOAT 2 rotates the signing secret instead.
+        val fixture = si.goat.mobile.features.settingssuite.SettingsSuiteFixtures.snapshot()
+        val service = PreviewSettingsSuiteService(fixture.copy(environments = fixture.environments.map {
+            it.copy(kind = si.goat.mobile.features.settingssuite.SettingsEnvironmentKind.V1)
+        }))
         val vm = SettingsScheduledTaskEditorViewModel(service)
         vm.openEdit("missing-task-id")
         advanceUntilIdle()

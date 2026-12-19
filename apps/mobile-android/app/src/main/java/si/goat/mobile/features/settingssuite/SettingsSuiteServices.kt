@@ -133,11 +133,25 @@ interface SettingsSuiteService {
     suspend fun deleteScheduledTask(environmentId: String, taskId: String): M4CResult<Unit> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("deleteScheduledTask"))
 
+    /** Paired update_scheduled_task carries no unchanged fields. */
+    suspend fun updateScheduledTask(environmentId: String, id: String, patch: SettingsTaskPatch): M4CResult<ScheduledTaskRecord> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("updateScheduledTask"))
+
     suspend fun rotateScheduledTaskWebhookToken(
         environmentId: String,
         taskId: String,
     ): M4CResult<ScheduledTaskRecord> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rotateScheduledTaskWebhookToken"))
+
+    /**
+     * Rotates a signed webhook routine's signing secret on a GOAT 2 host and returns the new secret once (RN
+     * serverEnvironment.rotateScheduledTaskWebhookSecret, SettingsScheduledTasksRouteScreen.tsx:1077-1080,1180-1198).
+     */
+    suspend fun rotateScheduledTaskWebhookSecret(
+        environmentId: String,
+        taskId: String,
+    ): M4CResult<ScheduledTaskWebhookSecretRotation> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rotateScheduledTaskWebhookSecret"))
 }
 
 class UnconfiguredSettingsSuiteService : SettingsSuiteService {
@@ -478,8 +492,16 @@ class PreviewSettingsSuiteService(
     override suspend fun deleteScheduledTask(environmentId: String, taskId: String): M4CResult<Unit> =
         scheduledTaskPreview.delete(environmentId, taskId)
 
+    override suspend fun updateScheduledTask(environmentId: String, id: String, patch: SettingsTaskPatch) =
+        scheduledTaskPreview.patch(environmentId, id, patch)
+
     override suspend fun rotateScheduledTaskWebhookToken(
         environmentId: String,
         taskId: String,
     ): M4CResult<ScheduledTaskRecord> = scheduledTaskPreview.rotateWebhookToken(environmentId, taskId)
+
+    override suspend fun rotateScheduledTaskWebhookSecret(
+        environmentId: String,
+        taskId: String,
+    ): M4CResult<ScheduledTaskWebhookSecretRotation> = scheduledTaskPreview.rotateWebhookSecret(environmentId, taskId)
 }
