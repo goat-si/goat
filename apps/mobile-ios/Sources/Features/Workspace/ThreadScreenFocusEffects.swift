@@ -51,7 +51,9 @@ final class ThreadScreenFocusState {
         if let surface = viewModel.client as? any ThreadFocusSurfaceClient {
             surfaceClaim = claims.claim(surface, threadID: viewModel.threadID, machineID: viewModel.machineID)
         }
-        if visit == nil, let list = ThreadListClientResolver.resolve(viewModel.client) {
+        // A tracker stopped because the client lacked the read call starts again on the next focus, so a client that
+        // gains the call (a reconnect, a host update) is visited.
+        if visit?.isActive != true, let list = ThreadListClientResolver.resolve(viewModel.client) {
             let tracker = ThreadVisitTracker(clock: clock, visit: Self.recordVisit(list: list, threadID: viewModel.threadID))
             visit = tracker
             tracker.start(Self.visitShell(viewModel))

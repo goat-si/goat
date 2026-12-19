@@ -27,7 +27,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var activeMachineID: String?
     var socketIDByEnv: [String: String] = [:]
     /// The thread surface a focused thread screen claimed (`ThreadFocusSurfaceClaims`); a thread load does not replace it.
+    /// Guarded by `surfaceLock`, which also serializes publishing the surface. The client `lock` is not used there: the
+    /// wake callback takes it, and the transport could call back while a surface is published.
     var focusedThreadSurface: NativeClientSurface?
+    let surfaceLock = NSLock()
     var socketGenerationByEnv: [String: UInt64] = [:]
     var connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]

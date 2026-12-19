@@ -42,6 +42,9 @@ final class ThreadVisitTracker {
     private var lastDispatchTime: Date?
     private var timer: ThreadFocusTimer?
 
+    /// False once stopped, also after the client reported it does not serve the visit call.
+    var isActive: Bool { active }
+
     /// `visit` records a visit at the given time (nil: now) and reports how it went.
     init(clock: any ThreadFocusClock, visit: @escaping @MainActor (Date?) async -> VisitResult) {
         self.clock = clock

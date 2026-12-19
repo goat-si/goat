@@ -220,11 +220,12 @@ extension LiveGoatCoreClient {
         let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
 
         // A focused thread screen owns the active surface (RN `penActiveScope.ts`); a load, also of a covered thread,
-        // sets its own surface only while no screen claimed one.
-        let surface = lock.withLock { focusedThreadSurface }
-            ?? NativeClientSurface.thread(environmentID: envID, threadID: rawThreadID)
-        bridge.setActiveSurface(surface)
-        suspensionParticipant.recordForegroundSurface(surface)
+        // sets its own surface only while no screen claimed one. Read and published under the lock a claim takes.
+        surfaceLock.withLock {
+            let surface = focusedThreadSurface ?? NativeClientSurface.thread(environmentID: envID, threadID: rawThreadID)
+            bridge.setActiveSurface(surface)
+            suspensionParticipant.recordForegroundSurface(surface)
+        }
 
         let isOffline = lock.withLock { socketIDByEnv[envID] == nil }
         var pageJSON: String?

@@ -52,15 +52,20 @@ extension LiveGoatCoreClient: ThreadFocusSurfaceClient {
             environmentID: environmentID,
             threadID: HostScopedThreadID.rawThreadID(from: threadID)
         )
-        lock.withLock { focusedThreadSurface = surface }
-        bridge.setActiveSurface(surface)
-        suspensionParticipant.recordForegroundSurface(surface)
+        // Under the surface lock, as in `loadThreadDetail`, so a load can never publish a surface a claim just replaced.
+        surfaceLock.withLock {
+            focusedThreadSurface = surface
+            bridge.setActiveSurface(surface)
+            suspensionParticipant.recordForegroundSurface(surface)
+        }
     }
 
     public func releaseThreadSurface() {
-        lock.withLock { focusedThreadSurface = nil }
-        bridge.setActiveSurface(.workspace)
-        suspensionParticipant.recordForegroundSurface(.workspace)
+        surfaceLock.withLock {
+            focusedThreadSurface = nil
+            bridge.setActiveSurface(.workspace)
+            suspensionParticipant.recordForegroundSurface(.workspace)
+        }
     }
 }
 

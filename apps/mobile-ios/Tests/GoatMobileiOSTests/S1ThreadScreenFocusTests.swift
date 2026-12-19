@@ -340,4 +340,3 @@ final class ManualFocusClock: ThreadFocusClock {
         now = target
     }
 }
-
