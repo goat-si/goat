@@ -77,11 +77,13 @@ enum LiveGoatCoreClientFeedProjection {
                     ?? "msg-\(index)"
                 guard seenEntryIDs.insert(id).inserted else { continue }
                 let text = (entry["text"] as? String) ?? ""
-                guard !text.isEmpty else { continue }
+                let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
+                guard !text.isEmpty || !attachments.isEmpty else { continue }
                 let item = messagesByID[id] ?? ThreadMessageItem(
                     id: id, role: .user, authorLabel: "You",
                     body: text, timestampLabel: "", isStreaming: false,
-                    createdAt: entryCreatedAt, updatedAt: entryUpdatedAt
+                    createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
+                    attachments: attachments
                 )
                 entries.append(.message(ThreadFeedMessage(
                     item: item, runID: runID, createdAt: activityDate, updatedAt: entryUpdatedAt ?? activityDate
@@ -93,9 +95,10 @@ enum LiveGoatCoreClientFeedProjection {
                 let item = messagesByID[id] ?? ThreadMessageItem(
                     id: id, role: .user, authorLabel: "You",
                     body: (entry["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
-                    createdAt: entryCreatedAt, updatedAt: entryUpdatedAt
+                    createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
+                    attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
                 )
-                guard !item.body.isEmpty else { continue }
+                guard !item.body.isEmpty || !item.attachments.isEmpty else { continue }
                 entries.append(.message(ThreadFeedMessage(
                     item: item, runID: runID, createdAt: activityDate, updatedAt: entryUpdatedAt ?? activityDate
                 )))
@@ -187,9 +190,10 @@ enum LiveGoatCoreClientFeedProjection {
             let itemMsg = messagesByID[userMsgID] ?? ThreadMessageItem(
                 id: userMsgID, role: .user, authorLabel: "You",
                 body: (item["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
-                createdAt: createdAt, updatedAt: updatedAt
+                createdAt: createdAt, updatedAt: updatedAt,
+                attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"])
             )
-            guard !itemMsg.body.isEmpty else { return }
+            guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             entries.append(.message(ThreadFeedMessage(
                 item: itemMsg, runID: runID, createdAt: fallbackDate, updatedAt: updatedAt ?? fallbackDate
             )))
@@ -200,9 +204,10 @@ enum LiveGoatCoreClientFeedProjection {
             let itemMsg = messagesByID[id] ?? ThreadMessageItem(
                 id: id, role: .assistant, authorLabel: bodyType == "proposed_plan" ? "Plan" : "GOAT",
                 body: text, timestampLabel: "", isStreaming: (item["streaming"] as? Bool) ?? false,
-                createdAt: createdAt, updatedAt: updatedAt
+                createdAt: createdAt, updatedAt: updatedAt,
+                attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"])
             )
-            guard !itemMsg.body.isEmpty else { return }
+            guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             entries.append(.message(ThreadFeedMessage(
                 item: itemMsg, runID: runID, createdAt: fallbackDate, updatedAt: updatedAt ?? fallbackDate
             )))

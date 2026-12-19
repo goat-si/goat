@@ -199,9 +199,14 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             )
             let resolvedThreadID = Self.extractThreadID(from: rpcJSON) ?? request.threadId
             let ref = GoatThreadRef(environmentId: envID, threadId: resolvedThreadID)
+            let scoped = HostScopedThreadID.format(environmentID: envID, threadID: resolvedThreadID)
+            let models = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
+            let enrichedConfig = LiveThreadEngineConfig.enrichLabel(for: request.configuration, availableModels: models)
             lock.withLock {
                 newThreadEnqueuedByMessageID[request.messageId] = ref
+                composerConfigByScopedThread[scoped] = enrichedConfig
             }
+            frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
             notifyWorkspaceChanged()
             return ref
         }
@@ -233,9 +238,14 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             attachmentPaths: []
         )
         let ref = GoatThreadRef(environmentId: envID, threadId: request.threadId)
+        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: request.threadId)
+        let models = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
+        let enrichedConfig = LiveThreadEngineConfig.enrichLabel(for: request.configuration, availableModels: models)
         lock.withLock {
             newThreadEnqueuedByMessageID[request.messageId] = ref
+            composerConfigByScopedThread[scoped] = enrichedConfig
         }
+        frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
         notifyWorkspaceChanged()
         return ref
     }
@@ -299,6 +309,13 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
                 clientRequestID: request.commandId
             )
             let resolvedID = Self.extractThreadID(from: rpcJSON) ?? request.threadId
+            let scoped = HostScopedThreadID.format(environmentID: remoteNodeID, threadID: resolvedID)
+            let models = frames.catalog.liveModelsByEnvironment()[remoteNodeID]?.models ?? []
+            let enrichedConfig = LiveThreadEngineConfig.enrichLabel(for: request.configuration, availableModels: models)
+            lock.withLock {
+                composerConfigByScopedThread[scoped] = enrichedConfig
+            }
+            frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
             notifyWorkspaceChanged()
             return GoatThreadRef(environmentId: remoteNodeID, threadId: resolvedID)
         } catch let error as GoatCoreError {
@@ -359,6 +376,16 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         if !trimmedText.isEmpty {
             params["text"] = trimmedText
         }
+        let titleAttachments: [LiveThreadTitleSeed.AttachmentInput] = uploadedAttachments.map { att in
+            let meta = cachedUploadedAttachmentMetadata(
+                environmentID: att.transportEnvironmentId.isEmpty ? transportEnvironmentID : att.transportEnvironmentId,
+                uploadedAttachmentID: att.uploadedAttachmentId
+            )
+            let wireType = meta?.type ?? (att.mimeType.lowercased().hasPrefix("image/") ? "image" : "file")
+            let name = meta?.name ?? att.fileName
+            return LiveThreadTitleSeed.AttachmentInput(type: wireType, name: name)
+        }
+        params["title"] = LiveThreadTitleSeed.derive(text: text, attachments: titleAttachments)
         if let remoteMachine {
             params["machine"] = remoteMachine.wireObject
         }
