@@ -1,0 +1,190 @@
+package si.goat.mobile.features.cloudprojects
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+
+/** apps/mobile/src/components/ui/Dialog.android.tsx:81-83 and
+ * apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx:477,497.
+ */
+@Composable
+fun ProjectsManagerScreen(
+    viewModel: CloudAndProjectsViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(viewModel) { viewModel.loadProjects() }
+    val pending = state.pendingRemoval
+    if (pending != null) {
+        AlertDialog(
+            onDismissRequest = { if (!state.removing) viewModel.cancelRemoval() },
+            title = {
+                Text(pending.title, color = colors.foreground, style = MaterialTheme.typography.titleMedium)
+            },
+            text = {
+                Text(pending.message, color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::confirmRemoval,
+                    enabled = !state.removing,
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = pending.confirmLabel },
+                ) {
+                    Text(pending.confirmLabel, color = colors.danger, style = MaterialTheme.typography.labelMedium)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::cancelRemoval,
+                    enabled = !state.removing,
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Cancel" },
+                ) {
+                    Text("Cancel", color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+                }
+            },
+            containerColor = colors.card,
+        )
+    }
+    val alert = state.alert
+    if (alert != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissAlert,
+            title = {
+                Text(alert.title, color = colors.foreground, style = MaterialTheme.typography.titleMedium)
+            },
+            text = {
+                Text(alert.message, color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::dismissAlert,
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "OK" },
+                ) {
+                    Text("OK", color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+                }
+            },
+            containerColor = colors.card,
+        )
+    }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        state.projects.forEach { group ->
+            ProjectGroupCard(
+                group = group,
+                removing = state.removing,
+                onRemoveGroup = { viewModel.requestRemoval(group.id) },
+                onRemoveCheckout = { key -> viewModel.requestRemoval(group.id, key) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProjectGroupCard(
+    group: ProjectGroup,
+    removing: Boolean,
+    onRemoveGroup: () -> Unit,
+    onRemoveCheckout: (CheckoutKey) -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val shape = RoundedCornerShape(GoatTokens.CardRadius)
+    val danger = ProjectRemovalPlanner.dangerRow(group)
+    val canRemoveGroup = !removing && group.members.all { it.canOperate }
+    val showCheckout = ProjectRemovalPlanner.showsPerCheckoutRemove(group)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.card, shape)
+            .border(GoatTokens.BorderWidth, colors.border, shape)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column {
+            Text(group.name, color = colors.foreground, style = MaterialTheme.typography.titleMedium)
+            // SettingsProjectOverviewRouteScreen.tsx:342-344
+            Text(
+                if (group.members.size == 1) "1 checkout" else group.members.size.toString() + " checkouts",
+                color = colors.foregroundMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        // SettingsProjectOverviewRouteScreen.tsx:400
+        Text("Checkouts", color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+        group.members.forEach { member ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    // SettingsProjectOverviewRouteScreen.tsx:416
+                    member.environmentLabel ?: "Environment",
+                    color = colors.foreground,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    member.workspaceRoot,
+                    color = colors.foregroundMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (showCheckout) {
+                    val canRemove = !removing && member.canOperate
+                    val label = "Remove checkout " + member.workspaceRoot
+                    TextButton(
+                        onClick = { onRemoveCheckout(member.key) },
+                        enabled = canRemove,
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = label },
+                    ) {
+                        Text(
+                            "Remove checkout",
+                            color = if (canRemove) colors.danger else colors.danger.copy(alpha = 0.4f),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
+        }
+        // SettingsProjectOverviewRouteScreen.tsx:454
+        Text("Danger", color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+        Column {
+            TextButton(
+                onClick = onRemoveGroup,
+                enabled = canRemoveGroup,
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = danger.label },
+            ) {
+                Text(
+                    danger.label,
+                    color = if (canRemoveGroup) colors.danger else colors.danger.copy(alpha = 0.4f),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            Text(danger.description, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}

@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">에셋 미리보기</string>
     <string name="media_studio_delete_asset">에셋 삭제</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">라이브 뷰</string>
-    <string name="live_view_badge_live">실시간</string>
-    <string name="live_view_take_control">제어하기</string>
-    <string name="live_view_emergency_stop">긴급 중지</string>
-    <string name="live_view_forward">앞으로</string>
-    <string name="live_view_access_on_machine">%1$s의 라이브 접근</string>
-    <string name="live_view_controlling_target">%1$s 제어 중</string>
-    <string name="live_view_not_enabled">이 호스트에서는 라이브 제어가 활성화되어 있지 않습니다.</string>
-    <string name="live_view_release">제어 해제</string>
-    <string name="live_view_redacted_input">가려진 입력</string>
-
     <!-- Settings -->
     <string name="settings_title">설정</string>
     <string name="settings_appearance">모양</string>
@@ -356,4 +344,49 @@
     <string name="diagnostics_clear_volatile_cache">임시 캐시 지우기</string>
     <string name="diagnostics_export_bundle">진단 번들 내보내기</string>
     <string name="diagnostics_no_recent_logs">최근 진단 로그가 없어요.</string>
+    <string name="adaptive_rail_navigation">탐색</string>
+    <string name="adaptive_rail_close">닫기</string>
+    <string name="adaptive_pending_badge">%1$d건 대기 중</string>
+    <string name="adaptive_connect_hub_title">허브 연결</string>
+    <string name="adaptive_connect_hub_detail">허브에 표시된 QR 코드를 스캔하면 이곳에서 세션을 확인할 수 있습니다.</string>
+    <string name="adaptive_scan_qr_code">QR 코드 스캔</string>
+    <string name="adaptive_empty_thread_title">스레드를 선택하세요</string>
+    <string name="adaptive_empty_thread_detail">사이드바에서 스레드를 선택하거나 새 스레드를 시작하세요.</string>
+    <string name="adaptive_empty_setting_title">설정을 선택하세요</string>
+    <string name="adaptive_empty_setting_detail">사이드바에서 페이지를 선택하세요.</string>
+    <string name="adaptive_empty_pull_request_title">Pull Request를 선택하세요</string>
+    <string name="adaptive_empty_pull_request_detail">검토할 Pull Request를 사이드바에서 선택하세요.</string>
+    <string name="palette_search_label">명령, 프로젝트, 스레드 검색</string>
+    <string name="palette_search_placeholder">명령, 프로젝트, 스레드 검색…</string>
+    <string name="palette_close">명령 팔레트 닫기</string>
+    <string name="palette_open_notes">노트 열기</string>
+    <string name="palette_new_thread_in">새 스레드를 만들 프로젝트 선택…</string>
+    <string name="palette_new_thread_in_project">%1$s에 새 스레드 만들기</string>
+    <string name="palette_add_project">프로젝트 추가</string>
+    <string name="palette_open_settings">설정 열기</string>
+    <string name="palette_appearance">모양</string>
+    <string name="palette_manage_environments">환경 관리</string>
+    <string name="palette_scheduled_tasks">예약된 작업</string>
+    <string name="palette_usage">사용량</string>
+    <string name="palette_archived_threads">보관된 스레드</string>
+    <string name="palette_open_memory">메모리 열기</string>
+    <string name="palette_copy_thread_id">스레드 ID 복사</string>
+    <string name="palette_go_to_file">파일로 이동</string>
+    <string name="palette_open_terminal">터미널 열기</string>
+    <string name="palette_review_changes">변경 사항 리뷰</string>
+    <string name="palette_copy_reference">PR 링크 또는 스레드 복사</string>
+    <string name="palette_untitled_thread">제목 없는 스레드</string>
+    <string name="palette_searching">검색 중…</string>
+    <string name="palette_search_failed">메시지를 검색하지 못했어요</string>
+    <string name="palette_no_results">결과 없음</string>
+    <string name="palette_searching_messages">메시지 검색 중…</string>
+    <string name="palette_in_messages">메시지 내 결과</string>
+    <string name="palette_hint_project">프로젝트</string>
+    <string name="palette_hint_environment">환경</string>
+    <string name="palette_hint_branch">브랜치</string>
+    <string name="adaptive_copy_thread_success">Thread copied</string>
+    <string name="adaptive_copy_thread_failure">Failed to copy thread</string>
+    <string name="adaptive_copy_pr_success">PR link copied</string>
+    <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
+    <string name="adaptive_copy_try_again">Try again.</string>
 </resources>

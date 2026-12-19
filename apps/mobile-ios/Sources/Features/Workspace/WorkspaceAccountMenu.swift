@@ -62,11 +62,6 @@ public enum AccountMenuItem: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-public enum ThreadsComposerKind: Sendable, Equatable {
-    case thread
-    case terminal
-}
-
 extension WorkspaceViewModel {
     // MARK: - Account menu (RN AccountMenuPopover)
 
@@ -86,16 +81,17 @@ extension WorkspaceViewModel {
     public var accountMenuSubtitle: String {
         let machines = snapshot?.machines ?? []
         guard !machines.isEmpty else { return "No hosts paired" }
-        let online = machines.filter { $0.status == .online }.count
+        let online = machines.onlineCount
         let noun = machines.count == 1 ? "paired host" : "paired hosts"
         return "\(online) of \(machines.count) \(noun) online"
     }
 
     /// RN `selectedMediaEnvironment` (`AccountMenuPopover.tsx:155-162`): the machine chosen in the Machines sheet
-    /// if it still exists, else the only machine, else none.
+    /// (`fleetUi.selectedEnvironmentId`, nil after All machines) if it still exists, else the only machine, else
+    /// none. The core's active host is not a user choice.
     public var selectedMediaMachine: MachineSummary? {
         let machines = snapshot?.machines ?? []
-        if let chosen = fleetSelectedMachineID, let machine = machines.first(where: { $0.id == chosen }) {
+        if let chosen = fleetUI.selectedEnvironmentId, let machine = machines.first(where: { $0.id == chosen }) {
             return machine
         }
         if machines.count == 1 { return machines[0] }
@@ -173,6 +169,12 @@ extension WorkspaceViewModel {
 
     // MARK: - Dock and new work
 
+    /// The iPad tab bar's items: the four tabs, then Settings once a screen draws RN's `Settings` route (until
+    /// then the item would be a dead control, since `selectSettingsTab()` refuses an unregistered route).
+    public var padTabSlots: [WorkspaceSlot] {
+        WorkspaceTab.allCases.map { .tab($0) } + (navigator.canOpen(.settings) ? [.settings] : [])
+    }
+
     /// The dock's composer pill label, or `nil` when the tab has none (`WorkspaceMuseDock.tsx:146-152`).
     /// Like the account-menu rows, the pill shows only once the screen it opens is registered, so the dock never
     /// offers a control that cannot open (Message GOAT needs `GoatBot`; New thread needs a draft resolver or
@@ -193,9 +195,10 @@ extension WorkspaceViewModel {
         newTaskDestination != nil ? navigator.canOpen(.thread) : navigator.canOpen(.newTaskProject)
     }
 
-    /// RN `terminalComposer`: the Terminals filter is on and a terminal launcher exists.
+    /// RN `terminalComposer` (`WorkspaceMuseDock.tsx:149-150`): the Threads tab, its Terminals filter on, and a
+    /// terminal launcher.
     private var usesTerminalComposer: Bool {
-        selectedTab == .threads && threadsComposer == .terminal && newTerminalAction != nil
+        selectedTab == .threads && threadsTabFilter.showsTerminals && newTerminalAction != nil
     }
 
     /// The composer pill (`WorkspaceMuseDock.tsx:154-170`): selection haptic, then Message GOAT opens GoatBot,
@@ -233,9 +236,10 @@ extension WorkspaceViewModel {
     }
 
     /// RN draws `wifi.slash` in the status pill for a degraded connection, not while it is still connecting
-    /// (`WorkspaceConnectionTitle.tsx:217-224`).
+    /// (`WorkspaceConnectionTitle.tsx:217-224`). RN's "degraded" pill means no working connection; native
+    /// `.degraded` is a working one, so it draws nothing (`countsAsOnline`).
     public var connectionIsDegraded: Bool {
         guard let status = snapshot?.activeMachine?.status else { return false }
-        return status != .online && status != .connecting
+        return !status.countsAsOnline && status != .connecting
     }
 }

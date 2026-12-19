@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_board_title">ボード</string>
+    <string name="w11f_board_close">ボードを閉じる</string>
+    <string name="w11f_board_read_only">読み取り専用</string>
+    <string name="w11f_board_loading">読み込み中</string>
+    <string name="w11f_board_try_again">再試行</string>
+    <string name="w11f_board_channel_all">すべて</string>
+    <string name="w11f_board_activity">アクティビティ</string>
+    <string name="w11f_board_no_updates_in_channel">#%1$s に更新はありません。「すべて」で他のチャンネルを確認できます。</string>
+    <string name="w11f_board_needs_you">対応が必要</string>
+    <string name="w11f_board_nothing_needs_attention">確認が必要な項目はありません。</string>
+    <string name="w11f_board_left_or_finished_count">退出・完了したメンバー · %1$s</string>
+    <string name="w11f_board_resolving">処理中…</string>
+    <string name="w11f_board_clear_all">すべて片付ける</string>
+    <string name="w11f_board_left_the_board">ボードを退出</string>
+    <string name="w11f_board_finished">完了</string>
+    <string name="w11f_board_update_unavailable">この更新は利用できません。</string>
+    <string name="w11f_board_go_to_seq">#%1$s に移動</string>
+    <string name="w11f_board_resolve">解決済みにする</string>
+    <string name="w11f_board_quick_steer">クイック指示</string>
+    <string name="w11f_board_resume">再開</string>
+    <string name="w11f_board_hold">一時停止</string>
+    <string name="w11f_board_steer_held">送信を一時停止しています。下書きは保存されています。</string>
+    <string name="w11f_board_send_guidance_to">%1$s に指示を送る</string>
+    <string name="w11f_board_steer_placeholder">何を変更しますか？</string>
+    <string name="w11f_board_sending">送信中...</string>
+    <string name="w11f_board_send">送信</string>
+    <string name="w11f_board_goal">目標</string>
+    <string name="w11f_board_outcomes">成果</string>
+    <string name="w11f_board_show_all_outcomes">すべての成果を表示</string>
+    <string name="w11f_board_read_only_notice">このボードは読み取り専用です。</string>
+    <string name="w11f_board_add_outcome">成果を追加</string>
+    <string name="w11f_board_members">メンバー</string>
+    <string name="w11f_board_status_working">作業中</string>
+    <string name="w11f_board_status_done">完了</string>
+    <string name="w11f_board_status_waiting">待機中</string>
+    <string name="w11f_board_status_muted">ミュート中</string>
+    <string name="w11f_board_plan_conflict">プランが変更されました。保存する前に確認してください。</string>
+    <string name="w11f_board_resolve_forbidden">このボードがあるマシンの GOAT を更新すると、ここから片付けられます。</string>
+    <string name="w11f_board_resolve_failed">この項目を片付けられませんでした。もう一度お試しください。</string>
+    <string name="w11f_board_steer_departed">%1$s はこのボードにいません。このメッセージの送り先を選んでください。</string>
+    <string name="w11f_board_need_you_count">%1$s件の確認が必要</string>
+    <string name="w11f_board_active_count">%1$s 件進行中</string>
+    <string name="w11f_board_remote_outdated">%1$sのGOATを更新</string>
+    <string name="w11f_board_remote_unavailable">%1$s を利用できません</string>
+    <string name="w11f_board_join_confirm_title">%1$s のボードに参加しますか？</string>
+    <string name="w11f_board_cancel">キャンセル</string>
+    <string name="w11f_board_join">ボードに参加</string>
+    <string name="w11f_board_handoff_details">引き継ぎの詳細</string>
+    <string name="w11f_board_open_thread">スレッドを開く</string>
+    <string name="w11f_board_back">戻る</string>
+</resources>

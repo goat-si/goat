@@ -72,7 +72,7 @@ const AGENT_WRITABLE_SETTINGS: [&str; 21] = [
     "automaticGitFetchInterval",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 36] = [
+const PERSON_ONLY_SETTINGS: [&str; 37] = [
     "defaultExecutionMachine",
     "enableComputerScreenCapture",
     "githubAccountChoices",
@@ -108,6 +108,7 @@ const PERSON_ONLY_SETTINGS: [&str; 36] = [
     "cliProxyEndpoint",
     "providerOrder",
     "modelFavorites",
+    "penImpl",
     "remoteLiveAccess",
 ];
 
@@ -685,9 +686,10 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     // = 54 total (21 agent-writable, 33 person-only, including pullRequestWatchPolicy).
     // + enableComputerScreenCapture (Part 90 G-01, person only) + defaultExecutionMachine (#6216) = 56 (35 person-only).
     // + modelFavorites (#6330, person only) = 57 (36 person-only).
-    assert_eq!(all["value"]["total"], 57);
+    // + penImpl (Phase 4a-1, #6514, person only) = 58 (37 person-only).
+    assert_eq!(all["value"]["total"], 58);
     assert_eq!(all["value"]["agentWritableCount"], 21);
-    assert_eq!(all["value"]["personOnlyCount"], 36);
+    assert_eq!(all["value"]["personOnlyCount"], 37);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries

@@ -2440,7 +2440,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     // + allowedModelProviders (PRD Part 2, person only).
     // + enableComputerScreenCapture (Part 90 G-01) and defaultExecutionMachine (#6216), both person only.
     // + modelFavorites (#6330, person only).
-    assert_eq!(keys.len(), 57);
+    // + penImpl (Phase 4a-1, #6514, person only).
+    assert_eq!(keys.len(), 58);
 
     let agent_count = keys
         .iter()
@@ -2460,7 +2461,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     // memoryDreamAuthorizedProviders (#5494) and memoryDreamModel (#5506) add two;
     // allowedModelProviders (PRD Part 2) adds one.
     // modelFavorites (#6330) adds one.
-    assert_eq!(person_only_count, 36);
+    // penImpl (Phase 4a-1, #6514) adds one.
+    assert_eq!(person_only_count, 37);
     assert!(
         keys.iter()
             .any(|entry| entry["key"] == "automaticGitFetchInterval" && entry["scope"] == "agent"),

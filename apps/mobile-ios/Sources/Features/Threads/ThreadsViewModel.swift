@@ -1,289 +1,330 @@
+import CoreGraphics
 import Foundation
 import Observation
 
-/// Presentation ViewModel for the Threads tab supporting FTS-ready search, project-grouped vs flat mode,
-/// machine/project/status/`OwnedAgentsOnly` filters, pin/archive/unarchive reverse states, and keyset pagination.
+/// An alert RN raises with `Dialog.alert` after a failed thread action.
+public struct ThreadsAlert: Identifiable, Equatable, Sendable {
+    public let id = UUID()
+    public let title: String
+    public let message: String
+
+    public static func == (lhs: ThreadsAlert, rhs: ThreadsAlert) -> Bool {
+        lhs.title == rhs.title && lhs.message == rhs.message
+    }
+}
+
+/// RN `thread-undo-notice.ts`: "Settled thread", "Snoozed thread" or "Unpinned thread" with Undo for 5 seconds.
+public struct ThreadsUndoNotice: Identifiable, Equatable, Sendable {
+    public enum Kind: String, Sendable { case settled = "Settled", snoozed = "Snoozed", unpinned = "Unpinned" }
+
+    public let id = UUID()
+    public let kind: Kind
+    public let threadID: String
+    let restorePin: Bool
+    let restoreSnooze: Date?
+
+    public var message: String { "\(kind.rawValue) thread" }
+
+    public static func == (lhs: ThreadsUndoNotice, rhs: ThreadsUndoNotice) -> Bool { lhs.id == rhs.id }
+}
+
+/// Clipboard and haptics the tab uses, injectable for tests.
+public struct ThreadsPlatformEffects: Sendable {
+    public var copy: @MainActor @Sendable (String) -> Void
+    public var lightImpact: @MainActor @Sendable () -> Void
+
+    public init(copy: @escaping @MainActor @Sendable (String) -> Void,
+                lightImpact: @escaping @MainActor @Sendable () -> Void) {
+        self.copy = copy
+        self.lightImpact = lightImpact
+    }
+}
+
+/// View model of the Threads tab: filters, search, the lifecycle snapshot, Priority holds and row actions.
 @Observable
 @MainActor
 public final class ThreadsViewModel {
+    public let preferences: ThreadListPreferencesStore
+    public let tabFilter: ThreadsTabFilterStore
+    @ObservationIgnored let effects: ThreadsPlatformEffects
+    @ObservationIgnored let now: @MainActor () -> Date
+
     public var searchQuery: String = ""
-    public var isSearchPresented: Bool = false
-    public var filterScope: ThreadsFilterScope = .all
-    public var layoutMode: ThreadsLayoutMode = .grouped
-    public var selectedMachineID: String?
-    public var selectedProjectName: String?
-    public var ownedAgentsOnly: Bool = false
+    public private(set) var isSearchPresented = false
+    /// The list's scroll offset when search opened; cancel restores it (RN `searchEntryOffset`).
+    public private(set) var searchEntryOffset: CGFloat?
 
-    public private(set) var pagedItems: [ThreadSummary] = []
-    public private(set) var nextCursor: String?
-    public private(set) var hasMore: Bool = false
-    public private(set) var isLoadingMore: Bool = false
-    public private(set) var hasSyncedRemoteSearch: Bool = false
-    public private(set) var actionErrorMessage: String?
+    public private(set) var lifecycle: ThreadListLifecycleSnapshot = .empty
+    public private(set) var priorityHolds: [String: Bool] = [:]
+    /// RN `limit`: ordinary rows the list shows (10, then 20 more per Show more).
+    public internal(set) var pageLimit = ThreadListPartition.previewCount
+    /// The host page the list is built from (R7-07).
+    public let pager = ThreadListPager()
+    /// Bumped to ask the host again for the same page (Load failed · Retry, pull to refresh).
+    public internal(set) var reloadToken: UInt64 = 0
+    /// Bumped when the workspace's threads change, so the page follows the host (RN `storeRevision`).
+    public internal(set) var hostRevision: UInt64 = 0
+    @ObservationIgnored var workspaceThreads: [ThreadSummary]?
+    public private(set) var terminalSessions: [TerminalSessionItem] = []
+    /// Each listed thread's linked pull requests, loaded per thread (`FfiThreadSummary` has none); a thread whose load
+    /// failed has no entry and shows no badge.
+    public internal(set) var linkedPullRequests: [String: [ThreadLinkedPullRequestRecord]] = [:]
+    @ObservationIgnored var linkedPullRequestGeneration: UInt64 = 0
+    /// Bumped when a sheet or pushed screen over the list closes, so the rows read their data again.
+    public internal(set) var rowDataToken: UInt64 = 0
+    @ObservationIgnored var navigationDepth = (presentations: 0, path: 0)
+    public private(set) var terminalsLoaded = false
 
-    public var isNewThreadSheetPresented: Bool = false
-    public var composeBotID: String?
-    public var composePromptText: String = ""
-    public private(set) var composeState: BotQuickLaunchState = .idle
-    private var searchGeneration: UInt64 = 0
-    private var composeGeneration: UInt64 = 0
+    public var alert: ThreadsAlert?
+    public var renameTarget: ThreadSummary?
+    public var renameText = ""
+    public var deleteTarget: ThreadSummary?
+    public var customSnoozeTarget: ThreadSummary?
+    public internal(set) var undoNotice: ThreadsUndoNotice?
 
-    public init() {}
+    /// Bumped when the earliest snooze ends, so the list repartitions then (RN `HomeScreen.tsx:525-540`).
+    public internal(set) var clockTick: UInt64 = 0
 
-    public var hasActiveFilters: Bool {
-        selectedMachineID != nil
-            || selectedProjectName != nil
-            || filterScope != .all
-            || ownedAgentsOnly
+    @ObservationIgnored private var lifecycleGeneration: UInt64 = 0
+    @ObservationIgnored private var terminalGeneration: UInt64 = 0
+    /// Per-thread action generation: a newer action on a thread retires its undo (RN `ThreadUndo.invalidate`).
+    @ObservationIgnored var actionGenerations: [String: UInt64] = [:]
+    /// Global claim: only the most recently started thread action may show the undo notice (RN `claim.isCurrent`).
+    @ObservationIgnored var lastActionSequence: UInt64 = 0
+
+    public init(
+        preferences: ThreadListPreferencesStore? = nil,
+        tabFilter: ThreadsTabFilterStore? = nil,
+        effects: ThreadsPlatformEffects = .system,
+        now: @escaping @MainActor () -> Date = { Date() }
+    ) {
+        self.preferences = preferences ?? ThreadListPreferencesStore()
+        self.tabFilter = tabFilter ?? .shared
+        self.effects = effects
+        self.now = now
     }
 
-    public func toggleSearch() {
-        if isSearchPresented {
-            isSearchPresented = false
-            if !searchQuery.isEmpty {
-                searchQuery = ""
-            }
-        } else {
-            isSearchPresented = true
-        }
+    // MARK: Filters
+
+    /// The shared machine selection (lane S1b). Attached by the tab; when set it is the Threads machine filter
+    /// and the list preference only mirrors it for persistence (RN home-list-options.ts:61-71,76-94).
+    public var fleetUI: FleetUIStore?
+
+    public var selectedMachineID: String? {
+        if let fleetUI { return fleetUI.selectedEnvironmentId }
+        return preferences.environmentId
+    }
+    public var selectedProjectName: String? { preferences.projectKey }
+    public var showsTerminals: Bool { tabFilter.showsTerminals }
+
+    /// RN shows the reset button when a machine is chosen, or a project while projects are shown.
+    public var showsResetFilters: Bool {
+        selectedMachineID != nil || (!showsTerminals && selectedProjectName != nil)
     }
 
-    public var activeSearchQuery: ThreadSearchQuery {
-        let runStates: Set<ThreadRunState>? = (filterScope == .active) ? [.running, .needsApproval] : nil
-        return ThreadSearchQuery(
-            query: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
-            machineID: selectedMachineID,
-            runState: nil,
-            runStates: runStates,
-            ownedAgentsOnly: ownedAgentsOnly,
-            includeArchived: filterScope == .archived,
-            cursor: nil,
-            limit: 20
-        )
+    public func selectProject(_ project: String?) {
+        // RN resets the window when the project or machine changes (`usePagedThreadList.ts:79-83`).
+        if project != preferences.projectKey { pageLimit = ThreadListPartition.previewCount }
+        preferences.projectKey = project
     }
 
-    public func availableProjects(from threads: [ThreadSummary]) -> [String] {
+    public func selectMachine(_ machineID: String?) {
+        if machineID != selectedMachineID { pageLimit = ThreadListPartition.previewCount }
+        fleetUI?.recordPick(machineID, from: .threads)
+        preferences.environmentId = machineID
+    }
+
+    public func resetFilters() {
+        selectMachine(nil)
+        if !showsTerminals { selectProject(nil) }
+    }
+
+    public func toggleTerminals() {
+        tabFilter.selection = showsTerminals ? .all : .terminals
+    }
+
+    /// RN shows the chip on the phone and hides it while searching unless selected (`HomeScreen.tsx:248-256`). Its rows
+    /// open ThreadTerminal, so the entry point waits until a screen draws that route.
+    public func showsTerminalsChip(terminalRouteAvailable: Bool) -> Bool {
+        terminalRouteAvailable && (!isSearchPresented || showsTerminals)
+    }
+
+    public func showsTerminalsRoster(terminalRouteAvailable: Bool) -> Bool {
+        terminalRouteAvailable && showsTerminals
+    }
+
+    public enum ComposeTarget: Sendable, Equatable { case newThread, newTerminal }
+
+    /// What the dock's composer pill opens on this tab: New terminal while the roster shows and a terminal launcher
+    /// exists (RN `terminalComposer`, `WorkspaceMuseDock.tsx:149-168`, `WorkspaceRootScreen.tsx:271-274`), else
+    /// New thread. The launcher is `WorkspaceViewModel.newTerminalAction`, set by the terminal launcher lane.
+    public func composeTarget(terminalRouteAvailable: Bool, newTerminalAvailable: Bool) -> ComposeTarget {
+        newTerminalAvailable && showsTerminalsRoster(terminalRouteAvailable: terminalRouteAvailable)
+            ? .newTerminal : .newThread
+    }
+
+    /// Distinct projects of the listed threads, most recent first (RN `homeProjectFilterOptions`), keyed by project
+    /// id and shown by folder label; a project with no label (an id only) is not offered.
+    public func projectOptions(from threads: [ThreadSummary]) -> [ThreadProjectOption] {
         var seen = Set<String>()
-        var result: [String] = []
-        for thread in threads where !thread.projectName.isEmpty {
-            if seen.insert(thread.projectName).inserted {
-                result.append(thread.projectName)
-            }
-        }
-        return result
+        return threads.filter { !$0.isArchived && !$0.projectKey.isEmpty }
+            .compactMap { thread in thread.projectLabel.map { ThreadProjectOption(key: thread.projectKey, label: $0) } }
+            .filter { seen.insert($0.key).inserted }
     }
 
-    public func resolvedThreads(from snapshotThreads: [ThreadSummary]) -> [ThreadSummary] {
-        let base = hasSyncedRemoteSearch ? pagedItems : snapshotThreads
-        return filteredThreads(from: base)
+    /// The chosen project's label; a key no listed thread carries reads as its own label unless it is an id.
+    public func selectedProjectLabel(in options: [ThreadProjectOption]) -> String? {
+        guard let key = selectedProjectName else { return nil }
+        return options.first { $0.key == key }?.label ?? ThreadProjectLabel.folderLabel(nil, key) ?? "Project"
     }
 
-    public func filteredThreads(from threads: [ThreadSummary]) -> [ThreadSummary] {
-        let scoped = threads.filter { thread in
-            if ownedAgentsOnly && !thread.isOwnedAgent {
-                return false
-            }
-            if let selectedMachineID, !selectedMachineID.isEmpty, thread.machineID != selectedMachineID {
-                return false
-            }
-            if let selectedProjectName, !selectedProjectName.isEmpty, thread.projectName != selectedProjectName {
-                return false
-            }
-            switch filterScope {
-            case .all:
-                return !thread.isArchived
-            case .active:
-                return !thread.isArchived && (thread.runState == .running || thread.runState == .needsApproval)
-            case .pinned:
-                return !thread.isArchived && thread.isPinned
-            case .archived:
-                return thread.isArchived
-            }
-        }
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return scoped }
-        return scoped.filter {
-            $0.title.localizedCaseInsensitiveContains(trimmed)
-                || $0.projectName.localizedCaseInsensitiveContains(trimmed)
-                || $0.previewText.localizedCaseInsensitiveContains(trimmed)
-                || $0.machineName.localizedCaseInsensitiveContains(trimmed)
-        }
+    // MARK: Search (RN ThreadsTabHeader.tsx:40-118)
+
+    public func openSearch(entryOffset: CGFloat?) {
+        guard !isSearchPresented else { return }
+        tabFilter.selection = .all
+        searchEntryOffset = entryOffset
+        isSearchPresented = true
     }
 
-    public func groupedByProject(from threads: [ThreadSummary]) -> [(project: String, items: [ThreadSummary])] {
-        let filtered = filteredThreads(from: threads)
-        var order: [String] = []
-        var map: [String: [ThreadSummary]] = [:]
-        for item in filtered {
-            if map[item.projectName] == nil {
-                order.append(item.projectName)
-            }
-            map[item.projectName, default: []].append(item)
-        }
-        return order.map { ($0, map[$0] ?? []) }
-    }
-
-    public func executeSearch(using client: any GoatCoreClientProtocol) async {
-        searchGeneration &+= 1
-        let gen = searchGeneration
-        nextCursor = nil
-        hasMore = false
-        actionErrorMessage = nil
-        do {
-            let page = try await client.searchThreads(query: activeSearchQuery)
-            guard gen == searchGeneration else { return }
-            pagedItems = page.items
-            nextCursor = page.nextCursor
-            hasMore = page.hasMore
-            hasSyncedRemoteSearch = true
-        } catch {
-            guard gen == searchGeneration else { return }
-            actionErrorMessage = error.localizedDescription
-        }
-    }
-
-    /// Invalidates cached remote search pages and stale machine filters whenever the host list
-    /// or active host changes (preventing removed-machine rows from lingering).
-    public func invalidateForMachineChange(validMachineIDs: Set<String>) {
-        searchGeneration &+= 1
-        pagedItems = []
-        nextCursor = nil
-        hasMore = false
-        hasSyncedRemoteSearch = false
-        if let selected = selectedMachineID, !validMachineIDs.contains(selected) {
-            selectedMachineID = nil
-        }
-    }
-
-    public func loadMore(using client: any GoatCoreClientProtocol) async {
-        guard !isLoadingMore, let cursor = nextCursor else { return }
-        let gen = searchGeneration
-        isLoadingMore = true
-        actionErrorMessage = nil
-        defer { isLoadingMore = false }
-
-        let nextQuery = ThreadSearchQuery(
-            query: activeSearchQuery.query,
-            machineID: activeSearchQuery.machineID,
-            runState: activeSearchQuery.runState,
-            runStates: activeSearchQuery.runStates,
-            ownedAgentsOnly: activeSearchQuery.ownedAgentsOnly,
-            includeArchived: activeSearchQuery.includeArchived,
-            cursor: cursor,
-            limit: activeSearchQuery.limit
-        )
-        do {
-            let page = try await client.searchThreads(query: nextQuery)
-            guard gen == searchGeneration else { return }
-            var seen = Set(pagedItems.map(\.id))
-            var merged = pagedItems
-            for item in page.items where !seen.contains(item.id) {
-                seen.insert(item.id)
-                merged.append(item)
-            }
-            pagedItems = merged
-            nextCursor = page.nextCursor
-            hasMore = page.hasMore
-            hasSyncedRemoteSearch = true
-        } catch {
-            guard gen == searchGeneration else { return }
-            actionErrorMessage = error.localizedDescription
-        }
-    }
-
-    public func togglePin(thread: ThreadSummary, using client: any GoatCoreClientProtocol) async -> ThreadSummary? {
-        actionErrorMessage = nil
-        do {
-            let updated = try await client.setThreadPinned(threadID: thread.id, isPinned: !thread.isPinned)
-            replacePagedItem(updated)
-            return updated
-        } catch {
-            actionErrorMessage = error.localizedDescription
-            return nil
-        }
-    }
-
-    public func toggleArchive(thread: ThreadSummary, using client: any GoatCoreClientProtocol) async -> ThreadSummary? {
-        actionErrorMessage = nil
-        do {
-            let updated = try await client.setThreadArchived(threadID: thread.id, isArchived: !thread.isArchived)
-            replacePagedItem(updated)
-            return updated
-        } catch {
-            actionErrorMessage = error.localizedDescription
-            return nil
-        }
-    }
-
-    public func resolvePrimaryHeaderAction(snapshot: WorkspaceSnapshot?) -> ThreadsPrimaryHeaderAction {
-        guard let snapshot, let activeMachine = snapshot.activeMachine, !snapshot.bots.isEmpty else {
-            return .pairMachine
-        }
-        let defaultBot = snapshot.bots.first(where: {
-            $0.isOwnedAgent && ($0.machineName == activeMachine.name || $0.machineName == activeMachine.id)
-        })
-            ?? snapshot.bots.first(where: {
-                $0.machineName == activeMachine.name || $0.machineName == activeMachine.id
-            })
-            ?? snapshot.bots.first(where: \.isOwnedAgent)
-            ?? snapshot.bots[0]
-        return .composeNewThread(defaultBot: defaultBot, availableBots: snapshot.bots)
-    }
-
-    public func beginNewThreadCompose(defaultBot: BotRosterItem) {
-        composeGeneration &+= 1
-        composeBotID = defaultBot.id
-        composePromptText = ""
-        composeState = .idle
-        isNewThreadSheetPresented = true
-    }
-
-    public func cancelNewThreadCompose() {
-        if composeState == .launching {
-            composeGeneration &+= 1
-            composeState = .idle
-        }
-    }
-
-    public func submitNewThread(using client: any GoatCoreClientProtocol) async -> ThreadSummary? {
-        guard composeState != .launching else { return nil }
-        guard let botID = composeBotID, !botID.isEmpty else {
-            composeState = .failed("Select a bot before starting a new thread.")
-            return nil
-        }
-        let trimmed = composePromptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            composeState = .failed("Enter a prompt to start a new thread.")
-            return nil
-        }
-        composeGeneration &+= 1
-        let gen = composeGeneration
-        composeState = .launching
-        do {
-            let created = try await client.launchBotPrompt(botID: botID, prompt: trimmed, modelID: nil)
-            guard gen == composeGeneration else { return nil }
-            composeState = .launched(created)
-            composePromptText = ""
-            isNewThreadSheetPresented = false
-            return created
-        } catch {
-            guard gen == composeGeneration else { return nil }
-            composeState = .failed(error.localizedDescription)
-            return nil
-        }
-    }
-
-    public func clearAllFilters() {
+    /// Closes search and returns the offset to scroll back to.
+    @discardableResult
+    public func cancelSearch() -> CGFloat? {
+        let anchor = searchEntryOffset
+        isSearchPresented = false
         searchQuery = ""
-        filterScope = .all
-        selectedMachineID = nil
-        selectedProjectName = nil
-        ownedAgentsOnly = false
+        searchEntryOffset = nil
+        return anchor
     }
 
-    private func replacePagedItem(_ updated: ThreadSummary) {
-        if let idx = pagedItems.firstIndex(where: { $0.id == updated.id }) {
-            pagedItems[idx] = updated
+    /// RN cancels search when a phone opens a thread over the list (`HomeRouteScreen.tsx:120-132`).
+    public func threadWillOpen(stackedLayout: Bool) -> CGFloat? {
+        guard stackedLayout, isSearchPresented, !searchQuery.isEmpty else { return nil }
+        return cancelSearch()
+    }
+
+    // MARK: Layout
+
+    public func layout(threads: [ThreadSummary], selectedThreadID: String?) -> ThreadListLayout {
+        _ = clockTick
+        var input = ThreadListPartitionInput(threads: threads)
+        input.lifecycle = lifecycle
+        input.searchQuery = isSearchPresented ? searchQuery : ""
+        input.machineID = selectedMachineID
+        input.projectName = showsTerminals ? nil : selectedProjectName
+        input.preferences = preferences.shelves
+        input.selectedThreadID = selectedThreadID
+        input.priorityHolds = priorityHolds
+        input.pageLimit = pageLimit
+        input.now = now()
+        return ThreadListPartition.build(input)
+    }
+
+    /// RN holds every row Priority shows until Clear read threads releases it (`threadListPriority.ts:187-205`),
+    /// observing only once the page is no longer pending (`useThreadListV2.ts:292-296`).
+    public func notePriorityRows(_ ids: [String]) {
+        guard !pager.isPending else { return }
+        for id in ids where priorityHolds[id] == nil {
+            priorityHolds[id] = lifecycle.lifecycle(for: id).settled
         }
     }
+
+    /// Clear read threads: drop held rows that no longer qualify on their own.
+    public func clearReadThreads(threads: [ThreadSummary]) {
+        priorityHolds = priorityHolds.filter { id, _ in
+            guard let thread = threads.first(where: { $0.id == id }) else { return false }
+            let life = lifecycle.lifecycle(for: id)
+            return ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil) != nil
+        }
+    }
+
+    public func canClearRead(threads: [ThreadSummary]) -> Bool {
+        priorityHolds.keys.contains { id in
+            guard let thread = threads.first(where: { $0.id == id }) else { return true }
+            let life = lifecycle.lifecycle(for: id)
+            return ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil) == nil
+        }
+    }
+
+    public func toggleShelf(_ shelf: ThreadListShelf) {
+        // RN resets the pages when the Settled shelf collapses (`HomeScreen.tsx:640-645`).
+        if shelf == .settled && preferences.shelves.settledShelfExpanded {
+            pageLimit = ThreadListPartition.previewCount
+        }
+        preferences.toggle(shelf)
+    }
+
+    // MARK: Loading
+
+    /// A removed machine takes its paged threads and its filter with it.
+    public func invalidateForMachineChange(validMachineIDs: Set<String>) {
+        terminalGeneration &+= 1
+        // RN keeps the shared selection while its machine is unavailable (home-list-options.ts:76).
+        if fleetUI == nil, let machine = selectedMachineID, !validMachineIDs.contains(machine) {
+            preferences.environmentId = nil
+        }
+        terminalSessions.removeAll { !validMachineIDs.contains($0.environmentID) }
+    }
+
+    public func loadLifecycle(threads: [ThreadSummary], client: any GoatCoreClientProtocol) async {
+        lifecycleGeneration &+= 1
+        let generation = lifecycleGeneration
+        guard let listClient = ThreadListClientResolver.resolve(client) else {
+            lifecycle = .empty
+            return
+        }
+        do {
+            let snapshot = try await listClient.loadThreadListLifecycle(threadIDs: threads.map(\.id))
+            guard generation == lifecycleGeneration else { return }
+            lifecycle = snapshot
+        } catch {
+            // Keep the last known lifecycle; a failed refresh must not turn shelves and menus back to defaults.
+            guard generation == lifecycleGeneration else { return }
+        }
+    }
+
+    /// The roster lists every connected machine's terminals, scoped to the chosen machine.
+    public func loadTerminals(client: any GoatCoreClientProtocol) async {
+        terminalGeneration &+= 1
+        let generation = terminalGeneration
+        do {
+            let snapshot = try await client.loadTerminalSnapshot(threadID: nil)
+            guard generation == terminalGeneration else { return }
+            terminalSessions = snapshot.sessions
+        } catch {
+            guard generation == terminalGeneration else { return }
+            terminalSessions = []
+        }
+        terminalsLoaded = true
+    }
+
+    /// The earliest snooze still pending among these threads (RN `nextSnoozeWakeAt`).
+    public func nextSnoozeWake(threads: [ThreadSummary]) -> Date? {
+        let current = now()
+        return threads.compactMap { lifecycle.lifecycle(for: $0.id).snoozedUntil }.filter { $0 > current }.min()
+    }
+
+    public func snoozeWakeReached() { clockTick &+= 1 }
+
+    /// RN lists terminals of connected machines only, narrowed to the chosen machine (`useThreadsTabTerminals`).
+    public func scopedTerminalSessions(connectedMachineIDs: Set<String>) -> [TerminalSessionItem] {
+        terminalSessions.filter { session in
+            connectedMachineIDs.contains(session.environmentID)
+                && (selectedMachineID == nil || session.environmentID == selectedMachineID)
+        }
+    }
+
+    // MARK: Undo notice
+
+    func showUndo(_ notice: ThreadsUndoNotice, generation: UInt64, sequence: UInt64) {
+        guard actionGenerations[notice.threadID, default: 0] == generation, sequence == lastActionSequence else { return }
+        undoNotice = notice
+        let id = notice.id
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            if self?.undoNotice?.id == id { self?.undoNotice = nil }
+        }
+    }
+
+    public func dismissUndo() { undoNotice = nil }
 }

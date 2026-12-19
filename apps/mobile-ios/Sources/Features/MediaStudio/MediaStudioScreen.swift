@@ -1,383 +1,489 @@
 import SwiftUI
 
-/// Primary Media Studio surface with active jobs progress, 2-column gallery grid,
-/// preview detail sheet, export feedback, delete confirmation, and generate sheet.
+/// Primary Media Studio screen rebuilt 1:1 to RN `MobileMediaStudioScreen.tsx` and `Stack.tsx:675-681`.
 public struct MediaStudioScreen: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.scenePhase) private var scenePhase
     @State private var viewModel: MediaStudioViewModel
+    private let onOpenProviderAccounts: (() -> Void)?
     private let onBack: (() -> Void)?
 
-    private let gridColumns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12),
-    ]
-
     public init(
+        environmentId: String = "env-mac-studio",
         client: any MediaStudioClientProtocol,
+        onOpenProviderAccounts: (() -> Void)? = nil,
         onBack: (() -> Void)? = nil
     ) {
-        self._viewModel = State(initialValue: MediaStudioViewModel(client: client))
+        self._viewModel = State(
+            initialValue: MediaStudioViewModel(environmentId: environmentId, client: client)
+        )
+        self.onOpenProviderAccounts = onOpenProviderAccounts
+        self.onBack = onBack
+    }
+
+    /// Initializer accepting a pre-configured `MediaStudioViewModel` (for previews, tests, and snapshot renders).
+    public init(
+        viewModel: MediaStudioViewModel,
+        onOpenProviderAccounts: (() -> Void)? = nil,
+        onBack: (() -> Void)? = nil
+    ) {
+        self._viewModel = State(initialValue: viewModel)
+        self.onOpenProviderAccounts = onOpenProviderAccounts
         self.onBack = onBack
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            filterBar
-            Divider().overlay(palette.border.color)
-
-            if let banner = viewModel.actionBanner {
-                bannerView(banner)
-            }
-
-            contentBody
-        }
-        .background(palette.screen.color)
-        .task {
-            if case .idle = viewModel.loadState {
-                await viewModel.load()
+        Group {
+            if viewModel.status == .notAttached {
+                disconnectedHostView
+            } else {
+                connectedStudioView
             }
         }
-        .sheet(item: $viewModel.selectedAssetForPreview) { asset in
-            MediaAssetPreviewSheet(
-                asset: asset,
-                isDeleting: isDeletingAsset(asset.assetId),
-                onExport: {
-                    Task { _ = await viewModel.exportAsset(assetId: asset.assetId) }
-                },
-                onRequestDelete: {
-                    viewModel.requestDeleteConfirmation(for: asset)
-                },
-                onClose: {
-                    viewModel.closePreview()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.screen.color.ignoresSafeArea())
+        .navigationTitle(viewModel.isPickingReference ? "Choose image" : "Media")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            if let onBack {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(action: onBack) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.icon.color)
+                    }
+                    .accessibilityLabel("Back")
                 }
-            )
-            .environment(\.goatPalette, palette)
-            .confirmationDialog(
-                "Delete \(asset.kind.label.lowercased()) asset?",
-                isPresented: deleteConfirmationBinding(for: asset.assetId),
-                titleVisibility: .visible
-            ) {
-                Button("Delete Asset", role: .destructive) {
-                    let targetId = asset.assetId
-                    let capturedPending = viewModel.deleteConfirmation.pendingAsset
-                    let capturedEpoch = viewModel.deleteConfirmationEpoch
-                    Task {
-                        _ = await viewModel.confirmDeleteAsset(
-                            expectedAssetId: targetId,
-                            capturedAsset: capturedPending,
-                            confirmationEpoch: capturedEpoch
-                        )
+            }
+            if viewModel.status != .notAttached {
+                if viewModel.isPickingReference {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            viewModel.cancelPickingFromLibrary()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(palette.icon.color)
+                        }
+                        .accessibilityLabel("Cancel")
+                    }
+                } else if viewModel.hasProviders {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            viewModel.isProvidersSheetPresented = true
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(palette.icon.color)
+                        }
+                        .accessibilityLabel("Providers")
                     }
                 }
-                Button("Cancel", role: .cancel) {
-                    viewModel.cancelDeleteConfirmation()
-                }
-            } message: {
-                Text("This removes \"\(asset.prompt ?? asset.assetId)\" (\(asset.assetId)) from Media Studio and evicts its local preview cache.")
             }
         }
-        .sheet(isPresented: $viewModel.isGenerateSheetPresented) {
-            MediaGenerateSheet(
-                draft: $viewModel.generationDraft,
-                isSubmitting: viewModel.isSubmittingJob,
-                errorMessage: viewModel.generationErrorMessage,
-                onSubmit: {
-                    Task { _ = await viewModel.enqueueGeneration() }
-                },
-                onCancel: {
-                    viewModel.closeGenerateSheet()
+        .task {
+            await viewModel.loadInitial()
+        }
+        .task(id: viewModel.hasRunningJobs) {
+            guard viewModel.hasRunningJobs else { return }
+            while !Task.isCancelled && viewModel.hasRunningJobs {
+                try? await Task.sleep(for: .seconds(1))
+                viewModel.tickClock()
+            }
+        }
+        .task(id: viewModel.status == .ready) {
+            guard viewModel.status == .ready else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                viewModel.refreshIfStale()
+            }
+        }
+        .onChange(of: scenePhase) { _, next in
+            if next == .active {
+                viewModel.refreshIfStale()
+            }
+        }
+        .sheet(isPresented: $viewModel.isProvidersSheetPresented) {
+            MediaStudioProvidersSheet(viewModel: viewModel) {
+                viewModel.isProvidersSheetPresented = false
+            }
+            .environment(\.goatPalette, palette)
+        }
+        .sheet(item: $viewModel.activeOptionSheet) { option in
+            MediaStudioOptionsSheet(viewModel: viewModel, option: option) {
+                viewModel.activeOptionSheet = nil
+            }
+            .environment(\.goatPalette, palette)
+        }
+        .modifier(MediaStudioViewerPresentation(viewModel: viewModel))
+    }
+
+    // MARK: - Disconnected / Not-Attached State (`MobileMediaStudioScreen.tsx:112-129`)
+
+    private var disconnectedHostView: some View {
+        VStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(palette.groupedCard.color)
+                .frame(width: 48, height: 48)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
+                .overlay {
+                    Image(systemName: "photo")
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(palette.iconMuted.color)
+                }
+
+            Text("Connect a host")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(palette.foreground.color)
+
+            Text("Connect to a GOAT host to browse your library and generate media.")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Connected Studio Content
+
+    private var connectedStudioView: some View {
+        VStack(spacing: 0) {
+            filterRow
+            galleryScrollView
+            MediaStudioPromptCapsule(
+                viewModel: viewModel,
+                onConnectKey: connectKeyAction,
+                onPickFromLibrary: {
+                    viewModel.beginPickingFromLibrary()
                 }
             )
-            .environment(\.goatPalette, palette)
         }
     }
 
-    private func deleteConfirmationBinding(for assetId: String) -> Binding<Bool> {
-        Binding(
-            get: { viewModel.deleteConfirmation.pendingAssetId == assetId },
-            set: { isPresented in
-                if !isPresented {
-                    viewModel.cancelDeleteConfirmation()
+    private var connectKeyAction: (() -> Void)? {
+        if viewModel.hasProviders {
+            return { viewModel.isProvidersSheetPresented = true }
+        }
+        return onOpenProviderAccounts
+    }
+
+    private var filterRow: some View {
+        HStack(spacing: 8) {
+            ForEach(MediaLibraryFilter.allCases) { filter in
+                let selected = viewModel.filter == filter
+                Button {
+                    viewModel.setFilter(filter)
+                } label: {
+                    Text(filter.label)
+                        .font(.system(size: 14, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(selected ? palette.groupedCard.color : Color.clear)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    selected ? palette.foreground.color : Color.clear,
+                                    lineWidth: GoatTokens.Layout.borderWidth
+                                )
+                        )
                 }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.vertical, 8)
+    }
+
+    private var galleryScrollView: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                if !viewModel.pendingJobs.isEmpty {
+                    pendingJobsGrid
+                }
+
+                if viewModel.status == .error || viewModel.errorMessage != nil {
+                    errorCard
+                }
+
+                if (viewModel.status == .loading || viewModel.status == .idle) && viewModel.items.isEmpty {
+                    MediaStudioSkeletonGrid()
+                }
+
+                if viewModel.status == .ready && viewModel.items.isEmpty && viewModel.pendingJobs.isEmpty {
+                    emptyStateView
+                }
+
+                if !viewModel.items.isEmpty {
+                    masonryGrid
+                }
+            }
+            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .padding(.bottom, 16)
+        }
+        .refreshable {
+            await viewModel.refresh()
+        }
+    }
+
+    private var pendingJobsGrid: some View {
+        let columns = [
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8),
+        ]
+        return LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(viewModel.pendingJobs) { job in
+                MediaStudioPendingTile(
+                    job: job,
+                    nowMs: viewModel.nowMs,
+                    onCancel: { viewModel.cancelJob(id: job.id) },
+                    onRetry: { _ = viewModel.retryJob(id: job.id) },
+                    onDismiss: { viewModel.dismissJob(id: job.id) }
+                )
+            }
+        }
+    }
+
+    private var errorCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 22, weight: .regular))
+                .foregroundStyle(palette.iconMuted.color)
+
+            Text("Load failed")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(palette.foreground.color)
+
+            Text("Check your host connection and try again.")
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+
+            Button {
+                Task { await viewModel.refresh() }
+            } label: {
+                Text("Retry")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(palette.card.color)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                    )
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 24)
+        .background(palette.groupedCard.color)
+        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+        .padding(.vertical, 8)
+    }
+
+    private var emptyStateView: some View {
+        VStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(palette.groupedCard.color)
+                .frame(width: 48, height: 48)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
+                .overlay {
+                    Image(systemName: "photo")
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(palette.iconMuted.color)
+                }
+                .padding(.bottom, 2)
+
+            Text(viewModel.isFiltered ? "Nothing here yet" : "No media")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(palette.foreground.color)
+
+            Text(
+                viewModel.isFiltered
+                    ? "Items matching this filter will appear here."
+                    : "Describe an image or video below, or start with an idea."
+            )
+            .font(.system(size: 12, weight: .regular))
+            .foregroundStyle(palette.foregroundMuted.color)
+            .multilineTextAlignment(.center)
+
+            if viewModel.isFiltered {
+                Button {
+                    viewModel.setFilter(.all)
+                } label: {
+                    Text("Show all")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.foreground.color)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(palette.groupedCard.color)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                        )
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            } else {
+                MediaStudioCenteredWrapLayout(spacing: 8) {
+                    ForEach(MediaStudioLogic.starterPrompts, id: \.self) { prompt in
+                        Button {
+                            viewModel.applyStarterPrompt(prompt)
+                        } label: {
+                            Text(prompt)
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(palette.foreground.color)
+                                .lineLimit(1)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(palette.groupedCard.color)
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 48)
+    }
+
+    private var masonryGrid: some View {
+        let columns = viewModel.masonryColumns
+        let lastItemId = viewModel.items.last?.id
+        return HStack(alignment: .top, spacing: 8) {
+            ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
+                LazyVStack(spacing: 8) {
+                    ForEach(column) { item in
+                        MediaStudioTile(
+                            item: item,
+                            urlGeneration: viewModel.mediaURLGeneration,
+                            resolveURL: { path in await viewModel.resolveFileURL(path: path) }
+                        ) {
+                            viewModel.handleTileTap(item)
+                        }
+                        .onAppear {
+                            if item.id == lastItemId {
+                                Task { await viewModel.loadMore() }
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+}
+
+/// Presents `MediaStudioViewer` full-screen over the studio (`fullScreenCover` on iOS, `sheet` on macOS).
+private struct MediaStudioViewerPresentation: ViewModifier {
+    @Bindable var viewModel: MediaStudioViewModel
+
+    private var isPresented: Binding<Bool> {
+        Binding(
+            get: { viewModel.viewerItemId != nil },
+            set: { next in
+                if !next { viewModel.viewerItemId = nil }
             }
         )
     }
 
-    private func isDeletingAsset(_ assetId: String) -> Bool {
-        if case .deleting(let deletingId) = viewModel.deleteConfirmation {
-            return deletingId == assetId
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.fullScreenCover(isPresented: isPresented) {
+            viewerContent
         }
-        return false
-    }
-
-    private var headerBar: some View {
-        HStack(spacing: 10) {
-            if let onBack {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.icon.color)
-                        .goatMinTouchTarget()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back")
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Media Studio")
-                    .font(GoatTokens.Typography.headerTitle)
-                    .foregroundStyle(palette.foreground.color)
-                if viewModel.cacheStats.entryCount > 0 {
-                    Text("Cache \(viewModel.cacheStats.entryCount)/\(viewModel.cacheStats.maxEntries) · \(MediaByteFormatter.format(viewModel.cacheStats.totalBytes))")
-                        .font(GoatTokens.Typography.badge)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .goatTabularDigits()
-                }
-            }
-
-            Spacer()
-
-            Button {
-                viewModel.openGenerateSheet()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
-                    .foregroundStyle(palette.icon.color)
-                    .goatMinTouchTarget()
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Generate media")
+        #else
+        content.sheet(isPresented: isPresented) {
+            viewerContent
         }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
-    }
-
-    private var filterBar: some View {
-        VStack(spacing: 8) {
-            GoatSearchField(
-                "Search prompts, models, or IDs",
-                text: Binding(
-                    get: { viewModel.filter.query },
-                    set: { next in
-                        viewModel.filter.query = next
-                        viewModel.scheduleFilterLoad()
-                    }
-                )
-            )
-
-            // Unified secondary filter grammar: monochrome dropdown menus (`PHIL-05`, zero mixed pill soup).
-            HStack(spacing: 8) {
-                Menu {
-                    Button {
-                        viewModel.filter.kind = nil
-                        viewModel.scheduleFilterLoad()
-                    } label: {
-                        if viewModel.filter.kind == nil {
-                            Label("All Types", systemImage: "checkmark")
-                        } else {
-                            Text("All Types")
-                        }
-                    }
-                    ForEach(MediaAssetKind.allCases, id: \.self) { kind in
-                        Button {
-                            viewModel.filter.kind = kind
-                            viewModel.scheduleFilterLoad()
-                        } label: {
-                            if viewModel.filter.kind == kind {
-                                Label(kind.label, systemImage: "checkmark")
-                            } else {
-                                Text(kind.label)
-                            }
-                        }
-                    }
-                } label: {
-                    filterMenuLabel(
-                        title: viewModel.filter.kind?.label ?? "All Types",
-                        isNonDefault: viewModel.filter.kind != nil
-                    )
-                }
-                .accessibilityLabel("Filter media kind: \(viewModel.filter.kind?.label ?? "All Types")")
-
-                Menu {
-                    Button {
-                        viewModel.filter.source = nil
-                        viewModel.scheduleFilterLoad()
-                    } label: {
-                        if viewModel.filter.source == nil {
-                            Label("All Sources", systemImage: "checkmark")
-                        } else {
-                            Text("All Sources")
-                        }
-                    }
-                    ForEach(MediaAssetSource.allCases, id: \.self) { source in
-                        Button {
-                            viewModel.filter.source = source
-                            viewModel.scheduleFilterLoad()
-                        } label: {
-                            if viewModel.filter.source == source {
-                                Label(source.label, systemImage: "checkmark")
-                            } else {
-                                Text(source.label)
-                            }
-                        }
-                    }
-                } label: {
-                    filterMenuLabel(
-                        title: viewModel.filter.source?.label ?? "All Sources",
-                        isNonDefault: viewModel.filter.source != nil
-                    )
-                }
-                .accessibilityLabel("Filter media source: \(viewModel.filter.source?.label ?? "All Sources")")
-
-                Spacer(minLength: 0)
-
-                if !viewModel.filter.isDefault {
-                    Button("Clear") {
-                        viewModel.filter = MediaGalleryFilter()
-                        viewModel.scheduleFilterLoad()
-                    }
-                    .font(GoatTokens.Typography.pill)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .buttonStyle(.plain)
-                    .goatMinTouchTarget()
-                    .accessibilityLabel("Clear media filters")
-                }
-            }
-        }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.bottom, 10)
-    }
-
-    private func filterMenuLabel(title: String, isNonDefault: Bool) -> some View {
-        HStack(spacing: 5) {
-            Text(title)
-                .font(GoatTokens.Typography.pill)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 11, weight: .semibold))
-        }
-        .foregroundStyle(isNonDefault ? palette.primaryForeground.color : palette.foreground.color)
-        .padding(.horizontal, 12)
-        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-        .background(isNonDefault ? palette.primary.color : palette.groupedCard.color)
-        .clipShape(Capsule())
-    }
-
-    private func bannerView(_ banner: MediaStudioActionBanner) -> some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(bannerColor(banner.tone))
-                .frame(width: 7, height: 7)
-            Text(banner.message)
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foreground.color)
-                .lineLimit(2)
-            Spacer()
-            Button {
-                viewModel.dismissBanner()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
-                    .goatMinTouchTarget()
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss notice")
-        }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.vertical, 6)
-        .background(palette.groupedCard.color)
-    }
-
-    private func bannerColor(_ tone: MediaStudioActionBanner.Tone) -> Color {
-        switch tone {
-        case .neutral:
-            return palette.iconMuted.color
-        case .success:
-            return palette.statusOnline.color
-        case .warning:
-            return palette.warning.color
-        case .danger:
-            return palette.danger.color
-        }
+        #endif
     }
 
     @ViewBuilder
-    private var contentBody: some View {
-        switch viewModel.loadState {
-        case .idle, .loading:
-            GoatLoadingSkeletonView(label: "Loading Media Studio", rowCount: 3)
-        case .offline(let message):
-            GoatErrorStateView(
-                symbolName: "wifi.slash",
-                title: "Media Studio offline",
-                message: message,
-                onRetry: { Task { await viewModel.load() } }
-            )
-        case .failed(let message):
-            GoatErrorStateView(
-                title: "Could not load Media Studio",
-                message: message,
-                onRetry: { Task { await viewModel.load() } }
-            )
-        case .loaded:
-            let galleryAssets = viewModel.filteredAssets
-            if galleryAssets.isEmpty && viewModel.activeJobs.isEmpty {
-                GoatEmptyStateView(
-                    symbolName: "photo.on.rectangle.angled",
-                    title: viewModel.filter.isDefault ? "No media yet" : "No matching media",
-                    subtitle: viewModel.filter.isDefault
-                        ? "Generate an image, video, or audio asset to populate your Media Studio gallery."
-                        : "Clear the search or kind/source filters to browse all assets.",
-                    actionTitle: viewModel.filter.isDefault ? "Generate media" : "Clear filters",
-                    onAction: {
-                        if viewModel.filter.isDefault {
-                            viewModel.openGenerateSheet()
-                        } else {
-                            Task { await viewModel.clearFilters() }
-                        }
-                    }
-                )
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if !viewModel.activeJobs.isEmpty {
-                            MediaActiveJobsSection(jobs: viewModel.activeJobs) { jobId in
-                                Task { _ = await viewModel.cancelJob(jobId: jobId) }
-                            }
-                        }
-
-                        if !galleryAssets.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text("Gallery")
-                                        .font(GoatTokens.Typography.sectionTitle)
-                                        .foregroundStyle(palette.foreground.color)
-                                    Text("\(galleryAssets.count)")
-                                        .font(GoatTokens.Typography.badge)
-                                        .foregroundStyle(palette.foregroundMuted.color)
-                                        .goatTabularDigits()
-                                    Spacer()
-                                }
-
-                                LazyVGrid(columns: gridColumns, spacing: 12) {
-                                    ForEach(galleryAssets) { asset in
-                                        MediaAssetGridCard(asset: asset) {
-                                            viewModel.openPreview(for: asset)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(GoatTokens.Layout.screenHorizontalPadding)
+    private var viewerContent: some View {
+        if let initialId = viewModel.viewerItemId {
+            MediaStudioViewer(
+                items: viewModel.items,
+                initialId: initialId,
+                capabilities: viewModel.capabilities,
+                urlGeneration: viewModel.mediaURLGeneration,
+                findItem: { id in viewModel.item(withId: id) },
+                resolveURL: { path in await viewModel.resolveFileURL(path: path) },
+                onShareFile: { item in try await viewModel.prepareShareFile(for: item) },
+                onClose: { viewModel.viewerItemId = nil },
+                onToggleSaved: { item in
+                    Task { await viewModel.toggleSaved(itemId: item.id) }
+                },
+                onDelete: { item in
+                    _ = viewModel.deleteFromViewer(item)
+                },
+                onEdit: { item in
+                    viewModel.applyEditFromViewer(item)
+                },
+                onReuse: { item in
+                    viewModel.applyReuseFromViewer(item)
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .refreshable {
-                    await viewModel.load()
-                }
-            }
+            )
         }
+    }
+}
+
+/// Shell-wired route destination registered in `GoatAppDestinations` for `.mediaStudio(environmentId:)`.
+public struct MediaStudioRouteView: View {
+    private let environmentId: String
+    private let workspace: WorkspaceViewModel
+
+    public init(environmentId: String, workspace: WorkspaceViewModel) {
+        self.environmentId = environmentId
+        self.workspace = workspace
+    }
+
+    public var body: some View {
+        let providerAccountsAction: (() -> Void)? = {
+            guard workspace.navigator.canOpen(.settingsProviderAccounts),
+                  let route = GoatRoute.settingsPageRoute(.settingsProviderAccounts)
+            else {
+                return nil
+            }
+            return { [weak workspace] in
+                workspace?.navigator.openSettings(route)
+            }
+        }()
+
+        MediaStudioScreen(
+            viewModel: MediaStudioSessionCache.shared.viewModel(
+                for: environmentId,
+                client: GoatCoreMediaStudioClient(core: workspace.client)
+            ),
+            onOpenProviderAccounts: providerAccountsAction
+        )
+        .id(environmentId)
     }
 }

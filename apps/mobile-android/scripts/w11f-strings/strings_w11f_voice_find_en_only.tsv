@@ -1,0 +1,19 @@
+# RN strings that RN never wraps in gt() (shown in English in every locale)
+w11f_voice_start_dictation	Start dictation	features/voice-input/ComposerDictationControl.tsx:451
+w11f_voice_open_mic_settings	Open microphone settings	features/voice-input/ComposerDictationControl.tsx:451
+w11f_voice_retry_dictation	Retry dictation	features/voice-input/EdgeDictationPill.tsx:202
+w11f_voice_preparing_voice_input	Preparing voice input	features/voice-input/ComposerDictationControl.tsx:424
+w11f_voice_err_draft_unavailable	This draft is no longer available.	packages/client-runtime/src/voice-input/controller.ts:218
+w11f_voice_err_already_active	Another voice recording is already active.	packages/client-runtime/src/voice-input/controller.ts:236
+w11f_voice_err_not_available	Voice transcription is not available.	packages/client-runtime/src/voice-input/controller.ts:245
+w11f_voice_err_mic_required	Microphone access is required for voice input.	packages/client-runtime/src/voice-input/controller.ts:253
+w11f_voice_err_busy	Voice transcription is still finishing. Try again shortly.	packages/client-runtime/src/voice-input/controller.ts:176
+w11f_voice_err_unsupported_locale	Voice transcription is not available for this language.	packages/client-runtime/src/voice-input/controller.ts:179
+w11f_voice_err_prepare_failed	Could not prepare voice transcription.	packages/client-runtime/src/voice-input/controller.ts:181
+w11f_voice_err_start_failed	Could not start voice recording.	packages/client-runtime/src/voice-input/controller.ts:287
+w11f_voice_err_finish_failed	Could not finish voice recording.	packages/client-runtime/src/voice-input/controller.ts:397
+w11f_voice_err_stale	The draft changed while voice input was running. The transcript was not added.	packages/client-runtime/src/voice-input/controller.ts:426
+w11f_voice_err_no_speech	No speech was detected.	packages/client-runtime/src/voice-input/controller.ts:432
+w11f_voice_err_transcribe_failed	Could not transcribe this recording.	packages/client-runtime/src/voice-input/controller.ts:188
+w11f_voice_err_background	Voice input stopped when the app moved to the background.	packages/client-runtime/src/voice-input/controller.ts:338
+w11f_voice_err_interrupted	Voice recording was interrupted.	packages/client-runtime/src/voice-input/controller.ts:326

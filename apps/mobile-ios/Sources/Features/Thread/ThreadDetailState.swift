@@ -589,6 +589,10 @@ public enum InlineMarkdownParser {
                         } else {
                             appendSpan(.link(label: label, urlString: urlStr))
                         }
+                    } else if case .file = ThreadFeedLink.classify(urlStr) {
+                        // A workspace path or file: URL stays a link; the renderer decides whether it can open it
+                        // (RN resolveMarkdownLinkPresentation, lib/markdownLinks.ts).
+                        appendSpan(.link(label: label, urlString: urlStr))
                     } else {
                         // Reject unsafe schemes (e.g. javascript:) as plain non-clickable text
                         plainBuffer.append(label)
@@ -1017,11 +1021,19 @@ public enum MarkdownBlockParser {
 
     /// Cached entry point used by SwiftUI views to avoid reparsing unchanged markdown on re-render.
     public static func parseCached(_ source: String) -> [MarkdownBlock] {
-        if let cached = cache.get(source) {
+        parseCached(source, preserveSoftBreaks: true)
+    }
+
+    /// `preserveSoftBreaks: false` joins a paragraph's single line breaks with a space, as RN's FileMarkdownPreview does by
+    /// omitting `preserveSoftBreaks`; a hard break (two trailing spaces or a trailing backslash) stays a line break. The thread
+    /// feed keeps soft breaks (the default).
+    public static func parseCached(_ source: String, preserveSoftBreaks: Bool) -> [MarkdownBlock] {
+        let key = preserveSoftBreaks ? source : "\u{0}joined-soft-breaks\u{0}" + source
+        if let cached = cache.get(key) {
             return cached
         }
-        let parsed = parse(source, startingBlockID: 0)
-        cache.set(source, value: parsed)
+        let parsed = parse(source, startingBlockID: 0, preserveSoftBreaks: preserveSoftBreaks)
+        cache.set(key, value: parsed)
         return parsed
     }
 
@@ -1125,7 +1137,7 @@ public enum MarkdownBlockParser {
         }
     }
 
-    public static func parse(_ source: String, startingBlockID: Int) -> [MarkdownBlock] {
+    public static func parse(_ source: String, startingBlockID: Int, preserveSoftBreaks: Bool = true) -> [MarkdownBlock] {
         guard !source.isEmpty else { return [] }
         let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.components(separatedBy: "\n")
@@ -1312,10 +1324,23 @@ public enum MarkdownBlockParser {
                 paragraphLines.append(candidate)
                 index += 1
             }
-            blocks.append(.paragraph(id: makeID(), text: paragraphLines.joined(separator: "\n")))
+            blocks.append(.paragraph(id: makeID(), text: joinParagraph(paragraphLines, preserveSoftBreaks: preserveSoftBreaks)))
         }
 
         return blocks
+    }
+
+    /// A paragraph's lines: kept apart, or joined with a space except after a hard break (two trailing spaces or a backslash).
+    static func joinParagraph(_ lines: [String], preserveSoftBreaks: Bool) -> String {
+        guard !preserveSoftBreaks, lines.count > 1 else { return lines.joined(separator: "\n") }
+        var text = ""
+        for (index, line) in lines.enumerated() {
+            if index == 0 { text = line; continue }
+            let previous = lines[index - 1]
+            let hardBreak = previous.hasSuffix("  ") || previous.hasSuffix("\\")
+            text += (hardBreak ? "\n" : " ") + line.drop(while: { $0 == " " || $0 == "\t" })
+        }
+        return text
     }
 
     // MARK: - Block Line Classifiers

@@ -32,6 +32,8 @@ public enum SettingsHubPreviewFixtures {
             preferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
             capabilities: capabilities,
             permissionReader: FixedPermission(value: permission),
+            // As on the trunk today: this lane's pages are registered, other lanes' screens (Decision inbox) are not.
+            canOpen: { $0.owner != .external },
             onOpen: { _ in }
         )
     }

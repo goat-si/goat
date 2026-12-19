@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_board_title">Tablero</string>
+    <string name="w11f_board_close">Cerrar tablero</string>
+    <string name="w11f_board_read_only">Solo lectura</string>
+    <string name="w11f_board_loading">Cargando</string>
+    <string name="w11f_board_try_again">Intentar de nuevo</string>
+    <string name="w11f_board_channel_all">Todo</string>
+    <string name="w11f_board_activity">Actividad</string>
+    <string name="w11f_board_no_updates_in_channel">No hay novedades en #%1$s. Elige Todos para ver otros canales.</string>
+    <string name="w11f_board_needs_you">Requiere tu atención</string>
+    <string name="w11f_board_nothing_needs_attention">Nada requiere tu atención.</string>
+    <string name="w11f_board_left_or_finished_count">Se fueron o terminaron · %1$s</string>
+    <string name="w11f_board_resolving">Resolviendo…</string>
+    <string name="w11f_board_clear_all">Limpiar todos</string>
+    <string name="w11f_board_left_the_board">Dejó el tablero</string>
+    <string name="w11f_board_finished">Finalizado</string>
+    <string name="w11f_board_update_unavailable">Esta actualización no está disponible.</string>
+    <string name="w11f_board_go_to_seq">Ir a #%1$s</string>
+    <string name="w11f_board_resolve">Resolver</string>
+    <string name="w11f_board_quick_steer">Indicación rápida</string>
+    <string name="w11f_board_resume">Reanudar</string>
+    <string name="w11f_board_hold">Pausar</string>
+    <string name="w11f_board_steer_held">El envío está en pausa. Tu borrador está guardado.</string>
+    <string name="w11f_board_send_guidance_to">Enviar indicaciones a %1$s</string>
+    <string name="w11f_board_steer_placeholder">¿Qué debería cambiar?</string>
+    <string name="w11f_board_sending">Enviando...</string>
+    <string name="w11f_board_send">Enviar</string>
+    <string name="w11f_board_goal">Objetivo</string>
+    <string name="w11f_board_outcomes">Resultados</string>
+    <string name="w11f_board_show_all_outcomes">Mostrar todos los resultados</string>
+    <string name="w11f_board_read_only_notice">Este tablero es de solo lectura.</string>
+    <string name="w11f_board_add_outcome">Añadir resultado</string>
+    <string name="w11f_board_members">Miembros</string>
+    <string name="w11f_board_status_working">Trabajando</string>
+    <string name="w11f_board_status_done">Hecho</string>
+    <string name="w11f_board_status_waiting">Esperando</string>
+    <string name="w11f_board_status_muted">En silencio</string>
+    <string name="w11f_board_plan_conflict">El plan cambió. Revísalo antes de guardar.</string>
+    <string name="w11f_board_resolve_forbidden">Actualiza GOAT en el equipo de este tablero para borrar elementos desde aquí.</string>
+    <string name="w11f_board_resolve_failed">No se pudo borrar este elemento. Inténtalo de nuevo.</string>
+    <string name="w11f_board_steer_departed">%1$s ya no está en este tablero. Elige quién debe recibir este mensaje.</string>
+    <string name="w11f_board_need_you_count">%1$s te necesitan</string>
+    <string name="w11f_board_active_count">%1$s activos</string>
+    <string name="w11f_board_remote_outdated">Actualiza GOAT en %1$s</string>
+    <string name="w11f_board_remote_unavailable">%1$s no está disponible</string>
+    <string name="w11f_board_join_confirm_title">¿Unirse al tablero de %1$s?</string>
+    <string name="w11f_board_cancel">Cancelar</string>
+    <string name="w11f_board_join">Unirse al tablero</string>
+    <string name="w11f_board_handoff_details">Detalles del traspaso</string>
+    <string name="w11f_board_open_thread">Abrir hilo</string>
+    <string name="w11f_board_back">Atrás</string>
+</resources>

@@ -528,6 +528,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ConnectorApprovalPreview>(&cfg)?;
         export::<ConnectorsSnapshot>(&cfg)?;
         export::<ConnectorApprovalDecisionRequest>(&cfg)?;
+        export::<ConnectorToolTierUpdateRequest>(&cfg)?;
+        export::<ConnectorDefaultWriteTierRequest>(&cfg)?;
+        export::<BotReadOnlyAllowRecord>(&cfg)?;
         export::<ApprovalOrigin>(&cfg)?;
         export::<BoardEvent>(&cfg)?;
         export::<BoardMembership>(&cfg)?;

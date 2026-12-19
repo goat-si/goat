@@ -865,6 +865,25 @@ impl PhoneSession {
         }
     }
 
+    /// Lane W2-B12: whether this session may answer an approval card from chat
+    /// (`send_chat_approval`): a listed, still-admitted pairing (never a temporary web session or
+    /// an unlisted account-verified browser) whose live grant has owner trust and
+    /// `orchestration:operate`.
+    pub(super) fn may_answer_chat_approval(&self) -> bool {
+        if !self.is_still_active() {
+            return false;
+        }
+        let PhoneDeliveryClient::Client(client) = self.client.as_ref() else {
+            return false;
+        };
+        if client.account_verified {
+            return false;
+        }
+        delivery_session_grant(&self.phones, &self.client).is_some_and(|(trust, scopes)| {
+            trust == PhoneTrustLevel::Owner && scopes.iter().any(|s| s == "orchestration:operate")
+        })
+    }
+
     /// A live check that this session is still admitted and still holds `scope`, for a push task
     /// that outlives one frame (the appearance push checks it before every frame it sends).
     pub(super) fn scope_check(

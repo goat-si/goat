@@ -53,7 +53,9 @@ struct WorkspaceMuseDock: View {
             .padding(7)
             .workspaceFloatingGlass(
                 palette,
-                in: RoundedRectangle(cornerRadius: placeholder == nil ? 30 : 28, style: .continuous)
+                in: RoundedRectangle(cornerRadius: placeholder == nil ? 30 : 28, style: .continuous),
+                tint: WorkspaceGlassChrome.dockTint(for: palette),
+                hairline: true
             )
         }
     }

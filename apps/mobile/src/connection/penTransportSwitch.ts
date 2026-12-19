@@ -1,6 +1,8 @@
 import {
   defaultHotShellKvStore,
   isDurableHotShellStorageAvailable,
+  isRustHotShellBackendActive,
+  registerHotShellBackendInstalledHook,
   registerHotShellStoreResetHook,
   type HotShellKvStore,
 } from "../persistence/hot-shell-store";
@@ -48,6 +50,7 @@ interface Launch {
   readonly state: PenTransportLaunchState;
   /** The interrupted hint loads counted so far in this streak (written with the next marker). */
   readonly crashes: number;
+  readonly customIsDurable: boolean;
   hintClearPending: boolean;
 }
 
@@ -89,15 +92,28 @@ function write(kv: HotShellKvStore, record: RecordV1): boolean {
 
 const claim: PenTransportLaunchState = { backend: "rust", hintFile: true, hintFileReason: "claim", latchedAtMs: null };
 
-function choose(deps: Dependencies): { readonly state: PenTransportLaunchState; readonly crashes: number } {
+function choose(
+  deps: Dependencies,
+  allowHydratedRustRead: boolean,
+): { readonly state: PenTransportLaunchState; readonly crashes: number } {
   const memoryOnly = (hintFileReason: PenHintFileReason, latchedAtMs: number | null = null) => ({
     state: { backend: "rust" as const, hintFile: false, hintFileReason, latchedAtMs },
     crashes: 0,
   });
+  let syncDurable: boolean;
   let stored: RecordV1 | null;
   try {
-    if (!deps.isDurable()) return { state: { ...claim, hintFileReason: "non-durable", nonDurable: true }, crashes: 0 };
-    stored = read(deps.kv);
+    syncDurable = deps.isDurable();
+    if (!syncDurable) {
+      if (!allowHydratedRustRead) {
+        return { state: { ...claim, hintFileReason: "non-durable", nonDurable: true }, crashes: 0 };
+      }
+      // Async Rust KV keeps `isDurableHotShellStorageAvailable() === false` honestly, but any
+      // migrated/persisted crash latch or damaged record hydrated into pinned L0 MUST be honored.
+      stored = read(deps.kv);
+    } else {
+      stored = read(deps.kv);
+    }
   } catch {
     return memoryOnly("storage");
   }
@@ -105,7 +121,11 @@ function choose(deps: Dependencies): { readonly state: PenTransportLaunchState; 
   if (!stored) return memoryOnly("damaged");
   if (stored.rolledBackAtMs !== null) return memoryOnly("latched", stored.rolledBackAtMs);
   // Only an interrupted hint load counts. An older build's socket marker (pendingActivation) is not this guard's crash.
-  if (!stored.hintInitPending) return { state: claim, crashes: 0 };
+  if (!stored.hintInitPending) {
+    return syncDurable
+      ? { state: claim, crashes: 0 }
+      : { state: { ...claim, hintFileReason: "non-durable", nonDurable: true }, crashes: 0 };
+  }
   const crashes = Math.min(stored.crashes + 1, Number.MAX_SAFE_INTEGER);
   if (crashes >= PEN_TRANSPORT_CRASH_LIMIT) {
     const latchedAtMs = deps.now();
@@ -114,21 +134,31 @@ function choose(deps: Dependencies): { readonly state: PenTransportLaunchState; 
     return memoryOnly("latched", latchedAtMs);
   }
   if (!write(deps.kv, { ...fresh, crashes })) return memoryOnly("storage");
-  return { state: claim, crashes };
+  return syncDurable
+    ? { state: claim, crashes }
+    : { state: { ...claim, hintFileReason: "non-durable", nonDurable: true }, crashes };
 }
 
 /** Resolves this JS runtime's launch decision once (the hint-file guard); later calls return it. */
 export function penTransportLaunch(overrides?: Partial<Dependencies>): PenTransportLaunchState {
   const existing = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
   if (existing) return existing.state;
+  const customIsDurable = overrides?.isDurable !== undefined;
   const deps: Dependencies = {
     kv: defaultHotShellKvStore,
     isDurable: isDurableHotShellStorageAvailable,
     now: Date.now,
     ...overrides,
   };
-  const { state, crashes } = choose(deps);
-  slot.__GOAT_PEN_TRANSPORT_LAUNCH__ = { deps, state, crashes, hintClearPending: false };
+  const allowHydratedRustRead = !customIsDurable && isRustHotShellBackendActive();
+  const { state, crashes } = choose(deps, allowHydratedRustRead);
+  slot.__GOAT_PEN_TRANSPORT_LAUNCH__ = {
+    deps,
+    state,
+    crashes,
+    customIsDurable,
+    hintClearPending: false,
+  };
   return state;
 }
 
@@ -171,3 +201,11 @@ export function resetPenTransportSwitchForTests(): void {
 }
 
 registerHotShellStoreResetHook(resetPenTransportSwitchForTests);
+// If launch evaluated before async Rust KV finished hydrating on Launch #2, re-evaluate against the
+// newly hydrated pinned latch so persisted crash latches are never bypassed as non-durable.
+registerHotShellBackendInstalledHook(() => {
+  const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
+  if (!rt || rt.customIsDurable || !rt.state.nonDurable) return;
+  const { state, crashes } = choose(rt.deps, true);
+  slot.__GOAT_PEN_TRANSPORT_LAUNCH__ = { ...rt, state, crashes };
+});

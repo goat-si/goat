@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_find_in_thread">Rechercher dans le fil</string>
+    <string name="w11f_find_in_chat">Rechercher dans le chat</string>
+    <string name="w11f_find_previous_match">Résultat précédent</string>
+    <string name="w11f_find_next_match">Résultat suivant</string>
+    <string name="w11f_find_close">Fermer la recherche</string>
+    <string name="w11f_find_match_of">Résultat %1$s sur %2$s</string>
+    <string name="w11f_find_no_results_loaded">Aucun résultat dans les messages chargés</string>
+    <string name="w11f_find_no_results">Aucun résultat</string>
+    <string name="w11f_find_searching_loaded">Recherche dans les messages chargés</string>
+    <string name="w11f_find_loading">Chargement…</string>
+    <string name="w11f_find_load_older">Charger plus ancien</string>
+    <string name="w11f_find_search_history">Rechercher dans l\'historique</string>
+    <string name="w11f_voice_preparing">Préparation</string>
+    <string name="w11f_voice_recording_time">Enregistrement %1$s</string>
+    <string name="w11f_voice_transcribing">Transcription</string>
+    <string name="w11f_voice_on_this_device">sur cet appareil</string>
+    <string name="w11f_voice_on_label">sur %1$s</string>
+    <string name="w11f_voice_cancel_dictation">Annuler la dictée</string>
+    <string name="w11f_voice_finish_dictation">Terminer la dictée</string>
+    <string name="w11f_voice_stop_and_send">Arrêter et envoyer</string>
+    <string name="w11f_voice_send">Envoyer</string>
+    <string name="w11f_voice_microphone_access">Accès au microphone</string>
+    <string name="w11f_voice_settings">Réglages</string>
+    <string name="w11f_voice_retry">Réessayer</string>
+    <string name="w11f_voice_dismiss_error">Fermer l\'erreur de saisie vocale</string>
+    <string name="w11f_voice_draft">Brouillon</string>
+    <string name="w11f_voice_transcribed_destination">%1$s, transcrit %2$s</string>
+    <string name="w11f_voice_dictating_into">%1$s, dictée dans %2$s</string>
+    <string name="w11f_voice_shows_controls">Affiche les commandes de dictée</string>
+    <string name="w11f_voice_hides_controls">Masque les commandes de dictée</string>
+</resources>

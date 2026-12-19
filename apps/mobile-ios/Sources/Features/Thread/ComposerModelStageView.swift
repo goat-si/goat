@@ -1,0 +1,255 @@
+import SwiftUI
+
+/// Stage 2: the same sheet expanded upward. Provider dock, one raised hero card with its own search line and the
+/// models, and the effort deck plus dropdowns pinned in the thumb zone (RN `ThreadSettingsModelStage`).
+struct ComposerModelStageView: View {
+    @Environment(\.goatPalette) private var palette
+    @Binding var state: ComposerPickerState
+    let onCollapse: () -> Void
+    let onClose: () -> Void
+    @State private var previewIndex: Int?
+
+    private var deckTitle: String {
+        if let previewIndex, state.sliderSteps.indices.contains(previewIndex) {
+            return state.sliderSteps[previewIndex].rawValue
+        }
+        return state.effortTitle
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topBar
+            providerDock
+            heroCard
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            deck
+            ComposerPickerFooter(state: $state)
+                .padding(.bottom, 4)
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 0) {
+            iconButton("chevron.down", label: "Back to effort", action: onCollapse)
+            Text("Model & Effort")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(palette.foreground.color)
+                .frame(maxWidth: .infinity)
+                .accessibilityAddTraits(.isHeader)
+            iconButton("xmark", label: "Close", action: onClose)
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 14)
+        .padding(.bottom, 2)
+    }
+
+    private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(palette.icon.color)
+                .frame(width: ComposerPickerLayout.cornerSlot, height: ComposerPickerLayout.cornerSlot)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private var providerDock: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(state.dockTabs, id: \.self) { tab in
+                    dockTab(tab)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+
+    private func dockTab(_ tab: ComposerProviderTab) -> some View {
+        let active = tab == state.activeTab
+        return Button {
+            state.selectTab(tab)
+        } label: {
+            HStack(spacing: 6) {
+                switch tab {
+                case .favorites:
+                    Image(systemName: active ? "star.fill" : "star")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(active ? palette.icon.color : palette.iconMuted.color)
+                case .provider(let provider):
+                    ComposerProviderMark(providerLabel: provider, size: 14)
+                    Text(provider)
+                        .font(.system(size: 14, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? palette.foreground.color : palette.foregroundMuted.color)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(active ? palette.card.color : Color.clear)
+                    .shadow(color: Color.black.opacity(active ? 0.08 : 0), radius: 4, x: 0, y: 1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(active ? palette.border.color : Color.clear, lineWidth: GoatTokens.Layout.hairlineWidth)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tabLabel(tab))
+        .accessibilityAddTraits(active ? [.isSelected, .isButton] : .isButton)
+    }
+
+    private func tabLabel(_ tab: ComposerProviderTab) -> String {
+        switch tab {
+        case .favorites: return "Favorites"
+        case .provider(let provider): return provider
+        }
+    }
+
+    private var heroCard: some View {
+        VStack(spacing: 0) {
+            searchLine
+            if state.visibleModels.isEmpty {
+                Text(state.emptyStateText)
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.vertical, 40)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(state.visibleModels) { model in
+                                modelRow(model).id(model.id)
+                            }
+                        }
+                        .padding(6)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .onAppear { proxy.scrollTo(state.config.modelID, anchor: .center) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.card.color)
+        .clipShape(RoundedRectangle(cornerRadius: ComposerPickerLayout.heroCardRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: ComposerPickerLayout.heroCardRadius, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+        )
+        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 4)
+    }
+
+    private var searchLine: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(palette.iconMuted.color)
+            TextField(state.searchPlaceholder, text: $state.searchQuery)
+                .font(.system(size: 16))
+                .foregroundStyle(palette.foreground.color)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .submitLabel(.search)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            if !state.searchQuery.isEmpty {
+                Button {
+                    state.searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .goatMinTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear model search")
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
+        }
+    }
+
+    private func modelRow(_ model: ComposerModelOption) -> some View {
+        let selected = state.isSelected(model)
+        let favorite = state.isFavorite(model)
+        return HStack(spacing: 0) {
+            Button {
+                state.selectModel(id: model.id)
+            } label: {
+                HStack(spacing: 8) {
+                    if state.activeTab == .favorites {
+                        ComposerProviderMark(providerLabel: model.providerLabel, size: 15)
+                    }
+                    Text(model.displayName)
+                        .font(.system(size: 15, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(palette.foreground.color)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if state.isDefaultModel(model) {
+                        Text("Default")
+                            .font(.system(size: 12))
+                            .foregroundStyle(selected ? palette.foregroundMuted.color : palette.iconMuted.color)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                [model.displayName, model.providerLabel, state.isDefaultModel(model) ? "Default" : nil]
+                    .compactMap { $0 }
+                    .joined(separator: ", ")
+            )
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            Button {
+                state.toggleFavorite(modelID: model.id)
+            } label: {
+                Image(systemName: favorite ? "star.fill" : "star")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(favorite ? palette.icon.color : palette.iconMuted.color)
+                    .goatMinTouchTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(favorite ? "Remove from" : "Add to") favorites: \(model.providerLabel), \(model.displayName)")
+        }
+        .padding(.leading, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(selected ? palette.rowSelected.color : Color.clear)
+        )
+    }
+
+    private var deck: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 12) {
+                Text(state.selectedModel?.displayName ?? state.config.modelLabel)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Text(deckTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.foreground.color)
+            }
+            ComposerEffortSliderRow(state: $state, showsLabels: false) { previewIndex = $0 }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
+        .overlay(alignment: .top) {
+            Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
+        }
+    }
+}

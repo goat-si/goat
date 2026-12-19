@@ -606,3 +606,225 @@ impl BotScopeEvaluator {
         })
     }
 }
+
+/// Lane W2-B12: removes tools whose tier is [goat2_contracts::ToolApprovalTier::Blocked] from a
+/// `tools/list` answer, so the agent never sees them. Handles a JSON-RPC object, a batch array,
+/// and a server-sent-event stream whose `data:` lines carry those. Text it cannot parse is left
+/// unchanged (a call to a blocked tool is still refused at call time).
+pub fn strip_blocked_tools_from_body(body: &str, blocked: &[String]) -> String {
+    if blocked.is_empty() {
+        return body.to_owned();
+    }
+    fn filter(value: &mut Value, blocked: &[String]) -> bool {
+        let mut changed = false;
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    changed |= filter(item, blocked);
+                }
+            }
+            Value::Object(obj) => {
+                if let Some(tools) = obj
+                    .get_mut("result")
+                    .and_then(|r| r.get_mut("tools"))
+                    .and_then(Value::as_array_mut)
+                {
+                    let before = tools.len();
+                    tools.retain(|t| {
+                        !t.get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|n| blocked.iter().any(|b| b == n))
+                    });
+                    changed = tools.len() != before;
+                }
+            }
+            _ => {}
+        }
+        changed
+    }
+    if let Ok(mut value) = serde_json::from_str::<Value>(body) {
+        return if filter(&mut value, blocked) {
+            value.to_string()
+        } else {
+            body.to_owned()
+        };
+    }
+    let mut out = String::with_capacity(body.len());
+    for line in body.split_inclusive('\n') {
+        let (content, ending) = match line.strip_suffix("\r\n") {
+            Some(c) => (c, "\r\n"),
+            None => match line.strip_suffix('\n') {
+                Some(c) => (c, "\n"),
+                None => (line, ""),
+            },
+        };
+        if let Some(data) = content.strip_prefix("data:")
+            && let Ok(mut value) = serde_json::from_str::<Value>(data.trim_start())
+            && filter(&mut value, blocked)
+        {
+            out.push_str("data: ");
+            out.push_str(&value.to_string());
+            out.push_str(ending);
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+#[cfg(test)]
+mod blocked_list_tests {
+    use super::strip_blocked_tools_from_body;
+    use serde_json::{Value, json};
+
+    fn names(v: &Value) -> Vec<String> {
+        v["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn blocked_tools_leave_json_batch_and_sse_lists() {
+        let blocked = vec!["create_page".to_owned()];
+        let one = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"list_pages"},{"name":"create_page"}]}});
+        let out: Value =
+            serde_json::from_str(&strip_blocked_tools_from_body(&one.to_string(), &blocked))
+                .unwrap();
+        assert_eq!(names(&out), vec!["list_pages"]);
+        let batch = json!([one.clone(), {"jsonrpc":"2.0","id":2,"result":{}}]);
+        let out: Value =
+            serde_json::from_str(&strip_blocked_tools_from_body(&batch.to_string(), &blocked))
+                .unwrap();
+        assert_eq!(names(&out[0]), vec!["list_pages"]);
+        let sse = format!("event: message\r\ndata: {one}\r\n\r\n");
+        let out = strip_blocked_tools_from_body(&sse, &blocked);
+        assert!(out.starts_with("event: message\r\ndata: "));
+        assert!(!out.contains("create_page"));
+        assert!(out.contains("list_pages"));
+        assert!(out.ends_with("\r\n\r\n"));
+        // Nothing blocked: byte-for-byte unchanged.
+        assert_eq!(strip_blocked_tools_from_body(&sse, &[]), sse);
+    }
+}
+
+/// Lane W2-B12: incremental [strip_blocked_tools_from_body] for a server-sent-event stream. It
+/// holds text only until the event it belongs to is complete (a blank line), joins that event's
+/// `data:` lines as the SSE format does, and re-emits the event with Blocked tools removed (or
+/// unchanged when there is nothing to remove), so a long-lived stream is never buffered whole.
+pub struct SseToolListFilter {
+    blocked: Vec<String>,
+    pending: String,
+}
+
+impl SseToolListFilter {
+    pub fn new(blocked: Vec<String>) -> Self {
+        Self {
+            blocked,
+            pending: String::new(),
+        }
+    }
+
+    /// Feeds decoded text; returns the complete events seen so far, filtered.
+    pub fn push(&mut self, text: &str) -> String {
+        self.pending.push_str(text);
+        let mut out = String::new();
+        while let Some((end, sep_len)) = next_event_end(&self.pending) {
+            let event: String = self.pending.drain(..end + sep_len).collect();
+            out.push_str(&self.filter_event(&event));
+        }
+        out
+    }
+
+    /// The text left when the stream ends (an unterminated last event), filtered.
+    pub fn finish(mut self) -> String {
+        let rest = std::mem::take(&mut self.pending);
+        if rest.is_empty() {
+            rest
+        } else {
+            self.filter_event(&rest)
+        }
+    }
+
+    fn filter_event(&self, event: &str) -> String {
+        let mut data = Vec::new();
+        for line in event.lines() {
+            if let Some(value) = line.strip_prefix("data:") {
+                data.push(value.strip_prefix(' ').unwrap_or(value));
+            }
+        }
+        if data.is_empty() {
+            return event.to_owned();
+        }
+        let joined = data.join("\n");
+        let filtered = strip_blocked_tools_from_body(&joined, &self.blocked);
+        if filtered == joined {
+            return event.to_owned();
+        }
+        let ending = if event.contains("\r\n") { "\r\n" } else { "\n" };
+        let mut out = String::with_capacity(event.len());
+        let mut wrote_data = false;
+        for line in event.lines() {
+            if line.starts_with("data:") {
+                if !wrote_data {
+                    out.push_str("data: ");
+                    out.push_str(&filtered);
+                    out.push_str(ending);
+                    wrote_data = true;
+                }
+                continue;
+            }
+            out.push_str(line);
+            out.push_str(ending);
+        }
+        // Keep the blank line that ended the event.
+        if event.ends_with("\n\n") || event.ends_with("\r\n\r\n") {
+            out.push_str(ending);
+        }
+        out
+    }
+}
+
+/// Where the first complete SSE event in `text` ends, and the length of its blank-line separator.
+fn next_event_end(text: &str) -> Option<(usize, usize)> {
+    let lf = text.find("\n\n").map(|i| (i, 2));
+    let crlf = text.find("\r\n\r\n").map(|i| (i, 4));
+    match (lf, crlf) {
+        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+        (a, b) => a.or(b),
+    }
+}
+
+#[cfg(test)]
+mod sse_filter_tests {
+    use super::SseToolListFilter;
+    use serde_json::json;
+
+    #[test]
+    fn filters_events_across_chunks_and_multiline_data() {
+        let one = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"list_pages"},{"name":"create_page"}]}}).to_string();
+        // Split the JSON across two data lines and the event across three chunks.
+        // SSE joins data lines with a newline, so split where JSON allows whitespace.
+        let (a, b) = one.split_at(one.find(r#""result""#).unwrap());
+        let stream = format!("event: message\r\ndata: {a}\r\ndata: {b}\r\n\r\n: keepalive\r\n\r\n");
+        let mut filter = SseToolListFilter::new(vec!["create_page".to_owned()]);
+        let mut out = String::new();
+        for chunk in [&stream[..10], &stream[10..55], &stream[55..]] {
+            out.push_str(&filter.push(chunk));
+        }
+        out.push_str(&filter.finish());
+        assert!(!out.contains("create_page"), "{out}");
+        assert!(out.contains("list_pages"));
+        assert!(out.starts_with("event: message\r\ndata: "));
+        assert!(out.ends_with(": keepalive\r\n\r\n"));
+        // Nothing to remove: byte-for-byte unchanged, also with a partial event held.
+        let mut same = SseToolListFilter::new(vec!["other".to_owned()]);
+        let mut kept = same.push(&stream[..40]);
+        assert_eq!(kept, "", "an incomplete event is held");
+        kept.push_str(&same.push(&stream[40..]));
+        kept.push_str(&same.finish());
+        assert_eq!(kept, stream);
+    }
+}
