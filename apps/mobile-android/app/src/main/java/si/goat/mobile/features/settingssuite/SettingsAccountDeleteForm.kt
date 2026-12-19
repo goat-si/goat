@@ -3,10 +3,13 @@ package si.goat.mobile.features.settingssuite
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -32,7 +36,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 /**
- * Typed account deletion (RN SettingsAccountDeleteRouteScreen.tsx). The typed form is the confirmation:
+ * Typed account deletion (RN SettingsAccountDeleteRouteScreen.tsx:212-390). The typed form is the confirmation:
  * RN shows no second dialog. Blocks come from [SettingsPages] so the copy stays in the tested model.
  */
 @Composable
@@ -43,18 +47,20 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
     val primary = SettingsAccountDeletion.primaryEnvironment(snapshot.environments)
     val colors = GoatTheme.colors
     val page = SettingsPages.build(SettingsRoute.ACCOUNT_DELETE, snapshot, state.pageUi())
+    val inputsEnabled = deletionInputsEnabled(account, form, state.isMutating)
+    val showProgress = deletionShowsProgress(account, form)
     val canSubmit = SettingsAccountDeletion.canSubmit(
         account,
         form,
         primary != null,
         primary?.penTarget != null,
-        state.isMutating,
+        state.isMutating || account.deletionInFlight,
     )
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        page.sections.forEachIndexed { index, section ->
+        page.sections.filter { it.title != DELETION_STEPS_TITLE }.forEachIndexed { index, section ->
             DeletionBlock(section, warning = index == 0 || section.title?.contains("active agent run") == true)
         }
         Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
@@ -66,7 +72,7 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
                         .semantics(mergeDescendants = true) { contentDescription = ACKNOWLEDGE_LABEL }
                         .toggleable(
                             value = form.acknowledged,
-                            enabled = !form.submitting && !state.isMutating,
+                            enabled = inputsEnabled,
                             role = Role.Switch,
                         ) { viewModel.updateDeletionForm(form.copy(acknowledged = it)) },
                     verticalAlignment = Alignment.CenterVertically,
@@ -77,12 +83,13 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foreground,
                     )
-                    Switch(checked = form.acknowledged, onCheckedChange = null)
+                    Switch(checked = form.acknowledged, onCheckedChange = null, enabled = inputsEnabled)
                 }
                 if (!account.deletionPending && account.email.trim().isNotEmpty()) {
                     OutlinedTextField(
                         value = form.email,
                         onValueChange = { viewModel.updateDeletionForm(form.copy(email = it)) },
+                        enabled = inputsEnabled,
                         label = { Text(SettingsAccountDeletion.emailLabel(account.email)) },
                         placeholder = { Text(account.email) },
                         singleLine = true,
@@ -91,12 +98,15 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Email,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = EMAIL_CONFIRM_LABEL },
                     )
                 }
                 OutlinedTextField(
                     value = form.phrase,
                     onValueChange = { viewModel.updateDeletionForm(form.copy(phrase = it)) },
+                    enabled = inputsEnabled,
                     label = { Text(SettingsAccountDeletion.PHRASE_LABEL) },
                     placeholder = { Text(SettingsAccountDeletion.REQUIRED_PHRASE) },
                     singleLine = true,
@@ -104,15 +114,76 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
                         capitalization = KeyboardCapitalization.Characters,
                         autoCorrectEnabled = false,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = PHRASE_CONFIRM_LABEL },
                 )
-                Button(
-                    onClick = viewModel::submitDeletion,
-                    enabled = canSubmit,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = colors.onPrimary),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
+            }
+        }
+        if (account.deletionSteps.isNotEmpty()) {
+            DeletionStepsCard(account.deletionSteps)
+        }
+        Button(
+            onClick = viewModel::submitDeletion,
+            enabled = canSubmit,
+            colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = colors.onPrimary),
+            modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
+        ) {
+            if (showProgress) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.foregroundMuted,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                SettingsAccountDeletion.buttonLabel(
+                    pending = account.deletionPending,
+                    submitting = form.submitting,
+                    checking = account.deletionInFlight,
+                ),
+            )
+        }
+    }
+}
+
+/** True when email, phrase, and acknowledgement controls are editable (RN SettingsAccountDeleteRouteScreen.tsx:288,303,320). */
+internal fun deletionInputsEnabled(
+    account: SettingsAccountState,
+    form: SettingsDeletionForm,
+    isMutating: Boolean,
+): Boolean = !form.submitting && !isMutating && !account.deletionInFlight
+
+/** True when the delete button renders a progress indicator (RN SettingsAccountDeleteRouteScreen.tsx:374). */
+internal fun deletionShowsProgress(
+    account: SettingsAccountState,
+    form: SettingsDeletionForm,
+): Boolean = form.submitting || account.deletionInFlight
+
+@Composable
+private fun DeletionStepsCard(steps: List<SettingsDeletionStep>) {
+    val colors = GoatTheme.colors
+    Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(DELETION_STEPS_TITLE, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            steps.forEach { step ->
+                val failed = step.status == "failed" || step.status == "error"
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(SettingsAccountDeletion.buttonLabel(account.deletionPending, form.submitting, account.deletionInFlight && form.submitting))
+                    Text(
+                        SettingsAccountDeletion.stepLabel(step.step),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foreground,
+                    )
+                    Text(
+                        SettingsAccountDeletion.stepDetailText(step),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (failed) colors.danger else colors.foregroundMuted,
+                    )
                 }
             }
         }
@@ -143,3 +214,6 @@ private fun DeletionBlock(section: SettingsPageSection, warning: Boolean) {
 
 /** RN accessibilityLabel of the acknowledgement Switch (SettingsAccountDeleteRouteScreen.tsx:285). */
 private const val ACKNOWLEDGE_LABEL = "Confirm permanent account deletion"
+private const val EMAIL_CONFIRM_LABEL = "Account email confirmation"
+private const val PHRASE_CONFIRM_LABEL = "Type DELETE ACCOUNT"
+private const val DELETION_STEPS_TITLE = "Deletion steps"

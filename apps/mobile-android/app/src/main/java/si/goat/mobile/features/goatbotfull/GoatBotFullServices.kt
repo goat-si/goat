@@ -1,5 +1,7 @@
 package si.goat.mobile.features.goatbotfull
 
+import si.goat.mobile.core.ComposerSelection
+import si.goat.mobile.core.PreviewFixtures
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 
@@ -21,6 +23,47 @@ interface GoatBotFullService {
     suspend fun setRoutineEnabled(routineId: String, enabled: Boolean): M4CResult<GoatBotFullSnapshot>
 
     suspend fun runRoutineNow(routineId: String): M4CResult<GoatBotFullSnapshot>
+
+    /** Opens a fresh chat tab for this bot (`MobileBotChatSwitcher.tsx:119-122`, `channel.botChatTab` op=open). */
+    suspend fun openNewChat(): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("openNewChat"))
+
+    /** Reopens the most recently closed chat tab (`MobileBotChatSwitcher.tsx:129`, `channel.botChatTab` op=reopen). */
+    suspend fun reopenClosedChat(): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("reopenClosedChat"))
+
+    /** Uploads staged composer attachments (`GoatBotComposerAttachments.tsx`, `useMobileGoatBotSession.ts`). */
+    suspend fun uploadAttachments(
+        attachments: List<GoatBotDraftAttachment>,
+    ): M4CResult<List<GoatBotDraftAttachment>> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("uploadAttachments"))
+
+    /** Sends a message with uploaded attachments (`GoatBotComposerPane.tsx:456`, `channel.sendInput`). */
+    suspend fun sendMessageWithAttachments(
+        text: String,
+        attachments: List<GoatBotDraftAttachment>,
+    ): M4CResult<GoatBotFullSnapshot> =
+        if (attachments.isEmpty()) {
+            sendMessage(text)
+        } else {
+            M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendMessageWithAttachments"))
+        }
+
+    /** Wipes bot-scoped memory (`GoatBotScreen.tsx:1358`, `goat2SessionActions.ts:48-70`, `GOAT2_MEMORY_METHODS.resetBotMemory`). */
+    suspend fun resetBotMemory(): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("resetBotMemory"))
+
+    /** Interrupts the bot's active turn (`useGoatBotTurnStop.ts:138`, `thread.interrupt`). */
+    suspend fun stopActiveRun(): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("stopActiveRun"))
+
+    /** Creates a new routine on the host (`GoatBotComposerMenu.tsx:47,91`, `MobileBotWork.tsx:407-411`). */
+    suspend fun createRoutine(prompt: String): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("createRoutine"))
+
+    /** Updates the bot's model selection (`GoatBotModelPill.tsx:37`, `useGoatBotSettingsSheet.ts:68`). */
+    suspend fun selectModel(selection: ComposerSelection): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("selectModel"))
 }
 
 class UnconfiguredGoatBotFullService : GoatBotFullService {
@@ -45,6 +88,24 @@ class UnconfiguredGoatBotFullService : GoatBotFullService {
         missing<GoatBotFullSnapshot>("setRoutineEnabled")
 
     override suspend fun runRoutineNow(routineId: String) = missing<GoatBotFullSnapshot>("runRoutineNow")
+
+    override suspend fun openNewChat() = missing<GoatBotFullSnapshot>("openNewChat")
+
+    override suspend fun reopenClosedChat() = missing<GoatBotFullSnapshot>("reopenClosedChat")
+
+    override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>) =
+        missing<List<GoatBotDraftAttachment>>("uploadAttachments")
+
+    override suspend fun sendMessageWithAttachments(text: String, attachments: List<GoatBotDraftAttachment>) =
+        missing<GoatBotFullSnapshot>("sendMessageWithAttachments")
+
+    override suspend fun resetBotMemory() = missing<GoatBotFullSnapshot>("resetBotMemory")
+
+    override suspend fun stopActiveRun() = missing<GoatBotFullSnapshot>("stopActiveRun")
+
+    override suspend fun createRoutine(prompt: String) = missing<GoatBotFullSnapshot>("createRoutine")
+
+    override suspend fun selectModel(selection: ComposerSelection) = missing<GoatBotFullSnapshot>("selectModel")
 
     private fun <T> missing(operation: String): M4CResult<T> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached(operation))
@@ -80,6 +141,25 @@ object GoatBotFullFixtures {
                 lastError = null,
             ),
         ),
+        chatTabsSupported = true,
+        canReopenClosedChat = false,
+        canFindInChat = true,
+        libraryFiles = listOf(
+            GoatBotLibraryFile(
+                relativePath = "reports/morning-digest.md",
+                sizeBytes = 4_200L,
+                updatedAtMillis = nowMillis,
+            ),
+        ),
+        memoryNotes = listOf(
+            GoatBotMemoryNote(
+                id = "note-1",
+                text = "Keep daily summaries short and bulleted.",
+                dateLabel = "Today",
+            ),
+        ),
+        availableModels = PreviewFixtures.defaultModels,
+        selectedModel = ComposerSelection(),
     )
 }
 
@@ -89,6 +169,7 @@ class PreviewGoatBotFullService(
 ) : GoatBotFullService {
     private var current = initial
     private var sequence = 0
+    private val closedChats = ArrayDeque<List<GoatBotEntry>>()
 
     override suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot> = M4CResult.Success(current)
 
@@ -176,6 +257,93 @@ class PreviewGoatBotFullService(
                 item.copy(lastRunAtMillis = now, lastRunLabel = "Completed", lastFailed = false, lastError = null)
             }
         })
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun openNewChat(): M4CResult<GoatBotFullSnapshot> {
+        if (current.entries.isNotEmpty()) {
+            closedChats.addLast(current.entries)
+        }
+        current = current.copy(
+            entries = emptyList(),
+            canReopenClosedChat = closedChats.isNotEmpty(),
+        )
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun reopenClosedChat(): M4CResult<GoatBotFullSnapshot> {
+        val previous = closedChats.removeLastOrNull()
+            ?: return M4CResult.Failure(M4CServiceError.NotFound("Closed chat"))
+        current = current.copy(
+            entries = previous,
+            canReopenClosedChat = closedChats.isNotEmpty(),
+        )
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun uploadAttachments(
+        attachments: List<GoatBotDraftAttachment>,
+    ): M4CResult<List<GoatBotDraftAttachment>> {
+        val limit = current.maxUploadBytes
+        if (limit != null && attachments.any { it.sizeBytes > limit }) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Attachment exceeds upload limit."))
+        }
+        return M4CResult.Success(attachments)
+    }
+
+    override suspend fun sendMessageWithAttachments(
+        text: String,
+        attachments: List<GoatBotDraftAttachment>,
+    ): M4CResult<GoatBotFullSnapshot> {
+        val now = clock()
+        val names = attachments.joinToString(", ") { it.name }
+        val body = when {
+            text.isNotBlank() && names.isNotBlank() -> "$text\n[$names]"
+            text.isNotBlank() -> text
+            else -> "[$names]"
+        }
+        current = current.copy(
+            entries = current.entries +
+                GoatBotEntry.User(nextId("user"), body, now, GoatBotDelivery.SENT) +
+                GoatBotEntry.Bot(nextId("bot"), GoatBotFullFixtures.PREVIEW_REPLY, now),
+        )
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun resetBotMemory(): M4CResult<GoatBotFullSnapshot> {
+        current = current.copy(memoryNotes = emptyList())
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun stopActiveRun(): M4CResult<GoatBotFullSnapshot> {
+        current = current.copy(activeRunId = null)
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun createRoutine(prompt: String): M4CResult<GoatBotFullSnapshot> {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Routine prompt is required."))
+        }
+        val now = clock()
+        val created = GoatBotRoutine(
+            id = nextId("routine"),
+            title = trimmed.take(48),
+            prompt = trimmed,
+            enabled = true,
+            schedule = GoatBotRoutineSchedule.Calendar(emptySet(), 9, 0),
+            nextRunAtMillis = now + 3_600_000L,
+            lastRunAtMillis = null,
+            lastRunLabel = null,
+            lastFailed = false,
+            lastError = null,
+        )
+        current = current.copy(routines = current.routines + created)
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun selectModel(selection: ComposerSelection): M4CResult<GoatBotFullSnapshot> {
+        current = current.copy(selectedModel = selection)
         return M4CResult.Success(current)
     }
 

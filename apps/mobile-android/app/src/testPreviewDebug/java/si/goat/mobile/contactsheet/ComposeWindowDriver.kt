@@ -1,5 +1,6 @@
 package si.goat.mobile.contactsheet
 
+import androidx.compose.ui.text.AnnotatedString
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -76,6 +77,24 @@ internal class ComposeWindowDriver {
         if (!clicked) throw AssertionError("Click on '$label' was not handled")
         settle()
     }
+
+    private fun editableNode(label: String): SemanticsNode =
+        nodesByWindow().asReversed().asSequence()
+            .flatMap { it.asSequence() }
+            .firstOrNull { node -> node.config.getOrNull(SemanticsActions.SetText) != null && label in labelsOf(node) }
+            ?: throw AssertionError("No text field labelled '$label'. Clickable now:\n" + describeClickables())
+
+    /** Replaces the text of the topmost text field whose labels contain [label], as typing would. */
+    fun typeInto(label: String, text: String) {
+        val node = editableNode(label)
+        val set = node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))
+        if (!set) throw AssertionError("Text field '$label' refused the text")
+        settle()
+    }
+
+    /** The text in the topmost text field whose labels contain [label]. */
+    fun editableText(label: String): String =
+        editableNode(label).config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
 
     /** Dismisses the topmost window that exposes a semantics Dismiss action (sheets, dialogs). */
     fun dismissTopmost() {

@@ -72,7 +72,6 @@ import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
 import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
 import si.goat.mobile.features.git.GitActionProgressOverlay
-import si.goat.mobile.features.pullrequests.PullRequestsScreen
 import si.goat.mobile.features.terminal.TerminalScreen
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -86,7 +85,6 @@ enum class ThreadDevSurfaceSheet {
     DIFF,
     FILES,
     TERMINAL,
-    PULL_REQUESTS,
 }
 
 /**
@@ -105,6 +103,8 @@ fun ThreadDetailScreen(
     draftStore: ThreadDraftStore? = null,
     isPreviewDemoActive: Boolean = false,
     modifier: Modifier = Modifier,
+    /** Opens the thread's linked pull requests (RN ThreadPullRequests sheet); null hides the PRs pill. */
+    onOpenPullRequests: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val uiScope = rememberCoroutineScope()
@@ -165,18 +165,6 @@ fun ThreadDetailScreen(
             )
             return
         }
-        ThreadDevSurfaceSheet.PULL_REQUESTS -> {
-            PullRequestsScreen(
-                coreClient = coreClient,
-                onNavigateBack = { activeDevSheet = null },
-                onJumpToDiff = {
-                    pendingDiffScope = DiffScope.BRANCH_BASE
-                    activeDevSheet = ThreadDevSurfaceSheet.DIFF
-                },
-                modifier = modifier,
-            )
-            return
-        }
         null -> Unit
     }
 
@@ -223,7 +211,7 @@ fun ThreadDetailScreen(
             },
             onOpenFiles = { activeDevSheet = ThreadDevSurfaceSheet.FILES },
             onOpenTerminal = { activeDevSheet = ThreadDevSurfaceSheet.TERMINAL },
-            onOpenPullRequests = { activeDevSheet = ThreadDevSurfaceSheet.PULL_REQUESTS },
+            onOpenPullRequests = onOpenPullRequests,
             // RN ThreadHeader.tsx:171-176 "Open git controls" -> ThreadRouteScreen.tsx:674-684 GitOverview on phones.
             onOpenGitControls = if (environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)) {
                 { navigator.navigate(GoatRoute.GitOverview(GoatThreadRef(environmentId, threadId))) }
@@ -434,7 +422,7 @@ private fun ThreadDevSurfaceToolbarStrip(
     onOpenDiff: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
-    onOpenPullRequests: () -> Unit,
+    onOpenPullRequests: (() -> Unit)?,
     onOpenGitControls: (() -> Unit)?,
 ) {
     Row(
@@ -451,7 +439,7 @@ private fun ThreadDevSurfaceToolbarStrip(
         if (onOpenGitControls != null) {
             DevToolPillButton("Git", Icons.Rounded.AccountTree, onOpenGitControls, contentDescription = "Open git controls")
         }
-        DevToolPillButton("PRs", Icons.Rounded.CallMerge, onOpenPullRequests)
+        if (onOpenPullRequests != null) DevToolPillButton("PRs", Icons.Rounded.CallMerge, onOpenPullRequests)
     }
 }
 

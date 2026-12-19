@@ -1,6 +1,11 @@
 package si.goat.mobile.core
 
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.goatbotfull.GoatBotFullService
+import si.goat.mobile.features.goatbotfull.UnconfiguredGoatBotFullService
+import si.goat.mobile.features.settingssuite.SettingsSuiteService
+import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
 
 /**
  * Boundary between the thin Jetpack Compose UI shell and the Rust UniFFI runtime (`M1-INT`)
@@ -10,7 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
  * behind this interface so Compose holds presentation state only and `M3-INT` plugs in live
  * UniFFI handles with zero screen rewrites.
  */
-interface GoatCoreClient : GitHostCalls, NotesHostCalls, MediaHostCalls, ComposerAttachHostCalls {
+interface GoatCoreClient : PullRequestCoreCalls, GitHostCalls, NotesHostCalls, MediaHostCalls, ComposerAttachHostCalls {
     val penChannel: PenChannel
 
     /** Host calls of the RN pairing and connection pages; not attached until the live client provides them. */
@@ -169,6 +174,19 @@ interface GoatCoreClient : GitHostCalls, NotesHostCalls, MediaHostCalls, Compose
     suspend fun setPullRequestWatched(prId: String, watched: Boolean): CoreValueResult<PrSummaryItem>
 
     suspend fun performPullRequestAction(prId: String, action: PrActionKind): CoreValueResult<PrDetailItem>
+
+    /**
+     * Settings list and pages (RN SettingsRouteScreen and the Settings* route screens). Default: every call fails
+     * as not attached until the live client (M3-INT) implements the host calls listed in SettingsSuiteService.
+     */
+    val settingsSuite: SettingsSuiteService get() = UnconfiguredSettingsSuiteService()
+
+    /**
+     * The GoatBot chat of one bot (RN GoatBot route: GOAT when both ids are null, else a member bot of the roster on
+     * [rosterEnvironmentId], BotsTabScreen.tsx:495-511). Every call of the returned service targets that bot.
+     * Default: not attached.
+     */
+    fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService = UnconfiguredGoatBotFullService()
 
     // Command palette (lane A10). Defaults fail as not attached until the live client implements them.
 
