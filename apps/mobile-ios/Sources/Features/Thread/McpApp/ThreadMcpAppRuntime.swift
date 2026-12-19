@@ -36,7 +36,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
         self.reference = reference; self.slotID = slotID; self.openURL = openURL
         self.share = share ?? { bytes, name in
             let file = try ThreadMediaShare.generatedFile(data: bytes, name: name)
-            return await ThreadMediaSharePresenter.shareResult(file)
+            return try await ThreadMediaSharePresenter.shareOutcome(file).downloadShared()
         }
         self.loadTimeout = loadTimeout
         self.height = LiveHtmlWebViewPoolCoordinator.shared.cachedHeight(for: slotID) ?? 320

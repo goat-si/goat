@@ -110,18 +110,23 @@ struct ThreadMediaActions: View {
 @MainActor
 enum ThreadMediaSharePresenter {
     static func share(_ file: URL, completion: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        present(file) { completion($0 == .completed) }
+    }
+
+    /// The share sheet and how it ended.
+    static func present(_ file: URL, completion: @escaping @MainActor (ThreadMediaShareOutcome) -> Void) {
         #if canImport(UIKit)
         guard let top = topController() else {
             // Nothing to present on: the copy is not needed.
             ThreadMediaShare.discard(file)
-            completion(false)
+            completion(.unavailable)
             return
         }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         sheet.completionWithItemsHandler = { _, completed, _, error in
             Task { @MainActor in
                 ThreadMediaShare.discard(file)
-                completion(completed && error == nil)
+                if let error { completion(.failed(error.localizedDescription)) } else { completion(completed ? .completed : .dismissed) }
             }
         }
         sheet.popoverPresentationController?.sourceView = top.view
@@ -129,8 +134,14 @@ enum ThreadMediaSharePresenter {
         top.present(sheet, animated: true)
         #else
         ThreadMediaShare.discard(file)
-        completion(false)
+        completion(.unavailable)
         #endif
+    }
+
+    static func shareOutcome(_ file: URL) async -> ThreadMediaShareOutcome {
+        await withCheckedContinuation { continuation in
+            present(file) { continuation.resume(returning: $0) }
+        }
     }
 
     static func shareResult(
@@ -161,4 +172,19 @@ enum ThreadMediaSharePresenter {
         return top
     }
     #endif
+}
+
+/// How a share sheet ended.
+enum ThreadMediaShareOutcome: Equatable {
+    case completed, dismissed, unavailable, failed(String)
+
+    /// An MCP app download's answer: the sheet closing answers it, shared or not; only no sheet is "not available"
+    /// (RN `shareGeneratedAttachment`, `apps/mobile/src/lib/attachmentDownload.ts:343-358`; #6703 review P2-5).
+    func downloadShared() throws -> Bool {
+        switch self {
+        case .completed, .dismissed: return true
+        case .unavailable: return false
+        case .failed(let message): throw ThreadMcpAppHostRefusal(message: message)
+        }
+    }
 }
