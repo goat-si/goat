@@ -51,7 +51,10 @@ out="$public/dl/$V"
 mkdir -p "$out"
 # Every selected target is checked and compressed in a staging folder first; only then are those archives moved in, so
 # a failure leaves the folder as it was and a narrowed GOAT2_PEN_RUST_TARGETS keeps the other targets' archives.
-stage="$(mktemp -d "$out/.build-rust.XXXXXX")"
+# A fixed folder inside the output (AGENTS.md: no random build folders), emptied first and removed at the end.
+stage="$out/.build-rust"
+rm -rf "$stage"
+mkdir "$stage"
 trap 'rm -rf "$stage"' EXIT
 for target in $TARGETS; do
 	case $target in linux/amd64 | linux/arm64 | darwin/arm64 | windows/amd64 | windows/arm64) ;;
