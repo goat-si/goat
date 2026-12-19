@@ -1,15 +1,6 @@
-//! The bot runtime seam (docs/design/adr-host-core-upward-mcp-bot-split.md, Wave B S3). The bot
-//! services (briefs, receipt guards, waits, the Pool, the work ledger and watchdog, proposals, bot
-//! notes over MCP, bot chat tabs and the bot commands) live in goat2-host-bot, above this crate.
-//! Host-core calls them only through [BotRuntime], which the facade installs through
-//! `HostOptions.bot_runtime`; the stay-side code keeps calling the same
-//! `crate::bot::<module>::<fn>` paths, which forward here.
-//!
-//! Every method mirrors the free function it forwards to (same arguments after `host`, same
-//! answer). Host-core keeps the policy kernel and the host-wide feed (`capabilities`, `registry`,
-//! `routing`, `escalation`, `asks`, `models`, `model_policy`, `attention`, `alerts`, `decisions`,
-//! `expiry`), so a host without the bot runtime (`NoBots`, tests only) still serves every thread
-//! that is not a bot's.
+//! The bot runtime seam (docs/design/adr-host-core-upward-mcp-bot-split.md, Wave B S3).
+//! Services in `goat2-host-bot` are called through [BotRuntime] installed via `HostOptions.bot_runtime`.
+//! `NoBots` (tests only) serves non-bot threads when no bot runtime is installed.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -17,10 +8,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
 use goat2_contracts::{
-    BotChatTabAction, BotId, BotProposal, CommandError, CommandValue, EngineRef, InputId,
-    InputSource, LogLine, NotifyKind, PoolBrainStatus, PoolMainBot, PoolPrimaryResult, QueuedInput,
-    RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
+    BotChatTabAction, BotId, BotProfile, BotProposal, CacheKeepWarmStatus, CommandError,
+    CommandValue, EngineRef, InputId, InputSource, LogLine, ModelSelection, NotifyKind,
+    PoolBrainStatus, PoolMainBot, PoolPrimaryResult, QueuedInput, RunId, RunOutcome, ThreadCard,
+    ThreadId, ThreadKind,
 };
+use goat2_host_ports::bot::fast_route::FastPick;
 
 use super::brief::HandoffContext;
 use super::fast_tier::TurnTier;
@@ -111,6 +104,27 @@ pub trait BotRuntime: Send + Sync + 'static {
         inputs: &mut [EngineInput],
         briefed: bool,
     ) -> TurnTier;
+    /// B-13 opt-in fast route of the turn about to start; None keeps `planned` (or the card's).
+    fn fast_route(
+        &self,
+        _host: &Host,
+        _card: &ThreadCard,
+        _batch: &[QueuedInput],
+        _briefed: bool,
+        _planned: Option<&ModelSelection>,
+    ) -> Option<FastPick> {
+        None
+    }
+    /// B-13: an engine of this host serves cache keepwarm and expiry compaction.
+    fn cache_keepwarm_supported(&self, _host: &Host) -> bool {
+        false
+    }
+    /// B-13 wire-only `ThreadCard.cacheKeepWarm` of a bot thread.
+    fn cache_keepwarm_status(&self, _thread: &ThreadId) -> Option<CacheKeepWarmStatus> {
+        None
+    }
+    /// B-13: `update_bot.cachePolicy` changed.
+    fn cache_policy_changed(&self, _host: &Host, _bot: &BotProfile) {}
     fn run_finished(
         &self,
         host: &Host,
@@ -264,7 +278,6 @@ pub trait BotRuntime: Send + Sync + 'static {
         peer: &str,
         replica: PoolReplica,
     ) -> Result<PoolReplicaAck, ReplicaRefusal>;
-    /// Only an active auto desktop with the Pool enabled may negotiate Hub RPC.
     async fn switch_hub(
         &self,
         _host: &Host,
@@ -272,11 +285,21 @@ pub trait BotRuntime: Send + Sync + 'static {
     ) -> Result<crate::control_plane::HubMutationOutcome, String> {
         Err("Hub migration unavailable".into())
     }
+    async fn set_hub_voters(
+        &self,
+        _host: &Host,
+        _request: crate::control_plane::SetVotersRequest,
+    ) -> Result<crate::control_plane::VoterMutationOutcome, crate::control_plane::HubOpError> {
+        Err(crate::control_plane::HubOpError::new(
+            crate::control_plane::HubOpErrorKind::FailedPrecondition,
+            "control_plane_unavailable",
+            "Voter changes are unavailable.",
+        ))
+    }
 
     fn fleet_hub_enabled(&self, _host: &Host) -> bool {
         false
     }
-
     /// A Hub message from a currently authorized Pen device, after scope negotiation.
     async fn fleet_hub_request(
         &self,

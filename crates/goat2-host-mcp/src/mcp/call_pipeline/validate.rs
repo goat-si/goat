@@ -731,9 +731,6 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             if let Err(message) = schedule::validate_create(&decoded) {
                 return Some(invalid(e, message));
             }
-            if decoded.fresh_session == Some(true) {
-                return Some(Unshipped::FreshSession.surface());
-            }
         }
         "schedule.list" => {
             let decoded: schedule::ScheduleListArgs = decode_or_invalid!(args.clone(), e, Some);
@@ -745,9 +742,6 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             let decoded: schedule::ScheduleUpdateArgs = decode_or_invalid!(args.clone(), e, Some);
             if let Err(message) = schedule::validate_update(&decoded) {
                 return Some(invalid(e, message));
-            }
-            if decoded.fresh_session == Some(true) {
-                return Some(Unshipped::FreshSession.surface());
             }
         }
         "schedule.delete" => {
@@ -766,6 +760,13 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             let decoded: schedule::ScheduleDeliveryListArgs =
                 decode_or_invalid!(args.clone(), e, Some);
             if let Err(message) = schedule::validate_delivery_list(&decoded) {
+                return Some(invalid(e, message));
+            }
+        }
+        "schedule.test_filter" => {
+            let decoded: schedule::ScheduleTestFilterArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if let Err(message) = schedule::validate_test_filter(&decoded) {
                 return Some(invalid(e, message));
             }
         }

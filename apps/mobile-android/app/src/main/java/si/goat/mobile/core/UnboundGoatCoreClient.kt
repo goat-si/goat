@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.update
 class UnboundGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.fromBuildConfig(),
     private val unboundReason: String = DEFAULT_UNBOUND_REASON,
+    private val preferencesStore: AppPreferencesStore? = null,
 ) : GoatCoreClient {
 
     private val _workspace = MutableStateFlow(
@@ -40,7 +41,8 @@ class UnboundGoatCoreClient(
     )
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
 
-    private val _preferences = MutableStateFlow(AppPreferences())
+    private val preferencesLock = Any()
+    private val _preferences = MutableStateFlow(preferencesStore?.load() ?: AppPreferences())
     override val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
 
     private val emptyThread = MutableStateFlow<ThreadDetailSnapshot?>(null).asStateFlow()
@@ -155,8 +157,9 @@ class UnboundGoatCoreClient(
         threadId: String,
         askId: String,
         answer: String,
+        attachments: List<ComposerAttachment>,
     ): CoreActionResult {
-        if (answer.isBlank()) {
+        if (answer.isBlank() && attachments.isEmpty()) {
             return CoreActionResult.Rejected("Select or type an answer first.")
         }
         return CoreActionResult.Unavailable(unboundReason)
@@ -172,18 +175,42 @@ class UnboundGoatCoreClient(
         CoreActionResult.Accepted
 
     override suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult {
-        _preferences.update { it.copy(themeMode = mode) }
+        updatePreferences { it.copy(themeMode = mode) }
+        return CoreActionResult.Accepted
+    }
+
+    @Deprecated(
+        message = "Routes only to the active appearance; use setThemeIdForAppearance(darkTheme, themeId) so Light and Dark themes are updated independently.",
+        replaceWith = ReplaceWith("setThemeIdForAppearance(darkTheme, themeId)"),
+    )
+    @Suppress("DEPRECATION")
+    override suspend fun setThemeId(themeId: String): CoreActionResult {
+        val systemDark = preferencesStore?.isSystemDarkTheme() == true
+        updatePreferences { it.withThemeId(themeId, systemDarkTheme = systemDark) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
+        updatePreferences { it.withThemeIdForAppearance(darkTheme, themeId) }
         return CoreActionResult.Accepted
     }
 
     override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        _preferences.update { it.copy(dynamicColorEnabled = enabled) }
+        updatePreferences { it.withDynamicColorEnabled(enabled) }
         return CoreActionResult.Accepted
     }
 
     override suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult {
-        _preferences.update { it.copy(notificationPrivacy = mode) }
+        updatePreferences { it.copy(notificationPrivacy = mode) }
         return CoreActionResult.Accepted
+    }
+
+    private fun updatePreferences(transform: (AppPreferences) -> AppPreferences) {
+        synchronized(preferencesLock) {
+            val next = transform(_preferences.value)
+            _preferences.value = next
+            preferencesStore?.save(next)
+        }
     }
 
     override suspend fun clearVolatileCache(): CoreActionResult {

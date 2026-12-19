@@ -335,6 +335,8 @@ async fn stalled_bot_update_does_not_block_another_bot_send() {
         update_host
             .command(ClientFrame::UpdateBot {
                 default_work_machine_id: None,
+                fast_routing: None,
+                cache_policy: None,
                 machine: None,
                 req_id: "update".into(),
                 client_request_id: "update-stalled".into(),

@@ -256,6 +256,7 @@ export interface DesktopPreviewClearDataInput {
 export interface DesktopPreviewTabDefaults {
   readonly zoomFactor?: number | undefined;
   readonly colorScheme?: DesktopPreviewColorScheme | undefined;
+  readonly audioMuted?: boolean | undefined;
 }
 
 export const MAX_KEYBINDING_VALUE_LENGTH = 64;

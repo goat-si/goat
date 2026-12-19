@@ -234,15 +234,16 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         }
         // Only a matching acknowledgement can settle this reservation. Keep the same
         // sequence available for a keyed retry if a peer returns an incomplete answer.
-        let expected = binding.report_delivery == ReportDeliveryMode::Wake;
+        // The origin takes a wake or inbox report (B-14) and answers delivered.
+        let expected = binding.report_delivery != ReportDeliveryMode::None;
         if !resp.value.as_ref().is_some_and(|ack| {
             ack["delivered"].as_bool() == Some(expected)
                 && ack["originThreadId"] == binding.origin_thread_id.as_str()
         }) {
             return uncertain();
         }
-        // A report the origin did not take (reportDelivery none) settles nothing: a failed run
-        // end after it still wakes the origin.
+        // Only a report that woke the origin settles the run: a failed end after one it did not
+        // take or filed in its inbox still wakes it.
         if is_terminal_report(args.status) && binding.report_delivery == ReportDeliveryMode::Wake {
             dispatch.record_terminal_report(&caller.thread_id, &caller.run_id);
         }
@@ -270,7 +271,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         }
         return SurfaceResult::ok(json!({
             "recorded": true,
-            "delivered": binding.report_delivery == ReportDeliveryMode::Wake,
+            "delivered": expected,
             "delivery": "origin",
             "correlationId": binding.correlation_id,
             "sequence": sequence,
@@ -311,8 +312,22 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     };
 
     if let Some((binding, sequence)) = local_step {
+        // B-14: an inbox launch's report goes to the launcher's board and wakes nobody; one with
+        // files, or one the board cannot take, wakes it as `wake` would (nothing is lost).
+        let inbox = binding.report_delivery == ReportDeliveryMode::Inbox;
+        let (key, pair) = (
+            format!("report:{}:{sequence}", binding.correlation_id),
+            (&binding.launcher_thread_id, &caller.thread_id),
+        );
+        let part = crate::bot::capabilities::board_partition(host, &caller.thread_id);
+        let inboxed = inbox
+            && paths.is_none()
+            && host
+                .board()
+                .post_report(pair, part, args.status, &summary, &key)
+                .await;
         // A launcher that takes no wake gets no files either (nothing is uploaded).
-        if binding.report_delivery == ReportDeliveryMode::Wake {
+        if binding.report_delivery == ReportDeliveryMode::Wake || (inbox && !inboxed) {
             let local_label = crate::api::WsHost::this_machine(host)
                 .map(|m| m.name)
                 .unwrap_or_else(|| "local".to_owned());
@@ -450,11 +465,12 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         }
         if is_terminal_report(args.status) {
             // As for a remote origin: only a report the launcher received settles its run.
-            if binding.report_delivery == ReportDeliveryMode::Wake {
+            if binding.report_delivery == ReportDeliveryMode::Wake || (inbox && !inboxed) {
                 dispatch.record_terminal_report(&caller.thread_id, &caller.run_id);
             }
             dispatch.settle_awaited(host, &binding.correlation_id);
         }
+        let delivery = if inboxed { "inbox" } else { "launcher" };
         if let Some(key) = args.client_request_id {
             let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(b) = guard
@@ -469,7 +485,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                         summary,
                         sequence,
                         correlation_id: binding.correlation_id.clone(),
-                        delivery: "launcher".to_owned(),
+                        delivery: delivery.to_owned(),
                         attachments: paths,
                         pending: false,
                     },
@@ -479,8 +495,8 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         }
         return SurfaceResult::ok(json!({
             "recorded": true,
-            "delivered": binding.report_delivery == ReportDeliveryMode::Wake,
-            "delivery": "launcher",
+            "delivered": binding.report_delivery != ReportDeliveryMode::None,
+            "delivery": delivery,
             "correlationId": binding.correlation_id,
             "sequence": sequence,
             "status": args.status,
@@ -493,43 +509,6 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         "This thread has no remote origin or local launcher binding",
         false,
     )
-}
-
-/// The sequence of a report about to be delivered: a keyed report's reservation (made now, or by
-/// an earlier attempt of the same report), or the next one. \`Err\` is the answer a keyed report
-/// already has (its receipt, or a mismatch).
-#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-pub(super) fn reserve_report(
-    receipts: &mut HashMap<String, OriginReportReceipt>,
-    delivery: ReportDeliveryMode,
-    args: &OriginReportArgs,
-    summary: &str,
-    paths: &Option<Vec<String>>,
-    next: impl FnOnce() -> u64,
-) -> Result<u64, SurfaceResult> {
-    let Some(key) = args.client_request_id.as_deref() else {
-        return Ok(next());
-    };
-    if let Some(receipt) = receipts.get(key) {
-        return match report_replay(receipt, delivery, args.status, summary, paths) {
-            Some(answer) => Err(answer),
-            None => Ok(receipt.sequence),
-        };
-    }
-    let sequence = next();
-    receipts.insert(
-        key.to_owned(),
-        OriginReportReceipt {
-            status: args.status,
-            summary: summary.to_owned(),
-            sequence,
-            correlation_id: String::new(),
-            delivery: String::new(),
-            attachments: paths.clone(),
-            pending: true,
-        },
-    );
-    Ok(sequence)
 }
 
 /// Writes the report's step (its sequence, a keyed report's reservation) to disk; a keyed report

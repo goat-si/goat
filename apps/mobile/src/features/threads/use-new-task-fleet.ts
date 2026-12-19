@@ -16,6 +16,7 @@ import {
 import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import {
   ThreadId,
+  type ChatAttachment,
   type EnvironmentId,
   type ModelSelection,
   type RuntimeMode,
@@ -26,6 +27,7 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { useSafeGT } from "../../i18n/safeGT";
+import type { UploadedMobileAttachment } from "../../lib/attachmentUpload";
 import { machineTransportId } from "../../lib/fleetMachineKey";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import { resolveSelectableModelSelection } from "../../lib/modelOptions";
@@ -176,6 +178,7 @@ export function buildNewTaskFleetThreadStart(input: {
   readonly target: ReturnType<typeof newTaskFleetTarget>;
   readonly project: EnvironmentProject | null;
   readonly draft: ComposerDraft | null;
+  readonly uploadedAttachments?: ReadonlyArray<UploadedMobileAttachment | ChatAttachment>;
   readonly resolveWorkspace: (
     selection: ComposerDraftWorkspaceSelection | undefined,
   ) => ComposerDraftWorkspaceSelection;
@@ -188,13 +191,15 @@ export function buildNewTaskFleetThreadStart(input: {
 }): NewTaskFleetThreadStart | null {
   const { target, project, draft, metadata, serverConfig } = input;
   if (target === null || project === null || draft === null) return null;
-  // The relayed start carries no attachments (execute_remote_start refuses them): never build one that would drop them.
-  if (draft.attachments.length > 0) return null;
+  const uploadedAttachments = input.uploadedAttachments ?? [];
+  if (uploadedAttachments.length !== draft.attachments.length) return null;
   const text = draft.text.trim();
   const modelSelection =
     resolveSelectableModelSelection(serverConfig, draft.modelSelection ?? null, project.id) ??
     input.fallbackModel;
-  if (text.length === 0 || modelSelection === null) return null;
+  if ((text.length === 0 && uploadedAttachments.length === 0) || modelSelection === null) {
+    return null;
+  }
   const workspace = input.resolveWorkspace(draft.workspaceSelection);
   const mode = workspace.mode;
   const worktreePath = mode === "worktree" ? null : (workspace.worktreePath ?? null);
@@ -212,7 +217,7 @@ export function buildNewTaskFleetThreadStart(input: {
       createdAt: metadata.createdAt,
       text,
       ...(draft.context ? { context: draft.context } : {}),
-      uploadedAttachments: [],
+      uploadedAttachments,
       modelSelection,
       runtimeMode: draft.runtimeMode ?? input.defaultRuntimeMode,
       interactionMode: resolveProviderInteractionMode(

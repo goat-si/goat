@@ -1,59 +1,136 @@
 package si.goat.mobile.features.goatbotfull
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
+/**
+ * Resolved empty-chat state matching RN `apps/mobile/src/features/goat-bot/GoatBotEmptyChat.tsx:51-96`.
+ */
+sealed interface GoatBotEmptyState {
+    data class Message(val text: String) : GoatBotEmptyState
+    data object Loading : GoatBotEmptyState
+    data class Error(val headline: String, val detail: String?) : GoatBotEmptyState
+    data class Ready(
+        val botName: String,
+        val isMember: Boolean,
+        val greeting: String,
+        val starters: List<GoatBotStarter>,
+    ) : GoatBotEmptyState
+}
+
+/** Resolves RN `GoatBotEmptyChat.tsx:51-96` precedence strictly. */
+object GoatBotEmptyStateResolver {
+    fun resolve(state: GoatBotFullUiState, fallbackBotName: String): GoatBotEmptyState {
+        val snapshot = state.snapshot
+        val name = snapshot?.botName?.takeIf { it.isNotBlank() } ?: fallbackBotName
+        val refusedBy = snapshot?.refusedBy?.takeIf { it.isNotBlank() }
+        if (refusedBy != null) {
+            return GoatBotEmptyState.Message(GoatBotEmptyCopy.refused(refusedBy))
+        }
+        val availability = snapshot?.availability
+        if (availability == GoatBotAvailability.CONNECTING) {
+            return GoatBotEmptyState.Message(GoatBotEmptyCopy.CONNECTING)
+        }
+        if (availability == GoatBotAvailability.OFFLINE || availability == GoatBotAvailability.HOME_OFFLINE) {
+            return GoatBotEmptyState.Message(GoatBotEmptyCopy.offline(name))
+        }
+        if (state.loadState is GoatBotLoadState.Idle || state.loadState is GoatBotLoadState.Loading) {
+            return GoatBotEmptyState.Loading
+        }
+        if (state.loadState is GoatBotLoadState.Failed) {
+            return GoatBotEmptyState.Error(
+                headline = GoatBotEmptyCopy.historyFailure(name),
+                detail = state.loadState.message.takeIf { it.isNotBlank() },
+            )
+        }
+        if (availability == GoatBotAvailability.ERROR) {
+            return GoatBotEmptyState.Error(
+                headline = GoatBotEmptyCopy.historyFailure(name),
+                detail = null,
+            )
+        }
+        if (snapshot?.isTaskView == true) {
+            return GoatBotEmptyState.Message(GoatBotEmptyCopy.TASK_VIEW)
+        }
+        if (availability != GoatBotAvailability.READY) {
+            return GoatBotEmptyState.Message(GoatBotEmptyCopy.NOT_READY)
+        }
+        val isMember = snapshot.isMember
+        return GoatBotEmptyState.Ready(
+            botName = name,
+            isMember = isMember,
+            greeting = GoatBotEmptyCopy.ready(name),
+            starters = GoatBotEmptyCopy.startersFor(isMember),
+        )
+    }
+}
+
+/**
+ * Empty chat surface matching RN `apps/mobile/src/features/goat-bot/GoatBotEmptyChat.tsx:35-122`:
+ * 56dp hero face on ready empty chat, role-aware monochrome starter chips (`mainStarters` vs
+ * `memberStarters`), non-overwrite starter selection, and exact refused/connecting/offline/taskView copy.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GoatBotEmptyChat(
     state: GoatBotFullUiState,
     botName: String,
-    onDraft: (String) -> Unit,
+    onSelectStarter: (String) -> Boolean,
     onRetry: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val snapshot = state.snapshot
+    val resolved = GoatBotEmptyStateResolver.resolve(state, botName)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 24.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
     ) {
-        when (val loadState = state.loadState) {
-            GoatBotLoadState.Idle, GoatBotLoadState.Loading -> {
+        when (resolved) {
+            GoatBotEmptyState.Loading -> {
                 CircularProgressIndicator(
                     modifier = Modifier
                         .size(24.dp)
@@ -63,21 +140,24 @@ internal fun GoatBotEmptyChat(
                 )
                 Text(
                     text = GoatBotEmptyCopy.LOADING,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.foreground,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                    textAlign = TextAlign.Center,
                 )
             }
-            is GoatBotLoadState.Failed -> {
+            is GoatBotEmptyState.Error -> {
                 Text(
-                    text = GoatBotEmptyCopy.historyFailure(botName),
+                    text = resolved.headline,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = colors.foreground,
+                    color = colors.foregroundMuted,
+                    textAlign = TextAlign.Center,
                 )
-                if (loadState.message.isNotBlank()) {
+                if (!resolved.detail.isNullOrBlank()) {
                     Text(
-                        text = loadState.message,
+                        text = resolved.detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
+                        textAlign = TextAlign.Center,
                     )
                 }
                 TextButton(
@@ -88,40 +168,40 @@ internal fun GoatBotEmptyChat(
                     Text("Try again", style = MaterialTheme.typography.labelLarge)
                 }
             }
-            is GoatBotLoadState.Loaded -> {
-                val name = snapshot?.botName?.takeIf { it.isNotBlank() } ?: botName
-                if (snapshot?.isOnline != true) {
-                    Text(
-                        text = GoatBotEmptyCopy.offline(name),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.foreground,
-                    )
-                } else {
-                    Text(
-                        text = GoatBotEmptyCopy.ready(name),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.foreground,
-                    )
-                    Text(
-                        text = GoatBotEmptyCopy.STARTERS_LABEL,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                    )
-                    GoatBotEmptyCopy.mainStarters.forEach { starter ->
-                        TextButton(
-                            onClick = { onDraft(starter.draft) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = GoatTokens.MinTouchTarget),
-                            colors = ButtonDefaults.textButtonColors(contentColor = colors.foreground),
-                        ) {
-                            Text(
-                                text = starter.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Start,
-                            )
-                        }
+            is GoatBotEmptyState.Message -> {
+                Text(
+                    text = resolved.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 300.dp),
+                )
+            }
+            is GoatBotEmptyState.Ready -> {
+                GoatBotFaceMark(
+                    size = 56.dp,
+                    botName = resolved.botName,
+                    isMember = resolved.isMember,
+                )
+                Text(
+                    text = resolved.greeting,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 300.dp),
+                )
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = GoatBotEmptyCopy.STARTERS_LABEL },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    resolved.starters.forEach { starter ->
+                        GoatBotStarterChip(
+                            starter = starter,
+                            onClick = { onSelectStarter(starter.draft) },
+                        )
                     }
                 }
             }
@@ -130,76 +210,44 @@ internal fun GoatBotEmptyChat(
 }
 
 @Composable
-internal fun GoatBotComposer(
-    text: String,
-    botName: String,
-    canSubmit: Boolean,
-    onTextChange: (String) -> Unit,
-    onSend: () -> Unit,
+private fun GoatBotStarterChip(
+    starter: GoatBotStarter,
+    onClick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val oversize = GoatBotComposerRules.isOversize(text)
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+    val icon = when (starter.id) {
+        "research" -> Icons.Outlined.AutoStories
+        "status" -> Icons.Outlined.WorkOutline
+        "routine" -> Icons.Outlined.Repeat
+        "coding", "member-coding" -> Icons.Outlined.Code
+        else -> Icons.Outlined.Edit
+    }
+    Box(
+        modifier = Modifier
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .clip(RoundedCornerShape(50))
+            .background(colors.groupedCard, RoundedCornerShape(50))
+            .border(GoatTokens.BorderWidth, colors.border, RoundedCornerShape(50))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = starter.label }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedTextField(
-                value = text,
-                onValueChange = onTextChange,
-                modifier = Modifier.weight(1f),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground),
-                placeholder = {
-                    Text(
-                        text = GoatBotComposerRules.placeholder(botName),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                },
-                supportingText = if (oversize) {
-                    {
-                        Text(
-                            text = GoatBotComposerRules.oversizeMessage(text),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                } else {
-                    null
-                },
-                isError = oversize,
-                minLines = 1,
-                maxLines = 6,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { if (canSubmit) onSend() }),
-                shape = RoundedCornerShape(GoatTokens.CardRadius),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = colors.foreground,
-                    unfocusedTextColor = colors.foreground,
-                    focusedContainerColor = colors.card,
-                    unfocusedContainerColor = colors.card,
-                    cursorColor = colors.foreground,
-                    focusedBorderColor = colors.foreground,
-                    unfocusedBorderColor = colors.border,
-                    errorBorderColor = colors.danger,
-                    errorCursorColor = colors.danger,
-                    focusedSupportingTextColor = colors.danger,
-                    unfocusedSupportingTextColor = colors.danger,
-                    errorSupportingTextColor = colors.danger,
-                    focusedPlaceholderColor = colors.foregroundMuted,
-                    unfocusedPlaceholderColor = colors.foregroundMuted,
-                ),
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.foreground,
+                modifier = Modifier.size(16.dp),
             )
-            IconButton(
-                onClick = onSend,
-                enabled = canSubmit,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = "Send message",
-                    tint = if (canSubmit) colors.foreground else colors.foregroundMuted,
-                )
-            }
+            Text(
+                text = starter.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.foreground,
+            )
         }
     }
 }

@@ -761,6 +761,8 @@ pub(super) async fn execute_3(
             // the run this message starts, Orchestrator.ts:6321). GOAT 2's workspace belongs to
             // the thread, so a later send cannot change it (change_thread_workspace does).
             if let Some(strategy) = workspace_strategy {
+                goat2_host_ports::mcp::remote_dispatch::reject_send_input_repo_source(&strategy)
+                    .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
                 let card = host
                     .inner
                     .store

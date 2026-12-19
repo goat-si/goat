@@ -27,6 +27,78 @@ public struct GoatThreadRef: Sendable, Hashable {
     }
 }
 
+/// RN `ThreadFiles` / `ThreadFile` params (`ThreadFilesRouteScreen.tsx:248-266`): the machine, and optionally the
+/// thread, project and folder whose files to show. RN reads `machineId` when `environmentId` is absent (`:285`);
+/// `fromRouteParams` applies that once, so the screen and its scope carry a single machine id.
+public struct GoatFilesContext: Sendable, Hashable {
+    public let environmentId: String
+    public let threadId: String?
+    public let projectId: String?
+    public let cwd: String?
+    public let projectName: String?
+
+    public init(
+        environmentId: String,
+        threadId: String? = nil,
+        projectId: String? = nil,
+        cwd: String? = nil,
+        projectName: String? = nil
+    ) {
+        self.environmentId = environmentId
+        self.threadId = threadId
+        self.projectId = projectId
+        self.cwd = cwd
+        self.projectName = projectName
+    }
+
+    /// A thread's files.
+    public init(_ ref: GoatThreadRef) {
+        self.init(environmentId: ref.environmentId, threadId: ref.threadId)
+    }
+
+    /// RN's route params: `environmentId ?? machineId` is the machine, and a blank param counts as absent
+    /// (`firstRouteParam`, `ThreadFilesRouteScreen.tsx:87-90,285-289`). Nil when no machine is named.
+    public static func fromRouteParams(
+        environmentId: String?,
+        machineId: String? = nil,
+        threadId: String? = nil,
+        projectId: String? = nil,
+        cwd: String? = nil,
+        projectName: String? = nil
+    ) -> GoatFilesContext? {
+        func present(_ value: String?) -> String? {
+            guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return value
+        }
+        guard let machine = present(environmentId) ?? present(machineId) else { return nil }
+        return GoatFilesContext(
+            environmentId: machine,
+            threadId: present(threadId),
+            projectId: present(projectId),
+            cwd: present(cwd),
+            projectName: present(projectName)
+        )
+    }
+
+    public var thread: GoatThreadRef? {
+        threadId.map { GoatThreadRef(environmentId: environmentId, threadId: $0) }
+    }
+
+    /// RN line param: a positive integer, anything else is no target (`normalizeRouteLine`, `:100-106`).
+    public static func normalizedLine(_ value: String?) -> Int? {
+        guard let value, let line = Int(value), line > 0 else { return nil }
+        return line
+    }
+}
+
+/// RN `GitConfirm`'s `confirmAction` (`GitConfirmSheet.tsx:31,66`, sent by `ThreadGitControls.tsx:279-283`).
+public enum GoatGitConfirmAction: String, Sendable, Hashable, CaseIterable {
+    case push
+    case createPR = "create_pr"
+    case commitPush = "commit_push"
+    case commitPushPR = "commit_push_pr"
+}
+
 /// What a pushed ThreadTerminal opens.
 public enum GoatTerminalTarget: Sendable, Hashable {
     case new
@@ -78,17 +150,25 @@ public enum GoatRoute: Sendable, Hashable {
     case noteStartWork(GoatRouteParams)
     case decisions
     case pullRequests
-    case pullRequest(environmentId: String, projectId: String, repository: String, number: Int)
-    case pullRequestGuideStop(GoatRouteParams)
-    case pullRequestFile(GoatRouteParams)
-    case pullRequestFiles(GoatRouteParams)
-    case pullRequestReviewers(GoatRouteParams)
-    case pullRequestLabels(GoatRouteParams)
-    case pullRequestFilterSearch(GoatRouteParams)
-    case pullRequestDiscussion(GoatRouteParams)
-    case pullRequestInlineComment(GoatRouteParams)
-    case pullRequestReview(GoatRouteParams)
-    case pullRequestEdit(GoatRouteParams)
+    case pullRequest(
+        environmentId: String,
+        projectId: String,
+        repository: String,
+        number: Int,
+        host: String? = nil,
+        threadId: String? = nil,
+        navigationUrl: String? = nil
+    )
+    case pullRequestGuideStop(GoatPullRequestGuideStopParams)
+    case pullRequestFile(GoatPullRequestFileParams)
+    case pullRequestFiles(GoatPullRequestDiffParams)
+    case pullRequestReviewers(GoatPullRequestTarget)
+    case pullRequestLabels(GoatPullRequestTarget)
+    case pullRequestFilterSearch(GoatPullRequestFilterSearchParams)
+    case pullRequestDiscussion(GoatPullRequestDiscussionParams)
+    case pullRequestInlineComment(GoatPullRequestInlineCommentParams)
+    case pullRequestReview(GoatPullRequestReviewParams)
+    case pullRequestEdit(GoatPullRequestEditParams)
     /// RN `GoatBot` params: a member bot's `botId` and the roster's environment (`BotsTabScreen.tsx:500-509`);
     /// both empty for GOAT itself.
     case goatBot(botId: String? = nil, rosterEnvironmentId: String? = nil)
@@ -114,9 +194,10 @@ public enum GoatRoute: Sendable, Hashable {
     case threadBrowserPreview(GoatThreadRef)
     case threadReview(GoatThreadRef)
     case threadReviewComment(GoatThreadRef)
-    case projectFiles(environmentId: String, projectId: String)
-    case threadFiles(GoatThreadRef)
-    case threadFile(GoatThreadRef, path: String)
+    /// RN ProjectFiles: the Files tree of a project's folder (`Stack.tsx:942-949`, pushed by `LibraryTabScreen.tsx:560-565`).
+    case projectFiles(environmentId: String, projectId: String, cwd: String? = nil, projectName: String? = nil)
+    case threadFiles(GoatFilesContext)
+    case threadFile(GoatFilesContext, path: String, line: Int? = nil)
     case threadMcpApp(GoatThreadRef, itemId: String)
     case threadAttachment(GoatThreadRef, attachmentId: String)
     case threadSettingsSheet(GoatThreadRef)
@@ -128,7 +209,7 @@ public enum GoatRoute: Sendable, Hashable {
     case threadPullRequests(GoatThreadRef)
     case gitCommit(GoatThreadRef)
     case gitBranches(GoatThreadRef)
-    case gitConfirm(GoatThreadRef)
+    case gitConfirm(GoatThreadRef, confirmAction: GoatGitConfirmAction? = nil)
     case settings
     case settingsEnvironmentDetail(environmentId: String)
     case settingsOpenSourceLicense(entryKey: String)
@@ -227,12 +308,14 @@ public enum GoatRoute: Sendable, Hashable {
         case .thread(.existing(let ref)): return ref
         case .threadTerminal(let ref, _), .threadInspectorFullscreen(let ref), .threadDevicePreview(let ref),
              .threadBrowserPreview(let ref), .threadReview(let ref), .threadReviewComment(let ref),
-             .threadFiles(let ref), .threadFile(let ref, _), .threadMcpApp(let ref, _),
+             .threadMcpApp(let ref, _),
              .threadAttachment(let ref, _), .threadSettingsSheet(let ref), .threadModelPicker(let ref),
              .threadQueue(let ref), .threadBackgroundWork(let ref), .threadAgents(let ref),
              .gitOverview(let ref), .threadPullRequests(let ref), .gitCommit(let ref),
-             .gitBranches(let ref), .gitConfirm(let ref):
+             .gitBranches(let ref), .gitConfirm(let ref, _):
             return ref
+        case .threadFiles(let context), .threadFile(let context, _, _):
+            return context.thread
         default:
             return nil
         }

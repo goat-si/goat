@@ -24,6 +24,7 @@ import {
   SlackLogo,
 } from "../../bot-home/BotChromeChips.tsx";
 import { BotActivityBuckets } from "./BotActivityBuckets.tsx";
+import { CacheKeepWarmRow } from "./CacheKeepWarmRow.tsx";
 import { botActivityCounts, liveBotWorkRows, splitBotActivity } from "../../bot-home/botActivity.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { BotLibrary } from "./BotLibrary.tsx";
@@ -413,6 +414,7 @@ export function BotInspector({
         {tab === "activity" ? (
           <div role="tabpanel" id={ids + "panel-activity"} aria-labelledby={ids + "tab-activity"} data-inspector-panel="activity" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>
             <BotOverviewBody>
+              <CacheKeepWarmRow status={bot.card?.cacheKeepWarm} />
               <div data-inspector-section="buckets" style={{ display: "flex", flexDirection: "column" }}>
                 <BotActivityBuckets counts={counts} />
               </div>

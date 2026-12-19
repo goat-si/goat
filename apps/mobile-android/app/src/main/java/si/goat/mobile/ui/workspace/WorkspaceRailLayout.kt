@@ -19,6 +19,9 @@ import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.features.pullrequests.thread.threadPullRequestsRef
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.theme.GoatTheme
@@ -122,12 +125,19 @@ internal fun AdaptiveRailWorkspace(
             ) {
                 val activeId = selectedThreadId
                 if (activeId != null) {
+                    // Lane A7 hook (N7-302): the PRs pill opens ThreadPullRequests, as WorkspaceDestinations does
+                    // for the compact Thread route; hidden while the thread's machine is unknown.
+                    val navigator = LocalGoatNavigator.current
+                    val threadRef = threadPullRequestsRef(activeId, snapshot)
                     ThreadDetailScreen(
                         threadId = activeId,
                         coreClient = coreClient,
                         onNavigateBack = null,
                         draftStore = draftStore,
                         isPreviewDemoActive = isPreviewDemoActive,
+                        onOpenPullRequests = threadRef?.let { GoatRoute.ThreadPullRequests(it) }
+                            ?.takeIf { navigator.canDraw(it) }
+                            ?.let { sheet -> { navigator.navigate(sheet) } },
                     )
                 } else {
                     SplitDetailEmptyPane(onStartThread = onCreateNewThread)

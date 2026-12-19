@@ -1,6 +1,11 @@
 package si.goat.mobile.core
 
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.goatbotfull.GoatBotFullService
+import si.goat.mobile.features.goatbotfull.UnconfiguredGoatBotFullService
+import si.goat.mobile.features.settingssuite.SettingsSuiteService
+import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
 
 /**
  * Boundary between the thin Jetpack Compose UI shell and the Rust UniFFI runtime (`M1-INT`)
@@ -10,7 +15,13 @@ import kotlinx.coroutines.flow.StateFlow
  * behind this interface so Compose holds presentation state only and `M3-INT` plugs in live
  * UniFFI handles with zero screen rewrites.
  */
-interface GoatCoreClient {
+interface GoatCoreClient :
+    GoatRichContentHost,
+    PullRequestCoreCalls,
+    GitHostCalls,
+    NotesHostCalls,
+    MediaHostCalls,
+    ComposerAttachHostCalls {
     val penChannel: PenChannel
 
     /** Host calls of the RN pairing and connection pages; not attached until the live client provides them. */
@@ -92,7 +103,14 @@ interface GoatCoreClient {
         threadId: String,
         askId: String,
         answer: String,
+        attachments: List<ComposerAttachment> = emptyList(),
     ): CoreActionResult
+
+    suspend fun dismissInlineAsk(
+        threadId: String,
+        askId: String,
+    ): CoreActionResult =
+        CoreActionResult.Unavailable("Dismissing inline questions is not attached to this runtime yet.")
 
     suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult
 
@@ -102,6 +120,16 @@ interface GoatCoreClient {
 
     // Library / Settings & Volatile Cache
     suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult
+
+    @Deprecated(
+        message = "Routes only to the active appearance; use setThemeIdForAppearance(darkTheme, themeId) so Light and Dark themes are updated independently.",
+        replaceWith = ReplaceWith("setThemeIdForAppearance(darkTheme, themeId)"),
+    )
+    suspend fun setThemeId(themeId: String): CoreActionResult =
+        CoreActionResult.Unavailable("Theme preferences are not attached to this runtime yet.")
+
+    suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult =
+        CoreActionResult.Unavailable("Theme preferences are not attached to this runtime yet.")
 
     suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult
 
@@ -167,6 +195,19 @@ interface GoatCoreClient {
 
     suspend fun performPullRequestAction(prId: String, action: PrActionKind): CoreValueResult<PrDetailItem>
 
+    /**
+     * Settings list and pages (RN SettingsRouteScreen and the Settings* route screens). Default: every call fails
+     * as not attached until the live client (M3-INT) implements the host calls listed in SettingsSuiteService.
+     */
+    val settingsSuite: SettingsSuiteService get() = UnconfiguredSettingsSuiteService()
+
+    /**
+     * The GoatBot chat of one bot (RN GoatBot route: GOAT when both ids are null, else a member bot of the roster on
+     * [rosterEnvironmentId], BotsTabScreen.tsx:495-511). Every call of the returned service targets that bot.
+     * Default: not attached.
+     */
+    fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService = UnconfiguredGoatBotFullService()
+
     // Command palette (lane A10). Defaults fail as not attached until the live client implements them.
 
     /** RN useProjects (features/keyboard/CommandPalette.tsx:214): every project of the paired machines. */
@@ -180,4 +221,48 @@ interface GoatCoreClient {
         environmentIds: List<String>,
         query: String,
     ): CoreValueResult<List<ThreadMessageSearchMatch>> = PALETTE_HOST_NOT_ATTACHED
+
+    /**
+     * RN Goat2HostMemoryProbe and isGoat2HostMemoryAvailable (features/settings/memoryReachability.logic.ts): whether
+     * the machine serves its memory (a GOAT 2 host advertising the host_memory phone capability), which shows the
+     * palette's "Open memory".
+     */
+    suspend fun hostMemoryAvailable(environmentId: String): CoreValueResult<Boolean> = PALETTE_HOST_NOT_ATTACHED
+
+    // Usage, Subscription Limits & Fleet Telemetry (lane A13; live client wired by M3-INT)
+    suspend fun loadUsageSummary(
+        window: UsageWindowRequest,
+        environmentIds: Set<String>? = null,
+        refresh: Boolean = false,
+    ): CoreValueResult<UsageSnapshotData> =
+        CoreValueResult.Failure(USAGE_NOT_ATTACHED_REASON, isUnavailable = true)
+
+    suspend fun loadScopedUsageLedger(
+        target: UsageScopedTarget,
+        refresh: Boolean = false,
+    ): CoreValueResult<ScopedUsageLedgerData> =
+        CoreValueResult.Failure(USAGE_NOT_ATTACHED_REASON, isUnavailable = true)
+
+    suspend fun refreshUsageLimits(
+        environmentIds: Set<String>? = null,
+    ): CoreValueResult<UsageSnapshotData> =
+        CoreValueResult.Failure(USAGE_NOT_ATTACHED_REASON, isUnavailable = true)
+
+    suspend fun consumeUsageResetCredit(
+        environmentId: String,
+        accountId: String,
+        creditId: String? = null,
+    ): CoreValueResult<UsageResetCreditOutcome> =
+        CoreValueResult.Failure(USAGE_NOT_ATTACHED_REASON, isUnavailable = true)
+
+    suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
+        CoreActionResult.Unavailable(USAGE_NOT_ATTACHED_REASON)
+
+    suspend fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> =
+        CoreValueResult.Failure(USAGE_NOT_ATTACHED_REASON, isUnavailable = true)
+
+    companion object {
+        const val USAGE_NOT_ATTACHED_REASON =
+            "Usage telemetry is not attached to this runtime yet."
+    }
 }

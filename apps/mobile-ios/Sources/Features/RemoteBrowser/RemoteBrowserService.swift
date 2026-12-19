@@ -10,23 +10,27 @@ public struct RemoteBrowserCapabilities: Equatable, Sendable {
     public var liveControl: Bool
     /// computer_use_stop: the Stop browser control button.
     public var computerUseStop: Bool
+    /// The orchestration operate scope for this device, independent of host capabilities.
+    public var canOperate: Bool
 
-    public init(previewFrames: Bool, liveControl: Bool, computerUseStop: Bool) {
+    public init(previewFrames: Bool, liveControl: Bool, computerUseStop: Bool, canOperate: Bool = false) {
         self.previewFrames = previewFrames
         self.liveControl = liveControl
         self.computerUseStop = computerUseStop
+        self.canOperate = canOperate
     }
 
-    public init(wire: [String]) {
+    public init(wire: [String], canOperate: Bool = false) {
         let set = Set(wire)
         self.init(
             previewFrames: set.contains("browser_preview_frames"),
             liveControl: set.contains("live_view_control"),
-            computerUseStop: set.contains("computer_use_stop")
+            computerUseStop: set.contains("computer_use_stop"),
+            canOperate: canOperate
         )
     }
 
-    public static let all = RemoteBrowserCapabilities(previewFrames: true, liveControl: true, computerUseStop: true)
+    public static let all = RemoteBrowserCapabilities(previewFrames: true, liveControl: true, computerUseStop: true, canOperate: true)
 }
 
 /// The owner's remote live access setting for browser tabs (remoteLiveAccess.logic.ts): off blocks the picture,
@@ -70,20 +74,33 @@ public enum RemoteBrowserServiceError: Error, Equatable, Sendable {
 /// the browser owners stream, goat2.subscribePreviewFrames (maxWidth 960, 200 ms), goat2.subscribeLiveViewControl,
 /// goat2.liveViewTakeControl, goat2.liveViewReleaseControl, goat2.liveViewInput, goat2.liveViewNavigate and
 /// stop_computer_use.
+public enum RemoteBrowserSessionState: Equatable, Sendable {
+    case disconnected
+    case connected(generation: UInt64)
+}
+
 public protocol RemoteBrowserServiceProtocol: Sendable {
+    func sessionStates() -> AsyncStream<RemoteBrowserSessionState>
     func capabilities() async throws -> RemoteBrowserCapabilities
-    func liveAccess() async throws -> RemoteBrowserLiveAccess
+    func liveAccess(surface: RemoteBrowserSurface) async throws -> RemoteBrowserLiveAccess
     func listTabs(threadId: String) async throws -> [RemoteBrowserTab]
     func tabUpdates(threadId: String) -> AsyncStream<[RemoteBrowserTab]>
     /// Stays open across a reconnect, like the RN frames atom (switchMap over the session): it reports
     /// unavailable("disconnected") while the session is gone and resumes frames when it returns.
-    func frames(threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserFrameEvent>
+    func frames(surface: RemoteBrowserSurface, threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserFrameEvent>
     /// nil means the session closed and the host dropped every lease on it.
-    func controlUpdates(threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserControlState?>
-    func takeControl(threadId: String, tabId: String?) async throws -> RemoteBrowserControlState?
-    func releaseControl(threadId: String, tabId: String?) async throws -> RemoteBrowserControlState?
-    func sendInput(threadId: String, tabId: String?, event: RemoteBrowserInputEvent) async throws
+    func controlUpdates(surface: RemoteBrowserSurface, threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserControlState?>
+    func takeControl(surface: RemoteBrowserSurface, threadId: String, tabId: String?) async throws -> RemoteBrowserControlState?
+    func releaseControl(surface: RemoteBrowserSurface, threadId: String, tabId: String?) async throws -> RemoteBrowserControlState?
+    /// Sends one input event and returns the session generation it went out on. With a non-nil session the event
+    /// goes out only on that generation: if the connection has been replaced, the send throws .disconnected
+    /// (checked against the connection used for the send, before anything is written to it). The rest of an
+    /// action (a click's mouse-up) passes the generation its first event returned.
+    @discardableResult
+    func sendInput(
+        surface: RemoteBrowserSurface, threadId: String, tabId: String?, event: RemoteBrowserInputEvent, session: UInt64?
+    ) async throws -> UInt64
     /// A reply whose tabId differs from the request means the host opened the address in a new tab.
     func navigate(threadId: String, tabId: String?, url: String) async throws -> RemoteBrowserControlState?
-    func stopBrowserControl(reason: String) async throws
+    func stopBrowserControl(surface: RemoteBrowserSurface, reason: String) async throws
 }

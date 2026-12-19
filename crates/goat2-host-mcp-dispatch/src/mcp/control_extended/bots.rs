@@ -214,6 +214,8 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
         // The latter must recheck membership and protect its own durable revision.
         let patch = ClientFrame::UpdateBot {
             default_work_machine_id: None,
+            fast_routing: None,
+            cache_policy: None,
             machine: None,
             req_id: "mcp".to_owned(),
             client_request_id: crate::control::command_key(
@@ -438,6 +440,8 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
 
     let frame = ClientFrame::UpdateBot {
         default_work_machine_id: args.default_work_machine_id,
+        fast_routing: None,
+        cache_policy: None,
         machine: None,
         tools: None,
         connectors: None,

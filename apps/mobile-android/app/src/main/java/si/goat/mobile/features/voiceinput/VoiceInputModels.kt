@@ -1,9 +1,14 @@
 package si.goat.mobile.features.voiceinput
 
+import android.content.res.Resources
+import androidx.compose.runtime.Composable
 import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.sqrt
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.Wave11FText
+import si.goat.mobile.features.wave11f.resolve
 
 enum class VoicePhase { IDLE, PREPARING, RECORDING, TRANSCRIBING, ERROR }
 
@@ -16,7 +21,7 @@ sealed interface VoiceLocation {
 
 data class VoiceInputState(
     val phase: VoicePhase = VoicePhase.IDLE,
-    val error: String? = null,
+    val error: Wave11FText? = null,
     val errorAction: VoiceErrorAction? = null,
     val location: VoiceLocation? = null,
     val elapsedSeconds: Double = 0.0,
@@ -173,27 +178,75 @@ data class VoicePresentation(
     val showCancel: Boolean,
     val showConfirm: Boolean,
     val confirmEnabled: Boolean,
-    val status: String?,
+    val status: Wave11FText?,
+    val destination: Wave11FText? = null,
+    val showStopAndSend: Boolean = false,
 )
 
-/** Port of resolveVoiceComposerPresentation (voiceInputPresentation.ts). */
-fun voicePresentation(state: VoiceInputState): VoicePresentation {
+@Composable
+fun VoicePresentation.resolveStatus(): String? {
+    val base = status?.resolve() ?: return null
+    val dest = destination?.resolve() ?: return base
+    return "$base \u00B7 $dest"
+}
+
+fun VoicePresentation.resolveStatus(resources: Resources): String? {
+    val base = status?.resolve(resources) ?: return null
+    val dest = destination?.resolve(resources) ?: return base
+    return "$base \u00B7 $dest"
+}
+
+/** Destination copy matching RN voiceTranscriptionDestination (voiceInputPresentation.ts:5-13). */
+fun voiceDestinationText(location: VoiceLocation?): Wave11FText? = when (location) {
+    null -> null
+    VoiceLocation.ThisDevice -> Wave11FText.Res(R.string.w11f_voice_on_this_device)
+    is VoiceLocation.Remote -> {
+        val trimmed = location.label.trim()
+        if (trimmed.isEmpty()) null else Wave11FText.Res(R.string.w11f_voice_on_label, trimmed)
+    }
+}
+
+/**
+ * Default Android transcriber gate matching RN apps/mobile/src/native/voiceTranscription.ts:3-12.
+ * Production Android has no local or PCM WAV remote transcriber, so this returns null.
+ */
+fun defaultVoiceTranscriber(): VoiceTranscriber? = null
+
+/**
+ * Availability gate matching RN VoiceAvailabilityObserver.tsx:38-65 and
+ * useVoiceInputController.ts:86-88.
+ */
+fun resolveVoiceInputAvailability(
+    hasTranscriber: Boolean,
+    otherSessionActive: Boolean = false,
+): Boolean = hasTranscriber && !otherSessionActive
+
+/** Port of resolveVoiceComposerPresentation (voiceInputPresentation.ts) plus RN ThreadComposer.tsx:1171-1178. */
+fun voicePresentation(
+    state: VoiceInputState,
+    isAvailable: Boolean = true,
+    canStopAndSend: Boolean = true,
+): VoicePresentation {
     return when (state.phase) {
         VoicePhase.IDLE -> VoicePresentation(
-            showMic = true,
+            showMic = isAvailable,
             showSend = true,
             showCancel = false,
             showConfirm = false,
             confirmEnabled = false,
             status = null,
+            destination = null,
+            showStopAndSend = false,
         )
         VoicePhase.ERROR -> VoicePresentation(
-            showMic = true,
+            showMic = isAvailable,
             showSend = true,
             showCancel = false,
             showConfirm = false,
             confirmEnabled = false,
             status = state.error,
+            destination = null,
+            showStopAndSend = false,
         )
         VoicePhase.PREPARING -> VoicePresentation(
             showMic = false,
@@ -201,7 +254,9 @@ fun voicePresentation(state: VoiceInputState): VoicePresentation {
             showCancel = true,
             showConfirm = true,
             confirmEnabled = false,
-            status = "Preparing",
+            status = Wave11FText.Res(R.string.w11f_voice_preparing),
+            destination = null,
+            showStopAndSend = false,
         )
         VoicePhase.RECORDING -> VoicePresentation(
             showMic = false,
@@ -209,7 +264,12 @@ fun voicePresentation(state: VoiceInputState): VoicePresentation {
             showCancel = true,
             showConfirm = true,
             confirmEnabled = true,
-            status = "Recording " + formatVoiceRecordingTime(state.elapsedSeconds) + destinationSuffix(state.location),
+            status = Wave11FText.Res(
+                R.string.w11f_voice_recording_time,
+                formatVoiceRecordingTime(state.elapsedSeconds),
+            ),
+            destination = voiceDestinationText(state.location),
+            showStopAndSend = canStopAndSend,
         )
         VoicePhase.TRANSCRIBING -> VoicePresentation(
             showMic = false,
@@ -217,35 +277,28 @@ fun voicePresentation(state: VoiceInputState): VoicePresentation {
             showCancel = true,
             showConfirm = true,
             confirmEnabled = false,
-            status = "Transcribing" + destinationSuffix(state.location),
+            status = Wave11FText.Res(R.string.w11f_voice_transcribing),
+            destination = voiceDestinationText(state.location),
+            showStopAndSend = false,
         )
     }
 }
 
-private fun destinationSuffix(location: VoiceLocation?): String {
-    val destination = when (location) {
-        null -> return ""
-        VoiceLocation.ThisDevice -> "on this device"
-        is VoiceLocation.Remote -> "on " + location.label
-    }
-    return " \u00B7 " + destination
-}
-
 object VoiceInputMessages {
-    const val DRAFT_UNAVAILABLE = "This draft is no longer available."
-    const val ALREADY_ACTIVE = "Another voice recording is already active."
-    const val NOT_AVAILABLE = "Voice transcription is not available."
-    const val MIC_REQUIRED = "Microphone access is required for voice input."
-    const val BUSY = "Voice transcription is still finishing. Try again shortly."
-    const val UNSUPPORTED_LOCALE = "Voice transcription is not available for this language."
-    const val PREPARE_FAILED = "Could not prepare voice transcription."
-    const val START_FAILED = "Could not start voice recording."
-    const val FINISH_FAILED = "Could not finish voice recording."
-    const val STALE = "The draft changed while voice input was running. The transcript was not added."
-    const val NO_SPEECH = "No speech was detected."
-    const val TRANSCRIBE_FAILED = "Could not transcribe this recording."
-    const val BACKGROUND = "Voice input stopped when the app moved to the background."
-    const val INTERRUPTED = "Voice recording was interrupted."
+    val DRAFT_UNAVAILABLE: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_draft_unavailable)
+    val ALREADY_ACTIVE: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_already_active)
+    val NOT_AVAILABLE: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_not_available)
+    val MIC_REQUIRED: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_mic_required)
+    val BUSY: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_busy)
+    val UNSUPPORTED_LOCALE: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_unsupported_locale)
+    val PREPARE_FAILED: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_prepare_failed)
+    val START_FAILED: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_start_failed)
+    val FINISH_FAILED: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_finish_failed)
+    val STALE: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_stale)
+    val NO_SPEECH: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_no_speech)
+    val TRANSCRIBE_FAILED: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_transcribe_failed)
+    val BACKGROUND: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_background)
+    val INTERRUPTED: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_interrupted)
 }
 
 data class VoicePermission(val granted: Boolean, val canAskAgain: Boolean)

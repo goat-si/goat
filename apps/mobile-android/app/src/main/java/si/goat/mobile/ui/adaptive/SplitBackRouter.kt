@@ -33,7 +33,7 @@ internal class SplitBackRouter(
     private val enabledChildren = mutableStateMapOf<Long, Boolean>()
     private var forwarding: OnBackPressedDispatcher? = null
 
-    /** Progress of a gesture that will pop the top detail page, 0 when none runs. */
+    /** Progress of a gesture that will close the top page or sheet, 0 when none runs (as GoatBackRouter in the phone shell). */
     var popProgress by mutableFloatStateOf(0f)
         private set
 
@@ -72,7 +72,7 @@ internal class SplitBackRouter(
         val child = forwarding
         if (child != null) {
             child.dispatchOnBackProgressed(backEvent)
-        } else if (navigator.stack.lastOrNull()?.route?.presentation is GoatRoutePresentation.Card) {
+        } else if (navigator.stack.isNotEmpty()) {
             popProgress = backEvent.progress
         }
     }

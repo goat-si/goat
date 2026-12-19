@@ -140,6 +140,8 @@ export interface Preferences {
   readonly pullRequestMergeMethod?: PullRequestMergeMethod;
   readonly liveActivitiesEnabled?: boolean;
   readonly goatBotLocalAlerts?: boolean;
+  /** What local alerts show on the lock screen; unset means "safe_generic" (no thread, bot or message text). */
+  readonly goatBotLockScreenPreview?: "safe_generic" | "full";
   readonly themeId?: MobileThemeId;
   readonly lightThemeId?: MobileThemeId;
   readonly darkThemeId?: MobileThemeId;
@@ -257,6 +259,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     pullRequestMergeMethod?: PullRequestMergeMethod;
     liveActivitiesEnabled?: boolean;
     goatBotLocalAlerts?: boolean;
+    goatBotLockScreenPreview?: "safe_generic" | "full";
     themeId?: MobileThemeId;
     lightThemeId?: MobileThemeId;
     darkThemeId?: MobileThemeId;
@@ -337,6 +340,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
 
   if (typeof parsed.goatBotLocalAlerts === "boolean")
     preferences.goatBotLocalAlerts = parsed.goatBotLocalAlerts;
+  if (parsed.goatBotLockScreenPreview === "full" || parsed.goatBotLockScreenPreview === "safe_generic")
+    preferences.goatBotLockScreenPreview = parsed.goatBotLockScreenPreview;
   if (typeof parsed.liveActivitiesEnabled === "boolean") {
     preferences.liveActivitiesEnabled = parsed.liveActivitiesEnabled;
   }

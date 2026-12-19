@@ -131,6 +131,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// B-08: the data directory whose `bot-api.json` holds this host's bot API keys; None = this
+    /// host serves no `bot_api` frames.
+    fn bot_api_data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Whether this host serves `codex_hooks` (`list` and `update`) for Codex hook approval.
     fn codex_hooks_served(&self) -> bool {
         false
@@ -888,6 +893,16 @@ pub trait WsHost: Send + Sync + 'static {
     /// This host keeps `update_bot.tools` (lane goat2_p7_host_events S1): sent as
     /// `host_status.botTools`.
     fn serves_bot_tools(&self) -> bool {
+        false
+    }
+    /// This host keeps `update_bot.fastRouting` and `update_bot.cachePolicy` and serves
+    /// `ThreadCard.cacheKeepWarm` (B-13): sent as `host_status.botTurnEconomy`.
+    fn serves_bot_turn_economy(&self) -> bool {
+        false
+    }
+    /// An engine of this host serves B-13 cache keepwarm and expiry compaction: sent as
+    /// `host_status.botCacheKeepwarm`.
+    fn serves_bot_cache_keepwarm(&self) -> bool {
         false
     }
     /// This host answers `identity_read` and `identity_set` (owner and machine name, first run): sent as
@@ -1762,15 +1777,15 @@ pub trait McpHost: Send + Sync + 'static {
         caller: &Caller,
         args: AttachmentDiscardArgs,
     ) -> SurfaceResult;
-    /// Read-only: the target is the calling thread (absent or equal); anything else answers
-    /// not_available.
+    /// Validate the caller and target without delivering. Cross-thread targets use thread.send's
+    /// authorization during the send effect.
     async fn authorize_thread_send_attachments(
         &self,
         caller: &Caller,
         args: &ThreadSendAttachmentsArgs,
     ) -> Result<(), SurfaceError>;
-    /// `thread.send_attachments`: the person's send_input path with the caller's run checked by
-    /// the thread's actor at admission.
+    /// `thread.send_attachments`: same-thread sends use the person's send_input path; cross-thread
+    /// sends copy the caller's uploads through thread.send's attachment path.
     async fn thread_send_attachments(
         &self,
         caller: &Caller,
@@ -2416,6 +2431,21 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "schedule.delivery_list is not supported here",
+            false,
+        )
+    }
+    /// `schedule.test_filter` (`goat_schedule_test_filter`): dry-run a webhook task's filters,
+    /// semantic classifier and template against a sample payload (B-06).
+    async fn schedule_test_filter(
+        &self,
+        caller: &Caller,
+        args: crate::mcp::schedule::ScheduleTestFilterArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "schedule.test_filter is not supported here",
             false,
         )
     }

@@ -3,6 +3,7 @@ package si.goat.mobile
 import android.content.Intent
 import android.os.Looper
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,6 +34,22 @@ class DemoLaunchDebugTest {
         assertNull(DemoLaunch.clientFor(Intent(), PenChannel.RELEASE))
         assertNull(DemoLaunch.clientFor(Intent().putExtra(DemoLaunch.EXTRA_DEMO, false), PenChannel.RELEASE))
         assertNull(DemoLaunch.clientFor(null, PenChannel.RELEASE))
+    }
+
+    @Test
+    fun theDemoClientSurvivesActivityRecreation() {
+        val intent = Intent(
+            androidx.test.core.app.ApplicationProvider.getApplicationContext(),
+            MainActivity::class.java,
+        ).putExtra(DemoLaunch.EXTRA_DEMO, true)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        val before = controller.get().activeCoreClient
+
+        controller.recreate()
+
+        assertSame(before, controller.get().activeCoreClient)
+        controller.pause().stop().destroy()
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     @Test

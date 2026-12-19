@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { BotProfile, ChannelPlatform, MachineRef } from "@goat2/contracts-rs";
 import { Face } from "../bot-home/Face.tsx";
 import { displayBotPurpose } from "../bot-home/copy.ts";
+import { BotApiCard } from "./bot/BotApiCard.tsx";
 import { BotWorkMachineCard } from "./bot/BotWorkMachineCard.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
@@ -15,6 +16,7 @@ import { DEFAULT_SELECTION, useBotModelChange, type Selection } from "../provide
 import { Button, FAINT, INK, MUTED, Plus, text } from "../providers/ui.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import { BackupModelsCard } from "./bot/BackupModelsCard.tsx";
+import { FastRepliesCacheCard } from "./bot/FastRepliesCacheCard.tsx";
 import { ArchivedBanner, LifecycleCard } from "./bot/LifecycleCard.tsx";
 import { ProactiveBotCard } from "./bot/ProactiveBotCard.tsx";
 import { ToolsCard } from "./bot/ToolsCard.tsx";
@@ -72,11 +74,14 @@ function BotModelSection({ bot, editable, online, remoteMachine = null }: { read
         {...(welcome.canRetry ? { onRetry: welcome.retry } : {})}
       />
       {welcome.kind === "needs-choice" || (welcome.kind === "error" && welcome.canChoose) ? null : (
-        <BackupModelsCard
-          bot={bot}
-          selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection}
-          editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")}
-        />
+        <>
+          <BackupModelsCard
+            bot={bot}
+            selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection}
+            editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")}
+          />
+          <FastRepliesCacheCard bot={bot} editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")} />
+        </>
       )}
     </>
   );
@@ -210,6 +215,7 @@ function BotsChannelsInner({
             <BotModelSection bot={bot} editable={editable} online={online} remoteMachine={remote?.machine ?? null} />
             <BotWorkMachineCard botId={bot.botId} value={bot.defaultWorkMachineId} editable={editable} machineName={remoteLabel} />
             <BotRuntimeModeCard bot={bot} editable={editable} />
+            {remote ? null : <BotApiCard botId={bot.botId} editable={editable} />}
             <InstructionsCard
               bot={bot}
               editable={editable}

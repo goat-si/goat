@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "../../providers/deferredModelPicker.ts";
 import { HostClient } from "../../host/client.ts";
 import { DEMO_NOW, demoWorld } from "../../host/demoWorld.ts";
 import { FakeHost } from "../../host/fakeHost.ts";
@@ -156,6 +157,7 @@ function render(element: ReactElement): { readonly container: HTMLDivElement; re
   return { container, root };
 }
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("MemoryDreamingBar", () => {
   it.each([
     ["no_authorized_memory_egress_provider", { mode: "auto" }],

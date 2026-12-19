@@ -18,7 +18,7 @@ same_layer_deps = ["goat2-host-mcp"]
 [features]
 # Test helpers for goat2-host tests: the cfg(test) items of core that the facade's own tests (server,
 # WebSocket and MCP router tests that drive a whole Host) use.
-test-support = ["dep:tempfile"]
+test-support = ["dep:tempfile", "goat2-host-ports/test-support"]
 
 [dependencies]
 goat2-secret-redaction.workspace = true

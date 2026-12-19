@@ -6,6 +6,7 @@
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { redactAxTreePasswords } from "@goat2/browser-core";
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
+import { createBackgroundTabLifecycle } from "./backgroundTabLifecycle.ts";
 import type { BeforeUnloadPrompt, JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
 import { dispatchGuestDirectInput, scrollAtPointViaCdp, scrollOffsetsAtPointViaCdp } from "./GuestDirectKeyInput.ts";
@@ -416,6 +417,11 @@ export const createPreviewManager = (
       } : {}),
       getPopup: tabs.getPopup,
       adoptPopup: tabs.adoptPopup,
+      zoomControl: (runtimeTabId) => {
+        const id = store.get().get(runtimeTabId)?.webContentsId;
+        const wc = id == null ? null : port.fromId(id);
+        return wc && !wc.isDestroyed() ? { getZoomFactor: () => wc.getZoomFactor(), setZoomFactor: (f) => wc.setZoomFactor(f) } : null;
+      },
       subscribe: (listener) => {
         const unsubStore = store.subscribe(listener);
         const unsubPopup = input.subscribePopupController((popupTabId, controller) => {
@@ -773,6 +779,20 @@ export const createPreviewManager = (
     recordings.clearListeners();
   };
 
+  const setTabHiddenIfLive = (tabId: string, hidden: boolean): void => {
+    const id = store.get().get(tabId)?.webContentsId;
+    const wc = id == null ? null : port.fromId(id);
+    if (wc && !wc.isDestroyed()) void control.setTabHidden(tabId, wc, hidden);
+  };
+  const backgroundLifecycle = createBackgroundTabLifecycle({
+    onFreeze: (tabId) => setTabHiddenIfLive(tabId, true),
+    onResume: (tabId) => setTabHiddenIfLive(tabId, false),
+    onUnload: (tabId) => setTabHiddenIfLive(tabId, true),
+    onIdleClose: async (tabId) => { await tabs.closeTab(tabId); },
+    onApplyAudioMuted: (tabId, muted) => { void tabs.setAudioMuted(tabId, muted).catch(() => undefined); },
+    onStrictClose: async (tabId) => { await closeTab(tabId); },
+  });
+
   return {
     setMainWindow,
     /** The page that may drive the manager (ipc.ts refuses every other sender). */
@@ -941,6 +961,7 @@ export const createPreviewManager = (
     screencast,
     /** Test access to the recordings. */
     recording: recordings,
+    backgroundLifecycle,
     destroy,
   };
 };

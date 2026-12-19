@@ -1,0 +1,268 @@
+package si.goat.mobile.features.pullrequests.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import si.goat.mobile.features.pullrequests.data.PullRequestState
+import si.goat.mobile.ui.components.GoatCard
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
+import si.goat.mobile.ui.components.GoatHeaderMenuButton
+import si.goat.mobile.ui.components.GoatHeaderTitle
+import si.goat.mobile.ui.components.GoatMenu
+import si.goat.mobile.ui.components.GoatMenuAction
+import si.goat.mobile.ui.components.GoatSheetHeader
+import si.goat.mobile.ui.components.GoatTabHeader
+import si.goat.mobile.ui.theme.GoatTheme
+
+/**
+ * Shared chrome for the pull request routes, drawn with lane A4's shared components: card headers on
+ * [GoatTabHeader] (back circle, centred title, trailing circles; no divider, as on the iOS trunk), sheet headers on
+ * [GoatSheetHeader], and every overflow, filter and agent menu on [GoatMenu] / [GoatHeaderMenuButton].
+ * Behaviour follows RN's Android headers (AndroidScreenHeader, AndroidSheetHeader, AndroidAnchoredMenu).
+ */
+
+/**
+ * Bottom room every pull request tab list leaves so its last row clears the floating action toolbar
+ * (RN PullRequestRouteScreen.tsx:692, 780-785: toolbar height plus 24).
+ */
+val PullRequestToolbarClearance = 104.dp
+
+/** One row of an overflow menu (RN AndroidAnchoredMenu / Toolbar.Menu items), drawn by [GoatMenu]. */
+data class PullRequestMenuItem(
+    val id: String,
+    val title: String,
+    val subtitle: String? = null,
+    val enabled: Boolean = true,
+    val destructive: Boolean = false,
+    val checked: Boolean? = null,
+)
+
+/** The shared menu row for [item]; choosing it calls [onSelect] after the menu closes. */
+fun PullRequestMenuItem.toGoatMenuAction(onSelect: (PullRequestMenuItem) -> Unit): GoatMenuAction = GoatMenuAction(
+    id = id,
+    title = title,
+    onClick = { onSelect(this) },
+    subtitle = subtitle,
+    enabled = enabled,
+    selected = checked == true,
+    destructive = destructive,
+)
+
+/** Card header: back circle, centred title with an optional subtitle, trailing circles (iOS navigation bar). */
+@Composable
+fun PullRequestCardHeader(
+    title: String,
+    onBack: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    GoatTabHeader(
+        modifier = modifier,
+        leading = {
+            if (onBack != null) {
+                GoatHeaderCircleButton(icon = Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", onClick = onBack)
+            }
+        },
+        trailing = { Row(verticalAlignment = Alignment.CenterVertically, content = actions) },
+        center = { PullRequestHeaderTitle(title, subtitle, Alignment.CenterHorizontally) },
+    )
+}
+
+/**
+ * Sheet header (lane A4's [GoatSheetHeader]): title, trailing controls and the close circle, with the optional
+ * [subtitle] as a quiet line under the title. [closeIsBack] labels the close circle "Back" for sheets that RN
+ * closes with a back control.
+ */
+@Composable
+fun PullRequestSheetHeader(
+    title: String,
+    onClose: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    closeIsBack: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Column(modifier.fillMaxWidth()) {
+        GoatSheetHeader(
+            title = title,
+            onClose = onClose,
+            closeContentDescription = if (closeIsBack) "Back" else "Close",
+            trailing = { Row(verticalAlignment = Alignment.CenterVertically, content = actions) },
+        )
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = GoatTheme.colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PullRequestHeaderTitle(title: String, subtitle: String?, alignment: Alignment.Horizontal) {
+    Column(horizontalAlignment = alignment) {
+        GoatHeaderTitle(text = title)
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = GoatTheme.colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Lane A4's header circle button (iOS shape) inside a 48dp touch target. */
+@Composable
+fun PullRequestCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    selected: Boolean = false,
+    destructive: Boolean = false,
+) {
+    GoatHeaderCircleButton(
+        icon = icon,
+        contentDescription = contentDescription,
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        selected = selected,
+        destructive = destructive,
+    )
+}
+
+/** A header circle that opens a [GoatMenu]. Hidden when [items] is empty (no control that does nothing). */
+@Composable
+fun PullRequestMenuButton(
+    contentDescription: String,
+    items: List<PullRequestMenuItem>,
+    onSelect: (PullRequestMenuItem) -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Rounded.MoreVert,
+    title: String? = null,
+) {
+    if (items.isEmpty()) return
+    GoatHeaderMenuButton(
+        icon = icon,
+        contentDescription = contentDescription,
+        items = items.map { it.toGoatMenuAction(onSelect) },
+        modifier = modifier,
+        title = title,
+    )
+}
+
+/** The shared menu for callers that anchor it to their own control. */
+@Composable
+fun PullRequestMenu(
+    expanded: Boolean,
+    items: List<PullRequestMenuItem>,
+    onDismiss: () -> Unit,
+    onSelect: (PullRequestMenuItem) -> Unit,
+    title: String? = null,
+) {
+    GoatMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        items = items.map { it.toGoatMenuAction(onSelect) },
+        title = title,
+    )
+}
+
+/** RN EmptyState (components/ui/EmptyState.tsx): centered title, detail and an optional action. */
+@Composable
+fun PullRequestEmptyState(
+    title: String,
+    detail: String?,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            color = GoatTheme.colors.foreground,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { heading() },
+        )
+        if (detail != null) {
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = GoatTheme.colors.foregroundMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 320.dp),
+            )
+        }
+        if (actionLabel != null && onAction != null) {
+            TextButton(onClick = onAction) {
+                Text(actionLabel, style = MaterialTheme.typography.labelLarge, color = GoatTheme.colors.foreground)
+            }
+        }
+    }
+}
+
+/** A rounded card group (RN PullRequestCardGroup) on lane A4's GoatCard. */
+@Composable
+fun PullRequestCardGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    GoatCard(modifier = modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp), content = content)
+}
+
+/** Open, Draft, Merged or Closed pill with the PR state tokens. */
+@Composable
+fun PullRequestStatePill(state: PullRequestState, isDraft: Boolean, modifier: Modifier = Modifier) {
+    val colors = GoatTheme.colors
+    val (label, fg, bg) = when {
+        state == PullRequestState.MERGED -> Triple("Merged", colors.prMerged, colors.prMergedSurface)
+        state == PullRequestState.CLOSED -> Triple("Closed", colors.prClosed, colors.prClosedSurface)
+        isDraft -> Triple("Draft", colors.prDraft, colors.prDraftSurface)
+        else -> Triple("Open", colors.prOpen, colors.prOpenSurface)
+    }
+    Text(
+        label,
+        style = MaterialTheme.typography.labelMedium,
+        color = fg,
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
+}

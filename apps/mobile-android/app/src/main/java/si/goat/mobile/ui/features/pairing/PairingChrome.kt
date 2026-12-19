@@ -28,7 +28,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -73,6 +75,9 @@ internal object PairingText {
 /** RN `rounded-[26px] border-continuous` card radius. */
 internal val PairingCardShape = RoundedCornerShape(26.dp)
 
+/** RN `useToolbarLayout` height on a phone: max(48, 56 × scale) (components/ui/useToolbarLayout.ts:18-22). */
+private val HEADER_HEIGHT = 56.dp
+
 /** RN `rounded-[24px]` list card radius (LocalEnvironmentList). */
 internal val PairingListShape = RoundedCornerShape(24.dp)
 
@@ -86,26 +91,31 @@ internal class PairingHeaderAction(
 )
 
 /**
- * The RN Android `AppBar` of a settings page: Back when the page was pushed, the title, and the trailing
- * actions. A form sheet has no Back; the grabber and the scrim close it.
+ * The RN Android settings `AppBar` (`AndroidScreenHeader`): "Navigate up", the title and the trailing actions
+ * in a 56dp row. RN's `SettingsScreen` shows the bottom border on form sheets only (`hideBottomBorder`).
  */
 @Composable
 internal fun PairingPageHeader(
     title: String,
     onBack: (() -> Unit)?,
     actions: List<PairingHeaderAction> = emptyList(),
+    bottomBorder: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = GoatTokens.HeaderRowHeight)
+            .heightIn(min = HEADER_HEIGHT)
+            .then(if (bottomBorder) Modifier.drawBehind {
+                val stroke = GoatTokens.BorderWidth.toPx()
+                drawLine(colors.border, Offset(0f, size.height - stroke / 2), Offset(size.width, size.height - stroke / 2), stroke)
+            } else Modifier)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
             IconButton(onClick = onBack, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Navigate up", tint = colors.foreground)
             }
         } else {
             Spacer(Modifier.width(12.dp))

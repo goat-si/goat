@@ -338,7 +338,12 @@ async fn host_remove_worktree_with_path_inner(
             busy.thread_id, busy.title
         )));
     }
-    let work = unsaved_work(&git, &facts).await;
+    let repo_git = goat2_host_worktree::managed_repo::git_for_verified_root(
+        &git,
+        &host.options().data_dir,
+        &facts.entry.repository,
+    );
+    let work = unsaved_work(&repo_git, &facts).await;
     let mut notes = Vec::new();
     match &work {
         Err(blocker) if !request.force => {
@@ -351,7 +356,8 @@ async fn host_remove_worktree_with_path_inner(
     }
     let branch = facts.entry.branch.clone();
     if request.delete_branch
-        && let Some(refusal) = branch_blocker(&git, &facts, request.delete_unsaved_branch).await
+        && let Some(refusal) =
+            branch_blocker(&repo_git, &facts, request.delete_unsaved_branch).await
     {
         return Err(match refusal {
             BranchRefusal::Default(why) => {
@@ -433,8 +439,13 @@ async fn host_remove_worktree_with_path_inner(
         let brain = goat2_host_ports::brain_deadline::call_brain_deadline();
         let peer_thread = require_managed.then(|| request.thread_id.clone()).flatten();
         let selected_target = target.clone();
-        match remove(
+        let repo_git = goat2_host_worktree::managed_repo::git_for_verified_root(
             &git,
+            data_dir,
+            &facts.entry.repository,
+        );
+        match remove(
+            &repo_git,
             host.forge_state().worktree_snapshots(),
             &input,
             None,
@@ -500,7 +511,15 @@ async fn host_remove_worktree_with_path_inner(
                         return Some("its folder, branch or HEAD changed during removal".into());
                     }
                     if (cleanup || (require_managed && !force))
-                        && let Err(reason) = unsaved_work(&Git::default(), &current).await
+                        && let Err(reason) = unsaved_work(
+                            &goat2_host_worktree::managed_repo::git_for_verified_root(
+                                &Git::default(),
+                                &host.options().data_dir,
+                                &current.entry.repository,
+                            ),
+                            &current,
+                        )
+                        .await
                     {
                         return Some(reason);
                     }
@@ -666,7 +685,12 @@ async fn host_remove_worktree_with_path_inner(
     } else if request.delete_branch
         && let Some(b) = &branch
     {
-        match git
+        let repo_git = goat2_host_worktree::managed_repo::git_for_verified_root(
+            &git,
+            &host.options().data_dir,
+            &facts.entry.repository,
+        );
+        match repo_git
             .run(
                 "worktree.remove",
                 &repository,

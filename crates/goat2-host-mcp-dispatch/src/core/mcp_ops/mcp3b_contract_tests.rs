@@ -2701,6 +2701,8 @@ async fn thread_send_refuses_capability_change_before_admission() {
         .unwrap();
     host.command(goat2_contracts::ClientFrame::UpdateBot {
         default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
         runtime_mode: None,
         machine: None,
         capabilities: Some(Caps::NO_PERSONAL_CAPABILITIES),
@@ -2792,6 +2794,8 @@ async fn vault_access_serializes_with_capability_revocation() {
     drop(policy_update);
     host.command(goat2_contracts::ClientFrame::UpdateBot {
         default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
         runtime_mode: None,
         machine: None,
         capabilities: Some(caps),

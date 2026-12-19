@@ -87,8 +87,9 @@ class AdaptiveWorkspaceRobolectricTest {
         ui.settle()
     }
 
-    private fun chord(activity: MainActivity, keyCode: Int, ctrl: Boolean = true) {
-        val meta = if (ctrl) KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON else 0
+    private fun chord(activity: MainActivity, keyCode: Int, ctrl: Boolean = true, shift: Boolean = false) {
+        var meta = if (ctrl) KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON else 0
+        if (shift) meta = meta or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
         // The path a real key takes: the window's decor view hands it to the window callback.
         val decor = activity.window.decorView
         decor.dispatchKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, keyCode, 0, meta))
@@ -225,6 +226,7 @@ class AdaptiveWorkspaceRobolectricTest {
         } else {
             assertFalse(clickables().contains("Scan QR code"))
         }
+
     }
 
     private fun rendersForThePullRequest() {
@@ -284,8 +286,26 @@ class AdaptiveWorkspaceRobolectricTest {
             ui.settle()
             shot("09-book-fold-list-on-hinge", spanned)
             closeWindows()
+
+            // Pass-4 N5-108: a compact window in tabletop posture keeps the phone shell in the upper half.
+            val compactFold = WindowFold(FoldRect(0f, 450f, 400f, 0f), FoldAxis.HORIZONTAL, halfOpened = true, isSeparating = true, occluding = false)
+            val phone = AdaptiveWorkspaceHarness(PreviewGoatCoreClient(), DpSize(400.dp, 900.dp), fold = compactFold, dark = dark)
+            launch(phone)
+            shot("10-compact-tabletop-upper-half", phone)
+            closeWindows()
+
+            // Pass-4 N5-109 and N5-110: Ctrl+Shift+C copies the open thread, and the palette inside a thread.
+            val copying = AdaptiveWorkspaceHarness(PreviewGoatCoreClient(), DpSize(1280.dp, 800.dp), dark = dark)
+            val copyActivity = launch(copying)
+            copying.openThread()
+            ui.settle()
+            chord(copyActivity, KeyEvent.KEYCODE_C, shift = true)
+            shot("11-expanded-copy-thread-toast", copying)
+            chord(copyActivity, KeyEvent.KEYCODE_K)
+            shot("12-expanded-palette-in-thread", copying)
+            closeWindows()
         }
-        assertEquals(18, shots.size)
+        assertEquals(24, shots.size)
         assertTrue(shots.all { it.second.length() > 0 })
     }
 

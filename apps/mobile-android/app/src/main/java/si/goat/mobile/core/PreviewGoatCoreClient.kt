@@ -5,6 +5,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.features.pullrequests.data.PreviewPullRequestCalls
+import si.goat.mobile.features.pullrequests.data.PreviewPullRequestHosts
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
+import si.goat.mobile.features.goatbotfull.GoatBotFullService
+import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
+import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
+import si.goat.mobile.features.settingssuite.SettingsSuiteService
 
 /**
  * Deterministic, purely in-memory [GoatCoreClient] strictly for automated tests and explicit
@@ -12,9 +20,19 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * Default application launch remains [UnboundGoatCoreClient] until `M3-INT` links live UniFFI.
  */
-class PreviewGoatCoreClient(
-    override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, FleetHubClient, ThreadsTerminalClient, ThreadsListClient, ThreadsListActionsClient {
+class PreviewGoatCoreClient private constructor(
+    override val penChannel: PenChannel,
+    private val pullRequestHosts: PreviewPullRequestHosts,
+) : GoatCoreClient,
+    GoatRichContentHost by PreviewRichContentHost(),
+    PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestHosts),
+    GitHostCalls by PreviewGitHostCalls(),
+    NotesHostCalls by PreviewNotesHostCalls(),
+    MediaHostCalls by PreviewMediaHostCalls(),
+    ComposerAttachHostCalls by PreviewComposerAttachHostCalls(),
+    FleetHubClient, ThreadsTerminalClient, ThreadsListClient, ThreadsListActionsClient {
+
+    constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
 
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
     override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
@@ -25,9 +43,23 @@ class PreviewGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
+
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 
     private val sequence = AtomicInteger(100)
+
+    // Demo Settings and GoatBot services: one stable instance each, so state survives screen changes.
+    override val settingsSuite: SettingsSuiteService by lazy { PreviewSettingsSuiteService() }
+    private val goatBotServices = HashMap<kotlin.Pair<String?, String?>, GoatBotFullService>()
+
+    override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService =
+        synchronized(goatBotServices) {
+            goatBotServices.getOrPut(botId to rosterEnvironmentId) {
+                val botName = botId?.let { id -> _workspace.value.bots.firstOrNull { it.id == id }?.name }
+                    ?: GoatBotFullFixtures.BOT_NAME
+                PreviewGoatBotFullService(initial = GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(botName = botName))
+            }
+        }
     private var loadedExtraPage = false
 
     private val _preferences = MutableStateFlow(AppPreferences())
@@ -43,6 +75,11 @@ class PreviewGoatCoreClient(
 
     private val _workspace = MutableStateFlow(buildInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
+
+    init {
+        // Pull request calls answer for this workspace's machines, online as the workspace says.
+        pullRequestHosts.attach { _workspace.value.hosts }
+    }
 
     private val threadStore = PreviewThreadStore(
         sequence = sequence,
@@ -108,6 +145,8 @@ class PreviewGoatCoreClient(
     override suspend fun forkThread(threadId: String, newWorktree: Boolean) = threadsListStore.forkThread(threadId, newWorktree)
     override suspend fun discardPendingDraft(draftKey: String) = threadsListStore.discardPendingDraft(draftKey)
     override suspend fun readSoftDeleteReceipts(environmentId: String) = threadsListStore.readSoftDeleteReceipts(environmentId)
+    private val usageStore = PreviewUsageStore(isOfflineProvider = { _workspace.value.isOffline })
+
 
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         threadStore.observeThread(threadId)
@@ -399,10 +438,14 @@ class PreviewGoatCoreClient(
         threadId: String,
         askId: String,
         answer: String,
+        attachments: List<ComposerAttachment>,
     ): CoreActionResult {
-        val result = threadStore.answerInlineAsk(threadId, askId, answer)
+        val result = threadStore.answerInlineAsk(threadId, askId, answer, attachments)
         if (result is CoreActionResult.Accepted) {
-            resolveInboxDecision(askId, threadId, "Answered: ${answer.trim()}")
+            val summary = answer.trim().ifEmpty {
+                "${attachments.size} attachment${if (attachments.size == 1) "" else "s"}"
+            }
+            resolveInboxDecision(askId, threadId, "Answered: $summary")
         }
         return result
     }
@@ -421,8 +464,18 @@ class PreviewGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
+    override suspend fun setThemeId(themeId: String): CoreActionResult {
+        _preferences.update { it.withThemeId(themeId) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
+        _preferences.update { it.withThemeIdForAppearance(darkTheme, themeId) }
+        return CoreActionResult.Accepted
+    }
+
     override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        _preferences.update { it.copy(dynamicColorEnabled = enabled) }
+        _preferences.update { it.withDynamicColorEnabled(enabled) }
         return CoreActionResult.Accepted
     }
 
@@ -447,26 +500,78 @@ class PreviewGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
-    override suspend fun loadDiffSnapshot(threadId: String?, scope: DiffScope) = devSurfaceStore.loadDiffSnapshot(scope)
-    override suspend fun loadDiffFile(threadId: String?, scope: DiffScope, path: String) = devSurfaceStore.loadDiffFile(scope, path)
-    override suspend fun toggleDiffFileReviewed(threadId: String?, scope: DiffScope, path: String) = devSurfaceStore.toggleDiffFileReviewed(scope, path)
-    override suspend fun loadDiffReviewComments(threadId: String?, path: String) = devSurfaceStore.loadDiffReviewComments(path)
-    override suspend fun loadFilesSnapshot(threadId: String?, dirPath: String) = devSurfaceStore.loadFilesSnapshot(dirPath)
-    override suspend fun setDirectoryExpanded(threadId: String?, dirPath: String, expanded: Boolean) = devSurfaceStore.setDirectoryExpanded(dirPath, expanded)
-    override suspend fun loadFilePreview(threadId: String?, path: String, startLine: Int, endLine: Int) = devSurfaceStore.loadFilePreview(path, startLine, endLine)
-    override suspend fun searchFiles(threadId: String?, query: String, limit: Int) = devSurfaceStore.searchFiles(query, limit)
-    override suspend fun invalidateFilePath(threadId: String?, path: String) = devSurfaceStore.invalidateFilePath(path)
+    override suspend fun loadDiffSnapshot(threadId: String?, scope: DiffScope): CoreValueResult<DiffSnapshot> =
+        devSurfaceStore.loadDiffSnapshot(scope)
+
+    override suspend fun loadDiffFile(threadId: String?, scope: DiffScope, path: String) =
+        devSurfaceStore.loadDiffFile(scope, path)
+
+    override suspend fun toggleDiffFileReviewed(threadId: String?, scope: DiffScope, path: String) =
+        devSurfaceStore.toggleDiffFileReviewed(scope, path)
+
+    override suspend fun loadDiffReviewComments(threadId: String?, path: String) =
+        devSurfaceStore.loadDiffReviewComments(path)
+
+    override suspend fun loadFilesSnapshot(threadId: String?, dirPath: String) =
+        devSurfaceStore.loadFilesSnapshot(dirPath)
+
+    override suspend fun setDirectoryExpanded(threadId: String?, dirPath: String, expanded: Boolean) =
+        devSurfaceStore.setDirectoryExpanded(dirPath, expanded)
+
+    override suspend fun loadFilePreview(threadId: String?, path: String, startLine: Int, endLine: Int) =
+        devSurfaceStore.loadFilePreview(path, startLine, endLine)
+
+    override suspend fun searchFiles(threadId: String?, query: String, limit: Int) =
+        devSurfaceStore.searchFiles(query, limit)
+
+    override suspend fun invalidateFilePath(threadId: String?, path: String) =
+        devSurfaceStore.invalidateFilePath(path)
+
     override suspend fun loadTerminalSnapshot(threadId: String?) = devSurfaceStore.loadTerminalSnapshot()
+
     override suspend fun selectTerminalSession(sessionId: String) = devSurfaceStore.selectTerminalSession(sessionId)
-    override suspend fun createTerminalSession(threadId: String?, cwd: String?, title: String?) = devSurfaceStore.createTerminalSession(threadId, cwd, title)
-    override suspend fun sendTerminalInput(sessionId: String, input: String) = devSurfaceStore.sendTerminalInput(sessionId, input)
-    override suspend fun clearTerminalScrollback(sessionId: String) = devSurfaceStore.clearTerminalScrollback(sessionId)
-    override suspend fun reconnectTerminalSession(sessionId: String) = devSurfaceStore.reconnectTerminalSession(sessionId)
+
+    override suspend fun createTerminalSession(threadId: String?, cwd: String?, title: String?) =
+        devSurfaceStore.createTerminalSession(threadId, cwd, title)
+
+    override suspend fun sendTerminalInput(sessionId: String, input: String) =
+        devSurfaceStore.sendTerminalInput(sessionId, input)
+
+    override suspend fun clearTerminalScrollback(sessionId: String) =
+        devSurfaceStore.clearTerminalScrollback(sessionId)
+
+    override suspend fun reconnectTerminalSession(sessionId: String) =
+        devSurfaceStore.reconnectTerminalSession(sessionId)
+
     override suspend fun closeTerminalSession(sessionId: String) = devSurfaceStore.closeTerminalSession(sessionId)
+
     override suspend fun loadPullRequests(filter: PrFilter) = devSurfaceStore.loadPullRequests(filter)
+
     override suspend fun loadPullRequestDetail(prId: String) = devSurfaceStore.loadPullRequestDetail(prId)
-    override suspend fun setPullRequestWatched(prId: String, watched: Boolean) = devSurfaceStore.setPullRequestWatched(prId, watched)
-    override suspend fun performPullRequestAction(prId: String, action: PrActionKind) = devSurfaceStore.performPullRequestAction(prId, action)
+
+    override suspend fun setPullRequestWatched(prId: String, watched: Boolean) =
+        devSurfaceStore.setPullRequestWatched(prId, watched)
+
+    override suspend fun performPullRequestAction(prId: String, action: PrActionKind) =
+        devSurfaceStore.performPullRequestAction(prId, action)
+
+    override suspend fun loadUsageSummary(window: UsageWindowRequest, environmentIds: Set<String>?, refresh: Boolean) =
+        usageStore.loadUsageSummary(window, environmentIds)
+
+    override suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean) =
+        usageStore.loadScopedUsageLedger(target)
+
+    override suspend fun refreshUsageLimits(environmentIds: Set<String>?) =
+        usageStore.refreshUsageLimits(environmentIds)
+
+    override suspend fun consumeUsageResetCredit(environmentId: String, accountId: String, creditId: String?) =
+        usageStore.consumeResetCredit(environmentId, accountId, creditId)
+
+    override suspend fun enableCursorKeychainUsage(environmentId: String) =
+        usageStore.enableCursorKeychainUsage(environmentId)
+
+    override suspend fun loadFleetUsageSnapshot() = usageStore.loadFleetUsageSnapshot()
+
 
     override suspend fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> =
         CoreValueResult.Success(PreviewPaletteData.projects(_workspace.value))
@@ -477,6 +582,9 @@ class PreviewGoatCoreClient(
         query: String,
     ): CoreValueResult<List<ThreadMessageSearchMatch>> =
         CoreValueResult.Success(PreviewPaletteData.searchMessages(_workspace.value, environmentIds, query))
+
+    override suspend fun hostMemoryAvailable(environmentId: String): CoreValueResult<Boolean> =
+        CoreValueResult.Success(_workspace.value.hosts.any { it.id == environmentId })
 
     private fun resolveInboxDecision(itemId: String, threadId: String, resolvedLabel: String) {
         _workspace.update { current ->

@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     updated_at_ms INTEGER NOT NULL,
     timing_json TEXT,
     gate_script TEXT,
-    gate_timeout_ms INTEGER
+    gate_timeout_ms INTEGER,
+    webhook_routing_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_project
@@ -177,6 +178,9 @@ fn migrate_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
     }
     if !names.iter().any(|n| n == "gate_timeout_ms") {
         conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN gate_timeout_ms INTEGER;")?;
+    }
+    if !names.iter().any(|n| n == "webhook_routing_json") {
+        conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN webhook_routing_json TEXT;")?;
     }
     // The stored request of a webhook delivery (inspection, capture and replay). Rows written
     // before these columns read them as NULL: no stored request.
@@ -1258,6 +1262,122 @@ impl ScheduleStore {
         Ok(())
     }
 
+    /// Records why a delivery was held back (the semantic filter's verdict or failure, B-06) on
+    /// its delivery row, shown by `schedule.delivery_list`.
+    pub fn record_webhook_filter_reason(
+        &mut self,
+        id: &str,
+        reason: &str,
+    ) -> Result<(), ScheduleError> {
+        self.conn
+            .execute(
+                "UPDATE webhook_deliveries SET error = ?2 WHERE id = ?1",
+                params![id, reason],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Moves a pending admission to `posting` before a `post` delivery is written (B-06), in the
+    /// same statement that checks `task_id` still exists and is enabled. Returns false when the
+    /// admission was not pending (another pass took it) or the task is gone or disabled: a post is
+    /// written at most once and never for a deleted task, and a host that stops mid-post finds the
+    /// admission in `posting`.
+    pub fn begin_webhook_post(&mut self, id: &str, task_id: &str) -> Result<bool, ScheduleError> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE webhook_admissions SET state = 'posting' WHERE delivery_id = ?1 AND state = 'pending' AND EXISTS (SELECT 1 FROM scheduled_tasks WHERE id = ?2 AND enabled = 1)",
+                params![id, task_id],
+            )
+            .map_err(db_err)?;
+        Ok(changed == 1)
+    }
+
+    /// The task's webhook routing (B-06); `None` when unset or the task does not exist.
+    pub fn webhook_routing(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<super::StoredWebhookRouting>, ScheduleError> {
+        let raw: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT webhook_routing_json FROM scheduled_tasks WHERE id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match raw.flatten() {
+            None => Ok(None),
+            Some(json) => serde_json::from_str(&json).map(Some).map_err(|_| {
+                ScheduleError::Internal(format!(
+                    "scheduled task '{task_id}' has an unreadable webhook routing"
+                ))
+            }),
+        }
+    }
+
+    /// Replaces the task's webhook routing; `None` or the default routing stores NULL.
+    pub fn set_webhook_routing(
+        &mut self,
+        task_id: &str,
+        routing: Option<&super::StoredWebhookRouting>,
+    ) -> Result<(), ScheduleError> {
+        let json = match routing.filter(|r| !r.is_default()) {
+            None => None,
+            Some(routing) => Some(serde_json::to_string(routing).map_err(ser_err)?),
+        };
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE scheduled_tasks SET webhook_routing_json = ?2 WHERE id = ?1",
+                params![task_id, json],
+            )
+            .map_err(db_err)?;
+        if changed == 0 {
+            return Err(ScheduleError::NotFound(format!(
+                "scheduled task '{task_id}' not found"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Inserts (`insert`) or updates `task` and, when `routing` is `Some`, replaces its webhook
+    /// routing in the same savepoint: a crash never leaves a task without the routing it was
+    /// written with (a `post` task must never start a turn).
+    pub fn write_task_with_routing(
+        &mut self,
+        task: &TaskRecord,
+        insert: bool,
+        routing: Option<Option<&super::StoredWebhookRouting>>,
+    ) -> Result<(), ScheduleError> {
+        self.conn
+            .execute_batch("SAVEPOINT task_with_routing")
+            .map_err(db_err)?;
+        let written = if insert {
+            self.insert_task(task)
+        } else {
+            self.update_task(task)
+        }
+        .and_then(|()| match routing {
+            Some(routing) => self.set_webhook_routing(&task.id, routing),
+            None => Ok(()),
+        });
+        match written {
+            Ok(()) => self
+                .conn
+                .execute_batch("RELEASE task_with_routing")
+                .map_err(db_err),
+            Err(error) => {
+                let _ = self
+                    .conn
+                    .execute_batch("ROLLBACK TO task_with_routing; RELEASE task_with_routing");
+                Err(error)
+            }
+        }
+    }
+
     pub fn prepare_webhook(
         &mut self,
         id: &str,
@@ -1775,5 +1895,99 @@ mod tests {
                 "{corrupt_id} should record quarantine error, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn webhook_routing_column_is_added_to_an_older_database() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut store = ScheduleStore::open(dir.path()).unwrap();
+            store.insert_task(&sample_due_task("old", 0)).unwrap();
+        }
+        {
+            // A database from before B-06 has no webhook_routing_json column.
+            let conn = Connection::open(dir.path().join(SCHEDULED_TASKS_DB_FILE)).unwrap();
+            conn.execute_batch("ALTER TABLE scheduled_tasks DROP COLUMN webhook_routing_json;")
+                .unwrap();
+        }
+        let mut store = ScheduleStore::open(dir.path()).unwrap();
+        assert_eq!(store.webhook_routing("old").unwrap(), None);
+        let routing = super::super::StoredWebhookRouting {
+            delivery_mode: super::super::StoredWebhookDeliveryMode::Post,
+            ..Default::default()
+        };
+        store.set_webhook_routing("old", Some(&routing)).unwrap();
+        assert_eq!(store.webhook_routing("old").unwrap(), Some(routing));
+        store
+            .set_webhook_routing("old", Some(&Default::default()))
+            .unwrap();
+        assert_eq!(
+            store.webhook_routing("old").unwrap(),
+            None,
+            "default stores NULL"
+        );
+        assert!(matches!(
+            store.set_webhook_routing("missing", None),
+            Err(ScheduleError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn task_and_routing_are_written_together_or_not_at_all() {
+        let mut store = ScheduleStore::open_in_memory().unwrap();
+        let task = sample_due_task("t1", 0);
+        let routing = super::super::StoredWebhookRouting {
+            delivery_mode: super::super::StoredWebhookDeliveryMode::Post,
+            ..Default::default()
+        };
+        store
+            .write_task_with_routing(&task, true, Some(Some(&routing)))
+            .unwrap();
+        assert_eq!(store.webhook_routing("t1").unwrap(), Some(routing.clone()));
+        // A second insert of the same id fails and leaves the first write intact.
+        let err = store.write_task_with_routing(&task, true, Some(None));
+        assert!(err.is_err());
+        assert_eq!(store.webhook_routing("t1").unwrap(), Some(routing));
+        // An update of a missing task changes nothing and reports the failure.
+        let missing = sample_due_task("ghost", 0);
+        assert!(
+            store
+                .write_task_with_routing(&missing, false, Some(None))
+                .is_err()
+        );
+        assert!(store.get_task("ghost").unwrap().is_none());
+    }
+
+    #[test]
+    fn begin_webhook_post_claims_a_pending_admission_once() {
+        let mut store = ScheduleStore::open_in_memory().unwrap();
+        store.insert_task(&sample_due_task("t1", 0)).unwrap();
+        let record = WebhookDeliveryRecord {
+            id: "whdel-1".into(),
+            task_id: "t1".into(),
+            received_at_ms: 0,
+            method: "POST".into(),
+            content_type: None,
+            body_bytes: 2,
+            outcome: "pending".into(),
+            signature_verified: true,
+            pending_window: Some(true),
+            firing_accepted: Some(false),
+            missing_fields: Vec::new(),
+            error: None,
+            request: None,
+        };
+        let (state, _) = store.intake_webhook(&record).unwrap();
+        assert_eq!(state, "pending");
+        assert!(!store.begin_webhook_post("whdel-1", "other-task").unwrap());
+        assert!(store.begin_webhook_post("whdel-1", "t1").unwrap());
+        assert!(!store.begin_webhook_post("whdel-1", "t1").unwrap());
+        let (state, _) = store.intake_webhook(&record).unwrap();
+        assert_eq!(state, "posting");
+        store
+            .record_webhook_filter_reason("whdel-1", "semantic filter: no")
+            .unwrap();
+        let listed = store.list_deliveries("t1", 10).unwrap();
+        assert_eq!(listed[0].error.as_deref(), Some("semantic filter: no"));
     }
 }

@@ -18,6 +18,10 @@ layer = 1
 goat2-contracts.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+# B-13: the OpenAI strict resolver is checked against every catalog tool (tests/).
+goat2-engine-api.workspace = true
+
 [features]
 # Test helpers for goat2-host tests, filled in by this crate lane.
 test-support = []

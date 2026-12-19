@@ -1,7 +1,9 @@
 package si.goat.mobile.contactsheet
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -11,6 +13,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.DpSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,16 +28,21 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceController
 import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceRoot
+import si.goat.mobile.ui.adaptive.LocalAdaptiveWorkspace
 import si.goat.mobile.ui.adaptive.LocalWindowFoldSource
 import si.goat.mobile.ui.adaptive.WindowFold
 import si.goat.mobile.ui.adaptive.WindowFoldSource
+import si.goat.mobile.ui.components.LocalGoatHaptics
+import si.goat.mobile.ui.components.RecordingGoatHapticEngine
 import si.goat.mobile.ui.features.bots.BotsScreen
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.library.LibraryScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.features.threads.ThreadsScreen
 import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.workspace.WorkspaceTab
 import si.goat.mobile.ui.workspace.WorkspaceTabHeader
 import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
@@ -54,7 +63,11 @@ internal class AdaptiveWorkspaceHarness(
     var fold by mutableStateOf(fold)
     var dark by mutableStateOf(dark)
     var newTaskRequests = 0
+    /** Haptic cues the workspace played. */
+    val haptics = RecordingGoatHapticEngine()
     lateinit var navigator: GoatNavigator
+    /** The adaptive workspace's controller, read from inside the workspace. */
+    var controller: AdaptiveWorkspaceController? = null
 
     fun openThread(index: Int = 0) {
         val thread = client.workspace.value.threads[index]
@@ -70,7 +83,10 @@ internal class AdaptiveWorkspaceHarness(
         val currentFold = fold
         val snapshot by client.workspace.collectAsStateWithLifecycle()
         GoatNativeTheme(darkTheme = dark, dynamicColor = false) {
-            CompositionLocalProvider(LocalWindowFoldSource provides WindowFoldSource { flowOf(currentFold) }) {
+            CompositionLocalProvider(
+                LocalWindowFoldSource provides WindowFoldSource { flowOf(currentFold) },
+                LocalGoatHaptics provides haptics,
+            ) {
                 Box(Modifier.requiredSize(size)) {
                     AdaptiveWorkspaceRoot(
                         navigator = navigator,
@@ -80,7 +96,20 @@ internal class AdaptiveWorkspaceHarness(
                         sidebar = { tab -> Sidebar(tab) },
                         homeContent = { tab -> Page(tab) },
                         compactContent = {
-                            GoatNavigationHost(navigator) { Text(PHONE_SHELL) }
+                            controller = LocalAdaptiveWorkspace.current
+                            GoatNavigationHost(navigator) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .background(GoatTheme.colors.screen)
+                                        .semantics { contentDescription = COMPACT_CONTENT },
+                                ) {
+                                    Column {
+                                        WorkspaceTabHeader(title = PHONE_SHELL, accountInitial = "G", onOpenAccount = {})
+                                        ThreadsScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })
+                                    }
+                                }
+                            }
                         },
                     )
                 }
@@ -90,6 +119,7 @@ internal class AdaptiveWorkspaceHarness(
 
     @Composable
     private fun Sidebar(tab: WorkspaceTab) {
+        controller = LocalAdaptiveWorkspace.current
         val snapshot by client.workspace.collectAsStateWithLifecycle()
         Column {
             WorkspaceTabHeader(title = tab.name.lowercase().replaceFirstChar { it.uppercase() }, accountInitial = snapshot.accountInitial, onOpenAccount = {})
@@ -122,5 +152,6 @@ internal class AdaptiveWorkspaceHarness(
 
     companion object {
         const val PHONE_SHELL = "Phone shell"
+        const val COMPACT_CONTENT = "compact-content"
     }
 }

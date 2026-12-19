@@ -6,6 +6,7 @@ import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
@@ -22,10 +23,12 @@ data class PaletteLabels(
     val scheduledTasks: String,
     val usage: String,
     val archivedThreads: String,
+    val openMemory: String,
     val copyThreadId: String,
     val goToFile: String,
     val openTerminal: String,
     val reviewChanges: String,
+    val copyReference: String,
     val newThread: String,
     val untitledThread: String,
 )
@@ -43,6 +46,10 @@ data class PaletteSources(
  * RN CommandPalette items (features/keyboard/CommandPalette.tsx:340-583), in RN order: the actions, the open
  * thread's actions, the projects (pinned first) and the threads by recent use. A row whose screen is not
  * registered in [navigator] is left out, so the palette never offers a destination that cannot open.
+ *
+ * @param onCopyThreadReference the Ctrl+Shift+C action ("Copy PR link or thread"); null leaves the row out.
+ * @param memoryAvailable RN memoryPaletteAvailable (memoryReachability.logic.ts): the open thread's host, or with
+ *   no thread open any host, serves memory.
  */
 fun buildCommandPaletteItems(
     navigator: GoatNavigator,
@@ -50,6 +57,8 @@ fun buildCommandPaletteItems(
     sources: PaletteSources,
     onNewTask: (() -> Unit)?,
     copyText: (String) -> Unit,
+    onCopyThreadReference: ((GoatThreadRef) -> Unit)?,
+    memoryAvailable: Boolean,
 ): List<CommandPaletteItem> {
     val actions = ArrayList<CommandPaletteItem>()
     fun action(key: String, title: String, terms: List<String>, run: () -> Unit) {
@@ -75,8 +84,15 @@ fun buildCommandPaletteItems(
     settingsPage("usage", labels.usage, listOf("Usage", "limits", "accounts", "quota"), GoatRouteName.SettingsUsage)
     settingsPage("archive", labels.archivedThreads, listOf("Archived threads", "restore", "history"), GoatRouteName.SettingsArchive)
 
-    val projectsByKey = sources.projects.associateBy { projectKey(it.environmentId, it.id) }
     val active = sources.activeThread
+    // RN memoryPaletteItem (commandPaletteItems.ts:107-123) opening SettingsMemory for the open thread (CommandPalette.tsx:408-437).
+    val memoryParams = active?.let { GoatRouteParams(mapOf("environmentId" to it.environmentId, "threadId" to it.threadId)) } ?: GoatRouteParams.None
+    val memoryRoute = GoatRoute.settingsPageRoute(GoatRouteName.SettingsMemory, memoryParams)
+    if (memoryAvailable && memoryRoute != null && navigator.canOpen(GoatRouteName.Settings) && navigator.canDraw(memoryRoute)) {
+        actions += memoryPaletteItem(labels.openMemory) { navigator.openSettings(memoryRoute) }
+    }
+
+    val projectsByKey = sources.projects.associateBy { projectKey(it.environmentId, it.id) }
     val activeSummary = active?.let { ref -> sources.threads.firstOrNull { it.id == ref.threadId && it.environmentId == ref.environmentId } }
     val activeProject = activeSummary?.let { thread ->
         sources.projects.firstOrNull { it.environmentId == thread.environmentId && it.title == thread.projectName }
@@ -107,6 +123,9 @@ fun buildCommandPaletteItems(
         }
         if (navigator.canOpen(GoatRouteName.ThreadReview)) {
             action("review", labels.reviewChanges, listOf("Review changes", "diff", "git", "pull request")) { navigator.navigate(GoatRoute.ThreadReview(active)) }
+        }
+        if (onCopyThreadReference != null) {
+            action("copyThreadReference", labels.copyReference, listOf("Copy PR link or thread", "reference", "clipboard")) { onCopyThreadReference(active) }
         }
     }
 

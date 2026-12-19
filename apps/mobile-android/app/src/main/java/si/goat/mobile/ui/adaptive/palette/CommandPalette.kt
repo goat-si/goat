@@ -58,6 +58,7 @@ import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.PaletteProject
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.ui.adaptive.deriveOverlaySpan
 import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommand
 import si.goat.mobile.ui.adaptive.keyboard.THREAD_JUMP_COMMANDS
@@ -89,6 +90,8 @@ fun CommandPalette(
     navigator: GoatNavigator,
     coreClient: GoatCoreClient,
     onNewTask: (() -> Unit)?,
+    /** The Ctrl+Shift+C action, for "Copy PR link or thread"; null leaves the row out. */
+    onCopyThreadReference: ((GoatThreadRef) -> Unit)?,
     onClose: () -> Unit,
 ) {
     val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
@@ -97,6 +100,14 @@ fun CommandPalette(
     var projects by remember { mutableStateOf<List<PaletteProject>>(emptyList()) }
     LaunchedEffect(coreClient) {
         projects = (coreClient.loadPaletteProjects() as? CoreValueResult.Success)?.value.orEmpty()
+    }
+    // RN Goat2HostMemoryProbe: one probe per paired machine, collected into the machines that serve memory.
+    val hostIds = snapshot.hosts.map { it.id }
+    var memoryHosts by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(coreClient, hostIds) {
+        memoryHosts = hostIds.filterTo(HashSet()) { id ->
+            (coreClient.hostMemoryAvailable(id) as? CoreValueResult.Success)?.value == true
+        }
     }
     val now = remember { System.currentTimeMillis() }
     var query by remember { mutableStateOf("") }
@@ -109,6 +120,9 @@ fun CommandPalette(
         sources = PaletteSources(snapshot.threads, projects, activeThread, environmentLabels),
         onNewTask = onNewTask,
         copyText = { clipboard.setText(AnnotatedString(it)) },
+        onCopyThreadReference = onCopyThreadReference,
+        // RN memoryPaletteAvailable: the open thread's machine, or any machine when no thread is open.
+        memoryAvailable = activeThread?.let { it.environmentId in memoryHosts } ?: memoryHosts.isNotEmpty(),
     )
     val search = rememberPaletteMessageSearch(coreClient, snapshot.hosts.filter { it.isOnline }.map { it.id }, query)
     var shownOrder by remember { mutableStateOf<ShownOrder?>(null) }

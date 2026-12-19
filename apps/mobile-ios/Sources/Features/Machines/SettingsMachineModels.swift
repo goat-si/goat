@@ -8,18 +8,21 @@ public struct SettingsMachineRecord: Identifiable, Equatable, Sendable {
     public var label: String
     public var hostAddress: String
     public var status: MachineConnectionStatus
+    /// The saved route the client reports (one per machine today).
+    public var routeKind: ConnectionRouteKind?
 
-    public init(id: String, label: String, hostAddress: String = "", status: MachineConnectionStatus) {
+    public init(id: String, label: String, hostAddress: String = "", status: MachineConnectionStatus, routeKind: ConnectionRouteKind? = nil) {
         self.id = id
         self.label = label
         self.hostAddress = hostAddress
         self.status = status
+        self.routeKind = routeKind
     }
 
     /// Online and degraded count as connected, matching SettingsHubMachine.init(summary:).
     /// Auth expired is the connection error the hub already flags.
     public init(summary: MachineSummary) {
-        self.init(id: summary.id, label: summary.name, hostAddress: summary.hostAddress, status: summary.status)
+        self.init(id: summary.id, label: summary.name, hostAddress: summary.hostAddress, status: summary.status, routeKind: summary.routeKind)
     }
 
     public var isOnline: Bool { status == .online || status == .degraded }

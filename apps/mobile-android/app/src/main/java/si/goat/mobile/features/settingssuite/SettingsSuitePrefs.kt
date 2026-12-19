@@ -59,6 +59,9 @@ data class SettingsAppearancePrefs(
     val codeCustomFont: Boolean = false,
     val codeFontPt: Int = 12,
     val codeWordBreak: Boolean = false,
+    val lightThemeId: String = SettingsThemePalette.GOAT.id,
+    val darkThemeId: String = SettingsThemePalette.GOAT.id,
+    val hostThemeCustomized: Boolean = false,
 )
 
 enum class SettingsLocale(val code: String, val nativeName: String) {
@@ -153,7 +156,18 @@ data class SettingsDecisionItem(
     val roleLabel: String,
     val answer: String? = null,
     val expiresLabel: String? = null,
+    val context: String? = null,
+    val environmentId: String? = null,
+    val hostLabel: String? = null,
+    val humanRequired: Boolean = false,
+    val answeredBy: String? = null,
 )
+
+enum class SettingsPullRequestRouting(val label: String, val description: String) {
+    OFF("Off", "Keep source control requests on this environment."),
+    READ("Read PRs", "Share PR data with other enabled environments."),
+    READ_WRITE("Read and act", "Actions may use broader source control permissions than the original environment."),
+}
 
 data class SettingsMachine(
     val id: String,
@@ -161,6 +175,18 @@ data class SettingsMachine(
     val isHub: Boolean,
     val online: Boolean,
     val displayUrl: String? = null,
+    val enabled: Boolean = true,
+    val machineKind: String? = null,
+    val serverUpdateRequired: Boolean = false,
+    val connectionState: String? = null,
+    val pullRequestRouting: SettingsPullRequestRouting = SettingsPullRequestRouting.OFF,
+    val pullRequestRoutingEligible: Boolean = true,
+)
+
+data class SettingsHubFailoverState(
+    val activeHubId: String? = null,
+    val failedOver: Boolean = false,
+    val failbackProbeId: String? = null,
 )
 
 data class SettingsHubDevice(val id: String, val label: String, val connected: Boolean)
@@ -172,7 +198,14 @@ data class SettingsBackupModel(
     val allowed: Boolean = false,
 )
 
-data class SettingsBotMember(val id: String, val name: String, val archived: Boolean = false)
+data class SettingsBotMember(
+    val id: String,
+    val name: String,
+    val archived: Boolean = false,
+    val purpose: String = "",
+    val excludeSharedMemory: Boolean = false,
+    val canManage: Boolean = true,
+)
 
 data class SettingsGoatBotPrefs(
     val homeComputer: String? = null,
@@ -184,6 +217,18 @@ data class SettingsGoatBotPrefs(
     val backupModels: List<SettingsBackupModel> = emptyList(),
     val backupLimit: Int = 3,
     val members: List<SettingsBotMember> = emptyList(),
+    val mainBotId: String = "bot-main",
+    val mainBotName: String = "GOAT Bot",
+    val mainBotPurpose: String = "",
+    val homeEnvironmentId: String? = null,
+    val modelProvider: String = "",
+    val modelChoices: List<SettingsModelChoice> = emptyList(),
+    val sessionRouting: Boolean = true,
+    val backupModelsSupported: Boolean = true,
+    val canEditProfile: Boolean = true,
+    val canManageMembers: Boolean = true,
+    val canEditModel: Boolean = true,
+    val writableEnvironmentIds: Set<String>? = null,
 )
 
 enum class SettingsChannelPlatform { SLACK, DISCORD, TELEGRAM }
@@ -192,6 +237,11 @@ data class SettingsChannel(
     val platform: SettingsChannelPlatform,
     val connected: Boolean,
     val workspaceLabel: String = "",
+    val connectionId: String = platform.name.lowercase(),
+    val status: SettingsChannelStatus = if (connected) SettingsChannelStatus.CONNECTED else SettingsChannelStatus.DISABLED,
+    val modeLabel: String = "1-Click OAuth",
+    val accessLabel: String = "Linked accounts only",
+    val lastError: String? = null,
 )
 
 enum class SettingsConnectorStatus(val label: String) {
@@ -210,9 +260,35 @@ data class SettingsConnector(
     val name: String,
     val status: SettingsConnectorStatus,
     val access: SettingsConnectorAccess,
+    val enabled: Boolean = status != SettingsConnectorStatus.DISABLED,
+    val healthDetail: String? = null,
+    val oauthSupported: Boolean = false,
 )
 
-data class SettingsConnectorApproval(val id: String, val name: String)
+data class SettingsConnectorApproval(
+    val id: String,
+    val name: String,
+    val kind: SettingsConnectorApprovalKind = SettingsConnectorApprovalKind.INSTALL,
+    val approvalHash: String = "",
+    val connectorId: String = "",
+    val originBotName: String? = null,
+    val originRole: String? = null,
+    val originThreadId: String? = null,
+    val fromLabel: String = "",
+    val to: List<String> = emptyList(),
+    val cc: List<String> = emptyList(),
+    val bcc: List<String> = emptyList(),
+    val attachmentNames: List<String> = emptyList(),
+    val subject: String = "",
+    val bodyPreview: String = "",
+    val serverUrl: String? = null,
+    val command: String? = null,
+    val allowedDomains: List<String> = emptyList(),
+    val scopes: List<String> = emptyList(),
+    val readToolCount: Int = 0,
+    val writeToolCount: Int = 0,
+    val externalSendToolCount: Int = 0,
+)
 
 data class SettingsScheduledTask(val id: String, val title: String, val scheduleLabel: String, val enabled: Boolean)
 
@@ -223,9 +299,28 @@ fun settingsWeekdayLabel(days: Set<Int>): String {
     return listOf(1, 2, 3, 4, 5, 6, 0).filter { it in days }.joinToString(", ") { names[it] }
 }
 
-data class SettingsMemoryItem(val id: String, val text: String, val scope: String, val forgetPending: Boolean = false)
+data class SettingsMemoryItem(
+    val id: String,
+    val text: String,
+    val scope: String,
+    val forgetPending: Boolean = false,
+    val environmentId: String? = null,
+    val path: String = "",
+    val imported: Boolean = false,
+    val deviceId: String? = null,
+)
 
-data class SettingsArchivedThread(val id: String, val title: String, val machine: String, val archivedAtMillis: Long)
+data class SettingsArchivedThread(
+    val id: String,
+    val title: String,
+    val machine: String,
+    val archivedAtMillis: Long,
+    val environmentId: String = "",
+    val projectTitle: String = "",
+    val branch: String? = null,
+    val canOperate: Boolean = true,
+    val isRemoteMachine: Boolean = false,
+)
 
 data class SettingsProviderAccount(val id: String, val providerName: String, val accountLabel: String, val signedIn: Boolean)
 
@@ -275,7 +370,8 @@ object StorageBytes {
     fun format(bytes: Long): String = formatBytes(bytes)
 }
 
-data class SettingsAboutState(val versionLabel: String = "2.0.0", val updateStatus: String = "You are up to date.")
+/** About GOAT 2 data. RN's app-update rows are not ported (owner ruling), so there is no update status. */
+data class SettingsAboutState(val versionLabel: String = "2.0.0")
 
 data class SettingsLicense(val packageName: String, val license: String, val group: String)
 
@@ -285,6 +381,23 @@ enum class SettingsAccountPlan(val label: String) {
     FREE("Free"),
     WAITLIST("Waitlist"),
 }
+
+data class SettingsDeletionStep(
+    val step: String,
+    val status: String,
+    val detail: String? = null,
+)
+
+data class SettingsWebSession(
+    val sessionId: String,
+    val origin: String,
+    val browserLabel: String? = null,
+    val ipRegion: String? = null,
+    val connected: Boolean = true,
+    val remainingLabel: String = "Active",
+)
+
+enum class SettingsAccountBusyAction { LOGOUT, UNBIND }
 
 data class SettingsAccountState(
     val signedIn: Boolean,
@@ -299,12 +412,29 @@ data class SettingsAccountState(
     val activeRunsCount: Int,
     val deleted: Boolean = false,
     val deletionInFlight: Boolean = false,
+    val statusLoading: Boolean = false,
+    val statusLoaded: Boolean = true,
+    val statusError: String? = null,
+    val pendingDeletionEmail: String? = null,
+    val pendingDeletionAccountId: String? = null,
+    val deletionHold: Boolean = false,
+    val deletedMeshStillBound: Boolean = false,
+    val partialWarnings: List<SettingsDeletionStep> = emptyList(),
+    val deletionSteps: List<SettingsDeletionStep> = emptyList(),
+    val hasEarlyAccess: Boolean = true,
 ) {
     fun maskedAccountId(revealed: Boolean): String {
         if (revealed) return accountId
-        val trimmed = accountId.trim()
-        if (trimmed.length <= 10) return trimmed
-        return trimmed.take(minOf(5, trimmed.length - 4)) + "\u2022\u2022\u2022\u2022" + trimmed.takeLast(4)
+        return maskAccountId(accountId)
+    }
+
+    companion object {
+        /** Masks an account ID matching RN goat2AccountClient.ts:123-127. */
+        fun maskAccountId(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.length <= 10) return trimmed
+            return trimmed.take(minOf(5, trimmed.length - 4)) + "\u2022\u2022\u2022\u2022" + trimmed.takeLast(4)
+        }
     }
 }
 
@@ -393,7 +523,27 @@ object SettingsAccountDeletion {
         "failed", "error" -> "Failed"
         else -> raw.replace(Regex("[_-]+"), " ")
     }
+
+    /** Formats a deletion step's status and optional detail matching RN SettingsAccountDeleteRouteScreen.tsx:347. */
+    fun stepDetailText(step: SettingsDeletionStep): String {
+        val statusLabel = stepStatus(step.status)
+        val detail = step.detail?.trim().orEmpty()
+        return if (detail.isEmpty()) statusLabel else "$statusLabel \u00b7 $detail"
+    }
 }
+
+enum class SettingsChecklistRecoveryAction {
+    NONE,
+    RESUME,
+    ADVANCE,
+    ESCAPE_HATCH,
+}
+
+data class SettingsChecklistPrefs(
+    val dismissed: Boolean = false,
+    val recoveryAction: SettingsChecklistRecoveryAction = SettingsChecklistRecoveryAction.NONE,
+    val skippedStepIds: Set<String> = emptySet(),
+)
 
 data class SettingsSuiteSnapshot(
     val environments: List<SettingsEnvironment> = emptyList(),
@@ -426,4 +576,11 @@ data class SettingsSuiteSnapshot(
     val caches: List<SettingsEnvironmentCache> = emptyList(),
     val about: SettingsAboutState = SettingsAboutState(),
     val licenses: List<SettingsLicense> = emptyList(),
+    val webSessions: List<SettingsWebSession> = emptyList(),
+    val webSessionsLoading: Boolean = false,
+    val webSessionsError: String? = null,
+    val webSessionsPendingRevokeNotice: Boolean = false,
+    val checklist: SettingsChecklistPrefs = SettingsChecklistPrefs(),
+    val hubFailover: SettingsHubFailoverState = SettingsHubFailoverState(),
+    val voiceModelsByEnvironment: Map<String, SettingsVoiceEnvironmentState> = emptyMap(),
 )

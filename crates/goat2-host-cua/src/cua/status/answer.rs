@@ -156,9 +156,15 @@ pub fn answer_with_meta_for_os(
             .is_some_and(|preflight| preflight.secure_desktop);
     if let Some(preflight) = meta.platform_preflight.as_ref()
         && preflight.has_blocking()
-        && state == ComputerUseReadiness::Ready
+        && (state == ComputerUseReadiness::Ready
+            || (matches!(
+                state,
+                ComputerUseReadiness::DriverUnavailable | ComputerUseReadiness::HelperUnreachable
+            ) && !matches!(probe, Probe::NoDriver | Probe::Pending { .. })))
     {
-        state = ComputerUseReadiness::DriverUnavailable;
+        if state == ComputerUseReadiness::Ready {
+            state = ComputerUseReadiness::DriverUnavailable;
+        }
         if let Some(step) = preflight.next_step.clone() {
             next_step = Some(step);
         }

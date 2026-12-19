@@ -19,6 +19,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommand
 import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommandEffect
 import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommandHost
@@ -30,6 +31,9 @@ import si.goat.mobile.ui.adaptive.shortcuts.SharedPreferencesRecentThreadShortcu
 import si.goat.mobile.ui.adaptive.shortcuts.ShortcutManagerCompatPublisher
 import si.goat.mobile.ui.adaptive.shortcuts.launcherShortcutHref
 import si.goat.mobile.ui.adaptive.shortcuts.openLauncherShortcut
+import si.goat.mobile.ui.components.LocalGoatHaptics
+import si.goat.mobile.ui.components.NoOpGoatHapticEngine
+import si.goat.mobile.ui.components.rememberGoatHaptics
 import si.goat.mobile.ui.workspace.WorkspaceTab
 
 /**
@@ -57,13 +61,29 @@ fun AdaptiveWorkspaceRoot(
     val controller = rememberAdaptiveWorkspaceController()
     val registry = remember { HardwareKeyboardCommandRegistry() }
     var paletteOpen by rememberSaveable { mutableStateOf(false) }
+    var copyFeedback by remember { mutableStateOf<CopyFeedback?>(null) }
+    val context = LocalContext.current
+    // RN copyThreadReference plays a light impact after a successful copy (lib/copyThreadReference.ts:19-24). The
+    // app provides no LocalGoatHaptics yet, so without one the root uses the system-backed engine.
+    val providedHaptics = LocalGoatHaptics.current
+    val systemHaptics = rememberGoatHaptics()
+    val haptics = if (providedHaptics === NoOpGoatHapticEngine) systemHaptics else providedHaptics
+    // RN onCommand "copyThreadReference" (HardwareKeyboardCommandProvider.tsx:98-110, 175-199): the open thread's
+    // pull request link when it has one, else the thread as a chip with its context fragment. The palette's
+    // "Copy PR link or thread" runs the same callback.
+    val copyThreadReference: (GoatThreadRef) -> Unit = { ref ->
+        val summary = snapshot.threads.firstOrNull { it.id == ref.threadId && it.environmentId == ref.environmentId }
+        val target = resolveThreadCopyTarget(ref, summary?.title ?: "Thread", summary?.pullRequestUrl)
+        val copied = writeThreadCopyTarget(context, target)
+        if (copied) haptics.lightTap()
+        copyFeedback = CopyFeedback(copied, target is ThreadCopyTarget.PullRequestLink, target.value, System.nanoTime())
+    }
     HardwareKeyboardCommandHost(
         navigator = navigator,
         registry = registry,
         onNewTask = onStartNewTask,
         onOpenPalette = { paletteOpen = true },
-        // RN copies a composer-context thread chip here (threadReference.ts); that format is not native yet.
-        onCopyThreadReference = null,
+        onCopyThreadReference = copyThreadReference,
         modifier = modifier,
     ) {
         // RN registers the sidebar toggle while the list is not pinned (AdaptiveWorkspaceLayout.tsx:419-423).
@@ -82,11 +102,17 @@ fun AdaptiveWorkspaceRoot(
             homeContent = homeContent,
             compactContent = compactContent,
         )
+        CopyFeedbackToast(copyFeedback) { copyFeedback = null }
     }
     if (paletteOpen) {
-        CommandPalette(navigator = navigator, coreClient = coreClient, onNewTask = onStartNewTask, onClose = { paletteOpen = false })
+        CommandPalette(
+            navigator = navigator,
+            coreClient = coreClient,
+            onNewTask = onStartNewTask,
+            onCopyThreadReference = copyThreadReference,
+            onClose = { paletteOpen = false },
+        )
     }
-    val context = LocalContext.current
     val store = remember(context) { SharedPreferencesRecentThreadShortcutStore(context.applicationContext) }
     val publisher = remember(context) { ShortcutManagerCompatPublisher(context.applicationContext) }
     LauncherShortcutsEffect(

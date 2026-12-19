@@ -206,9 +206,14 @@ internal class PreviewThreadStore(
         return CoreActionResult.Accepted
     }
 
-    fun answerInlineAsk(threadId: String, askId: String, answer: String): CoreActionResult {
+    fun answerInlineAsk(
+        threadId: String,
+        askId: String,
+        answer: String,
+        attachments: List<ComposerAttachment> = emptyList(),
+    ): CoreActionResult {
         val trimmed = answer.trim()
-        if (trimmed.isEmpty()) {
+        if (trimmed.isEmpty() && attachments.isEmpty()) {
             return CoreActionResult.Rejected("Select or type an answer first.")
         }
         val flow = threadFlows[threadId] ?: return CoreActionResult.Rejected("Thread not found.")
@@ -217,12 +222,18 @@ internal class PreviewThreadStore(
         if (existing.selectedAnswer != null) {
             return CoreActionResult.Rejected("Question already answered.")
         }
+        val resolvedLabel = trimmed.ifEmpty {
+            attachments.joinToString(", ") { it.name }
+        }
         flow.update { current ->
             current?.copy(
                 items = current.items.map { item ->
                     val ask = item.ask
                     if (ask != null && ask.askId == askId) {
-                        item.copy(ask = ask.copy(selectedAnswer = trimmed))
+                        item.copy(
+                            ask = ask.copy(selectedAnswer = resolvedLabel),
+                            attachments = if (attachments.isNotEmpty()) attachments else item.attachments,
+                        )
                     } else {
                         item
                     }

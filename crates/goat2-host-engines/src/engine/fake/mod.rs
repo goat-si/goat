@@ -198,6 +198,10 @@ struct Shared {
     driver: Option<EngineDriver>,
     /// When set, start_continuation answers Unknown (no answer from the engine).
     unknown_continuations: bool,
+    /// B-13: whether the fake serves cache keepwarm and expiry compaction, and how many of each
+    /// it answered ([FakeEngine::set_cache_keepwarm]).
+    cache_keepwarm: bool,
+    cache_requests: (usize, usize),
     /// How long start_continuation takes before it answers.
     continuation_delay: Duration,
     /// When set, interrupt is recorded but the engine does not answer until
@@ -324,9 +328,28 @@ struct Shared {
     turn_inputs: HashMap<ThreadId, Vec<Vec<EngineInput>>>,
     steer_inputs: HashMap<ThreadId, Vec<Vec<EngineInput>>>,
     capabilities: Option<goat2_contracts::ProviderCapabilities>,
+    /// [crate::engine::EngineFactory::enforces_skill_scope] (B-14); off like most drivers.
+    enforces_skill_scope: bool,
     live_capabilities: Option<goat2_contracts::ProviderCapabilities>,
     /// Override for `EngineFactory::screen_approval_identity()`. `None` defaults to `true`.
     screen_approval_identity: Option<bool>,
+    /// B-08: what `supports_bot_api_confinement` answers (default false, as the trait).
+    bot_api_confinement: bool,
+    /// B-08: every confined start, as the driver received it.
+    confined_starts: Vec<FakeConfinedStart>,
+}
+
+/// B-08: one `start_bot_api_confined` call, for assertions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeConfinedStart {
+    pub thread_id: ThreadId,
+    pub runtime_mode: goat2_contracts::RuntimeMode,
+    pub cwd: String,
+    pub external_mcp_servers: usize,
+    pub skills_empty: bool,
+    pub native_subagent_limit: Option<u32>,
+    pub instructions: Option<String>,
+    pub resume: bool,
 }
 
 /// The fake engine factory. Clone it to keep a control handle.

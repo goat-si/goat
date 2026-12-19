@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 import type { BotProfile, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { BotWorkMachineCard } from "../settings/bot/BotWorkMachineCard.tsx";
+import { BotApiCard } from "../settings/bot/BotApiCard.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { hasUnsavedDrafts, orderBots, resolveBot, updateBotDraft, type BotDrafts } from "../settings/bot/botSettingsModel.ts";
 import { BotPicker } from "../settings/bot/BotPicker.tsx";
@@ -13,6 +14,7 @@ import { IdentityCard, InstructionsCard } from "../settings/bot/editCards.tsx";
 import { ArchivedBanner, LifecycleCard } from "../settings/bot/LifecycleCard.tsx";
 import { ComputersCard, MemoryCard, VisibilityCard } from "../settings/bot/linkCards.tsx";
 import { BackupModelsCard } from "../settings/bot/BackupModelsCard.tsx";
+import { FastRepliesCacheCard } from "../settings/bot/FastRepliesCacheCard.tsx";
 import { ToolsCard } from "../settings/bot/ToolsCard.tsx";
 import { BORDER, BotCard, CardCommandsProvider, InlineError, SUBTLE, fieldStyle, useCardCommand } from "../settings/bot/ui.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
@@ -52,7 +54,10 @@ function BotModelSection({ bot, editable, online }: { bot: BotProfile; editable:
   const lockedNote = !online ? tr("settings.bot.model.connectToChange", { name: bot.name }) : tr("settings.bot.model.restoreToChange", { name: bot.name });
   return <>
     <BotModelCard name={bot.name} selection={welcome.kind === "needs-choice" || welcome.kind === "loading" || welcome.kind === "error" ? null : welcome.selected ?? selection ?? DEFAULT_SELECTION} onChange={!editable || welcome.kind === "loading" || welcome.kind === "saving" || (welcome.kind === "error" && !welcome.canChoose) ? null : welcome.kind === "needs-choice" || welcome.kind === "preference" || welcome.kind === "error" ? (next) => { void welcome.choose(next); } : (next) => { welcome.release(); change?.(next); }} error={welcome.error ?? error} applying={applying || welcome.kind === "saving"} lockedNote={lockedNote} {...(welcome.canRetry ? { onRetry: welcome.retry } : {})} />
-    {welcome.kind === "needs-choice" || (welcome.kind === "error" && welcome.canChoose) ? null : <BackupModelsCard bot={bot} selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection} editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")} />}
+    {welcome.kind === "needs-choice" || (welcome.kind === "error" && welcome.canChoose) ? null : <>
+      <BackupModelsCard bot={bot} selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection} editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")} />
+      <FastRepliesCacheCard bot={bot} editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")} />
+    </>}
   </>;
 }
 
@@ -153,6 +158,7 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
                 <BotModelSection bot={bot} editable={editable} online={online} />
                 <BotWorkMachineCard botId={bot.botId} value={bot.defaultWorkMachineId} editable={editable} />
                 <BotRuntimeModeCard bot={bot} editable={editable} />
+                <BotApiCard botId={bot.botId} editable={editable} />
                 <InstructionsCard bot={bot} editable={editable} draft={drafts[bot.botId]?.instructions} setDraft={updateDraft(bot.botId, "instructions")}
                   sent={drafts[bot.botId]?.instructionsSent} setSent={updateDraft(bot.botId, "instructionsSent")} />
                 <ToolsCard bot={bot} editable={editable} />

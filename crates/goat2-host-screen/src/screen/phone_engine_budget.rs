@@ -27,6 +27,8 @@ pub(super) fn sends_input(method: PhoneMethod) -> bool {
             | PhoneMethod::PhoneSwipe
             | PhoneMethod::PhonePress
             | PhoneMethod::PhoneOpenApp
+            | PhoneMethod::PhoneOpenUrl
+            | PhoneMethod::PhoneClipboard
             | PhoneMethod::PhoneFillSecret
             | PhoneMethod::PhoneFillLogin
             | PhoneMethod::PhonePressKey
@@ -62,17 +64,131 @@ impl Goat2PhoneEngine {
 
     /// Scopes the active cell input budget around an adapter write so the adapter re-checks the
     /// remaining deadline margin immediately before sending on the wire (after any slow
-    /// accessibility/foreground probes).
-    pub(super) async fn with_input_budget<F: std::future::Future>(
+    /// accessibility/foreground probes). Heap-boxed to keep `call_inner`'s async state machine
+    /// bounded well below debug thread stack limits.
+    pub(super) fn with_input_budget<'a, F: std::future::Future + Send + 'a>(
         &self,
         ctx: &PhoneCallCtx,
         device_id: &str,
         fut: F,
-    ) -> F::Output {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
         let budget = goat2_phone::InputBudget {
             deadline: ctx.deadline,
             min_remaining: self.input_budget(device_id),
         };
-        goat2_phone::scope_input_budget(budget, fut).await
+        Box::pin(goat2_phone::scope_input_budget(budget, fut))
+    }
+}
+
+#[async_trait]
+impl PhoneEngine for Goat2PhoneEngine {
+    async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
+        self.access_policy().check_readiness(thread).await
+    }
+
+    async fn call(
+        &self,
+        ctx: PhoneCallCtx,
+        method: PhoneMethod,
+        args: Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        let device_id_hint = ctx.binding.as_ref().map(|b| b.device_id.clone());
+        let res = self.call_inner(ctx, method, args).await;
+        match res {
+            Ok(reply) => {
+                if let Some(dev_id) = device_id_hint
+                    .as_deref()
+                    .or_else(|| reply.value.get("deviceId").and_then(Value::as_str))
+                    && !matches!(method, PhoneMethod::PhoneBind | PhoneMethod::PhoneDescribe)
+                {
+                    self.diagnostics
+                        .record_action(dev_id, method, "ok", reply.effect, None);
+                }
+                Ok(reply)
+            }
+            Err(err) => {
+                let enriched = match device_id_hint.as_deref() {
+                    Some(dev_id) => {
+                        if super::surface::is_cache_evicting_refusal(Some(err.code()))
+                            || err.raw_code().is_some_and(|raw| {
+                                super::surface::is_cache_evicting_refusal(Some(raw.as_str()))
+                            })
+                        {
+                            self.screenshot_cache.evict_device(dev_id);
+                        }
+                        let e = self.diagnostics.enrich_error_candidates(dev_id, err);
+                        self.diagnostics.record_action(
+                            dev_id,
+                            method,
+                            "refused",
+                            e.effect(),
+                            Some(e.code()),
+                        );
+                        e
+                    }
+                    None => err,
+                };
+                Err(enriched)
+            }
+        }
+    }
+
+    async fn emergency_stop_all(&self) -> Value {
+        self.screenshot_cache.evict_all();
+        let report = self.adapter.emergency_stop_all().await;
+        serde_json::to_value(report).unwrap_or_else(|_| json!({ "privacyCurtainActive": true }))
+    }
+
+    fn attach_access_policy(&self, policy: Arc<dyn PhoneAccessPolicy>) {
+        Goat2PhoneEngine::attach_access_policy(self, policy);
+    }
+
+    async fn pause_device(&self, device_id: &str) {
+        self.sync_device_paused(device_id).await;
+    }
+
+    async fn resume_device(&self, device_id: &str) {
+        self.sync_device_resumed(device_id).await;
+    }
+
+    async fn resume_all(&self) -> Value {
+        self.sync_resume_all().await
+    }
+
+    fn is_emergency_stopped(&self) -> bool {
+        Goat2PhoneEngine::is_emergency_stopped(self)
+    }
+
+    fn is_device_stopped(&self, device_id: &str) -> bool {
+        Goat2PhoneEngine::is_device_stopped(self, device_id)
+    }
+
+    fn note_human_input(
+        &self,
+        device_id: &str,
+        kind: crate::screen::collab::HumanInputKind,
+    ) -> bool {
+        self.screenshot_cache.evict_device(device_id);
+        self.collab_note_human_input(device_id, kind)
+    }
+
+    fn wait_auths(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<super::super::ActivePhoneWaitAuth>>> {
+        Some(self.wait_auths.subscribe())
+    }
+
+    async fn revoke_device_control(&self, device_id: &str) {
+        self.sync_device_control_disabled(device_id).await;
+    }
+
+    async fn control_lease(&self, device_id: &str) -> Option<super::super::PhoneControlLease> {
+        self.adapter
+            .lock_state(device_id)
+            .await
+            .map(|lock| super::super::PhoneControlLease {
+                owner: lock.owner,
+                control_epoch: lock.control_epoch,
+            })
     }
 }
