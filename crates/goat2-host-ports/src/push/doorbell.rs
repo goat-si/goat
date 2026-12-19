@@ -541,8 +541,11 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
         let credentials = match tokio::task::spawn_blocking(move || source.load()).await {
             Ok(Ok(c)) => c,
             result => {
+                let allowed = ev.kind == PushKind::Dismiss || gate.allowed(&ev.thread_id).await;
                 let mut state = lock(&s.state);
-                fall_back_to_phone(&mut state, alerts.as_ref(), &ev);
+                if allowed {
+                    fall_back_to_phone(&mut state, alerts.as_ref(), &ev);
+                }
                 finish_send(&mut state, &ev, false);
                 state.stats.skipped_creds += 1;
                 if state.stats.skipped_creds.is_power_of_two() {
@@ -562,6 +565,9 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
         // Whether the relay's whole PushNotifyResult shows every registered device took it.
         let mut delivered_everywhere = false;
         for attempt in 1..=3 {
+            if ev.kind != PushKind::Dismiss && !gate.allowed(&ev.thread_id).await {
+                break;
+            }
             // A dismiss retry gets a new event id: the relay may have marked a device seen without queueing it.
             if attempt > 1 && ev.kind == PushKind::Dismiss {
                 event_id = random_event_id();
@@ -616,8 +622,9 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             };
             tokio::time::sleep(delay).await;
         }
+        let allowed = ev.kind == PushKind::Dismiss || gate.allowed(&ev.thread_id).await;
         let mut state = lock(&s.state);
-        if !(success && delivered_everywhere) {
+        if allowed && !(success && delivered_everywhere) {
             fall_back_to_phone(&mut state, alerts.as_ref(), &ev);
         }
         if success {
@@ -812,6 +819,60 @@ async fn admit(
     let event_id = ev.event_id.get_or_insert_with(random_event_id).clone();
     publish_alert(routes.alerts, &ev, &event_id, routes.via_push);
     Some(ev)
+}
+
+/// Additional ownership checks for the host capability lineage.
+///
+/// The caller must also check the host capability walk's boundary result.
+pub fn owned_lineage(
+    thread: &ThreadId,
+    card: impl Fn(&ThreadId) -> Option<goat2_contracts::ThreadCard>,
+    bot: impl Fn(&goat2_contracts::ThreadCard) -> Option<goat2_contracts::BotProfile>,
+) -> bool {
+    let mut pending = vec![thread.clone()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if seen.len() > 1024
+            || goat2_contracts::is_external_channel_thread_id(id.as_str())
+            || goat2_contracts::is_untrusted_channel_thread_id(id.as_str())
+        {
+            return false;
+        }
+        let Some(c) = card(&id) else {
+            return false;
+        };
+        match bot(&c) {
+            Some(b)
+                if b.trust_origin != goat2_contracts::BotTrustOrigin::LocalOwner
+                    || b.archived_at.is_some() =>
+            {
+                return false;
+            }
+            None if c.bot_id.is_some() || c.kind == goat2_contracts::ThreadKind::Bot => {
+                return false;
+            }
+            _ => {}
+        }
+        if let Some(parent) = c.parent {
+            pending.push(parent.thread_id);
+        }
+        if let Some(launch) = c.launched_by {
+            if launch.environment_id.is_some() {
+                return false;
+            }
+            pending.push(ThreadId::new(launch.thread_id.as_str()));
+        }
+        if let Some(side) = c.side_chat_of {
+            pending.push(side);
+        }
+        if let Some(fork) = c.forked_from {
+            pending.push(fork.thread_id);
+        }
+    }
+    true
 }
 
 #[cfg(test)]

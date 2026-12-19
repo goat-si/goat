@@ -35,6 +35,7 @@ import { appendSnapShotContextToMessage } from "../../desktop/snapShot.ts";
 import { replaceNextPlace } from "../../ui-state/history.ts";
 import { subscribeModelPickerToggle } from "../../ui-state/v1ShortcutsDispatch.ts";
 import { useComposerDock } from "../../requests/useDock.tsx";
+import { answerFromChat } from "../../requests/chatApproval.ts";
 import { ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending } from "../../providers/ModelChip.tsx";
 import { useMachineProviders } from "../../providers/machineProviders.ts";
 import { useRemoteDeleteArchive, useRemoteMoreThreadCommands, useRemoteThreadCommands, useRemoteWorktreeScripts } from "../../host/remoteThreadCommands.ts";
@@ -378,6 +379,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change
   // is pending the text stays where it is (sending would race the change); an open approval is declined only when the
   // message really goes out (the dock first), then the text goes out under followUpBehavior (preserving card "collect").
+  const chatApprovalInFlight = useRef(false);
   const followUp = async (
     target: ThreadCard,
     text: string,
@@ -394,6 +396,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     // roster or Hub), nothing goes out.
     const pinned = hubSend.resolve(target);
     if (!pinned) return false;
+    const chat = await answerFromChat({ client, threadId: target.id, remote: Boolean(target.machine), text, hasExtras: Boolean(options?.attachments?.length || options?.contextRecords?.length), openRequests: thread.openRequests, inFlight: chatApprovalInFlight, confirm: () => hubSend.confirm(target, pinned) !== null, setError });
+    if (chat !== "fallback") return chat === "sent";
     if (!(await dock.beforeSend(text))) return false;
     if (modelChangePending(target.id)) return false;
     if (!hubSend.confirm(target, pinned)) return false;

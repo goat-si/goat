@@ -305,6 +305,124 @@ pub struct SessionSkills {
     /// Safe allowlisted runtime env vars (`GOAT_SCREEN_CODE_SKILL`, `GOAT_BROWSER_TOOLS`,
     /// `GOAT_CUA_*`, `GOAT_CODE_MODE_*`). Always read through [SessionSkills::safe_env].
     pub runtime_env: BTreeMap<String, String>,
+    /// Which skills, by name, the session may load: the owning bot's `tools.skills` (B-14).
+    /// Only a driver whose factory says [crate::EngineFactory::enforces_skill_scope] is started
+    /// with a narrowed scope; it refuses to start when it cannot apply it.
+    pub skill_scope: SkillScope,
+    /// The host's GOAT global skills folder (`<data>/skills`). A skill a driver lists from it is
+    /// the GOAT skill `goat:<folder>` whatever its own name says (B-14, [Self::allows_listed]).
+    pub goat_skills_dir: Option<PathBuf>,
+}
+
+/// The skills a session may load, by name (B-14). Neutral of the bot contract so drivers see it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SkillScope {
+    /// Every skill.
+    #[default]
+    All,
+    /// Only the named skills.
+    Only(std::collections::BTreeSet<String>),
+    /// Every skill but the named ones.
+    Except(std::collections::BTreeSet<String>),
+}
+
+impl SkillScope {
+    /// Whether the skill `name` may be loaded.
+    pub fn allows(&self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(names) => names.contains(name),
+            Self::Except(names) => !names.contains(name),
+        }
+    }
+
+    /// Whether a skill known by any of `names` (spellings of one skill, such as `report` and
+    /// `goat:report`) may be loaded: listed under any of them for [Self::Only], under none for
+    /// [Self::Except].
+    pub fn allows_any(&self, names: &[&str]) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(allowed) => names.iter().any(|n| allowed.contains(*n)),
+            Self::Except(denied) => !names.iter().any(|n| denied.contains(*n)),
+        }
+    }
+
+    /// Whether every skill may be loaded.
+    pub fn is_all(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(_) => false,
+            Self::Except(names) => names.is_empty(),
+        }
+    }
+
+    /// A bot's `tools.skills` as a scope (none: all).
+    pub fn from_bot_skills(list: Option<&goat2_contracts::BotToolAllowlist>) -> Self {
+        use goat2_contracts::BotToolAllowlist as List;
+        match list {
+            None | Some(List::All(_)) => Self::All,
+            Some(List::Only(names)) => Self::Only(names.iter().cloned().collect()),
+            Some(List::Except(deny)) => Self::Except(deny.except.iter().cloned().collect()),
+        }
+    }
+}
+
+impl SessionSkills {
+    /// Whether the skill a driver lists as `name` with its `SKILL.md` at `path` may be loaded. A
+    /// skill in [Self::goat_skills_dir] is checked as the GOAT skill it is (`<folder>` and
+    /// `goat:<folder>` are one skill), as the host checks a `$` mention of it (B-14).
+    pub fn allows_listed(&self, name: &str, path: &std::path::Path) -> bool {
+        let goat_root = self.goat_skills_dir.as_deref();
+        match goat_root.and_then(|root| goat_skill_folder(root, path)) {
+            Some(folder) => {
+                let goat = format!("{}{folder}", goat2_contracts::GOAT_SKILL_NAME_PREFIX);
+                self.skill_scope
+                    .allows_any(&[folder.as_str(), goat.as_str()])
+            }
+            None => self.skill_scope.allows(name),
+        }
+    }
+}
+
+/// `<folder>` when `skill_md` is the `SKILL.md` of the GOAT global skill `<goat_root>/<folder>`. The
+/// file a path resolves to decides first, so a link (in another root or inside the GOAT root
+/// itself) to a GOAT skill is that skill and a scope that keeps it out holds under any alias; the
+/// path as written is the fallback when it does not resolve into the GOAT root (B-14).
+pub fn goat_skill_folder(
+    goat_root: &std::path::Path,
+    skill_md: &std::path::Path,
+) -> Option<String> {
+    let folder_in = |md: &std::path::Path, root: &std::path::Path| {
+        let dir = md.parent()?;
+        (dir.parent() == Some(root)).then_some(())?;
+        dir.file_name()?.to_str().map(str::to_owned)
+    };
+    let resolved = std::fs::canonicalize(skill_md)
+        .ok()
+        .zip(std::fs::canonicalize(goat_root).ok())
+        .and_then(|(md, root)| folder_in(&md, &root));
+    resolved.or_else(|| folder_in(skill_md, goat_root))
+}
+
+impl SessionSkills {
+    /// Drops the built-in skills [Self::skill_scope] does not allow, so the host never hands the
+    /// engine one (B-14).
+    pub fn keep_to_scope(&mut self) {
+        let scope = self.skill_scope.clone();
+        self.built_in_skills.retain(|name| scope.allows(name));
+        for (name, path) in [
+            ("screen-code", &mut self.screen_code_skill_path),
+            ("browser", &mut self.browser_skill_path),
+            ("computer-use", &mut self.computer_use_skill_path),
+            ("phone-use", &mut self.phone_use_skill_path),
+            ("code-mode", &mut self.code_mode_skill_path),
+            ("artifacts", &mut self.artifacts_skill_path),
+        ] {
+            if !scope.allows(name) {
+                *path = None;
+            }
+        }
+    }
 }
 
 impl SessionSkills {
@@ -348,6 +466,8 @@ impl std::fmt::Debug for SessionSkills {
             .field("code_mode_skill_path", &self.code_mode_skill_path)
             .field("artifacts_skill_path", &self.artifacts_skill_path)
             .field("runtime_env", &env)
+            .field("skill_scope", &self.skill_scope)
+            .field("goat_skills_dir", &self.goat_skills_dir)
             .finish()
     }
 }

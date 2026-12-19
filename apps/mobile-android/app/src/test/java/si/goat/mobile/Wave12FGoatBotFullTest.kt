@@ -376,12 +376,12 @@ class Wave12FGoatBotFullTest {
         val vm = loaded(service)
         vm.requestRunRoutine("digest")
         val pending = vm.uiState.value.pendingRunConfirmation
-        assertEquals("Run routine on Studio Mac?", pending?.title)
-        assertEquals("Start “Digest” now on Studio Mac?", pending?.message)
-        assertEquals("Run on Studio Mac", pending?.confirmLabel)
+        assertEquals("Run routine on Mac Studio (Office)?", pending?.title)
+        assertEquals("Start “Digest” now on Mac Studio (Office)?", pending?.message)
+        assertEquals("Run on Mac Studio (Office)", pending?.confirmLabel)
         assertEquals("Cancel", pending?.cancelLabel)
         assertEquals(0, service.runCount)
-        vm.confirmRunRoutine(GoatBotRunConfirmation("other", "Digest", "Studio Mac"))
+        vm.confirmRunRoutine(GoatBotRunConfirmation("other", "Digest", "Mac Studio (Office)"))
         assertEquals(pending, vm.uiState.value.pendingRunConfirmation)
         vm.cancelRunRoutine()
         assertNull(vm.uiState.value.pendingRunConfirmation)
@@ -470,7 +470,7 @@ class Wave12FGoatBotFullTest {
     private fun snap(
         entries: List<GoatBotEntry> = emptyList(),
         routines: List<GoatBotRoutine> = emptyList(),
-    ) = GoatBotFullSnapshot("GOAT Bot", "Studio Mac", true, entries, routines)
+    ) = GoatBotFullSnapshot("GOAT Bot", "Mac Studio (Office)", true, entries, routines)
 
     private fun routine(
         id: String,

@@ -543,7 +543,8 @@ impl Actor {
                 ..Default::default()
             };
             // The thread's provider instance picks the driver (the factory registry).
-            let result = match host.inner.providers.factory_for_start(&instance) {
+            let fenced = host.inner.store.card(&spec.thread_id);
+            let result = match host.inner.providers.start_factory(&instance, fenced) {
                 Ok((factory, mut target, driver)) => {
                     let mut spec = spec;
                     spec.provider_catalog_epoch = provider_catalog_epoch;
@@ -654,6 +655,13 @@ impl Actor {
                     })
                     .await
                     .unwrap_or_default();
+                    // B-14: the bot's skill limits go with the session (the driver keeps the
+                    // other skills off), and GOAT's own built-ins obey them too.
+                    let mut session_skills = session_skills;
+                    if let Some(card) = host.inner.store.card(&spec.thread_id) {
+                        session_skills.skill_scope = crate::bot::tools::skill_scope(&host, &card);
+                        session_skills.keep_to_scope();
+                    }
                     // P0-01.8: the memory policy this session's memory is gathered under; checked
                     // again right before the engine starts.
                     let memory_generation = host
@@ -1021,7 +1029,11 @@ impl Actor {
                                         );
                                     started_caps.policy = Some((generation, caps));
                                     if !caps.personal_skills {
-                                        spec.skills = crate::engine::SessionSkills::default();
+                                        // The bot's skill limits stay (B-14).
+                                        spec.skills = crate::engine::SessionSkills {
+                                            skill_scope: spec.skills.skill_scope.clone(),
+                                            ..Default::default()
+                                        };
                                     }
                                     if caps.personal_vaults
                                         && let Ok(store) = host.inner.mcp.mcp_servers()

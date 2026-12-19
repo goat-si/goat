@@ -365,8 +365,12 @@ class LiveGoatCoreClient(
     override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean): CoreActionResult =
         actions.respondToInlineApproval(threadId, approvalId, approve)
 
-    override suspend fun answerInlineAsk(threadId: String, askId: String, answer: String): CoreActionResult =
-        actions.answerInlineAsk(threadId, askId, answer)
+    override suspend fun answerInlineAsk(
+        threadId: String,
+        askId: String,
+        answer: String,
+        attachments: List<ComposerAttachment>,
+    ): CoreActionResult = actions.answerInlineAsk(threadId, askId, answer, attachments)
 
     override suspend fun dismissInlineAsk(threadId: String, askId: String): CoreActionResult =
         actions.dismissInlineAsk(threadId, askId)

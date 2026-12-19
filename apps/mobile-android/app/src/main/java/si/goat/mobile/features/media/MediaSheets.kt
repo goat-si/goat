@@ -1,6 +1,7 @@
 package si.goat.mobile.features.media
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -43,6 +45,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.MediaCapabilitiesResponse
 import si.goat.mobile.core.MediaRouteKind
 import si.goat.mobile.core.MediaStudioMode
@@ -54,13 +57,13 @@ import si.goat.mobile.ui.theme.GoatTokens
  * Options sheet, ratio glyph, and modal sheet chrome ported from
  * `MobileMediaOptionsSheet.tsx`, `mediaRatioGlyph.tsx`, and `Sheet.android.tsx`.
  */
-enum class MediaOptionKind(val title: String) {
-    MODE("Mode"),
-    MODEL("Model"),
-    RATIO("Ratio"),
-    RESOLUTION("Resolution"),
-    COUNT("Count"),
-    DURATION("Duration"),
+enum class MediaOptionKind(@StringRes val titleRes: Int) {
+    MODE(R.string.a8_media_option_mode),
+    MODEL(R.string.a8_media_option_model),
+    RATIO(R.string.a8_media_option_ratio),
+    RESOLUTION(R.string.a8_media_option_resolution),
+    COUNT(R.string.a8_media_option_count),
+    DURATION(R.string.a8_media_option_duration),
 }
 
 @Composable
@@ -83,6 +86,7 @@ internal fun MediaModalSheet(
     content: @Composable () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val closeSheetA11y = stringResource(R.string.a8_media_close_sheet)
     BackHandler(onBack = onClose)
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val maxSheetHeight = maxHeight * 0.88f
@@ -91,7 +95,7 @@ internal fun MediaModalSheet(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.45f))
                 .clickable(role = Role.Button, onClick = onClose)
-                .semantics { contentDescription = "Close sheet" },
+                .semantics { contentDescription = closeSheetA11y },
         )
         Surface(
             modifier = Modifier
@@ -139,7 +143,7 @@ fun MediaOptionsSheet(
     val colors = GoatTheme.colors
     val model = remember(capabilities, draft) { resolveMediaStudioModel(capabilities, draft) }
 
-    MediaModalSheet(title = option.title, onClose = onClose) {
+    MediaModalSheet(title = stringResource(option.titleRes), onClose = onClose) {
         if (option == MediaOptionKind.MODEL) {
             val configured = remember(capabilities, draft.mode) {
                 filterConfiguredMediaModels(capabilities, mediaStudioOperation(draft.mode))
@@ -155,7 +159,7 @@ fun MediaOptionsSheet(
             ) {
                 if (groups.isEmpty()) {
                     Text(
-                        text = "No enabled models",
+                        text = stringResource(R.string.a8_media_no_enabled_models),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -163,7 +167,7 @@ fun MediaOptionsSheet(
                     groups.forEach { group ->
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = routeGroupTitle(group.routeKind),
+                                text = stringResource(routeGroupTitleRes(group.routeKind)),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                                 modifier = Modifier
@@ -176,7 +180,7 @@ fun MediaOptionsSheet(
                                 OptionChoiceCard(
                                     label = candidate.displayName,
                                     selected = isSelected,
-                                    trailingTag = routeShortLabel(mediaModelRouteKind(candidate)),
+                                    trailingTag = stringResource(routeShortLabelRes(mediaModelRouteKind(candidate))),
                                     showCheckmark = true,
                                     onClick = {
                                         onUpdateDraft { prev ->
@@ -213,11 +217,17 @@ fun MediaOptionsSheet(
         data class ChoiceItem(val value: String, val label: String, val subtitle: String? = null)
 
         val choices: List<ChoiceItem> = when (option) {
-            MediaOptionKind.MODE -> MediaStudioMode.entries.map { ChoiceItem(it.name, it.label) }
-            MediaOptionKind.RATIO -> ratios.map { ChoiceItem(it, it, formatMobileRatioDescriptor(it)) }
+            MediaOptionKind.MODE -> MediaStudioMode.entries.map { ChoiceItem(it.name, stringResource(it.labelRes())) }
+            MediaOptionKind.RATIO -> ratios.map { r ->
+                ChoiceItem(r, r, formatMobileRatioDescriptorRes(r)?.let { stringResource(it) })
+            }
             MediaOptionKind.RESOLUTION -> resolutions.map { ChoiceItem(it, it) }
-            MediaOptionKind.DURATION -> durations.map { ChoiceItem(it.toString(), "${it}s") }
-            MediaOptionKind.COUNT -> (1..MEDIA_STUDIO_MAX_COUNT).map { ChoiceItem(it.toString(), "×$it") }
+            MediaOptionKind.DURATION -> durations.map {
+                ChoiceItem(it.toString(), stringResource(R.string.a8_media_seconds, it))
+            }
+            MediaOptionKind.COUNT -> (1..MEDIA_STUDIO_MAX_COUNT).map {
+                ChoiceItem(it.toString(), stringResource(R.string.a8_media_count_times, it))
+            }
             MediaOptionKind.MODEL -> emptyList()
         }
 
@@ -346,8 +356,10 @@ private fun OptionChoiceCard(
     }
 }
 
-private fun routeGroupTitle(kind: MediaRouteKind): String =
-    if (kind == MediaRouteKind.BYOS_CLI) "Subscription CLI" else "API key"
+@StringRes
+private fun routeGroupTitleRes(kind: MediaRouteKind): Int =
+    if (kind == MediaRouteKind.BYOS_CLI) R.string.a8_media_route_subscription_cli else R.string.a8_media_route_api_key
 
-private fun routeShortLabel(kind: MediaRouteKind): String =
-    if (kind == MediaRouteKind.BYOS_CLI) "CLI" else "API"
+@StringRes
+private fun routeShortLabelRes(kind: MediaRouteKind): Int =
+    if (kind == MediaRouteKind.BYOS_CLI) R.string.a8_media_route_short_cli else R.string.a8_media_route_short_api

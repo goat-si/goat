@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
 import kotlin.math.roundToInt
+import si.goat.mobile.R
 import si.goat.mobile.core.MediaKind
 import si.goat.mobile.core.MediaLibraryItem
 import si.goat.mobile.ui.theme.GoatTheme
@@ -82,6 +84,8 @@ internal fun MediaMasonryTile(
         }
     }
 
+    val fallbackTitle = stringResource(R.string.a8_media_title)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -89,7 +93,7 @@ internal fun MediaMasonryTile(
             .clip(RoundedCornerShape(12.dp))
             .background(colors.groupedCard)
             .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = item.prompt.ifBlank { "Media" } },
+            .semantics { contentDescription = item.prompt.ifBlank { fallbackTitle } },
     ) {
         val loaded = bitmap
         if (loaded != null && thumbPath != null) {
@@ -120,7 +124,7 @@ internal fun MediaMasonryTile(
                     item.durationMs?.let { duration ->
                         Surface(shape = CircleShape, color = colors.card) {
                             Text(
-                                text = "${(duration / 1000.0).roundToInt()}s",
+                                text = stringResource(R.string.a8_media_seconds, (duration / 1000.0).roundToInt()),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.foreground,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -181,16 +185,14 @@ internal fun MediaLibraryEmptyView(
             )
         }
         Text(
-            text = if (isFiltered) "Nothing here yet" else "No media",
+            text = stringResource(if (isFiltered) R.string.a8_media_empty_filtered_title else R.string.a8_media_empty_title),
             style = MaterialTheme.typography.titleMedium,
             color = colors.foreground,
         )
         Text(
-            text = if (isFiltered) {
-                "Items matching this filter will appear here."
-            } else {
-                "Describe an image or video below, or start with an idea."
-            },
+            text = stringResource(
+                if (isFiltered) R.string.a8_media_empty_filtered_message else R.string.a8_media_empty_message,
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
             textAlign = TextAlign.Center,
@@ -206,7 +208,7 @@ internal fun MediaLibraryEmptyView(
                     .clickable(role = Role.Button, onClick = onShowAll),
             ) {
                 Text(
-                    text = "Show all",
+                    text = stringResource(R.string.a8_media_show_all),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foreground,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -217,7 +219,11 @@ internal fun MediaLibraryEmptyView(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                listOf("Quiet landscape", "Paper sculpture", "Night city").forEach { prompt ->
+                listOf(
+                    stringResource(R.string.a8_media_starter_landscape),
+                    stringResource(R.string.a8_media_starter_sculpture),
+                    stringResource(R.string.a8_media_starter_night_city),
+                ).forEach { prompt ->
                     Surface(
                         shape = CircleShape,
                         color = colors.groupedCard,
@@ -280,18 +286,21 @@ internal fun PendingJobTile(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = if (running) "Generating" else "Generation failed",
+                    text = stringResource(
+                        if (running) R.string.a8_media_generating else R.string.a8_media_generation_failed,
+                    ),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                 )
                 if (running) {
+                    val cancelLabel = stringResource(R.string.a8_media_cancel)
                     Box(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(CircleShape)
                             .background(colors.card)
                             .clickable(role = Role.Button, onClick = onCancel)
-                            .semantics { contentDescription = "Cancel" },
+                            .semantics { contentDescription = cancelLabel },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -306,7 +315,7 @@ internal fun PendingJobTile(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (running) {
                     Text(
-                        text = "${elapsedSeconds}s",
+                        text = stringResource(R.string.a8_media_seconds, elapsedSeconds.toInt()),
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.foreground,
                     )
@@ -318,16 +327,24 @@ internal fun PendingJobTile(
                         overflow = TextOverflow.Ellipsis,
                     )
                 } else {
+                    val resolvedError = when (val err = job.error) {
+                        is MediaText.Raw -> sanitizeMobileMediaError(
+                            err.text,
+                            MediaText.Res(R.string.a8_media_generation_failed),
+                        ).resolve()
+                        is MediaText.Res -> err.resolve()
+                        null -> stringResource(R.string.a8_media_generation_failed)
+                    }
                     Text(
-                        text = sanitizeMobileMediaError(job.error, "Generation failed"),
+                        text = resolvedError,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PendingActionChip("Retry", onRetry)
-                        PendingActionChip("Dismiss", onDismiss)
+                        PendingActionChip(stringResource(R.string.a8_media_retry), onRetry)
+                        PendingActionChip(stringResource(R.string.a8_media_dismiss), onDismiss)
                     }
                 }
             }

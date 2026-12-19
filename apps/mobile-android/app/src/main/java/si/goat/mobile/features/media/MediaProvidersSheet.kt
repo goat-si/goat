@@ -1,5 +1,6 @@
 package si.goat.mobile.features.media
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -42,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.MediaCapabilitiesResponse
 import si.goat.mobile.core.MediaCliAuthState
 import si.goat.mobile.core.MediaProviderStatus
@@ -63,13 +66,13 @@ fun MediaProvidersSheet(
     val scope = rememberCoroutineScope()
     val draftKeys = remember { mutableStateMapOf<String, String>() }
     var busyProvider by remember { mutableStateOf<String?>(null) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    var errorText by remember { mutableStateOf<MediaText?>(null) }
 
     val providers = capabilities?.providers.orEmpty()
     val localProviders = remember(providers) { providers.filter { it.routeKind == MediaRouteKind.BYOS_CLI } }
     val byokProviders = remember(providers) { providers.filter { it.routeKind == MediaRouteKind.BYOK } }
 
-    MediaModalSheet(title = "Providers", onClose = onClose) {
+    MediaModalSheet(title = stringResource(R.string.a8_media_providers), onClose = onClose) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -78,7 +81,7 @@ fun MediaProvidersSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Only enabled and ready providers appear in the model picker.",
+                text = stringResource(R.string.a8_media_providers_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -90,7 +93,7 @@ fun MediaProvidersSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = err,
+                        text = err.resolve(),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foreground,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -99,7 +102,7 @@ fun MediaProvidersSheet(
             }
             if (localProviders.isEmpty() && byokProviders.isEmpty()) {
                 Text(
-                    text = "No media providers are available on this host.",
+                    text = stringResource(R.string.a8_media_no_providers),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                     modifier = Modifier
@@ -109,7 +112,7 @@ fun MediaProvidersSheet(
             }
             if (localProviders.isNotEmpty()) {
                 ProviderSection(
-                    title = "Subscription & local",
+                    title = stringResource(R.string.a8_media_section_subscription_local),
                     providers = localProviders,
                     busyProvider = busyProvider,
                     draftKeys = draftKeys,
@@ -118,7 +121,9 @@ fun MediaProvidersSheet(
                             busyProvider = p.provider
                             errorText = null
                             val err = onToggleProvider(p.provider, !p.enabled)
-                            if (err != null) errorText = sanitizeMobileMediaError(err, "Could not update provider")
+                            if (err != null) {
+                                errorText = sanitizeMobileMediaError(err, MediaText.Res(R.string.a8_media_err_update_provider))
+                            }
                             busyProvider = null
                         }
                     },
@@ -128,7 +133,7 @@ fun MediaProvidersSheet(
             }
             if (byokProviders.isNotEmpty()) {
                 ProviderSection(
-                    title = "API keys",
+                    title = stringResource(R.string.a8_media_section_api_keys),
                     providers = byokProviders,
                     busyProvider = busyProvider,
                     draftKeys = draftKeys,
@@ -137,7 +142,9 @@ fun MediaProvidersSheet(
                             busyProvider = p.provider
                             errorText = null
                             val err = onToggleProvider(p.provider, !p.enabled)
-                            if (err != null) errorText = sanitizeMobileMediaError(err, "Could not update provider")
+                            if (err != null) {
+                                errorText = sanitizeMobileMediaError(err, MediaText.Res(R.string.a8_media_err_update_provider))
+                            }
                             busyProvider = null
                         }
                     },
@@ -149,7 +156,7 @@ fun MediaProvidersSheet(
                                 errorText = null
                                 val err = onSaveKey(provider, trimmed)
                                 if (err != null) {
-                                    errorText = sanitizeMobileMediaError(err, "Could not save API key")
+                                    errorText = sanitizeMobileMediaError(err, MediaText.Res(R.string.a8_media_err_save_api_key))
                                 } else {
                                     draftKeys[provider] = ""
                                 }
@@ -162,7 +169,9 @@ fun MediaProvidersSheet(
                             busyProvider = provider
                             errorText = null
                             val err = onDeleteKey(provider)
-                            if (err != null) errorText = sanitizeMobileMediaError(err, "Could not remove API key")
+                            if (err != null) {
+                                errorText = sanitizeMobileMediaError(err, MediaText.Res(R.string.a8_media_err_remove_api_key))
+                            }
                             busyProvider = null
                         }
                     },
@@ -213,7 +222,11 @@ private fun ProviderSection(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(p.displayName, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                            Text(providerStatusLabel(p), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                            Text(
+                                stringResource(providerStatusLabelRes(p)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundMuted,
+                            )
                         }
                         Switch(
                             checked = p.enabled,
@@ -235,7 +248,10 @@ private fun ProviderSection(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val placeholder = if (p.hasStoredKey) "Replace key" else "Enter API key"
+                            val placeholder = stringResource(
+                                if (p.hasStoredKey) R.string.a8_media_replace_key else R.string.a8_media_enter_api_key,
+                            )
+                            val apiKeyA11y = stringResource(R.string.a8_media_provider_api_key_a11y, p.displayName)
                             BasicTextField(
                                 value = keyVal,
                                 onValueChange = { draftKeys[p.provider] = it },
@@ -250,7 +266,7 @@ private fun ProviderSection(
                                 cursorBrush = SolidColor(colors.focus),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .semantics { contentDescription = "${p.displayName} API key" },
+                                    .semantics { contentDescription = apiKeyA11y },
                                 decorationBox = { inner ->
                                     Box(
                                         modifier = Modifier
@@ -270,13 +286,13 @@ private fun ProviderSection(
                                 },
                             )
                             ProviderActionChip(
-                                label = "Save",
+                                label = stringResource(R.string.a8_media_save),
                                 enabled = !busy && keyVal.trim().isNotEmpty(),
                                 onClick = { onSaveKey(p.provider, keyVal) },
                             )
                             if (p.hasStoredKey) {
                                 ProviderActionChip(
-                                    label = "Remove",
+                                    label = stringResource(R.string.a8_media_remove),
                                     enabled = !busy,
                                     onClick = { onDeleteKey(p.provider) },
                                 )
@@ -318,17 +334,18 @@ private fun ProviderActionChip(
     }
 }
 
-private fun providerStatusLabel(p: MediaProviderStatus): String {
+@StringRes
+private fun providerStatusLabelRes(p: MediaProviderStatus): Int {
     if (p.routeKind == MediaRouteKind.BYOK) {
         return when {
-            p.hasStoredKey -> "Key saved"
-            p.detected -> "From environment"
-            else -> "Not set"
+            p.hasStoredKey -> R.string.a8_media_status_key_saved
+            p.detected -> R.string.a8_media_status_from_env
+            else -> R.string.a8_media_status_not_set
         }
     }
     return when (mediaProviderCliAuth(p)) {
-        MediaCliAuthState.NOT_INSTALLED -> "Not installed"
-        MediaCliAuthState.NOT_SIGNED_IN -> "Not signed in"
-        MediaCliAuthState.SIGNED_IN -> "Signed in"
+        MediaCliAuthState.NOT_INSTALLED -> R.string.a8_media_status_not_installed
+        MediaCliAuthState.NOT_SIGNED_IN -> R.string.a8_media_status_not_signed_in
+        MediaCliAuthState.SIGNED_IN -> R.string.a8_media_status_signed_in
     }
 }

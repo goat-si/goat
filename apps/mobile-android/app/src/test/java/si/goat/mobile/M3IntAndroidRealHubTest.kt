@@ -227,7 +227,7 @@ class M3IntAndroidRealHubTest {
                 ),
             )
             assertEquals("", deltaFlow.value)
-            assertEquals("Streaming complete!", threadFlow.value?.items?.lastOrNull()?.body)
+            assertEquals("Streaming complete!", threadFlow.value?.items?.firstOrNull()?.body)
         }
 
     @Test

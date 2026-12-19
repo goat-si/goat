@@ -47,6 +47,9 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     val sentSubscriptions = CopyOnWriteArrayList<SentSubscription>()
     val sentRawTextFrames = CopyOnWriteArrayList<Pair<String, String>>()
     val openedManagedSockets = CopyOnWriteArrayList<Pair<String, PenOpenSocketRequest>>()
+    val closedPairingIds = CopyOnWriteArrayList<String>()
+    val outboxReconnectGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
+    val outboxTakeReadyGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
     val activeSurfaces = CopyOnWriteArrayList<NativeClientSurface>()
     val shellCards = CopyOnWriteArrayList<NativeShellCardRecord>()
     val activityItems = CopyOnWriteArrayList<NativeActivityItemRecord>()
@@ -57,6 +60,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     private var registeredInboundFrameListener: ((String, String, String) -> Unit)? = null
     private var registeredSocketCloseDetailListener: ((String, String, Int, String, String?) -> Unit)? = null
     var pairPollResponses = ArrayDeque<PenPairingHttpResponse>()
+    var pairRequestInterceptor: ((pairingId: String, method: String, path: String) -> PenPairingHttpResponse)? = null
     var rpcResponder: ((SentRpc) -> Pair<Boolean, String>)? = null
     var activeMarkdown: String? = null
     var quiesceCount: Int = 0
@@ -249,9 +253,13 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         body: String,
         timeoutMs: Long,
     ): PenPairingHttpResponse =
-        pairPollResponses.removeFirstOrNull() ?: PenPairingHttpResponse(500, "{}")
+        pairRequestInterceptor?.invoke(pairingId, method, path)
+            ?: pairPollResponses.removeFirstOrNull()
+            ?: PenPairingHttpResponse(500, "{}")
 
-    override fun pairClose(pairingId: String) = Unit
+    override fun pairClose(pairingId: String) {
+        closedPairingIds.add(pairingId)
+    }
 
     override fun queryShellCards(environmentId: String?, limit: Int): List<NativeShellCardRecord> =
         shellCards.filter { environmentId == null || it.environmentId == environmentId }.take(limit)
@@ -291,15 +299,19 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         socketGeneration: Long,
         nowMs: Long,
         maxEntries: Int,
-    ): List<NativeOutboxEntryRecord> =
-        outbox.filter { it.environmentId == environmentId && it.status == OutboxStatus.QUEUED }.take(maxEntries)
+    ): List<NativeOutboxEntryRecord> {
+        outboxTakeReadyGenerations.add(environmentId to socketGeneration)
+        return outbox.filter { it.environmentId == environmentId && it.status == OutboxStatus.QUEUED }.take(maxEntries)
+    }
 
     override fun onOutboxSocketReconnected(
         environmentId: String,
         newSocketGeneration: Long,
         nowMs: Long,
-    ): List<NativeOutboxEntryRecord> =
-        outbox.filter { it.environmentId == environmentId }
+    ): List<NativeOutboxEntryRecord> {
+        outboxReconnectGenerations.add(environmentId to newSocketGeneration)
+        return outbox.filter { it.environmentId == environmentId }
+    }
 
     override fun ackOutboxDelivered(clientRequestId: String, nowMs: Long) {
         outbox.removeAll { it.clientRequestId == clientRequestId }

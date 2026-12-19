@@ -351,8 +351,9 @@ class M3IntAndroidRound4FixesTest {
         ]}"""
         val parsed = LiveGoatCoreClientProjections.parseThreadPage(pageJson)
         val userItems = parsed.items.filter { it.kind == ThreadMessageKind.USER }
-        assertEquals(listOf("Echoed prompt", "Unechoed prompt"), userItems.map { it.body })
-        assertEquals("in-1", userItems[0].id)
+        // parseThreadPage returns newest-first for Compose LazyColumn(reverseLayout = true) (N13-301).
+        assertEquals(listOf("Unechoed prompt", "Echoed prompt"), userItems.map { it.body })
+        assertEquals("in-1", userItems[1].id)
         val askItem = parsed.items.firstOrNull { it.ask?.askId == "req-q-1" }
         assertNotNull("Expected ask item in parsed thread page", askItem)
         assertEquals("Compact", askItem?.ask?.selectedAnswer)

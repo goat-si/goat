@@ -107,6 +107,18 @@ pub fn router(
             post(post_decide_approval).options(preflight_post),
         )
         .route(
+            goat2_contracts::CONNECTORS_TOOL_TIER_PATH,
+            post(post_tool_tier).options(preflight_post),
+        )
+        .route(
+            goat2_contracts::CONNECTORS_DEFAULT_WRITE_TIER_PATH,
+            post(post_default_write_tier).options(preflight_post),
+        )
+        .route(
+            goat2_contracts::CONNECTORS_BOT_READONLY_ALLOW_REVOKE_PATH,
+            post(post_revoke_bot_read_only_allow).options(preflight_post),
+        )
+        .route(
             CONNECTORS_VAULT_SECRET_PATH,
             post(post_vault_secret).options(preflight_post),
         )
@@ -137,6 +149,18 @@ pub fn phone_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
             post(post_revoke_grant),
         )
         .route(CONNECTORS_APPROVAL_DECIDE_PATH, post(post_decide_approval))
+        .route(
+            goat2_contracts::CONNECTORS_TOOL_TIER_PATH,
+            post(post_tool_tier),
+        )
+        .route(
+            goat2_contracts::CONNECTORS_DEFAULT_WRITE_TIER_PATH,
+            post(post_default_write_tier),
+        )
+        .route(
+            goat2_contracts::CONNECTORS_BOT_READONLY_ALLOW_REVOKE_PATH,
+            post(post_revoke_bot_read_only_allow),
+        )
         .route(CONNECTORS_VAULT_SECRET_PATH, post(post_vault_secret))
         .route(CONNECTORS_OAUTH_LOGIN_PATH, post(post_phone_oauth_login))
         .route(
@@ -1128,6 +1152,116 @@ async fn post_revoke_grant(
     }
 }
 
+/// Lane W2-B12: a 400 for a policy choice the host does not allow (nothing changed).
+fn policy_400(err: &goat2_host_ports::connectors::tool_policy::ToolPolicyError) -> Response {
+    let status = match err {
+        goat2_host_ports::connectors::tool_policy::ToolPolicyError::Io(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+        _ => StatusCode::BAD_REQUEST,
+    };
+    json_response(
+        status,
+        json!({ "code": err.code(), "message": err.to_string() }),
+    )
+}
+
+/// `POST /api/connectors/tool-tiers`: set or clear one per-tool approval tier.
+async fn post_tool_tier(
+    State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
+        return *r;
+    }
+    let req: goat2_contracts::ConnectorToolTierUpdateRequest =
+        match read_json(&s, &headers, body).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let svc = match service_or_503(&s, &headers) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match svc.set_tool_tier(&req.connector_id, &req.tool_name, req.tier) {
+        Ok(()) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "updated": true })),
+        ),
+        Err(err) => finish(&s, &headers, policy_400(&err)),
+    }
+}
+
+/// `POST /api/connectors/default-write-tier`: the tier of write tools without their own.
+async fn post_default_write_tier(
+    State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
+        return *r;
+    }
+    let req: goat2_contracts::ConnectorDefaultWriteTierRequest =
+        match read_json(&s, &headers, body).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let svc = match service_or_503(&s, &headers) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match svc.tool_tiers.set_default_write_tier(req.tier) {
+        Ok(()) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "updated": true })),
+        ),
+        Err(err) => finish(&s, &headers, policy_400(&err)),
+    }
+}
+
+/// `POST /api/connectors/bot-readonly-allows/revoke`: remove one exact per-bot allow.
+async fn post_revoke_bot_read_only_allow(
+    State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
+        return *r;
+    }
+    let req: goat2_contracts::BotReadOnlyAllowRevokeRequest =
+        match read_json(&s, &headers, body).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let svc = match service_or_503(&s, &headers) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match svc.bot_read_only_allows.revoke(&req) {
+        Ok(revoked) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "revoked": revoked })),
+        ),
+        Err(err) => finish(&s, &headers, policy_400(&err)),
+    }
+}
+
 async fn post_decide_approval(
     State(s): State<ConnectorsHttpState>,
     RawQuery(query): RawQuery,
@@ -1149,12 +1283,24 @@ async fn post_decide_approval(
         Err(r) => return *r,
     };
     let now = ConnectorService::now_ms();
-    match svc.decide_approval(
+    // Lane W2-B12: a scope the card does not offer is a 400 before anything is consumed.
+    if let Err(err) = svc.validate_decision_scope(&req.approval_id, req.approve, req.scope, now) {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "approval_scope_not_offered", "message": err.to_string() }),
+            ),
+        );
+    }
+    match svc.decide_approval_with_scope(
         ApprovalActor::AuthenticatedHuman,
         &req.approval_id,
         &req.approval_hash,
         req.approve,
         now,
+        req.scope,
     ) {
         Ok(outcome) => {
             // P1-5: If an InstallPreview was approved, register its MCP server in settings too.
@@ -1302,6 +1448,27 @@ async fn post_decide_approval(
                                 ),
                             );
                         }
+                    }
+                    // Lane W2-B12: approving an external-action card issued a single-use receipt
+                    // bound to its request id (and the exact allow or grant its scope asked for);
+                    // the agent's identical retry spends it at dispatch.
+                    goat2_contracts::ConnectorApprovalPreview::ExternalAction {
+                        request_id,
+                        ..
+                    } => {
+                        return finish(
+                            &s,
+                            &headers,
+                            json_response(
+                                StatusCode::OK,
+                                json!({
+                                    "decided": true,
+                                    "approved": true,
+                                    "requestId": request_id,
+                                    "scope": req.scope,
+                                }),
+                            ),
+                        );
                     }
                 }
             }

@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lane A8 localized strings from RN apps/mobile/src/i18n/translations/*.json (pass-7 N8-307). -->
+<resources>
+    <string name="a8_media_title">媒体</string>
+    <string name="a8_media_connect_host_title">连接主机</string>
+    <string name="a8_media_connect_host_message">连接到 GOAT 主机即可浏览媒体库并生成内容。</string>
+    <string name="a8_media_filter_all">全部</string>
+    <string name="a8_media_filter_images">图片</string>
+    <string name="a8_media_filter_videos">视频</string>
+    <string name="a8_media_filter_saved">已保存</string>
+    <string name="a8_media_cancel">取消</string>
+    <string name="a8_media_providers">提供方</string>
+    <string name="a8_media_choose_image">选择图片</string>
+    <string name="a8_media_load_failed">加载失败</string>
+    <string name="a8_media_load_failed_message">请检查主机连接后重试。</string>
+    <string name="a8_media_retry">重试</string>
+    <string name="a8_media_empty_filtered_title">这里还没有内容</string>
+    <string name="a8_media_empty_title">暂无媒体</string>
+    <string name="a8_media_empty_filtered_message">符合此筛选条件的项目将显示在这里。</string>
+    <string name="a8_media_empty_message">在下方描述图片或视频，或选择一个灵感开始。</string>
+    <string name="a8_media_show_all">全部显示</string>
+    <string name="a8_media_starter_landscape">宁静的风景</string>
+    <string name="a8_media_starter_sculpture">纸雕</string>
+    <string name="a8_media_starter_night_city">夜晚的城市</string>
+    <string name="a8_media_generating">生成中</string>
+    <string name="a8_media_generation_failed">生成失败</string>
+    <string name="a8_media_seconds">%1$d秒</string>
+    <string name="a8_media_dismiss">忽略</string>
+    <string name="a8_media_remove_image">移除图片</string>
+    <string name="a8_media_mode_image">图像</string>
+    <string name="a8_media_mode_video">视频</string>
+    <string name="a8_media_mode_edit">编辑</string>
+    <string name="a8_media_pick_image">选择图片</string>
+    <string name="a8_media_no_enabled_models">暂无已启用模型</string>
+    <string name="a8_media_too_many_refs">参考图片过多</string>
+    <string name="a8_media_library">资料库</string>
+    <string name="a8_media_photos">照片</string>
+    <string name="a8_media_could_not_add_image">无法添加图片</string>
+    <string name="a8_media_add_image">添加图片</string>
+    <string name="a8_media_describe_placeholder">输入描述…</string>
+    <string name="a8_media_prompt">提示词</string>
+    <string name="a8_media_connect_key">连接密钥</string>
+    <string name="a8_media_choose_model">选择模型</string>
+    <string name="a8_media_count_times">×%1$d</string>
+    <string name="a8_media_generate">生成</string>
+    <string name="a8_media_err_update_provider">无法更新提供方</string>
+    <string name="a8_media_err_save_api_key">无法保存 API 密钥</string>
+    <string name="a8_media_err_remove_api_key">无法移除 API 密钥</string>
+    <string name="a8_media_status_key_saved">已保存密钥</string>
+    <string name="a8_media_status_from_env">来自环境变量</string>
+    <string name="a8_media_status_not_set">未设置</string>
+    <string name="a8_media_status_not_installed">未安装</string>
+    <string name="a8_media_status_not_signed_in">未登录</string>
+    <string name="a8_media_status_signed_in">已登录</string>
+    <string name="a8_media_provider_api_key_a11y">%1$s API 密钥</string>
+    <string name="a8_media_replace_key">替换密钥</string>
+    <string name="a8_media_enter_api_key">输入 API 密钥</string>
+    <string name="a8_media_save">保存</string>
+    <string name="a8_media_remove">移除</string>
+    <string name="a8_media_providers_hint">仅已启用且就绪的提供方会显示在模型选择器中。</string>
+    <string name="a8_media_no_providers">此主机上没有可用的媒体服务商。</string>
+    <string name="a8_media_section_subscription_local">订阅与本地 CLI</string>
+    <string name="a8_media_section_api_keys">API 密钥</string>
+    <string name="a8_media_route_subscription_cli">订阅 CLI</string>
+    <string name="a8_media_route_api_key">API 密钥</string>
+    <string name="a8_media_route_short_cli">CLI</string>
+    <string name="a8_media_route_short_api">API</string>
+    <string name="a8_media_option_mode">模式</string>
+    <string name="a8_media_option_model">模型</string>
+    <string name="a8_media_option_ratio">比例</string>
+    <string name="a8_media_option_resolution">分辨率</string>
+    <string name="a8_media_option_count">数量</string>
+    <string name="a8_media_option_duration">时长</string>
+    <string name="a8_media_unavailable">媒体不可用</string>
+    <string name="a8_media_loading">加载中</string>
+    <string name="a8_media_unable_to_share">无法分享</string>
+    <string name="a8_media_please_try_again">请重试。</string>
+    <string name="a8_media_delete_title">删除媒体？</string>
+    <string name="a8_media_delete_message">此操作无法撤销。</string>
+    <string name="a8_media_delete">删除</string>
+    <string name="a8_media_close">关闭</string>
+    <string name="a8_media_info">信息</string>
+    <string name="a8_media_before">之前</string>
+    <string name="a8_media_after">之后</string>
+    <string name="a8_media_share">分享</string>
+    <string name="a8_media_favorite">收藏</string>
+    <string name="a8_media_reuse">再次使用</string>
+    <string name="a8_media_copied">已复制</string>
+    <string name="a8_media_copy">复制</string>
+    <string name="a8_media_unable_to_copy">无法复制</string>
+    <string name="a8_media_video_unavailable">视频不可用</string>
+    <string name="a8_media_video_retry">重试加载视频</string>
+    <string name="a8_media_video_loading">正在加载视频</string>
+    <string name="a8_media_video_play">播放</string>
+    <string name="a8_media_video_pause">暂停</string>
+    <string name="a8_media_ratio_square">方形</string>
+    <string name="a8_media_ratio_widescreen">宽屏</string>
+    <string name="a8_media_ratio_vertical">竖向</string>
+    <string name="a8_media_ratio_classic">经典</string>
+    <string name="a8_media_ratio_portrait">竖屏</string>
+    <string name="a8_media_ratio_landscape">横屏</string>
+    <string name="a8_media_ratio_cinema">电影宽屏</string>
+    <string name="a8_media_err_rate_limit">请求过于频繁。请稍后再试。</string>
+    <string name="a8_media_err_auth">身份验证失败。请检查你的服务商账号或 API 密钥。</string>
+    <string name="a8_media_err_network">无法连接到主机。请检查网络后重试。</string>
+    <string name="a8_media_err_safety">请求被安全过滤器拦截。请尝试调整提示词。</string>
+    <string name="a8_media_err_timeout">请求超时。请重试。</string>
+    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
+    <!-- RN untranslated (Dialog.alert default) -->
+    <string name="a8_media_ok">OK</string>
+    <!-- RN untranslated (Android modal sheet scrim TalkBack label (not in RN en.json)) -->
+    <string name="a8_media_close_sheet">Close sheet</string>
+    <!-- RN untranslated (Android viewer dialog scrim TalkBack label (not in RN en.json)) -->
+    <string name="a8_media_dismiss_dialog">Dismiss dialog</string>
+    <!-- RN untranslated (useMobileMediaStudio.ts) -->
+    <string name="a8_media_err_load_library">Could not load the library.</string>
+    <!-- RN untranslated (useMobileMediaStudio.ts) -->
+    <string name="a8_media_err_load_more">Could not load more.</string>
+    <!-- RN untranslated (capabilitiesStore.ts) -->
+    <string name="a8_media_err_load_capabilities">Failed to load media capabilities.</string>
+    <!-- RN untranslated (useMobileMediaStudio.ts) -->
+    <string name="a8_media_err_update_item">Could not update the item.</string>
+    <!-- RN untranslated (useMobileMediaStudio.ts) -->
+    <string name="a8_media_err_delete_item">Could not delete the item.</string>
+    <!-- RN untranslated (useMobileMediaStudio.ts) -->
+    <string name="a8_media_err_generation_failed_period">Generation failed.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_output_control_chars">Output path cannot contain control characters.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_output_parent_dir">Output path cannot traverse parent directories (\'..\').</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_empty_image_prompt">Enter a prompt to generate an image.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_sunset_model">That model has been retired by its provider.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_transparent_jpeg">Transparent backgrounds require PNG or WebP output.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_too_many_refs">This model accepts at most %1$d reference images.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_empty_video_prompt">Enter a prompt to generate a video.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_sora_retired">OpenAI Sora video API is retired. Choose xAI Grok Imagine Video or Google Veo / Gemini Omni.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_r2v_cap">Reference-to-video on this model is capped at 720p.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_keyframe_range">Keyframe at %1$ss is outside 0-%2$ds.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_keyframe_collision">Keyframes must be separated by at least 1/3 second.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
+    <string name="a8_media_val_no_model">No model is available.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
+    <string name="a8_media_val_pick_edit_image">Pick an image to edit.</string>
+    <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
+    <string name="a8_media_pick_unsupported_type">Unsupported file type for \'%1$s\'.</string>
+    <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
+    <string name="a8_media_pick_too_large">\'%1$s\' exceeds the 10 MB attachment limit.</string>
+    <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
+    <string name="a8_media_pick_unreadable">Failed to read \'%1$s\'.</string>
+    <!-- RN untranslated (MediaAndroidShare.kt) -->
+    <string name="a8_media_err_share_prepare">Unable to prepare media for sharing</string>
+</resources>

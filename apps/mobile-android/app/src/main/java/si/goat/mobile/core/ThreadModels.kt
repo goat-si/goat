@@ -163,6 +163,11 @@ data class ThreadDetailSnapshot(
     val outbox: List<OutboxMessageItem> = emptyList(),
     val suggestions: List<ComposerSuggestion> = emptyList(),
     val isOffline: Boolean = false,
+    /**
+     * RN ThreadRouteScreen `localWorkspaceAvailable`: a remote thread, or a cloud thread whose state shows the local
+     * workspace. Git controls need it (ThreadHeader.tsx:171-177). The live client fills it; demo threads are local.
+     */
+    val localWorkspaceAvailable: Boolean = true,
     val projectName: String = "",
     val runBoundaries: List<ThreadRunBoundary> = emptyList(),
 )

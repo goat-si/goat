@@ -7,6 +7,7 @@ import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.domainkit.registerGitNotesMediaDestinations
 import si.goat.mobile.features.goatbotfull.registerGoatBot
 import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
+import si.goat.mobile.features.richcontent.registerRichContentDestinations
 import si.goat.mobile.features.settingssuite.registerSettingsSuite
 import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -35,6 +36,7 @@ class WorkspaceDestinationsUniqueRegistrationTest {
             "settings" to names { registerSettingsSuite(coreClient) },
             "goat bot" to names { registerGoatBot(coreClient) },
             "git, notes and media" to names { registerGitNotesMediaDestinations(coreClient) },
+            "rich content" to names { registerRichContentDestinations(coreClient) },
         )
         lanes.forEach { (lane, routes) -> assertTrue("$lane registers no route", routes.isNotEmpty()) }
         val owners = mutableMapOf<GoatRouteName, MutableList<String>>()
@@ -67,10 +69,15 @@ class WorkspaceDestinationsUniqueRegistrationTest {
             addAll(names { registerSettingsSuite(coreClient) })
             addAll(names { registerGoatBot(coreClient) })
             addAll(names { registerGitNotesMediaDestinations(coreClient) })
+            addAll(names { registerRichContentDestinations(coreClient) })
         }
         assertEquals(expected, all)
         assertTrue(GoatRouteName.Settings in all)
         assertTrue(GoatRouteName.GoatBot in all)
+        // The draft attachment viewer is registered by lane A9 through registerNewTaskAttachmentDestination.
+        assertTrue(GoatRouteName.ArtifactViewer in all)
+        assertTrue(GoatRouteName.ThreadAttachment in all)
+        assertTrue(GoatRouteName.ThreadMcpApp in all)
     }
 
     private fun names(block: GoatDestinationRegistry.() -> Unit): Set<GoatRouteName> =

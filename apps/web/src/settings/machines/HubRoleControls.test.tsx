@@ -274,4 +274,102 @@ describe("HubRoleControls", () => {
     expect(el.querySelector("[data-home-unassigned-note]")).not.toBeNull();
     expect(el.querySelectorAll("[data-home-voter-row]").length).toBe(3);
   });
+
+  it("demotes sleep-prone voters to standby (3 -> 1) and reverse-promotes standbys (1 -> 3) on MachinesHomeSubpage (#6394)", async () => {
+    const mini = makeMachine("mac-mini", "Mac mini");
+    const mbp = makeMachine("mbp", "MacBook Pro");
+    const ec2 = makeMachine("aws-dev", "aws-dev", { state: "offline" });
+    const lap2 = makeMachine("lap-2", "MacBook Air");
+    const snap3: FleetSnapshot = {
+      machines: [mini, mbp, ec2, lap2],
+      alerts: [],
+      controlPlane: {
+        state: "healthy",
+        homeNodeId: "mac-mini",
+        leaderNodeId: "mac-mini",
+        voterNodeIds: ["mac-mini", "mbp", "aws-dev"],
+        learnerNodeIds: ["lap-2"],
+      },
+      home: { nodeId: "mac-mini", voterCount: 3, voterNodeIds: ["mac-mini", "mbp", "aws-dev"], healthy: true },
+    };
+    const onSetVoters = vi.fn().mockResolvedValue({
+      voterNodeIds: ["mac-mini"],
+      learnerNodeIds: ["mbp", "aws-dev", "lap-2"],
+      previousVoterNodeIds: ["mac-mini", "mbp", "aws-dev"],
+      changed: true,
+    });
+
+    const el = render(
+      <MachinesHomeSubpage snapshot={snap3} live onBack={vi.fn()} onSetHome={vi.fn()} onSetVoters={onSetVoters} />,
+    );
+    expect(el.querySelectorAll("[data-home-voter-row]").length).toBe(3);
+    expect(el.querySelectorAll("[data-home-standby-row]").length).toBe(1);
+
+    const demoteBtn = el.querySelector<HTMLButtonElement>('[data-home-voter-demote="mbp"]');
+    expect(demoteBtn).not.toBeNull();
+    act(() => demoteBtn?.click());
+
+    const confirmBtn = el.querySelector<HTMLButtonElement>("[data-home-voter-demote-submit]");
+    expect(confirmBtn).not.toBeNull();
+    await act(async () => {
+      confirmBtn?.click();
+    });
+    expect(onSetVoters).toHaveBeenCalledWith(["mac-mini"], { confirmShrink: true });
+
+    // Reverse promote 1 -> 3 using Choose voters editor.
+    const onPromoteVoters = vi.fn().mockResolvedValue({
+      voterNodeIds: ["mac-mini", "mbp", "lap-2"],
+      learnerNodeIds: [],
+      previousVoterNodeIds: ["mac-mini"],
+      changed: true,
+    });
+    const snap1: FleetSnapshot = {
+      machines: [mini, mbp, lap2],
+      alerts: [],
+      controlPlane: {
+        state: "healthy",
+        homeNodeId: "mac-mini",
+        leaderNodeId: "mac-mini",
+        voterNodeIds: ["mac-mini"],
+        learnerNodeIds: ["mbp", "lap-2"],
+      },
+      home: { nodeId: "mac-mini", voterCount: 1, voterNodeIds: ["mac-mini"], healthy: true },
+    };
+    const el1 = render(
+      <MachinesHomeSubpage snapshot={snap1} live onBack={vi.fn()} onSetHome={vi.fn()} onSetVoters={onPromoteVoters} />,
+    );
+    act(() => el1.querySelector<HTMLButtonElement>("[data-home-voter-edit]")?.click());
+    act(() => el1.querySelector<HTMLInputElement>('[data-home-voter-checkbox="mbp"]')?.click());
+    // 2 voters (even) -> Save stays disabled.
+    expect(el1.querySelector<HTMLButtonElement>("[data-home-voter-save]")?.disabled).toBe(true);
+    act(() => el1.querySelector<HTMLInputElement>('[data-home-voter-checkbox="lap-2"]')?.click());
+    // 3 voters (odd) -> Save enabled and warns about sleep-prone voters.
+    const saveBtn = el1.querySelector<HTMLButtonElement>("[data-home-voter-save]");
+    expect(saveBtn?.disabled).toBe(false);
+    expect(el1.querySelector("[data-home-voter-sleep-warning]")).not.toBeNull();
+    await act(async () => {
+      saveBtn?.click();
+    });
+    expect(onPromoteVoters).toHaveBeenCalledWith(["mac-mini", "mbp", "lap-2"], {});
+
+    // Unhealthy Raft service or offline Home hides quick-demote / editor controls (P1-3).
+    const snapUnhealthyRaft: FleetSnapshot = {
+      ...snap3,
+      controlPlane: { ...snap3.controlPlane!, raftServiceHealthy: false },
+    };
+    const elUnhealthy = render(
+      <MachinesHomeSubpage snapshot={snapUnhealthyRaft} live onBack={vi.fn()} onSetHome={vi.fn()} onSetVoters={vi.fn()} />,
+    );
+    expect(elUnhealthy.querySelector('[data-home-voter-demote="mbp"]')).toBeNull();
+    expect(elUnhealthy.querySelector("[data-home-voter-edit]")).toBeNull();
+
+    const snapOfflineHome: FleetSnapshot = {
+      ...snap3,
+      machines: [makeMachine("mac-mini", "Mac mini", { state: "offline" }), mbp, makeMachine("aws-dev", "aws-dev"), lap2],
+    };
+    const elOfflineHome = render(
+      <MachinesHomeSubpage snapshot={snapOfflineHome} live onBack={vi.fn()} onSetHome={vi.fn()} onSetVoters={vi.fn()} />,
+    );
+    expect(elOfflineHome.querySelector('[data-home-voter-demote="mbp"]')).toBeNull();
+  });
 });

@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,6 +57,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.MediaHostCalls
 import si.goat.mobile.core.MediaLibraryItem
@@ -285,6 +287,7 @@ internal fun MediaVideoPlayerView(
 
         when (state.status) {
             MediaVideoLoadStatus.ERROR -> {
+                val retryVideoA11y = stringResource(R.string.a8_media_video_retry)
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -294,7 +297,7 @@ internal fun MediaVideoPlayerView(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "Video unavailable",
+                        text = stringResource(R.string.a8_media_video_unavailable),
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White.copy(alpha = 0.8f),
                         textAlign = TextAlign.Center,
@@ -304,12 +307,12 @@ internal fun MediaVideoPlayerView(
                             .heightIn(min = 44.dp)
                             .clip(CircleShape)
                             .clickable(role = Role.Button) { state = state.onRetry() }
-                            .semantics { contentDescription = "Retry video" }
+                            .semantics { contentDescription = retryVideoA11y }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Retry",
+                            text = stringResource(R.string.a8_media_retry),
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White,
                         )
@@ -317,14 +320,18 @@ internal fun MediaVideoPlayerView(
                 }
             }
             MediaVideoLoadStatus.LOADING -> {
+                val loadingVideo = stringResource(R.string.a8_media_video_loading)
                 Text(
-                    text = "Loading video",
+                    text = loadingVideo,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.8f),
-                    modifier = Modifier.semantics { contentDescription = "Loading video" },
+                    modifier = Modifier.semantics { contentDescription = loadingVideo },
                 )
             }
             MediaVideoLoadStatus.READY -> {
+                val playPauseA11y = stringResource(
+                    if (state.isPlaying) R.string.a8_media_video_pause else R.string.a8_media_video_play,
+                )
                 Surface(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.65f),
@@ -333,7 +340,7 @@ internal fun MediaVideoPlayerView(
                         .size(64.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button) { applyPlaybackToggle() }
-                        .semantics { contentDescription = if (state.isPlaying) "Pause" else "Play" },
+                        .semantics { contentDescription = playPauseA11y },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(

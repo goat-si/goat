@@ -335,8 +335,12 @@ class CutoverGatedGoatCoreClient(
         gatedAction { it.updateComposerSelection(threadId, selection) }
     override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean) =
         gatedAction { it.respondToInlineApproval(threadId, approvalId, approve) }
-    override suspend fun answerInlineAsk(threadId: String, askId: String, answer: String) =
-        gatedAction { it.answerInlineAsk(threadId, askId, answer) }
+    override suspend fun answerInlineAsk(
+        threadId: String,
+        askId: String,
+        answer: String,
+        attachments: List<ComposerAttachment>,
+    ) = gatedAction { it.answerInlineAsk(threadId, askId, answer, attachments) }
     override suspend fun dismissInlineAsk(threadId: String, askId: String) =
         gatedAction { it.dismissInlineAsk(threadId, askId) }
     override suspend fun retryOutboxItem(threadId: String, outboxId: String) =

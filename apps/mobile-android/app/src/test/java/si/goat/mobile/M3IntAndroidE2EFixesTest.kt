@@ -295,12 +295,13 @@ class M3IntAndroidE2EFixesTest {
             bridge.emitInboundFrame("env-demo-mac", "pen-env-demo-mac-1", batchFrame)
             val feedItems = threadFlow.value?.items.orEmpty()
             assertEquals(3, feedItems.size)
-            assertEquals(ThreadMessageKind.USER, feedItems[0].kind)
-            assertEquals("Check git status", feedItems[0].body)
+            // Feed items are ordered newest-first for Compose LazyColumn(reverseLayout = true) (N13-301).
+            assertEquals(ThreadMessageKind.APPROVAL, feedItems[0].kind)
+            assertEquals(InlineDecisionState.APPROVED, feedItems[0].approval?.decisionState)
             assertEquals(ThreadMessageKind.ASSISTANT, feedItems[1].kind)
             assertEquals("All clean!", feedItems[1].body)
-            assertEquals(ThreadMessageKind.APPROVAL, feedItems[2].kind)
-            assertEquals(InlineDecisionState.APPROVED, feedItems[2].approval?.decisionState)
+            assertEquals(ThreadMessageKind.USER, feedItems[2].kind)
+            assertEquals("Check git status", feedItems[2].body)
         }
 
     @Test

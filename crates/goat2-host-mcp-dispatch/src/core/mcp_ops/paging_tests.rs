@@ -11,6 +11,8 @@ fn card(id: &str, updated_at: &str) -> ThreadCard {
         queue_held: false,
         queue_revision: None,
         pre_compaction_recommended: false,
+        execution_fence: Default::default(),
+        bot_api_origin: None,
         cache_keep_warm: None,
         interaction_mode: Default::default(),
         id: ThreadId::from(id),

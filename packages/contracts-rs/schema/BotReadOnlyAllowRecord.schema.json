@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A per-bot \"always allow\" for one exact read-only tool on one account. Kept apart from standing\ngrants; the host refuses to store one for a write or external-send tool.",
+  "properties": {
+    "accountId": {
+      "type": "string"
+    },
+    "botId": {
+      "type": "string"
+    },
+    "connectorId": {
+      "type": "string"
+    },
+    "toolName": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "botId",
+    "connectorId",
+    "accountId",
+    "toolName"
+  ],
+  "title": "BotReadOnlyAllowRecord",
+  "type": "object"
+}

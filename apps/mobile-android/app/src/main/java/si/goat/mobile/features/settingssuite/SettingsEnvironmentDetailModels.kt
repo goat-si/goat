@@ -300,7 +300,7 @@ fun parseWorktreeCleanupNumber(raw: String, maximum: Int): Result<Int?> {
     }
 }
 
-/** Preview store backing 'Studio Mac' and 'Build Box' for PreviewSettingsSuiteService. */
+/** Preview store backing the Preview machines for PreviewSettingsSuiteService. */
 internal class SettingsEnvironmentDetailPreviewStore(
     private val snapshotProvider: () -> SettingsSuiteSnapshot,
     private val snapshotUpdater: (SettingsSuiteSnapshot) -> Unit,

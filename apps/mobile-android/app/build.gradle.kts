@@ -58,6 +58,34 @@ val defaultRequiredNativeAbis = listOf("arm64-v8a", "x86_64")
 val requiredNativeAbis = configuredNativeAbis?.takeIf { it.isNotEmpty() }
     ?: defaultRequiredNativeAbis
 
+// RN Dev client (`apps/mobile`, expo-template-bare-minimum@58.0.40) signs debug APKs with its own
+// `android/app/debug.keystore` (alias `androiddebugkey`, SHA-1 5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`),
+// NOT the machine-local `~/.android/debug.keystore` used by AGP's default debug signingConfig.
+// Installing `devCutoverDebug` over RN Dev (`si.goat.goat2.mobile.dev`) via `adb install -r` requires
+// matching that keystore, otherwise Android refuses the upgrade with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+val explicitDevCutoverKeystorePath = readConfigValue(
+    "goatAndroidDevCutoverKeystoreFile",
+    "GOAT_ANDROID_DEV_CUTOVER_KEYSTORE_FILE",
+)
+val rnPrebuildDebugKeystore = rootProject.file("../mobile/android/app/debug.keystore")
+val devCutoverDebugKeystoreFile: File? = when {
+    explicitDevCutoverKeystorePath != null -> File(explicitDevCutoverKeystorePath)
+    rnPrebuildDebugKeystore.isFile -> rnPrebuildDebugKeystore
+    else -> null
+}
+val devCutoverDebugKeystorePassword = readConfigValue(
+    "goatAndroidDevCutoverKeystorePassword",
+    "GOAT_ANDROID_DEV_CUTOVER_KEYSTORE_PASSWORD",
+) ?: "android"
+val devCutoverDebugKeyAlias = readConfigValue(
+    "goatAndroidDevCutoverKeyAlias",
+    "GOAT_ANDROID_DEV_CUTOVER_KEY_ALIAS",
+) ?: "androiddebugkey"
+val devCutoverDebugKeyPassword = readConfigValue(
+    "goatAndroidDevCutoverKeyPassword",
+    "GOAT_ANDROID_DEV_CUTOVER_KEY_PASSWORD",
+) ?: "android"
+
 android {
     namespace = "si.goat.mobile"
     compileSdk = 36
@@ -110,6 +138,14 @@ android {
                 keyPassword = releaseKeyPassword
             }
         }
+        if (devCutoverDebugKeystoreFile != null) {
+            create("devCutoverDebug") {
+                storeFile = devCutoverDebugKeystoreFile
+                storePassword = devCutoverDebugKeystorePassword
+                keyAlias = devCutoverDebugKeyAlias
+                keyPassword = devCutoverDebugKeyPassword
+            }
+        }
     }
 
     flavorDimensions += "channel"
@@ -134,6 +170,18 @@ android {
             manifestPlaceholders["appScheme"] = "goat2-native-dev"
             buildConfigField("String", "GOAT_PEN_CHANNEL", "\"dev\"")
             buildConfigField("String", "GOAT_APP_CHANNEL", "\"dev\"")
+        }
+
+        // Dev cutover flavor: matches RN apps/mobile development identity (`si.goat.goat2.mobile.dev`,
+        // scheme `goat2-dev`, PenChannel.DEV) so installing over RN Dev preserves SharedPreferences
+        // (`SecureStore.xml`) and `noBackupFilesDir/goat-conversation-cache`.
+        create("devCutover") {
+            dimension = "channel"
+            applicationId = "si.goat.goat2.mobile.dev"
+            manifestPlaceholders["appName"] = "GOAT 2 Dev"
+            manifestPlaceholders["appScheme"] = "goat2-dev"
+            buildConfigField("String", "GOAT_PEN_CHANNEL", "\"dev\"")
+            buildConfigField("String", "GOAT_APP_CHANNEL", "\"devCutover\"")
         }
 
         // M5 cutover flavor: assumes si.goat.goat2.mobile in place with Play App Signing continuity.
@@ -281,13 +329,41 @@ if (requireNativeFfi && rootProject.findProject(":goat-pen-core") == null) {
         .configureEach { dependsOn(verifyGoatNativeFfiArtifacts) }
 }
 
+// Attach the RN Dev debug keystore ONLY to the `devCutoverDebug` variant (never release, never preview/dev/production).
+androidComponents {
+    onVariants(selector().withFlavor("channel" to "devCutover").withBuildType("debug")) { variant ->
+        if (devCutoverDebugKeystoreFile != null) {
+            variant.signingConfig.setConfig(android.signingConfigs.getByName("devCutoverDebug"))
+        }
+    }
+}
+
+tasks.matching { it.name == "assembleDevCutoverDebug" }.configureEach {
+    doFirst {
+        if (explicitDevCutoverKeystorePath != null) {
+            require(File(explicitDevCutoverKeystorePath).isFile) {
+                "Configured devCutover keystore does not exist: $explicitDevCutoverKeystorePath"
+            }
+        } else if (devCutoverDebugKeystoreFile == null) {
+            logger.warn(
+                "devCutoverDebug is falling back to machine-local ~/.android/debug.keystore because " +
+                    "apps/mobile/android/app/debug.keystore was not found and goatAndroidDevCutoverKeystoreFile is unset. " +
+                    "Upgrading in-place over RN Dev (si.goat.goat2.mobile.dev) requires matching RN's debug.keystore " +
+                    "(SHA-1 5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25) or adb install -r will fail " +
+                    "with INSTALL_FAILED_UPDATE_INCOMPATIBLE.",
+            )
+        }
+    }
+}
+
 // Aggregate alias so `./gradlew :app:testDebugUnitTest` runs unit tests across every channel flavor.
 tasks.register("testDebugUnitTest") {
     group = "verification"
-    description = "Runs debug unit tests across preview, dev, and production flavors."
+    description = "Runs debug unit tests across preview, dev, devCutover, and production flavors."
     dependsOn(
         "testPreviewDebugUnitTest",
         "testDevDebugUnitTest",
+        "testDevCutoverDebugUnitTest",
         "testProductionDebugUnitTest",
         "contactSheetPreviewDebug",
     )
