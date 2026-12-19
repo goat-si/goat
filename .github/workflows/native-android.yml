@@ -4,13 +4,14 @@ name: Native Android
 # outside ci.yml because ci.yml runs only for pull requests into goat2/main, while native pull requests also target
 # native trunk branches; the workflow-level paths filter starts no runner when the app is untouched. pull_request, never
 # pull_request_target: the job builds pull request code, so it runs with the pull request's read-only token and no
-# secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review, like the ci.yml fast checks.
+# secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
+# ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
 # Hosted ubuntu-latest only, never lidge. Caches (the repository shares one 10 GB Actions cache budget): pull requests
 # only restore; a push to goat2 that changes the app saves one warm Gradle and one Robolectric entry for them.
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'apps/mobile-android/**'
       - '.github/workflows/native-android.yml'
@@ -25,15 +26,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  # Dispatched runs and label events are groups of their own, so a label change never cancels a running build.
+  group: ${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' || github.event.action == 'labeled') && github.run_id || github.ref }}
   # A newer goat2 push must not abort a cache save; pull requests cancel superseded runs.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   android:
     name: Native Android build and tests
-    # A Dependabot PR skips until a maintainer adds ci:run or ci:full, and always while DEPENDABOT_PAUSED is 'true'.
-    if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && !(github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
+    # Drafts and Dependabot PRs skip until a maintainer adds ci:run or ci:full (that label event starts the run; no other
+    # label event runs the job), and a Dependabot PR always skips while DEPENDABOT_PAUSED is 'true'.
+    if: ${{ github.event_name != 'pull_request' || ((github.event.action != 'labeled' || ((github.event.label.name == 'ci:run' || github.event.label.name == 'ci:full') && (github.event.pull_request.draft || github.event.pull_request.user.login == 'dependabot[bot]'))) && (!github.event.pull_request.draft || (contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full'))) && !(github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || !(contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:

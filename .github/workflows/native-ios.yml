@@ -1,17 +1,17 @@
 name: Native iOS
 
-# Fast compile and unit-test check for the native iOS app (apps/mobile-ios, a SwiftPM package with no dependencies;
-# owner CI policy 2026-12-19). It lives outside ci.yml because ci.yml runs only for pull requests into goat2/main, while
-# native pull requests also target native trunk branches; the workflow-level paths filter starts no runner when the app
-# is untouched. pull_request, never pull_request_target: the job builds pull request code, so it runs with the pull
-# request's read-only token and no secrets, and no pull request text reaches a shell. No labeled/unlabeled types: a
-# label change neither restarts nor cancels a macOS run. Drafts skip until ready_for_review, like the ci.yml fast checks.
+# Fast compile and unit-test check for the native iOS app's SwiftPM package (apps/mobile-ios, no dependencies; every
+# source except the @main app shell in Sources/AppEntry, which Package.swift excludes; owner CI policy 2026-12-19).
+# It lives outside ci.yml because ci.yml runs only for pull requests into goat2/main, while native pull requests also
+# target native trunk branches; the workflow-level paths filter starts no runner when the app is untouched. pull_request, never pull_request_target: the job builds pull request code, so it runs with the pull
+# request's read-only token and no secrets, and no pull request text reaches a shell. Drafts skip until
+# ready_for_review or a ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
 # Runner: GitHub-hosted xcode-27 (arm64, macOS 27) with Xcode pinned below; never lidge or mac-studio. No cache: the
 # package has no dependencies and a cold run fits the budget.
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'apps/mobile-ios/**'
       - '.github/workflows/native-ios.yml'
@@ -21,14 +21,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  # Dispatched runs and label events are groups of their own, so a label change never cancels a running build.
+  group: ${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' || github.event.action == 'labeled') && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ios:
     name: Native iOS build and tests
-    # A Dependabot PR skips until a maintainer adds ci:run or ci:full, and always while DEPENDABOT_PAUSED is 'true'.
-    if: ${{ github.event_name == 'workflow_dispatch' || (!github.event.pull_request.draft && !(github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
+    # Drafts and Dependabot PRs skip until a maintainer adds ci:run or ci:full (that label event starts the run; no other
+    # label event runs the job), and a Dependabot PR always skips while DEPENDABOT_PAUSED is 'true'.
+    if: ${{ github.event_name == 'workflow_dispatch' || ((github.event.action != 'labeled' || ((github.event.label.name == 'ci:run' || github.event.label.name == 'ci:full') && (github.event.pull_request.draft || github.event.pull_request.user.login == 'dependabot[bot]'))) && (!github.event.pull_request.draft || (contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full'))) && !(github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || !(contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
     runs-on: xcode-27
     timeout-minutes: 20
     env:

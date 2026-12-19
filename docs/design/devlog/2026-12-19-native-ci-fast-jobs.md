@@ -15,8 +15,11 @@ by GitHub-hosted CI, so lanes without Xcode or an Android toolchain still get a 
 ## Decisions
 - Two workflows outside ci.yml: ci.yml never runs for trunk-based pull requests, and a workflow-level paths filter
   starts no runner when an app is untouched, so an Android-only change never starts the macOS job.
-- pull_request with no branch filter, never pull_request_target, because the jobs build pull request code. No
-  labeled/unlabeled types. Drafts skip like the ci.yml fast checks.
+- pull_request with no branch filter, never pull_request_target, because the jobs build pull request code. Drafts and
+  Dependabot PRs skip until a ci:run or ci:full label, like the ci.yml fast checks. Only that label event runs the job,
+  and label-event runs get their own concurrency group, so a label change never cancels a running build.
+- The iOS job covers the SwiftPM package: every source except the @main app shell in Sources/AppEntry, which
+  Package.swift excludes. Compiling that shell needs the xcodegen project, which the hosted image does not provide.
 - iOS: Xcode 27.2 pinned with DEVELOPER_DIR. swift build with warnings as errors, swift test, and a generic iOS
   Simulator xcodebuild build, because swift test on the macOS host never compiles the canImport(UIKit) code. The
   package scheme is GoatMobileiOS (xcodebuild -list), not the GoatMobileiOSCore named in the app README. No cache.
