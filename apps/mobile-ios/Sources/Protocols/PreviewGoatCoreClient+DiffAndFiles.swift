@@ -251,6 +251,11 @@ extension PreviewGoatCoreClient {
         return true
     }
 
+    public func canReadFiles(scope: FilesScope) async throws -> Bool {
+        try checkForcedError()
+        return true
+    }
+
     public func createDirectory(scope: FilesScope, path: String) async throws {
         try checkForcedError()
         try Self.validateRelativePath(path, allowEmpty: false)
@@ -280,6 +285,7 @@ extension PreviewGoatCoreClient {
     public func loadFileContent(scope: FilesScope, path: String) async throws -> GoatFileContent {
         try checkForcedError()
         try Self.validateRelativePath(path, allowEmpty: false)
+        if path == "fixtures/example.html" { return GoatFileContent(contents: PreviewFileFixtures.html, truncated: false) }
         return try lock.withLock {
             guard let preview = devSurfaces.filePreviews[path], !preview.isBinaryBlocked,
                   !preview.isOversizedBlocked, let slice = preview.slice else {
@@ -292,6 +298,8 @@ extension PreviewGoatCoreClient {
     public func fileAssetURL(scope: FilesScope, path: String) async throws -> URL {
         try checkForcedError()
         try Self.validateRelativePath(path, allowEmpty: false)
+        if ["fixtures/example.html", "fixtures/example.pdf"].contains(path),
+           let url = URL(string: "https://preview.invalid/api/assets/\(path)") { return url }
         guard path == "assets/goat-icon.png", let url = Bundle.module.url(forResource: "PreviewFile", withExtension: "png") else {
             throw GoatCoreError.rpcFailure(message: "No preview asset is available for '\(path)'.")
         }

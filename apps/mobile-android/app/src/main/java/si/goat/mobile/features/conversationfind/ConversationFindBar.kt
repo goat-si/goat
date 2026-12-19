@@ -105,6 +105,10 @@ fun ConversationFindBar(
     isLoadingOlder: Boolean = false,
     onLoadOlder: (() -> Unit)? = null,
     onSearchHistory: ((String) -> Unit)? = null,
+    surface: ConversationFindSurface = ConversationFindSurface.THREAD,
+    threadId: String? = null,
+    historySearchClient: HistorySearchClient? = null,
+    onOpenHistoryHit: ((HistorySearchHit, String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val clampedInitialQuery = initialQuery.take(FIND_QUERY_MAX_LENGTH)
@@ -119,6 +123,10 @@ fun ConversationFindBar(
             ),
         )
     }
+    // RN ConversationFind.tsx:64,85,169: hide Search history on remote-machine threads and when no host screen
+    // can open a hit.
+    val effectiveHistoryClient = historySearchClientFor(threadId, historySearchClient, canOpenHit = onOpenHistoryHit != null)
+    var historySheetQuery by remember(threadId) { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
     val entriesNow = rememberUpdatedState(entries)
     val revealNow = rememberUpdatedState(onRevealMatch)
@@ -162,7 +170,8 @@ fun ConversationFindBar(
     val showNoResults = state.isSettled && state.query.trim().isNotEmpty() && matches.isEmpty()
     val showSearching = !state.isSettled && state.query.trim().isNotEmpty() && hasOlderHistory
     val canStep = state.isSettled && matches.isNotEmpty()
-    val hasSecondaryActions = (hasOlderHistory && onLoadOlder != null) || onSearchHistory != null
+    val showSearchHistory = onSearchHistory != null || effectiveHistoryClient != null
+    val hasSecondaryActions = (hasOlderHistory && onLoadOlder != null) || showSearchHistory
     val showsSecondaryRow = excerpt != null || showNoResults || showSearching || hasSecondaryActions
 
     fun updateQuery(nextQuery: String) {
@@ -172,11 +181,11 @@ fun ConversationFindBar(
     }
 
     fun step(delta: Int) {
-        val synced = if (state.index == displayIndex) state else state.copy(index = displayIndex)
-        val next = synced.step(delta, matches.size)
-        if (next == synced) return
+        if (!state.isSettled || matches.isEmpty()) return
+        val next = state.step(delta, matches)
         state = next
-        matches.getOrNull(next.index)?.let(onRevealMatch)
+        val nextIndex = resolveFindDisplayIndex(next, matches)
+        matches.getOrNull(nextIndex)?.let(onRevealMatch)
     }
 
     BackHandler(onBack = onClose)
@@ -359,14 +368,18 @@ fun ConversationFindBar(
                             )
                         }
                     }
-                    if (onSearchHistory != null) {
+                    if (showSearchHistory) {
                         val historyLabel = findSearchHistoryLabel().resolve()
                         Row(
                             modifier = Modifier
                                 .heightIn(min = GoatTokens.MinTouchTarget)
                                 .semantics { contentDescription = historyLabel }
                                 .clickable(role = Role.Button) {
-                                    onSearchHistory(state.query.trim())
+                                    val trimmed = state.query.trim()
+                                    if (effectiveHistoryClient != null) {
+                                        historySheetQuery = trimmed
+                                    }
+                                    onSearchHistory?.invoke(trimmed)
                                 }
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -390,6 +403,36 @@ fun ConversationFindBar(
                 }
             }
         }
+    }
+
+    val openSheetQuery = historySheetQuery
+    if (effectiveHistoryClient != null && threadId != null && openSheetQuery != null) {
+        HistorySearchSheet(
+            client = effectiveHistoryClient,
+            threadId = threadId,
+            thisLabel = findHistoryThisLabel(surface).resolve(),
+            initialQuery = openSheetQuery,
+            onClose = { historySheetQuery = null },
+            onOpenHit = { hit, query ->
+                historySheetQuery = null
+                if (hit.threadId == threadId) {
+                    val updated = state.openFromHistoryHit(query = query, startEntryId = hit.messageId)
+                    state = updated
+                    onQueryChange(updated.query)
+                    if (onOpenHistoryHit != null) {
+                        onOpenHistoryHit(hit, query)
+                    } else if (hit.messageId != null) {
+                        val hitMatches = findConversationMatches(entriesNow.value, updated.settledQuery)
+                        val hitIndex = resolveFindDisplayIndex(updated, hitMatches)
+                        hitMatches.getOrNull(hitIndex)
+                            ?.takeIf { it.entryId == hit.messageId }
+                            ?.let(revealNow.value)
+                    }
+                } else {
+                    onOpenHistoryHit?.invoke(hit, query)
+                }
+            },
+        )
     }
 }
 

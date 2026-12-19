@@ -126,9 +126,14 @@ final class ThreadMediaViewerTests: XCTestCase {
         let page = ThreadMediaItem(id: 2, title: "b", source: .workspace(path: "docs/b.png"), kind: .image)
         let first = Task { await loader.load(thumbnail) }
         let second = Task { await loader.load(page) }
-        // Hold the request open until both loads have asked for it, then release every request made.
-        var spins = 0
-        while waiting.isEmpty, spins < 1_000 { spins += 1; await Task.yield() }
+        // Hold the request open until it has arrived (bounded by wall time, not scheduler turns, so a loaded machine cannot
+        // end the wait early and leave the loads hanging), let the second load ask too, then release every request made.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while waiting.isEmpty, ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep polls for the request with a deadline; it never reads a result after a fixed wait
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(waiting.isEmpty, "the first load asked the client")
         for _ in 0..<50 { await Task.yield() }
         XCTAssertEqual(calls, 1)
         waiting.forEach { $0.resume() }

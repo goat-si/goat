@@ -10,7 +10,9 @@
 //! renames or symlink swaps on any ancestor directory cannot redirect Git to another folder.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use super::ManagedRepoError;
 #[cfg(not(unix))]

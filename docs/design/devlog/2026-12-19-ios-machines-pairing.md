@@ -34,3 +34,10 @@ The native iOS app (`apps/mobile-ios`) shows the React Native Machines sheet and
 2. Wiring: register `SettingsEnvironmentNew` (card) and the Machines form sheet in the shared navigator; replace `PairingApprovalScan.notWired` with 12C's classifier and present its sheet from `onApprovalQR`.
 3. Tabs read `FleetUIStore.selectedEnvironmentId` (nil = All machines) for their filters and use `MachinePillSurface.action` for their pills; Settings Environments mounts `machineRemovalConfirmation` and passes `onSetHub`.
 4. Simulator Light/Dark captures after the trunk keeper merges.
+
+## Pass 7 (2026-12-19, branch goat2_nt_ios_s1b_pass7)
+- Rows closed, one commit each, red-first: P7T2b-01 (Threads, Inbox, Bots follow the Machines sheet pick; RN home-list-options.ts:76-94, InboxTabScreen.tsx:430, BotsTabScreen.tsx:477,617-621), P7T1a-03 (Pair machine from a tab opens Add Environment in Settings), P7T2b-02 (Library reads the shared selection and its revision), P7T2b-03 + P7T1a-12 (one writer for the selection; All machines clears Media Studio's machine), P7T1a-09 + P7T2b-04 (Library sheet order, preserveOrder, Library's machine checked), P7T1a-10 (finishing pairing on iPad lands on Environments).
+- Decisions: the Machines sheet's synchronous pick is the only writer of the shared selection (removes a late-response race found in the plan audit); Threads keeps an unavailable machine selected, as RN does; Library order is RN's minus recent activity (not carried natively).
+- BLOCKED: R7-06 (authoritative waiting/running counts from Rust shell_summary). No producer exists in the native client; it needs per-machine counts from the core (live machines keep live indexes, useFleetMachines.ts:316-355).
+- Proofs on fc1ccc5b70: swift test 1350 tests, 0 failures, 31 skipped (trunk skips); swift build -Xswiftc -warnings-as-errors clean; xcodebuild GoatMobileiOS iOS Simulator SWIFT_TREAT_WARNINGS_AS_ERRORS=YES succeeded; check-discipline 0 findings. Plan audit and code review (codex gpt-6.1-terra xhigh): FAIL then PASS.
+- NOT RUN: simulator capture of the tabs (headless renders uploaded to the PR instead).

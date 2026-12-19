@@ -1,26 +1,47 @@
 import SwiftUI
 
-/// Row status word (`PHIL-02`): idle is silent, running and failed stay neutral ink, only Needs you is attention.
+/// RN `STATUS_LABEL_BY_STATUS` (`thread-list-v2-row-meta.tsx:23-66`): the word, icon and tone for each host status.
+/// Needs-you states share the focus signal, running work stays muted ink, and ready shows no word (`INV-08`).
 public struct ThreadRowStatusPresentation: Sendable, Equatable {
     public enum Tone: Sendable, Equatable {
-        case neutral
-        case attention
+        case warning
+        case focus
+        case muted
+        case danger
     }
 
     public let label: String
+    public let systemImage: String
     public let tone: Tone
+    /// RN draws Working with a small spinner in place of its icon.
+    public let showsSpinner: Bool
 
-    public init(label: String, tone: Tone) {
+    public init(label: String, systemImage: String, tone: Tone, showsSpinner: Bool = false) {
         self.label = label
+        self.systemImage = systemImage
         self.tone = tone
+        self.showsSpinner = showsSpinner
     }
 
-    public static func presentation(for runState: ThreadRunState) -> ThreadRowStatusPresentation? {
-        switch runState {
-        case .idle: return nil
-        case .running: return ThreadRowStatusPresentation(label: "Running", tone: .neutral)
-        case .needsApproval: return ThreadRowStatusPresentation(label: "Needs you", tone: .attention)
-        case .failed: return ThreadRowStatusPresentation(label: "Failed", tone: .neutral)
+    public static func presentation(for status: ThreadListStatus) -> ThreadRowStatusPresentation? {
+        switch status {
+        case .approval: return .init(label: "Approval", systemImage: "exclamationmark.shield", tone: .warning)
+        case .input: return .init(label: "Input", systemImage: "questionmark.bubble", tone: .focus)
+        case .request: return .init(label: "Request", systemImage: "person.crop.circle", tone: .focus)
+        case .working: return .init(label: "Working", systemImage: "circle.dashed", tone: .muted, showsSpinner: true)
+        case .waiting: return .init(label: "Waiting", systemImage: "circle.dashed.inset.filled", tone: .muted)
+        case .failed: return .init(label: "Failed", systemImage: "exclamationmark.circle", tone: .danger)
+        case .limited: return .init(label: "Limited", systemImage: "exclamationmark.circle", tone: .warning)
+        case .ready: return nil
+        }
+    }
+
+    func color(_ palette: GoatColorPalette) -> Color {
+        switch tone {
+        case .warning: return palette.warning.color
+        case .focus: return palette.focus.color
+        case .muted: return palette.foregroundMuted.color
+        case .danger: return palette.danger.color
         }
     }
 }
@@ -34,6 +55,9 @@ struct ThreadRowView: View {
     let menu: [ThreadRowMenuEntry]
     let showsPreview: Bool
     let snoozeWakeLabel: String?
+    /// RN's pull request badge, present only when its route can open (P6G4-12).
+    var pullRequest: ThreadRowPullRequest?
+    var onOpenPullRequest: (GoatRoute) -> Void = { _ in }
     let onOpen: () -> Void
     let onAction: (ThreadRowAction) -> Void
 
@@ -45,11 +69,16 @@ struct ThreadRowView: View {
             VStack(alignment: .leading, spacing: isSlim ? 0 : 4) {
                 titleLine
                 if !isSlim {
-                    Text(originLine)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
-                        .padding(.leading, 22)
+                    HStack(spacing: 6) {
+                        Text(originLine)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                        if let pullRequest {
+                            pullRequestBadge(pullRequest)
+                        }
+                    }
+                    .padding(.leading, 22)
                     if showsPreview && !thread.previewText.isEmpty {
                         Text(thread.previewText)
                             .font(.subheadline)
@@ -129,16 +158,38 @@ struct ThreadRowView: View {
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
-            } else if !isSlim, let status = ThreadRowStatusPresentation.presentation(for: thread.runState) {
-                Text(status.label)
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(status.tone == .attention ? palette.attention.color
-                        : (thread.runState == .failed ? palette.foregroundMuted.color : palette.foreground.color))
+            } else if !isSlim, let status = ThreadRowStatusPresentation.presentation(for: thread.status) {
+                HStack(spacing: 4) {
+                    Text(status.label)
+                        .font(.footnote.weight(.bold))
+                    if status.showsSpinner {
+                        // RN scales the 20 pt indicator to the 13 pt status icons (`thread-list-v2-row-meta.tsx:68-70`).
+                        // The hidden icon keeps the row's baseline; the spinner draws over it.
+                        Image(systemName: status.systemImage)
+                            .font(.caption.weight(.semibold))
+                            .hidden()
+                            .overlay {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .scaleEffect(13.0 / 20.0)
+                                    .tint(status.color(palette))
+                            }
+                    } else {
+                        Image(systemName: status.systemImage)
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(status.color(palette))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(status.label)
             } else {
-                Text(thread.updatedRelativeLabel)
-                    .font(.footnote)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
+                // RN redraws the label when it next changes (`lib/time.ts:32-44`).
+                TimelineView(ThreadRelativeTimeSchedule(since: thread.updatedAt)) { context in
+                    Text(ThreadRelativeTime.label(since: thread.updatedAt, now: context.date))
+                        .font(.footnote)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
+                }
             }
         }
     }
@@ -159,17 +210,38 @@ struct ThreadRowView: View {
     private var isUnread: Bool { thread.unreadCount > 0 }
 
     private var originLine: String {
-        var parts = [thread.projectName, thread.machineName].filter { !$0.isEmpty }
-        if let remote = row.lifecycle.remoteMachineName, !parts.contains(remote) { parts.append(remote) }
-        return parts.joined(separator: " · ")
+        ThreadRowOrigin.text(for: thread, remoteMachineName: row.lifecycle.remoteMachineName)
+    }
+
+    /// RN's row pull request badge (`thread-list-v2-items.tsx:1199-1238`): glyph and monospaced label in the state's
+    /// tint; its own tap target inside the row.
+    private func pullRequestBadge(_ pullRequest: ThreadRowPullRequest) -> some View {
+        let badge = pullRequest.badge
+        return Button { onOpenPullRequest(pullRequest.route) } label: {
+            HStack(spacing: 3) {
+                Image(systemName: badge.systemImage)
+                    .font(.caption2.weight(.semibold))
+                Text(badge.label)
+                    .font(.caption.monospaced())
+                    .lineLimit(1)
+            }
+            .foregroundStyle(badge.tint(palette))
+            // RN grows the touch target into the row padding without moving the badge (`thread-list-v2-items.tsx:1199-1203`).
+            .padding(10)
+            .contentShape(Rectangle())
+            .padding(-10)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(badge.actionAccessibilityLabel)
     }
 
     private var accessibilityLabel: String {
-        var parts = [thread.title, thread.projectName, thread.machineName]
-        if let status = ThreadRowStatusPresentation.presentation(for: thread.runState) { parts.append(status.label) }
+        var parts = [thread.title, thread.projectLabel ?? "", thread.machineName]
+        if let status = ThreadRowStatusPresentation.presentation(for: thread.status) { parts.append(status.label) }
         if row.pinned { parts.append("Pinned") }
         if isUnread { parts.append("Unread") }
-        parts.append(row.snoozed ? (snoozeWakeLabel ?? thread.updatedRelativeLabel) : thread.updatedRelativeLabel)
+        let time = ThreadRelativeTime.label(since: thread.updatedAt, now: Date())
+        parts.append(row.snoozed ? (snoozeWakeLabel ?? time) : time)
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 

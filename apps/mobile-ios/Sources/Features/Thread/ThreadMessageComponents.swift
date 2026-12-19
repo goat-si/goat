@@ -157,7 +157,7 @@ public struct ThreadMessageCardView: View {
             ThreadMessageFooterView(
                 alignment: .trailing,
                 copyText: message.body,
-                timestampLabel: message.timestampLabel
+                timestampLabel: ThreadMessageTimestamp.label(for: message)
             )
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -173,7 +173,7 @@ public struct ThreadMessageCardView: View {
                 ThreadMessageFooterView(
                     alignment: .leading,
                     copyText: message.body,
-                    timestampLabel: message.timestampLabel,
+                    timestampLabel: ThreadMessageTimestamp.label(for: message),
                     readText: canReadResponse ? message.body : nil
                 )
             }

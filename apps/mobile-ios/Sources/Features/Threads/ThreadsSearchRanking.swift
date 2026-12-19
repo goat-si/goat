@@ -9,12 +9,12 @@ import Foundation
 /// Subject fields ThreadSummary does not carry stay empty, so they never change a score:
 /// - branch
 /// - pullRequests (number, title, and reference URLs)
-/// - activityAt (epoch milliseconds). updatedRelativeLabel is display copy, not a timestamp.
+/// - activityAt (epoch milliseconds). `updatedAt` now arrives, but RN's recency boost is not ported here.
 /// - opens (openedAt, score, palette picks) and this device's local open map
 ///
 /// previewText is not a ThreadSearchSubject field. RN ranks message hits on a separate path.
 ///
-/// Fields that are present: title, id (reference match only), projectName as projectTitle, and
+/// Fields that are present: title, id (reference match only), the project folder label as projectTitle, and
 /// machineName as environmentLabel. Both names use RN's context weight 0.25. RN's list passes
 /// projectTitle null and sets an environment label only when two or more environments exist. A
 /// native row always has the strings and has no environment count, so a non-empty project or
@@ -79,8 +79,8 @@ public enum ThreadsSearchRanking {
         typos: Bool
     ) -> Match? {
         var weighted = [ThreadsSearchRankingText.WeightedField(value: thread.title, weight: 1, midWord: true)]
-        if !thread.projectName.isEmpty {
-            weighted.append(.init(value: thread.projectName, weight: 0.25, context: true))
+        if let project = thread.projectLabel {
+            weighted.append(.init(value: project, weight: 0.25, context: true))
         }
         if !thread.machineName.isEmpty {
             weighted.append(.init(value: thread.machineName, weight: 0.25, context: true))
@@ -120,7 +120,7 @@ public enum ThreadsSearchRanking {
     /// Multi-word matches the title does not show must sit in one other field, or in the words left
     /// after the project and machine names take theirs.
     private static func explains(_ thread: ThreadSummary, query: String, typos: Bool) -> Bool {
-        let names = [thread.projectName, thread.machineName].filter { !$0.isEmpty }
+        let names = [thread.projectLabel ?? "", thread.machineName].filter { !$0.isEmpty }
         func holds(_ text: String, _ part: String) -> Bool {
             ThreadsSearchRankingText.match(query: part, fields: [.init(value: text, weight: 1)], typos: typos) != nil
         }

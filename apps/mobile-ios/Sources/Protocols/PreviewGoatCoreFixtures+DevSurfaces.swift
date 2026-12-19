@@ -185,6 +185,8 @@ public enum PreviewDevSurfaceFixtures {
                 FileTreeEntryItem(path: "assets/goat-icon.png", name: "goat-icon.png", kind: .file, depth: 1, sizeBytes: 48_320),
             ],
             "fixtures": [
+                FileTreeEntryItem(path: "fixtures/example.html", name: "example.html", kind: .file, depth: 1, sizeBytes: 300),
+                FileTreeEntryItem(path: "fixtures/example.pdf", name: "example.pdf", kind: .file, depth: 1, sizeBytes: 1000),
                 FileTreeEntryItem(path: "fixtures/trace-dump.log", name: "trace-dump.log", kind: .file, depth: 1, sizeBytes: 1_480_000),
             ],
         ]

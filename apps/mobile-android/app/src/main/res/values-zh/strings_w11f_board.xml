@@ -51,4 +51,8 @@
     <string name="w11f_board_handoff_details">交接详情</string>
     <string name="w11f_board_open_thread">打开对话</string>
     <string name="w11f_board_back">返回</string>
+    <string name="w11f_board_manage_live_work">管理进行中的工作</string>
+    <string name="w11f_board_stop">停止</string>
+    <string name="w11f_board_force_stop">强制停止</string>
+    <string name="w11f_board_dismiss">忽略</string>
 </resources>

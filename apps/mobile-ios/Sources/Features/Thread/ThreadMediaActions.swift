@@ -46,13 +46,17 @@ struct ThreadMediaActions: View {
     var onOpenFile: (() -> Void)?
 
     var body: some View {
+        // Copy image and Save or share stay listed while the media has not loaded, disabled as RN disables them
+        // (state/mediaActions.ts:217-232), so the menu keeps RN's shape.
         ForEach(Array(item.actions(workspaceRoot: context.workspaceRoot, canOpenFile: context.openFile != nil).enumerated()), id: \.offset) { _, action in
-            switch action {
-            case .copyImage, .saveOrShare:
-                if url != nil { button(action) }
-            default:
-                button(action)
-            }
+            button(action).disabled(ThreadMediaActions.needsLoadedMedia(action) && url == nil)
+        }
+    }
+
+    static func needsLoadedMedia(_ action: ThreadMediaAction) -> Bool {
+        switch action {
+        case .copyImage, .saveOrShare: true
+        default: false
         }
     }
 
@@ -107,7 +111,11 @@ struct ThreadMediaActions: View {
 enum ThreadMediaSharePresenter {
     static func share(_ file: URL) {
         #if canImport(UIKit)
-        guard let top = topController() else { return }
+        guard let top = topController() else {
+            // Nothing to present on: the copy is not needed.
+            ThreadMediaShare.discard(file)
+            return
+        }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         sheet.completionWithItemsHandler = { _, _, _, _ in ThreadMediaShare.discard(file) }
         sheet.popoverPresentationController?.sourceView = top.view

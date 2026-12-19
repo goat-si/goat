@@ -31,11 +31,40 @@ private struct ReviewRenderedLine: Identifiable {
 
 /// The scrollable diff body. It has no `ScrollView`, `TextField` or `TextEditor`, so `ImageRenderer` can draw it.
 public struct PRInlineReviewDiffContent: View {
+    public static func fileAnchorID(for path: String) -> String { "pr-diff-file::\(path)" }
+    public static func lineAnchorID(path: String, lineIndex: Int) -> String { "pr-diff-line::\(path)::\(lineIndex)" }
+
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PRInlineReviewViewModel
+    private let wordWrap: Bool
+    private let collapsedPaths: Set<String>
+    private let viewedPaths: Set<String>
+    private let canToggleViewed: Bool
+    private let onToggleCollapse: ((String) -> Void)?
+    private let onToggleViewed: ((String) -> Void)?
+    private let onTapLineOverride: ((String, Int) -> Void)?
+    private let onOpenAnnotationOverride: ((ReviewInlineAnnotation) -> Void)?
 
-    public init(viewModel: PRInlineReviewViewModel) {
+    public init(
+        viewModel: PRInlineReviewViewModel,
+        wordWrap: Bool = true,
+        collapsedPaths: Set<String> = [],
+        viewedPaths: Set<String> = [],
+        canToggleViewed: Bool = false,
+        onToggleCollapse: ((String) -> Void)? = nil,
+        onToggleViewed: ((String) -> Void)? = nil,
+        onTapLineOverride: ((String, Int) -> Void)? = nil,
+        onOpenAnnotationOverride: ((ReviewInlineAnnotation) -> Void)? = nil
+    ) {
         self.viewModel = viewModel
+        self.wordWrap = wordWrap
+        self.collapsedPaths = collapsedPaths
+        self.viewedPaths = viewedPaths
+        self.canToggleViewed = canToggleViewed
+        self.onToggleCollapse = onToggleCollapse
+        self.onToggleViewed = onToggleViewed
+        self.onTapLineOverride = onTapLineOverride
+        self.onOpenAnnotationOverride = onOpenAnnotationOverride
     }
 
     public var body: some View {
@@ -78,19 +107,73 @@ public struct PRInlineReviewDiffContent: View {
     }
 
     private func fileBlock(_ file: ReviewRenderedFile) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            fileHeader(file.summary)
-            ForEach(file.fileAnnotations) { annotation in
-                annotationBand(annotation)
-            }
-            ForEach(file.hunks) { hunk in
-                hunkBlock(path: file.summary.path, hunk: hunk)
+        let isCollapsed = collapsedPaths.contains(file.summary.path)
+        return VStack(alignment: .leading, spacing: 0) {
+            fileHeader(file.summary, isCollapsed: isCollapsed)
+            if !isCollapsed {
+                ForEach(file.fileAnnotations) { annotation in
+                    annotationBand(annotation)
+                }
+                ForEach(file.hunks) { hunk in
+                    hunkBlock(path: file.summary.path, hunk: hunk)
+                }
             }
         }
+        .id(Self.fileAnchorID(for: file.summary.path))
     }
 
-    private func fileHeader(_ summary: DiffFileSummaryItem) -> some View {
+    private func fileHeader(_ summary: DiffFileSummaryItem, isCollapsed: Bool) -> some View {
+        let isViewed = viewedPaths.contains(summary.path)
+        return HStack(alignment: .center, spacing: 8) {
+            if let onToggleCollapse {
+                Button {
+                    onToggleCollapse(summary.path)
+                } label: {
+                    fileHeaderIdentity(summary, showChevron: true, isCollapsed: isCollapsed)
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel(summary.path)
+                .accessibilityHint(isCollapsed ? "Expand file diff" : "Collapse file diff")
+            } else {
+                fileHeaderIdentity(summary, showChevron: false, isCollapsed: false)
+            }
+
+            if canToggleViewed {
+                Button {
+                    onToggleViewed?(summary.path)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isViewed ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(isViewed ? palette.statusOnline.color : palette.iconMuted.color)
+                        Text("Viewed")
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(isViewed ? palette.foreground.color : palette.foregroundMuted.color)
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isViewed ? "Viewed, \(summary.path)" : "Mark \(summary.path) as viewed")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+        .background(palette.groupedCard.color)
+    }
+
+    private func fileHeaderIdentity(_ summary: DiffFileSummaryItem, showChevron: Bool, isCollapsed: Bool) -> some View {
         HStack(alignment: .center, spacing: 10) {
+            if showChevron {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .frame(width: 14)
+            }
+
             Text(summary.status.shortCode)
                 .font(GoatTokens.Typography.badge)
                 .foregroundStyle(statusForeground(summary.status))
@@ -129,10 +212,6 @@ public struct PRInlineReviewDiffContent: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-        .background(palette.groupedCard.color)
         .accessibilityElement(children: .combine)
     }
 
@@ -148,6 +227,7 @@ public struct PRInlineReviewDiffContent: View {
                 .background(palette.diffHunkSurface.color)
             ForEach(hunk.lines) { line in
                 lineBlock(path: path, rendered: line)
+                    .id(Self.lineAnchorID(path: path, lineIndex: line.index))
             }
         }
     }
@@ -155,10 +235,14 @@ public struct PRInlineReviewDiffContent: View {
     private func lineBlock(path: String, rendered: ReviewRenderedLine) -> some View {
         let selected = viewModel.selectedLine == ReviewSelectedLine(path: path, lineIndex: rendered.index)
         return VStack(spacing: 0) {
-            lineBody(rendered.line, selected: selected)
+            wrappedLineBody(rendered.line, selected: selected)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    viewModel.tapLine(path: path, lineIndex: rendered.index)
+                    if let onTapLineOverride {
+                        onTapLineOverride(path, rendered.index)
+                    } else {
+                        viewModel.tapLine(path: path, lineIndex: rendered.index)
+                    }
                 }
                 .onLongPressGesture(minimumDuration: 0.45) {
                     viewModel.longPressLine(path: path, lineIndex: rendered.index)
@@ -175,6 +259,19 @@ public struct PRInlineReviewDiffContent: View {
         }
     }
 
+    @ViewBuilder
+    private func wrappedLineBody(_ line: DiffLineItem, selected: Bool) -> some View {
+        if wordWrap {
+            lineBody(line, selected: selected)
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                lineBody(line, selected: selected)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .background(lineBackground(line.kind))
+        }
+    }
+
     private func lineBody(_ line: DiffLineItem, selected: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             gutter(line.oldLine)
@@ -182,7 +279,8 @@ public struct PRInlineReviewDiffContent: View {
             Text("\(marker(line.kind))\(line.content)")
                 .font(GoatTokens.Typography.mono)
                 .foregroundStyle(lineForeground(line.kind))
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: !wordWrap, vertical: false)
+                .frame(maxWidth: wordWrap ? .infinity : nil, alignment: .leading)
         }
         // Compact full-width rows like DiffViewerComponents.diffLineRow; the whole row is the tap target.
         .padding(.horizontal, 8)
@@ -235,7 +333,11 @@ public struct PRInlineReviewDiffContent: View {
             VStack(alignment: .leading, spacing: 8) {
                 if offerLineComment {
                     GoatSecondaryButton(viewModel.lineCommentLabel) {
-                        viewModel.commentOnSelectedLine()
+                        if let onTapLineOverride, let selected = viewModel.selectedLine {
+                            onTapLineOverride(selected.path, selected.lineIndex)
+                        } else {
+                            viewModel.commentOnSelectedLine()
+                        }
                     }
                 }
                 GoatSecondaryButton(PRReviewRules.copyLineTitle) {
@@ -246,7 +348,11 @@ public struct PRInlineReviewDiffContent: View {
             HStack(spacing: 8) {
                 if offerLineComment {
                     GoatSecondaryButton(viewModel.lineCommentLabel) {
-                        viewModel.commentOnSelectedLine()
+                        if let onTapLineOverride, let selected = viewModel.selectedLine {
+                            onTapLineOverride(selected.path, selected.lineIndex)
+                        } else {
+                            viewModel.commentOnSelectedLine()
+                        }
                     }
                 }
                 GoatSecondaryButton(PRReviewRules.copyLineTitle) {
@@ -259,7 +365,11 @@ public struct PRInlineReviewDiffContent: View {
 
     private func annotationBand(_ annotation: ReviewInlineAnnotation) -> some View {
         Button {
-            viewModel.openAnnotation(annotation)
+            if let onOpenAnnotationOverride {
+                onOpenAnnotationOverride(annotation)
+            } else {
+                viewModel.openAnnotation(annotation)
+            }
         } label: {
             Text(annotationText(annotation))
                 .font(GoatTokens.Typography.caption)
