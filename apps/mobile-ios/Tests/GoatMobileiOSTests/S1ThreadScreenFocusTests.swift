@@ -1,0 +1,299 @@
+import Foundation
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// What the thread screen does when it gains and loses focus (iOS parity pass 14, P14B-01 and P14B-08):
+/// RN's visit tracker (`ThreadDetailScreen.tsx:1227-1233`, `threadVisits.ts`), the Pen active scope
+/// (`ThreadPenFocusScope.tsx`, `penActiveScope.ts`) and the return landing (`useThreadFeedReturnLanding.ts`).
+@MainActor
+final class S1ThreadScreenFocusTests: XCTestCase {
+    // MARK: Return landing (RN createThreadFeedReturnTracker)
+
+    private final class Feed {
+        var tail = "m1|m1:5"
+        var catchingUp = false
+        var landings = 0
+    }
+
+    private func returnTracker(_ feed: Feed, _ clock: ManualFocusClock) -> ThreadFeedReturnTracker {
+        ThreadFeedReturnTracker(
+            clock: clock,
+            tail: { feed.tail },
+            catchingUp: { feed.catchingUp },
+            landAtLatest: { feed.landings += 1 }
+        )
+    }
+
+    func testReturningToANewerFeedLandsAtTheNewestMessage() {
+        let feed = Feed(), clock = ManualFocusClock()
+        let tracker = returnTracker(feed, clock)
+        tracker.open()
+        clock.advance(by: 2)
+        tracker.leave(.screen)
+        feed.tail = "m2|m2:9"
+        tracker.returned(.screen)
+        XCTAssertEqual(feed.landings, 1)
+    }
+
+    func testReturningToTheSameFeedKeepsThePlaceUntilTheResyncBringsRows() {
+        let feed = Feed(), clock = ManualFocusClock()
+        let tracker = returnTracker(feed, clock)
+        tracker.leave(.screen)
+        feed.catchingUp = true
+        tracker.returned(.screen)
+        XCTAssertEqual(feed.landings, 0, "nothing new: the reader keeps their place")
+        clock.advance(by: 5)
+        feed.tail = "m2|m2:3"
+        tracker.tailChanged()
+        XCTAssertEqual(feed.landings, 1, "rows the resync brings after the return land the reader at the newest")
+    }
+
+    func testTheReturnWindowClosesAMomentAfterTheThreadCaughtUp() {
+        let feed = Feed(), clock = ManualFocusClock()
+        let tracker = returnTracker(feed, clock)
+        tracker.leave(.screen)
+        tracker.returned(.screen)
+        clock.advance(by: ThreadFeedReturnTracker.settleSeconds + 0.1)
+        feed.tail = "m2|m2:3"
+        tracker.tailChanged()
+        XCTAssertEqual(feed.landings, 0)
+    }
+
+    func testTheReadersOwnScrollWinsOverTheReturn() {
+        let feed = Feed(), clock = ManualFocusClock()
+        let tracker = returnTracker(feed, clock)
+        tracker.leave(.screen)
+        feed.catchingUp = true
+        tracker.returned(.screen)
+        tracker.cancel()
+        feed.tail = "m2|m2:3"
+        tracker.tailChanged()
+        XCTAssertEqual(feed.landings, 0)
+    }
+
+    func testAwayFromTheAppAndTheScreenReturnsOnlyWhenBothAreBack() {
+        let feed = Feed(), clock = ManualFocusClock()
+        let tracker = returnTracker(feed, clock)
+        tracker.leave(.screen)
+        tracker.leave(.app)
+        feed.tail = "m2|m2:3"
+        tracker.returned(.screen)
+        XCTAssertEqual(feed.landings, 0)
+        tracker.returned(.app)
+        XCTAssertEqual(feed.landings, 1)
+    }
+
+    func testTheTailFollowsTheLastRowAndTheLatestMessagesLength() {
+        let first = ThreadFeedReturnTracker.tailSignature(lastMessageID: "m1", lastMessageLength: 5)
+        XCTAssertEqual(first, ThreadFeedReturnTracker.tailSignature(lastMessageID: "m1", lastMessageLength: 5))
+        XCTAssertNotEqual(first, ThreadFeedReturnTracker.tailSignature(lastMessageID: "m1", lastMessageLength: 6))
+        XCTAssertNotEqual(first, ThreadFeedReturnTracker.tailSignature(lastMessageID: "m2", lastMessageLength: 5))
+        XCTAssertEqual(ThreadFeedReturnTracker.tailSignature(lastMessageID: nil, lastMessageLength: 0), "")
+    }
+
+    // MARK: Visits (RN createThreadVisitTracker)
+
+    private final class Visits {
+        var dispatched: [ThreadVisitTracker.Shell] = []
+        var succeeds = true
+    }
+
+    private func visitTracker(_ visits: Visits, _ clock: ManualFocusClock) -> ThreadVisitTracker {
+        ThreadVisitTracker(clock: clock) { shell in
+            visits.dispatched.append(shell)
+            return visits.succeeds
+        }
+    }
+
+    private func drain() async {
+        for _ in 0..<8 { await Task.yield() }
+    }
+
+    /// The preview host answers after a short delay; wait up to five seconds for the visit to land.
+    private func previewVisits(_ client: PreviewGoatCoreClient, waitingForAny: Bool) async -> [String] {
+        let state = PreviewThreadListState.state(for: client)
+        let deadline = Date().addingTimeInterval(waitingForAny ? 5 : 0.5)
+        while true {
+            let visits = state.lock.withLock { state.visits.map(\.threadID) }
+            if (waitingForAny && !visits.isEmpty) || Date() > deadline { return visits }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    private func shell(_ seconds: TimeInterval, running: Bool = false) -> ThreadVisitTracker.Shell {
+        ThreadVisitTracker.Shell(updatedAt: Date(timeIntervalSince1970: seconds), isRunning: running)
+    }
+
+    func testShowingTheThreadIsOneVisitOnceItsShellArrives() async {
+        let visits = Visits(), clock = ManualFocusClock()
+        let tracker = visitTracker(visits, clock)
+        tracker.start(nil)
+        await drain()
+        XCTAssertTrue(visits.dispatched.isEmpty)
+        tracker.shellChanged(shell(100))
+        await drain()
+        XCTAssertEqual(visits.dispatched, [shell(100)])
+    }
+
+    func testUpdatesWhileViewingAreVisitedAtMostEveryTenSeconds() async {
+        let visits = Visits(), clock = ManualFocusClock()
+        let tracker = visitTracker(visits, clock)
+        tracker.start(shell(100, running: true))
+        await drain()
+        clock.advance(by: 3)
+        tracker.shellChanged(shell(103, running: true))
+        tracker.shellChanged(shell(104, running: true))
+        await drain()
+        XCTAssertEqual(visits.dispatched.count, 1, "a streaming run is not visited on every tick")
+        clock.advance(by: ThreadVisitTracker.throttleSeconds)
+        await drain()
+        XCTAssertEqual(visits.dispatched.last, shell(104, running: true))
+        XCTAssertEqual(visits.dispatched.count, 2)
+        tracker.shellChanged(shell(104, running: true))
+        clock.advance(by: ThreadVisitTracker.throttleSeconds)
+        await drain()
+        XCTAssertEqual(visits.dispatched.count, 2, "an update already visited is not visited again")
+    }
+
+    func testAFinishedRunIsVisitedAtOnce() async {
+        let visits = Visits(), clock = ManualFocusClock()
+        let tracker = visitTracker(visits, clock)
+        tracker.start(shell(100, running: true))
+        await drain()
+        clock.advance(by: 1)
+        tracker.shellChanged(shell(101, running: false))
+        await drain()
+        XCTAssertEqual(visits.dispatched.last, shell(101))
+    }
+
+    func testAFailedVisitIsTriedAgainOnTheNextUpdate() async {
+        let visits = Visits(), clock = ManualFocusClock()
+        visits.succeeds = false
+        let tracker = visitTracker(visits, clock)
+        tracker.start(shell(100))
+        await drain()
+        visits.succeeds = true
+        clock.advance(by: ThreadVisitTracker.throttleSeconds)
+        tracker.shellChanged(shell(100))
+        await drain()
+        XCTAssertEqual(visits.dispatched.count, 2)
+    }
+
+    func testAStoppedTrackerVisitsNothing() async {
+        let visits = Visits(), clock = ManualFocusClock()
+        let tracker = visitTracker(visits, clock)
+        tracker.start(shell(100))
+        await drain()
+        tracker.shellChanged(shell(101))
+        tracker.stop()
+        clock.advance(by: ThreadVisitTracker.throttleSeconds)
+        await drain()
+        XCTAssertEqual(visits.dispatched.count, 1)
+    }
+
+    /// RN visits at the wake when it is later than the last update (`threadVisits.ts:139-146`).
+    func testTheVisitTimeIsTheLaterOfTheUpdateAndTheWake() {
+        let update = Date(timeIntervalSince1970: 100), wake = Date(timeIntervalSince1970: 200)
+        XCTAssertEqual(ThreadVisitTracker.visitedAt(updatedAt: update, wokeAt: wake), wake)
+        XCTAssertEqual(ThreadVisitTracker.visitedAt(updatedAt: wake, wokeAt: update), wake)
+        XCTAssertEqual(ThreadVisitTracker.visitedAt(updatedAt: update, wokeAt: nil), update)
+        XCTAssertNil(ThreadVisitTracker.visitedAt(updatedAt: nil, wokeAt: nil))
+    }
+
+    // MARK: Pen active scope (RN claimPenActiveScope)
+
+    private final class SurfaceClient: ThreadFocusSurfaceClient, @unchecked Sendable {
+        var calls: [String] = []
+        func focusThreadSurface(threadID: String, machineID: String?) { calls.append("focus \(threadID)") }
+        func releaseThreadSurface() { calls.append("release") }
+    }
+
+    func testTheNewestClaimWinsAndReleasingItHandsTheScopeBack() {
+        let client = SurfaceClient()
+        let claims = ThreadFocusSurfaceClaims()
+        let a = claims.claim(client, threadID: "a", machineID: nil)
+        let b = claims.claim(client, threadID: "b", machineID: nil)
+        claims.release(a)
+        XCTAssertEqual(client.calls, ["focus a", "focus b"], "releasing a claim under the top one changes nothing")
+        let c = claims.claim(client, threadID: "c", machineID: nil)
+        claims.release(c)
+        claims.release(b)
+        XCTAssertEqual(client.calls, ["focus a", "focus b", "focus c", "focus b", "release"])
+        claims.release(b)
+        XCTAssertEqual(client.calls.count, 5, "release is idempotent")
+    }
+
+    // MARK: The screen's focus effects with the preview host
+
+    func testOpeningAThreadVisitsIt() async {
+        let client = PreviewGoatCoreClient()
+        let viewModel = ThreadDetailViewModel(threadID: "thr-ci-nightly", client: client)
+        await viewModel.load()
+        let focus = ThreadScreenFocusState(clock: ManualFocusClock(), claims: ThreadFocusSurfaceClaims())
+        focus.gain(viewModel: viewModel, isDraft: false, landAtLatest: {})
+        let visited = await previewVisits(client, waitingForAny: true)
+        XCTAssertEqual(visited, ["thr-ci-nightly"])
+    }
+
+    func testADraftIsNotVisited() async {
+        let client = PreviewGoatCoreClient()
+        let viewModel = ThreadDetailViewModel(threadID: "thr-ci-nightly", client: client)
+        await viewModel.load()
+        let focus = ThreadScreenFocusState(clock: ManualFocusClock(), claims: ThreadFocusSurfaceClaims())
+        focus.gain(viewModel: viewModel, isDraft: true, landAtLatest: {})
+        let visited = await previewVisits(client, waitingForAny: false)
+        XCTAssertTrue(visited.isEmpty)
+    }
+
+    /// RN shows a loaded thread whatever its resync reports (`threadContentPresentation.ts:23-25`); nothing was saved,
+    /// so "Saved, but failed" does not apply.
+    func testAFailedRefreshOnReturnShowsNoSavedMessage() async {
+        let client = TestGoatCoreClient()
+        let viewModel = ThreadDetailViewModel(threadID: "thr-ios-scaffold", client: client)
+        await viewModel.load()
+        let focus = ThreadScreenFocusState(clock: ManualFocusClock(), claims: ThreadFocusSurfaceClaims())
+        focus.gain(viewModel: viewModel, isDraft: true, landAtLatest: {})
+        focus.lose()
+        client.detailLoadError = GoatCoreError.rpcFailure(message: "host unreachable")
+        focus.gain(viewModel: viewModel, isDraft: true, landAtLatest: {})
+        for _ in 0..<40 { await Task.yield() }
+        XCTAssertNil(viewModel.sendErrorMessage)
+        guard case .loaded = viewModel.loadState else { return XCTFail("the loaded thread was replaced: \(viewModel.loadState)") }
+    }
+
+    func testAPlainRefreshFailureLeavesTheLoadedThread() async {
+        let client = TestGoatCoreClient()
+        let viewModel = ThreadDetailViewModel(threadID: "thr-ios-scaffold", client: client)
+        await viewModel.load()
+        client.detailLoadError = GoatCoreError.rpcFailure(message: "host unreachable")
+        await viewModel.refreshSilently(afterSave: false)
+        XCTAssertNil(viewModel.sendErrorMessage)
+        await viewModel.refreshSilently()
+        XCTAssertEqual(viewModel.sendErrorMessage, "Saved, but failed to refresh thread: host unreachable")
+    }
+}
+
+/// A clock the test moves by hand; timers fire in order as it passes them.
+@MainActor
+final class ManualFocusClock: ThreadFocusClock {
+    private(set) var now = Date(timeIntervalSince1970: 1_000)
+    private var timers: [(fireAt: Date, id: Int, action: @MainActor () -> Void)] = []
+    private var nextID = 0
+
+    func schedule(after seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) -> ThreadFocusTimer {
+        nextID += 1
+        let id = nextID
+        timers.append((now.addingTimeInterval(seconds), id, action))
+        return ThreadFocusTimer { [weak self] in self?.timers.removeAll { $0.id == id } }
+    }
+
+    func advance(by seconds: TimeInterval) {
+        let target = now.addingTimeInterval(seconds)
+        while let next = timers.filter({ $0.fireAt <= target }).min(by: { $0.fireAt < $1.fireAt }) {
+            timers.removeAll { $0.id == next.id }
+            now = next.fireAt
+            next.action()
+        }
+        now = target
+    }
+}

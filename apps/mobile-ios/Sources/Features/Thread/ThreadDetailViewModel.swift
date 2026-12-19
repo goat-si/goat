@@ -211,7 +211,9 @@ public final class ThreadDetailViewModel {
 
     /// Refreshes thread state in place without resetting `loadState` to `.loading` or tearing down the feed
     /// on transient errors (Audit-N2 P0-5, `RENDER-STABILITY-01`).
-    public func refreshSilently() async {
+    /// `afterSave` false is a plain refresh (a host update, a return to the screen): nothing was saved, and RN shows a
+    /// loaded thread whatever its resync reports (`threadContentPresentation.ts:23-25`), so a failure is only logged.
+    public func refreshSilently(afterSave: Bool = true) async {
         silentRefreshGeneration &+= 1
         let explicitGen = explicitLoadGeneration
         let silentGen = silentRefreshGeneration
@@ -225,7 +227,11 @@ public final class ThreadDetailViewModel {
             // A cancelled refresh is replaced by whatever cancelled it; it is never shown (L9 live run).
             if Self.isCancellation(error) { return }
             if case .loaded = loadState {
-                sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
+                if afterSave {
+                    sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
+                } else {
+                    GoatCoreLog.info("Thread refresh failed; the loaded thread stays: \(error.localizedDescription)")
+                }
             } else {
                 loadState = .failed(error.localizedDescription)
             }
