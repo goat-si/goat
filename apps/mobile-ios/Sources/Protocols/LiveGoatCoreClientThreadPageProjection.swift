@@ -119,7 +119,7 @@ extension LiveGoatCoreClientProjections {
                 isStreaming: (entry["streaming"] as? Bool) ?? (entry["isStreaming"] as? Bool) ?? false,
                 createdAt: entryCreatedAt, updatedAt: entryUpdatedAt ?? entryCreatedAt,
                 inlineApproval: inlineApproval, askRequest: askRequest,
-                attachments: attachments
+                attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: entry["context"])
             ))
         }
 
@@ -202,7 +202,7 @@ extension LiveGoatCoreClientProjections {
             messages.append(ThreadMessageItem(
                 id: userMsgID, role: .user, authorLabel: "You", body: text, timestampLabel: "",
                 isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
-                attachments: attachments
+                attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"])
             ))
 
         case "assistant_message":
@@ -213,7 +213,7 @@ extension LiveGoatCoreClientProjections {
                 id: id, role: .assistant, authorLabel: "GOAT", body: text, timestampLabel: "",
                 isStreaming: (item["streaming"] as? Bool) ?? false,
                 createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
-                attachments: attachments
+                attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"])
             ))
 
         case "proposed_plan":

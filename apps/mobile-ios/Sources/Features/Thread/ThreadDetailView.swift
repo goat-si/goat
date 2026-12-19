@@ -60,6 +60,8 @@ public struct ThreadDetailView: View {
     public var body: some View {
         ThreadComposerColumn(pendingTopReserve: bandReserve) {
             feedBody
+                .environment(\.goatActiveThreadRef, floatingThread)
+                .environment(\.sentAttachmentLoader, SentAttachmentAccess.loader(viewModel.client, for: floatingThread))
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
                 // their keyboard; links and buttons in the feed still get their tap. On iOS a UIKit recognizer, because
