@@ -1,10 +1,10 @@
 name: Native Android
 
-# Fast compile and unit-test check for the native Android app (apps/mobile-android; owner CI policy 2026-12-19). It lives
-# outside ci.yml because ci.yml runs only for pull requests into goat2/main, while native pull requests also target
-# native trunk branches; the workflow-level paths filter starts no runner when the app is untouched. pull_request, never
-# pull_request_target: the job builds pull request code, so it runs with the pull request's read-only token and no
-# secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
+# Fast compile and unit-test check for the native Android app (apps/mobile-android; owner CI policy 2026-12-19).
+# It lives outside ci.yml because ci.yml runs only for pull requests into goat2/main, while native pull requests also
+# target native trunk branches; the workflow-level paths filter starts no runner when the app is untouched.
+# pull_request, never pull_request_target: the job builds pull request code, so it runs with the pull request's
+# read-only token and no secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
 # ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
 # Hosted ubuntu-latest only, never lidge. Caches (the repository shares one 10 GB Actions cache budget): pull requests
 # only restore; a push to goat2 that changes the app saves one warm Gradle and one Robolectric entry for them.
