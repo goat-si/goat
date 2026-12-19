@@ -195,14 +195,17 @@ fun resolveNewTaskEntry(
  * The New thread action RN's dock pill, keyboard Ctrl+N and the New task shortcut run: it pushes the draft,
  * or the project chooser with `defaultMachine`, and never creates a host thread. Entry points (lane A1's dock,
  * lane 12H's keyboard and launcher shortcuts) call this; false when the destination is not registered.
+ * [openDraft] is where the draft opens: the workspace detail by default; a split window's detail pane passes its own
+ * (RN selectDetail into the split, AdaptiveWorkspaceLayout.tsx:547-566), drawing [NewTaskDraftDestination] there.
  */
 fun GoatNavigator.startNewTask(
     catalog: NewTaskCatalog,
     filters: NewTaskListFilters = NewTaskListFilters(),
     currentThread: GoatThreadRef? = (topRoute as? GoatRoute.Thread)?.threadRef,
     requestId: String = UUID.randomUUID().toString(),
+    openDraft: (GoatThreadDraft) -> Boolean = { selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(it))) },
 ): Boolean = when (val entry = resolveNewTaskEntry(catalog, requestId, currentThread, filters = filters)) {
-    is NewTaskEntry.Draft -> selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(entry.draft)))
+    is NewTaskEntry.Draft -> openDraft(entry.draft)
     NewTaskEntry.ChooseProject -> navigate(GoatRoute.NewTaskProject(defaultMachine = true))
 }
 

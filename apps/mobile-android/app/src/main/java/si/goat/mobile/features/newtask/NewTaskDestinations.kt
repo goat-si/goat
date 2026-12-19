@@ -15,6 +15,7 @@ import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadDraft
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 
 /**
@@ -77,8 +78,11 @@ fun GoatDestinationRegistry.registerNewTaskDestinations(coreClient: GoatCoreClie
     register(GoatRouteName.NewTaskModelPicker) { NewTaskModelPickerScreen(rememberNewTaskFlow(coreClient)) }
 }
 
-/** RN `Thread` with `{ draft }` params (AdaptiveWorkspaceLayout.tsx:547-566). */
+/**
+ * RN `Thread` with `{ draft }` params (AdaptiveWorkspaceLayout.tsx:547-566). A split window's detail pane passes
+ * [onThreadStarted] to show the started thread in the pane; by default it opens as the workspace detail.
+ */
 @Composable
-fun NewTaskDraftDestination(draft: GoatThreadDraft, coreClient: GoatCoreClient) {
-    NewTaskDraftScreen(draft, coreClient, rememberNewTaskFlow(coreClient))
+fun NewTaskDraftDestination(draft: GoatThreadDraft, coreClient: GoatCoreClient, onThreadStarted: ((GoatThreadRef) -> Unit)? = null) {
+    NewTaskDraftScreen(draft, coreClient, rememberNewTaskFlow(coreClient), onThreadStarted)
 }

@@ -54,6 +54,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadDraft
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.thread.ThreadComposerBar
@@ -67,7 +68,12 @@ import si.goat.mobile.ui.theme.GoatTheme
  * draft then becomes that thread in place.
  */
 @Composable
-fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow: NewTaskFlow) {
+fun NewTaskDraftScreen(
+    draft: GoatThreadDraft,
+    coreClient: GoatCoreClient,
+    flow: NewTaskFlow,
+    onThreadStarted: ((GoatThreadRef) -> Unit)? = null,
+) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val requestId = draft.requestId
@@ -107,7 +113,7 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
     LaunchedEffect(state.startResult) {
         when (val outcome = state.startResult) {
             is NewTaskStartOutcome.Started -> {
-                navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(outcome.thread)))
+                onThreadStarted?.invoke(outcome.thread) ?: navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(outcome.thread)))
                 controller.finishStart(requestId)
             }
             is NewTaskStartOutcome.Refused -> {

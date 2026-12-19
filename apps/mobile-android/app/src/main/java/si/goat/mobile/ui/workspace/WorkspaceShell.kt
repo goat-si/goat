@@ -227,7 +227,13 @@ fun GoatWorkspaceApp(
             // Lane A9 hook (lane A1 owns this file): New thread opens the draft, or Choose project when no project
             // can be chosen, and never creates a host thread first (RN AdaptiveWorkspaceLayout.tsx:504-566).
             val createNewThread: () -> Unit = {
-                navigator.startNewTask(coreClient.newTaskCatalog.value, NewTaskListFilters(machineName = threadsState.selectedMachine))
+                navigator.startNewTask(
+                    coreClient.newTaskCatalog.value,
+                    NewTaskListFilters(machineName = threadsState.selectedMachine),
+                    // The split pane's open thread is the current thread (RN AdaptiveWorkspaceLayout.tsx:504-512, pass 6 N7-208).
+                    currentThread = selectedThreadId?.takeIf { windowLayout.showsSplitDetailPane }?.let { threadRefFor(it, snapshot) }
+                        ?: (navigator.topRoute as? GoatRoute.Thread)?.threadRef,
+                )
             }
 
             val handleLibrarySection: (LibrarySectionId?) -> Unit = { section ->
