@@ -186,3 +186,10 @@ Review round 1 (codex gpt-6.1-terra xhigh) at 4f19d9d10f, FAIL:
 - P1, Edit and the rotate-from-Edit note lead to Settings > Scheduled tasks, which is still read-only (#6739): raised with the coordinator. RN's page there has create, edit, delete and rotation (R16-12, R16-13, R16-14, Settings lane). Edit follows the coordinator's `canOpen` rule and shows only on a host that reports the flag, which today is the Preview demo.
 - P2, a list read started before a delete brought the row back: fixed. The view model remembers routines deleted since the read started and leaves them out of its result (`testAReloadStartedBeforeADeleteDoesNotRestoreTheRow`, red before the fix).
 - P2, the new form strings are English literals: the rest of the GOAT Bot screen is too. Only the three keys the coordinator named are in the catalogs.
+
+## Pass 17 GOAT Bot rows (branch goat2_nt_ios_s2_pass17, after #6757)
+
+- P17B-06: closing Delete routine by a tap outside or Escape (iPadOS) drops the pending delete. The dialog binds to deleteConfirmationPresented, and the Delete action carries the routine it confirms, so it still runs when the dialog closes first (RN MobileBotRoutines.tsx:287-294).
+- P17B-07: a saved check-in reads the routines again in place. The list stays on screen while it reads and on a failed read, without the loading line (RN MobileBotCheckInForm.tsx:96-106).
+
+Red: GoatBotRoutineCrudTests ran 17 tests with 3 failures, then 1 after P17B-06, then 0.
