@@ -15,7 +15,9 @@ by GitHub-hosted CI, so lanes without Xcode or an Android toolchain still get a 
 ## Decisions
 - Two workflows outside ci.yml: ci.yml never runs for trunk-based pull requests, and a workflow-level paths filter
   starts no runner when an app is untouched, so an Android-only change never starts the macOS job.
-- pull_request with no branch filter, never pull_request_target, because the jobs build pull request code. Drafts and
+- pull_request with no branch filter, never pull_request_target, because the jobs build pull request code. A pull
+  request gets the jobs once its base branch contains the workflow files (the run uses the merge commit's copy), so
+  the iOS trunk's stacked pull requests are covered after goat2 is merged into that trunk or the trunk lands. Drafts and
   Dependabot PRs skip until a ci:run or ci:full label, like the ci.yml fast checks. Only that label event runs the job,
   and label-event runs get their own concurrency group, so a label change never cancels a running build.
 - The iOS job covers the SwiftPM package: every source except the @main app shell in Sources/AppEntry, which

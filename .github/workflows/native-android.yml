@@ -2,7 +2,9 @@ name: Native Android
 
 # Fast compile and unit-test check for the native Android app (apps/mobile-android; owner CI policy 2026-12-19).
 # It lives outside ci.yml because ci.yml runs only for pull requests into goat2/main, while native pull requests also
-# target native trunk branches; the workflow-level paths filter starts no runner when the app is untouched.
+# target native trunk branches (a pull request gets the job once its base branch contains this file, since
+# pull_request runs the workflow from the merge commit); the workflow-level paths filter starts no runner when the app
+# is untouched.
 # pull_request, never pull_request_target: the job builds pull request code, so it runs with the pull request's
 # read-only token and no secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
 # ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
@@ -86,14 +88,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           for dir in app/build/test-results/test*UnitTest; do
-            [ -d "$dir" ] || continue
+            set -- "$dir"/*.xml
+            [ -f "$1" ] || continue
             awk -v variant="$(basename "$dir")" 'match($0, /<testsuite [^>]*>/) {
                 tag = substr($0, RSTART, RLENGTH)
                 for (n = split("tests skipped failures errors", keys, " "); n > 0; n--) {
                   if (match(tag, keys[n] "=\"[0-9]+\"")) { value = substr(tag, RSTART, RLENGTH); gsub(/[^0-9]/, "", value); sum[keys[n]] += value }
                 }
               }
-              END { printf "%s: %d tests, %d skipped, %d failures, %d errors\n", variant, sum["tests"], sum["skipped"], sum["failures"], sum["errors"] }' "$dir"/*.xml | tee -a "$GITHUB_STEP_SUMMARY"
+              END { printf "%s: %d tests, %d skipped, %d failures, %d errors\n", variant, sum["tests"], sum["skipped"], sum["failures"], sum["errors"] }' "$@" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
       - name: Save Gradle cache

@@ -3,7 +3,9 @@ name: Native iOS
 # Fast compile and unit-test check for the native iOS app's SwiftPM package (apps/mobile-ios, no dependencies; every
 # source except the @main app shell in Sources/AppEntry, which Package.swift excludes; owner CI policy 2026-12-19).
 # It lives outside ci.yml because ci.yml runs only for pull requests into goat2/main, while native pull requests also
-# target native trunk branches; the workflow-level paths filter starts no runner when the app is untouched.
+# target native trunk branches (a pull request gets the job once its base branch contains this file, since
+# pull_request runs the workflow from the merge commit); the workflow-level paths filter starts no runner when the app
+# is untouched.
 # pull_request, never pull_request_target: the job builds pull request code, so it runs with the pull request's
 # read-only token and no secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
 # ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
