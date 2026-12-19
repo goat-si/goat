@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
@@ -92,7 +93,7 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
     var picker by remember(state.requestId) {
         mutableStateOf(ModelPickerState.open(selection, ModelPickerFavoritesStore.load(context)).openModelList())
     }
-    Column(Modifier.fillMaxSize().background(colors.card).navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(colors.card).statusBarsPadding().navigationBarsPadding()) {
         PickerModelStage(
             models = state.availableModels,
             picker = picker,
