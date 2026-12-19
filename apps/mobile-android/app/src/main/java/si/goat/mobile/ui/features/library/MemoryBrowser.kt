@@ -19,7 +19,7 @@ import si.goat.mobile.ui.components.GoatLibraryRow
 
 /** RN features/library/HostMemoryBrowser.tsx:126-687 and workspace/LibraryTabScreen.tsx:635-697. */
 @Composable
-fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: String?, connected: Boolean, supported: Boolean?, botNotes: Boolean, query: String, onBrowseFiles: () -> Unit, onPair: () -> Unit, backEnabled: Boolean = true, notesConnected: Boolean = connected) {
+fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: String?, connected: Boolean, supported: Boolean?, botNotes: Boolean, query: String, onBrowseFiles: () -> Unit, onPair: (() -> Unit)?, backEnabled: Boolean = true, notesConnected: Boolean = connected) {
     val scope = rememberCoroutineScope()
     val controller = remember(environmentId, client) { MemoryController(client, environmentId, scope) }
     val state = controller.state
@@ -41,7 +41,7 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when {
-            environmentId == null -> if (machine != null) Text(libraryText("Memory is not available for this machine.")) else MemoryCard("Memory lives on your machine", "Pair a machine to view workspace folders and machine memory.") { Button(onClick = onPair) { Text(libraryText("Scan QR code")) } }
+            environmentId == null -> if (machine != null) Text(libraryText("Memory is not available for this machine.")) else if (onPair != null) MemoryCard("Memory lives on your machine", "Pair a machine to view workspace folders and machine memory.") { Button(onClick = onPair) { Text(libraryText("Scan QR code")) } }
             !connected -> MemoryCard(libraryFormat("Connect to {machine} to browse memory", "machine" to machine.orEmpty()), "Memory files in ~/.goat2/memory become available once this machine reconnects.") {}
             supported == false || state == MemoryLoad.Unavailable -> MemoryCard(libraryFormat("Memory is managed on {machine}", "machine" to machine.orEmpty()), "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders.") {
                 OutlinedButton(onClick = onBrowseFiles) { Text(libraryText("Browse files")) }

@@ -32,7 +32,7 @@ import si.goat.mobile.ui.components.GoatLibraryIcon
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArtifactsBrowser(client: GoatArtifactsClient?, environmentId: String?, machine: String?, connected: Boolean,
-                     remote: Boolean, query: String, onPair: () -> Unit,
+                     remote: Boolean, query: String, onPair: (() -> Unit)?,
                      onOpen: ((String, String, ArtifactRecord, Boolean) -> Unit)?) {
     val scope = rememberCoroutineScope()
     val controller = remember(client, environmentId) { ArtifactsListController(client, environmentId, scope) }
@@ -47,7 +47,7 @@ fun ArtifactsBrowser(client: GoatArtifactsClient?, environmentId: String?, machi
         when {
             environmentId == null -> item {
                 if (remote) Text(libraryText("Artifacts are not available for this machine."))
-                else GoatLibraryCard { Column(Modifier.padding(20.dp)) {
+                else if (onPair != null) GoatLibraryCard { Column(Modifier.padding(20.dp)) {
                     Text(libraryText("Artifacts live on your machine"), style = MaterialTheme.typography.titleMedium)
                     Text(libraryText("Pair a machine to read the pages, diagrams and reports your agents saved there."))
                     Button(onClick = onPair) { Text(libraryText("Scan QR code")) }

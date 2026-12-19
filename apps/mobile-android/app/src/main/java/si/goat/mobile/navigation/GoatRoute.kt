@@ -60,7 +60,7 @@ sealed class GoatRoute(val name: GoatRouteName) {
     data class ThreadBrowserPreview(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadBrowserPreview), ThreadTool
     data class ThreadReview(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadReview), ThreadTool
     data class ThreadReviewComment(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadReviewComment), ThreadTool
-    data class ProjectFiles(val environmentId: String, val projectId: String) : GoatRoute(GoatRouteName.ProjectFiles)
+    data class ProjectFiles(val environmentId: String, val projectId: String, val cwd: String? = null, val projectName: String? = null) : GoatRoute(GoatRouteName.ProjectFiles)
     /** RN `ThreadFiles` params (ThreadFilesRouteScreen.tsx:256-263); the same screen serves a project. */
     data class ThreadFiles(val scope: GoatFilesScope) : GoatRoute(GoatRouteName.ThreadFiles)
     /** RN `ThreadFile` params (ThreadFilesRouteScreen.tsx:265-274): path segments and an optional line target. */

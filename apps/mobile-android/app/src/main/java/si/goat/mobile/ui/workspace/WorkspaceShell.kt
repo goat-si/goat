@@ -55,6 +55,9 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatNavigatorEffects
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatRouteParams
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.components.GoatFeedbackBanner
@@ -501,6 +504,7 @@ internal fun TabContentHost(
     onOpenThread: (String) -> Unit,
     librarySearch: LibrarySearchState,
 ) {
+    val navigator = LocalGoatNavigator.current
     when (selectedTab) {
         WorkspaceTab.BOTS -> BotsScreen(
             coreClient = coreClient,
@@ -527,7 +531,17 @@ internal fun TabContentHost(
         WorkspaceTab.LIBRARY -> LibraryScreen(
             coreClient = coreClient,
             search = librarySearch,
-            onOpenPairing = onOpenPairing,
+            onOpenPairing = if (navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {
+                { navigator.navigate(checkNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew))) }
+            } else null,
+            onOpenProjectFiles = if (navigator.canOpen(GoatRouteName.ProjectFiles)) {
+                { project -> navigator.navigate(GoatRoute.ProjectFiles(project.environmentId, project.projectId, project.workspaceRoot, project.projectName)) }
+            } else null,
+            onOpenArtifact = if (navigator.canOpen(GoatRouteName.ArtifactViewer)) {
+                { environment, machine, record, actions -> navigator.navigate(GoatRoute.ArtifactViewer(GoatRouteParams(mapOf(
+                    "environmentId" to environment, "machineLabel" to machine, "artifactId" to record.id, "showActions" to actions.toString(),
+                )))) }
+            } else null,
         )
     }
 }

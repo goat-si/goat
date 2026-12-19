@@ -8,6 +8,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.GoatArtifactsClient
+import si.goat.mobile.ui.features.library.ArtifactViewerDestination
 import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.pullrequests.PullRequestsScreen
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -43,6 +45,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             isPreviewDemoActive = isPreviewDemoActive,
         )
     }
+    register(GoatRouteName.ArtifactViewer) { route -> ArtifactViewerDestination(coreClient as? GoatArtifactsClient, route as GoatRoute.ArtifactViewer) }
     register(GoatRouteName.PullRequests) {
         PullRequestsDestination(coreClient, lastOpenedThreadId)
     }

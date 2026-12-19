@@ -42,7 +42,7 @@ fun LibraryTabHeaderTrailing(state: LibrarySearchState) {
 fun LibraryScreen(
     coreClient: GoatCoreClient,
     search: LibrarySearchState,
-    onOpenPairing: () -> Unit,
+    onOpenPairing: (() -> Unit)?,
     fleetSelection: FleetSelectionSource? = null,
     remoteMachines: Map<String, String> = emptyMap(),
     onOpenMachinePicker: (((String) -> Unit) -> Unit)? = null,
@@ -109,7 +109,8 @@ fun LibraryScreen(
                 Spacer(Modifier.width(6.dp))
                 Text("$path · $label", maxLines = 1, style = MaterialTheme.typography.bodySmall)
             }
-            if (host == null && remoteName == null) GoatFilterPill(label = libraryText("Pair machine"), selected = false, onClick = onOpenPairing)
+            if (host == null && remoteName == null && onOpenPairing != null) GoatFilterPill(label = libraryText("Pair machine"), selected = false, onClick = onOpenPairing)
+            else if (host == null && remoteName == null) Unit
             else if (hosts.size + remoteMachines.size > 1 && onOpenMachinePicker != null) GoatLibraryChip(label = label, onClick = { onOpenMachinePicker { id ->
                 val browsable = hosts.any { it.id == id }
                 selection.choose(id, revision, browsable)
@@ -133,7 +134,7 @@ fun LibraryScreen(
 
 /** RN features/workspace/LibraryTabScreen.tsx:547-627. */
 @Composable
-private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: String?, remote: Boolean, query: String, loading: Boolean, onPair: () -> Unit, onOpen: ((LibraryProject) -> Unit)?) {
+private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: String?, remote: Boolean, query: String, loading: Boolean, onPair: (() -> Unit)?, onOpen: ((LibraryProject) -> Unit)?) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (loading) items(3) {
             Row(Modifier.fillMaxWidth().height(54.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -145,18 +146,18 @@ private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: St
             }
         }
         else if (filtered.isNotEmpty()) items(filtered, key = { it.environmentId + ":" + it.projectId }) { project ->
-            GoatLibraryRow(project.projectName, "${project.workspaceRoot} · ${project.threadCount} ${if (project.threadCount == 1) "thread" else "threads"}", modifier = Modifier.semantics { contentDescription = "Browse ${project.projectName}" }, onClick = onOpen?.let { { it(project) } }) {
+            GoatLibraryRow(project.projectName, "${project.workspaceRoot} · ${project.threadCount} ${if (project.threadCount == 1) "thread" else "threads"}", modifier = if (onOpen == null) Modifier else Modifier.semantics { contentDescription = "Browse ${project.projectName}" }, onClick = onOpen?.let { { it(project) } }) {
                 Icon(Icons.Rounded.Folder, contentDescription = null)
             }
         } else item {
             when (libraryFilesEmptyState(machine != null, remote, count, query)) {
                 FilesEmptyState.REMOTE -> Text(libraryText("Files are not available for this machine."))
-                else -> GoatLibraryCard {
+                else -> if (libraryFilesEmptyState(machine != null, remote, count, query) != FilesEmptyState.PAIR || onPair != null) GoatLibraryCard {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         when (libraryFilesEmptyState(machine != null, remote, count, query)) {
                             FilesEmptyState.NO_MATCH -> { Text(libraryText("No matching folders"), style = MaterialTheme.typography.titleMedium); Text(libraryFormat("No workspace folders match “{query}”.", "query" to query.trim())) }
                             FilesEmptyState.EMPTY -> { Text(libraryText("No workspace folders yet"), style = MaterialTheme.typography.titleMedium); Text(libraryFormat("Projects opened on {machine} will appear here.", "machine" to machine.orEmpty())) }
-                            FilesEmptyState.PAIR -> { Text(libraryText("Pair a machine to browse files"), style = MaterialTheme.typography.titleMedium); Text(libraryText("Scan your desktop QR code to inspect workspace folders and files from your phone.")); Button(onClick = onPair) { Text(libraryText("Scan QR code")) } }
+                            FilesEmptyState.PAIR -> { Text(libraryText("Pair a machine to browse files"), style = MaterialTheme.typography.titleMedium); Text(libraryText("Scan your desktop QR code to inspect workspace folders and files from your phone.")); if (onPair != null) Button(onClick = onPair) { Text(libraryText("Scan QR code")) } }
                             FilesEmptyState.REMOTE -> Unit
                         }
                     }
