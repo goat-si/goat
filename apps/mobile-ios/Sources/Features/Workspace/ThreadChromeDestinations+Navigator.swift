@@ -69,6 +69,16 @@ extension ThreadChromeDestinations {
         // own actions do (LiveSurfaceActions): drawing them claims a launch focus.
         let live = LiveSurfaceActions(thread: ref, navigator: navigator)
         destinations.gitActionsThread = ref
+        // P17B-08: the header's View PR falls back to the browser as the Git sheet does (#6747).
+        destinations.openChangeRequestWithFallback = client.map { client in
+            { url, projectId, openExternalURL in
+                let actions = ThreadGitChromeBridge.actions(
+                    for: ref, projectId: projectId, navigator: navigator, client: client,
+                    openExternalURL: { openExternalURL($0) }
+                )
+                return actions.openChangeRequest?(url) ?? false
+            }
+        }
         destinations.floating = ThreadFloatingControlDestinations(
             openDevicePreview: live.canOpenDevicePreview ? { environmentID in
                 LiveSurfaceActions(thread: onMachine(ref, environmentID), navigator: navigator).openDevicePreview()

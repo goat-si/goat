@@ -7,6 +7,7 @@ public struct ThreadDetailView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.threadHeaderLayout) private var headerLayoutOverride
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    @Environment(\.openURL) private var openURL
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -359,7 +360,19 @@ public struct ThreadDetailView: View {
     private var resolvedDestinations: ThreadChromeDestinations {
         let threadProjectID: String
         if case .loaded(let detail) = viewModel.loadState { threadProjectID = detail.summary.projectID } else { threadProjectID = "" }
-        return destinations.resolved(projectId: ThreadHeaderLogic.pullRequestProjectID(snapshot: chrome.snapshot, threadProjectID: threadProjectID))
+        return destinations.resolved(
+            projectId: ThreadHeaderLogic.pullRequestProjectID(snapshot: chrome.snapshot, threadProjectID: threadProjectID),
+            openExternalURL: openChangeRequestOutsideApp
+        )
+    }
+
+    /// View PR outside the app (RN `tryOpenWebLink`, `useOpenPullRequest.ts:31-36`); a URL the system refuses shows
+    /// RN's alert (`ThreadGitControls.tsx:248-252`).
+    private func openChangeRequestOutsideApp(_ url: URL) {
+        let terms = chrome.snapshot.gitStatus?.terminology ?? .pullRequest
+        openURL(url) { accepted in
+            if !accepted { chrome.alert = .unableToOpenChangeRequest(terms) }
+        }
     }
 
     /// RN `onOpenBoard: board?.open` (`ThreadComposer.tsx:373`): /board exists only while the thread has a board.
