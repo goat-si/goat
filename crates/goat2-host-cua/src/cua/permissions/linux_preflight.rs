@@ -84,6 +84,12 @@ pub fn validate_xdg_runtime_dir(path: Option<&std::path::Path>) -> Option<String
                 dir.display()
             ));
         }
+        if let Err(err) = crate::cua::driver::unix_socket_guard::verify_ancestor_chain(dir) {
+            return Some(format!(
+                "XDG_RUNTIME_DIR ({}) has an unsafe ancestor directory: {err}.",
+                dir.display()
+            ));
+        }
     }
     None
 }
@@ -597,17 +603,99 @@ pub fn linux_session_gate(env: &[(String, String)]) -> Option<&'static str> {
     .blocking_code
 }
 
+/// Structured failure from [probe_linux_session_gate] preserving both the typed blocking code and
+/// the specific underlying diagnostic cause/detail (`G2-DSK-5` 3c).
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinuxSessionGateError {
+    pub(crate) code: &'static str,
+    pub(crate) cause: &'static str,
+    pub(crate) detail: String,
+}
+
+/// True for every typed Linux session/display blocking code that must be preserved end-to-end.
+pub(crate) fn is_linux_blocking_code(code: &str) -> bool {
+    matches!(
+        code,
+        "no_display"
+            | "display_unavailable"
+            | "dbus_session_unavailable"
+            | "xdg_runtime_dir_invalid"
+            | "wayland_session_unsupported"
+            | "wayland_backend_disabled"
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_gate_join_error(err: tokio::task::JoinError) -> LinuxSessionGateError {
+    LinuxSessionGateError {
+        code: "computer_use_unavailable",
+        cause: "linux_session_gate_task_failed",
+        detail: format!("Linux desktop session gate task failed: {err}"),
+    }
+}
+
+pub(crate) fn linux_preflight_task_failed(
+    err: tokio::task::JoinError,
+) -> PlatformPreflightDiagnostics {
+    let code = "linux_preflight_failed";
+    PlatformPreflightDiagnostics {
+        blocking_issues: vec![format!("Linux desktop preflight did not finish: {err}")],
+        blocking_code: Some(code),
+        next_step: Some(linux_preflight_next_step(code).to_owned()),
+        ..Default::default()
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn merge_linux_gate_preflight(
+    existing: Option<PlatformPreflightDiagnostics>,
+    gate_err: Option<LinuxSessionGateError>,
+) -> Option<PlatformPreflightDiagnostics> {
+    let Some(err) = gate_err else {
+        return existing;
+    };
+    let mut diag = existing.unwrap_or_default();
+    if !diag.has_blocking() {
+        diag.blocking_code = Some(err.code);
+        diag.next_step = Some(linux_preflight_next_step(err.code).to_owned());
+    }
+    let issue = if err.detail.contains(err.cause) {
+        err.detail
+    } else {
+        format!("{} [{}]", err.detail, err.cause)
+    };
+    if !diag.blocking_issues.iter().any(|b| b == &issue) {
+        diag.blocking_issues.push(issue);
+    }
+    Some(diag)
+}
+
 /// [linux_session_gate] on this process's environment, hydrated from `systemctl --user
 /// show-environment` (bounded 500 ms) exactly as a driver launch would be.
 #[cfg(target_os = "linux")]
 pub(crate) fn probe_linux_session_gate()
--> Result<std::sync::Arc<crate::cua::driver::LinuxDesktop>, &'static str> {
-    let mut env = crate::cua::driver::linux_environment()?;
+-> Result<std::sync::Arc<crate::cua::driver::LinuxDesktop>, LinuxSessionGateError> {
+    let mut env =
+        crate::cua::driver::linux_environment().map_err(|code| LinuxSessionGateError {
+            code,
+            cause: code,
+            detail: format!("Failed to read Linux session environment ({code})."),
+        })?;
     crate::cua::driver::hydrate_linux_display_env_sync(&mut env);
     if let Some(code) = linux_session_gate(&env) {
-        return Err(code);
+        return Err(LinuxSessionGateError {
+            code,
+            cause: code,
+            detail: linux_preflight_next_step(code).to_owned(),
+        });
     }
-    let display = super::linux_display::local_display(&env)?;
+    let display =
+        super::linux_display::local_display(&env).map_err(|err| LinuxSessionGateError {
+            code: err.code,
+            cause: err.cause,
+            detail: err.detail,
+        })?;
     Ok(std::sync::Arc::new(crate::cua::driver::LinuxDesktop {
         display,
         env,
@@ -616,12 +704,24 @@ pub(crate) fn probe_linux_session_gate()
 
 #[cfg(target_os = "linux")]
 fn refuse_display(diag: &mut PlatformPreflightDiagnostics) {
+    refuse_display_with_error(diag, None);
+}
+
+#[cfg(target_os = "linux")]
+fn refuse_display_with_error(
+    diag: &mut PlatformPreflightDiagnostics,
+    err: Option<&super::linux_display::LinuxDisplayError>,
+) {
     use goat2_contracts::ComputerUseProbeStatus as St;
     if !diag.has_blocking() {
-        diag.blocking_code = Some("display_unavailable");
-        diag.blocking_issues
-            .push("The configured Linux display is unreachable or rejected the connection.".into());
-        diag.next_step = Some(linux_preflight_next_step("display_unavailable").into());
+        let code = err.map_or("display_unavailable", |e| e.code);
+        let issue = err.map_or_else(
+            || "The configured Linux display is unreachable or rejected the connection.".into(),
+            ToString::to_string,
+        );
+        diag.blocking_code = Some(code);
+        diag.blocking_issues.push(issue);
+        diag.next_step = Some(linux_preflight_next_step(code).into());
     }
     if let Some(session) = diag.linux_session.as_mut() {
         session.session = St::ActionNeeded;
@@ -830,8 +930,10 @@ pub(crate) fn linux_preflight_for_session(
         gdbus_available,
     );
     #[cfg(target_os = "linux")]
-    if !diag.has_blocking() && super::linux_display::local_display(env).is_err() {
-        refuse_display(&mut diag);
+    if !diag.has_blocking()
+        && let Err(err) = super::linux_display::local_display(env)
+    {
+        refuse_display_with_error(&mut diag, Some(&err));
     }
     diag
 }

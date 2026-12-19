@@ -1,0 +1,203 @@
+import SwiftUI
+
+/// RN `ThreadListV2Section`: a small label and a hairline, with a chevron when it toggles a shelf.
+struct ThreadListSectionLabel: View {
+    @Environment(\.goatPalette) private var palette
+    let label: String
+    var snoozedTone = false
+    var expanded: Bool?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(snoozedTone ? palette.foreground.color.opacity(0.8) : palette.foregroundMuted.color)
+                .lineLimit(1)
+            Rectangle()
+                .fill(snoozedTone ? palette.primary.color.opacity(0.2) : palette.border.color)
+                .frame(height: GoatTokens.Layout.borderWidth)
+            if let expanded {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .rotationEffect(.degrees(expanded ? 180 : 0))
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.top, expanded == nil ? 16 : 4)
+        .padding(.bottom, expanded == nil ? 6 : 0)
+        .frame(minHeight: expanded == nil ? nil : GoatTokens.Layout.minTouchTarget)
+    }
+}
+
+/// RN `ThreadListV2PriorityHeader`: "Priority (n)" with Mark all as read and Clear read threads.
+struct ThreadListPriorityHeader: View {
+    @Environment(\.goatPalette) private var palette
+    let count: Int
+    let canMarkAllRead: Bool
+    let canClearRead: Bool
+    let onMarkAllRead: () -> Void
+    let onClearRead: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ThreadListSectionLabel(label: "Priority (\(count))")
+                .padding(.trailing, -GoatTokens.Layout.screenHorizontalPadding)
+            Menu {
+                if canMarkAllRead {
+                    Button("Mark all as read", systemImage: "envelope.open", action: onMarkAllRead)
+                }
+                Button("Clear read threads", systemImage: "eye.slash", action: onClearRead)
+                    .disabled(!canClearRead)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+            }
+            .accessibilityLabel("Priority actions")
+            .padding(.trailing, 8)
+        }
+    }
+}
+
+/// RN shelf header (`thread-list-v2-shelf-header.tsx:48-67`): "X" expanded, "X (n)" collapsed.
+struct ThreadListShelfHeader: View {
+    let shelf: ThreadListShelf
+    let count: Int
+    let expanded: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            ThreadListSectionLabel(label: expanded ? shelf.rawValue : "\(shelf.rawValue) (\(count))",
+                                   snoozedTone: shelf == .snoozed, expanded: expanded)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(count) \(shelf.rawValue.lowercased()) \(count == 1 ? "thread" : "threads")")
+        .accessibilityHint(expanded ? "Collapses the \(shelf.rawValue.lowercased()) threads."
+                                    : "Expands the \(shelf.rawValue.lowercased()) threads.")
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// RN `ThreadListV2ShowMoreRow`: dashed "Show more (n)" and "Show less".
+struct ThreadListShowMoreRow: View {
+    @Environment(\.goatPalette) private var palette
+    let hidden: Int
+    let canShowLess: Bool
+    let onMore: () -> Void
+    let onLess: () -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if hidden > 0 {
+                button("Show more (\(hidden))", action: onMore)
+                    .accessibilityHint("Show \(min(hidden, ThreadListPartition.settledPageCount)) more")
+            }
+            if canShowLess { button("Show less", action: onLess) }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    private func button(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(palette.border.color, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// RN's failed page button: "Load failed · Retry" in the dashed show-more style.
+struct ThreadListRetryRow: View {
+    @Environment(\.goatPalette) private var palette
+    let onRetry: () -> Void
+
+    var body: some View {
+        Button(action: onRetry) {
+            Text("Load failed · Retry")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(palette.border.color, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+}
+
+/// RN `EmptyState` variant plain: title, detail and an optional action.
+struct ThreadsMessageView: View {
+    @Environment(\.goatPalette) private var palette
+    let title: String
+    let detail: String
+    var actionTitle: String?
+    var actionSymbol: String?
+    var onAction: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(palette.foreground.color)
+                .multilineTextAlignment(.center)
+            Text(detail)
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+            if let actionTitle, let onAction {
+                GoatPrimaryButton(actionTitle, systemImage: actionSymbol, action: onAction)
+                    .padding(.top, 8)
+            }
+        }
+        .frame(maxWidth: 430)
+        .padding(.horizontal, 32)
+        .padding(.vertical, 24)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// RN `ThreadUndoNotice` toast: "<Action> thread" with Undo, floating glass, swipe down to dismiss.
+struct ThreadsUndoToast: View {
+    @Environment(\.goatPalette) private var palette
+    let message: String
+    let onUndo: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(message)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(palette.foreground.color)
+            Spacer(minLength: 8)
+            Button("Undo", action: onUndo)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.foreground.color)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        }
+        .padding(.horizontal, 16)
+        .workspaceFloatingGlass(palette, in: Capsule(), interactive: true)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 8)
+        .gesture(DragGesture(minimumDistance: 12).onEnded { value in
+            if value.translation.height > 12 { onDismiss() }
+        })
+        .accessibilityElement(children: .contain)
+    }
+}

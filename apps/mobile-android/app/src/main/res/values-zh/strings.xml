@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">素材预览</string>
     <string name="media_studio_delete_asset">删除素材</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">实时视图</string>
-    <string name="live_view_badge_live">实时</string>
-    <string name="live_view_take_control">接管控制</string>
-    <string name="live_view_emergency_stop">紧急停止</string>
-    <string name="live_view_forward">前进</string>
-    <string name="live_view_access_on_machine">%1$s 的实时访问</string>
-    <string name="live_view_controlling_target">正在控制 %1$s</string>
-    <string name="live_view_not_enabled">此主机未启用实时控制。</string>
-    <string name="live_view_release">释放控制</string>
-    <string name="live_view_redacted_input">脱敏输入</string>
-
     <!-- Settings -->
     <string name="settings_title">设置</string>
     <string name="settings_appearance">外观</string>

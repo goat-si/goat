@@ -77,6 +77,9 @@ impl CuaAppEngine {
         need: &AppNeed,
         now: i64,
     ) -> Result<(), AppError> {
+        if !self.is_enabled() {
+            return Err(Self::disabled_error());
+        }
         if self.is_emergency_stopped() {
             return Err(Self::emergency_stopped_error());
         }

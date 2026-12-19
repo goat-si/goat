@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">에셋 미리보기</string>
     <string name="media_studio_delete_asset">에셋 삭제</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">라이브 뷰</string>
-    <string name="live_view_badge_live">실시간</string>
-    <string name="live_view_take_control">제어하기</string>
-    <string name="live_view_emergency_stop">긴급 중지</string>
-    <string name="live_view_forward">앞으로</string>
-    <string name="live_view_access_on_machine">%1$s의 라이브 접근</string>
-    <string name="live_view_controlling_target">%1$s 제어 중</string>
-    <string name="live_view_not_enabled">이 호스트에서는 라이브 제어가 활성화되어 있지 않습니다.</string>
-    <string name="live_view_release">제어 해제</string>
-    <string name="live_view_redacted_input">가려진 입력</string>
-
     <!-- Settings -->
     <string name="settings_title">설정</string>
     <string name="settings_appearance">모양</string>

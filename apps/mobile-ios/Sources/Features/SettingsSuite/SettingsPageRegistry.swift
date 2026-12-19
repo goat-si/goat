@@ -10,16 +10,26 @@ public struct SettingsPageContext {
     public let identity: GoatAppIdentity
     /// The paired machines as the hub last loaded them (Archived threads' environment menu).
     public let machines: @MainActor () -> [SettingsMachineRecord]
-    /// The pairing lane's fleet sheet (Machines pill).
-    public let onOpenFleet: @MainActor () -> Void
+    /// The pairing lane's fleet sheet (Machines pill, RN FleetSwitcherSheet). Nil until that sheet is mounted.
+    public let onOpenFleet: (@MainActor () -> Void)?
+    /// True when the app navigator presents these pages: its modal layers bring their own NavigationStack, and a
+    /// second one nested inside crashes SwiftUI, so Legal then draws without its own.
+    public let hostedByNavigator: Bool
+    /// Whether another lane's screen is registered (Add Environment). Without a navigator nothing outside this
+    /// lane opens, so controls that lead there stay hidden.
+    public let canOpenExternal: @MainActor (SettingsRouteName) -> Bool
 
     public init(
         client: any GoatCoreClientProtocol,
         preferences: SettingsPreferences,
         identity: GoatAppIdentity,
         machines: @escaping @MainActor () -> [SettingsMachineRecord],
-        onOpenFleet: @escaping @MainActor () -> Void
+        onOpenFleet: (@MainActor () -> Void)? = nil,
+        hostedByNavigator: Bool = false,
+        canOpenExternal: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false }
     ) {
+        self.hostedByNavigator = hostedByNavigator
+        self.canOpenExternal = canOpenExternal
         self.client = client
         self.preferences = preferences
         self.identity = identity
@@ -90,7 +100,8 @@ extension SettingsPageDestinations {
                 service: LibraryClientStorageService(client: context.client, identity: context.identity)
             )) { SettingsClientStoragePage(model: $0) }) },
             .settingsEnvironments: { _, open in AnyView(SettingsStatefulPage(SettingsMachinesViewModel(
-                client: GoatCoreMachinesClient(client: context.client), onOpen: open, onOpenFleet: context.onOpenFleet
+                client: GoatCoreMachinesClient(client: context.client), canOpen: context.canOpenExternal,
+                onOpen: open, onOpenFleet: context.onOpenFleet
             )) { SettingsMachinesPage(model: $0) }) },
             .settingsEnvironmentDetail: { request, _ in AnyView(SettingsStatefulPage(SettingsMachineDetailViewModel(
                 environmentID: request.params["environmentId"] ?? "", client: GoatCoreMachinesClient(client: context.client)
@@ -98,7 +109,7 @@ extension SettingsPageDestinations {
             .settingsArchive: { _, _ in AnyView(SettingsStatefulPage(SettingsArchivedThreadsViewModel(
                 source: GoatClientArchivedThreadsSource(client: context.client), machines: context.machines()
             )) { SettingsArchivedThreadsPage(model: $0) }) },
-            .settingsLegal: { _, _ in AnyView(SettingsLegalModalHost()) },
+            .settingsLegal: { _, _ in AnyView(SettingsLegalModalHost(embedsStack: !context.hostedByNavigator)) },
         ]
         builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {
             SettingsProjectGroupingPage(model: $0, onOpen: open)
@@ -122,11 +133,14 @@ extension SettingsPageDestinations {
 private struct SettingsLegalModalHost: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model: SettingsLegalViewModel?
+    let embedsStack: Bool
 
     var body: some View {
-        NavigationStack {
-            if let model {
-                SettingsLegalPage(model: model)
+        Group {
+            if embedsStack {
+                NavigationStack { page }
+            } else {
+                page
             }
         }
         .onAppear {
@@ -136,6 +150,14 @@ private struct SettingsLegalModalHost: View {
                     onOpenURL: { url in Task { await SettingsSystemLinks.open(url) } }
                 )
             }
+        }
+    }
+}
+
+extension SettingsLegalModalHost {
+    @ViewBuilder fileprivate var page: some View {
+        if let model {
+            SettingsLegalPage(model: model)
         }
     }
 }

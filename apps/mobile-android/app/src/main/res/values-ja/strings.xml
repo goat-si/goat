@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">アセットプレビュー</string>
     <string name="media_studio_delete_asset">アセットを削除</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">ライブビュー</string>
-    <string name="live_view_badge_live">ライブ</string>
-    <string name="live_view_take_control">操作を開始</string>
-    <string name="live_view_emergency_stop">緊急停止</string>
-    <string name="live_view_forward">進む</string>
-    <string name="live_view_access_on_machine">%1$sのライブアクセス</string>
-    <string name="live_view_controlling_target">%1$s を操作中</string>
-    <string name="live_view_not_enabled">このホストではライブ制御が有効になっていません。</string>
-    <string name="live_view_release">制御を終了</string>
-    <string name="live_view_redacted_input">マスク入力</string>
-
     <!-- Settings -->
     <string name="settings_title">設定</string>
     <string name="settings_appearance">外観</string>

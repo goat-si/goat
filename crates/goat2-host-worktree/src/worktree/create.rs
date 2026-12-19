@@ -337,6 +337,11 @@ pub async fn create_worktree_cancellable(
                 .worktree_root
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
+                .map(|n| {
+                    n.strip_suffix(".git")
+                        .filter(|stem| !stem.is_empty())
+                        .map_or(n.clone(), str::to_owned)
+                })
                 .unwrap_or_else(|| "repository".into());
             let name =
                 generated_worktree_name(target_branch, &repo.git_common_dir.to_string_lossy());
@@ -569,7 +574,15 @@ pub async fn create_worktree_cancellable(
         if creates_branch {
             args.extend(["-c".into(), "branch.autoSetupMerge=false".into()]);
         }
-        if let Some(dir) = &pinned_hooks_dir {
+        let data_dir = input.default_dir.parent().unwrap_or(&input.default_dir);
+        let is_managed_bare = git.allows_explicit_bare_root(cwd)
+            || super::managed_repo::is_managed_repo_or_linked_worktree(data_dir, cwd);
+        if is_managed_bare {
+            args.extend([
+                "-c".into(),
+                format!("core.hooksPath={}", super::managed_repo::null_hooks_path()),
+            ]);
+        } else if let Some(dir) = &pinned_hooks_dir {
             // The verified hooks directory, not the new checkout's copy of a relative path.
             args.extend([
                 "-c".into(),
@@ -793,9 +806,18 @@ pub async fn create_worktree_cancellable(
     }
 
     if path.join(".gitmodules").exists() {
-        let mode = input
-            .submodules
-            .unwrap_or_else(|| project_file_submodules(&path));
+        let data_dir = input.default_dir.parent().unwrap_or(&input.default_dir);
+        let is_managed_bare = git.allows_explicit_bare_root(cwd)
+            || super::managed_repo::is_managed_repo_or_linked_worktree(data_dir, cwd)
+            || super::managed_repo::is_managed_repo_or_linked_worktree(data_dir, &path);
+        let mode = if is_managed_bare {
+            log("Skipping submodule checkout for auto-bootstrapped managed repository.");
+            SubmoduleMode::None
+        } else {
+            input
+                .submodules
+                .unwrap_or_else(|| project_file_submodules(&path))
+        };
         created.submodules = Some(update_submodules(git, &path, mode, log, cancel).await);
     }
 

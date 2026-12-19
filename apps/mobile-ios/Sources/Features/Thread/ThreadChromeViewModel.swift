@@ -1,0 +1,130 @@
+import Foundation
+import Observation
+
+/// Thread chrome state: the host's header snapshot plus the Find bar and Board sheet, which the thread screen
+/// presents itself (11C views). Every other control goes to `ThreadChromeDestinations`.
+@Observable
+@MainActor
+public final class ThreadChromeViewModel {
+    public let threadID: String
+    private let client: any GoatCoreClientProtocol
+    private let boardService: (any ThreadBoardServiceProtocol)?
+
+    /// RN's loading state until the host answers; kept when the load fails, as RN keeps a null git status.
+    public private(set) var snapshot: ThreadChromeSnapshot
+    public private(set) var lastLoadError: String?
+    /// Non-nil while the Find bar is open.
+    public private(set) var findViewModel: ConversationFindViewModel?
+    /// Non-nil while the Board sheet is up.
+    public var boardViewModel: ThreadBoardViewModel?
+    /// An alert RN shows from the Git quick action.
+    public var alert: ThreadChromeAlert?
+    /// The terminals waiting for the user's confirmation before they close (RN `confirmTerminalClose`).
+    public private(set) var pendingTerminalClose: ThreadTerminalCloseRequest?
+
+    public init(
+        threadID: String,
+        client: any GoatCoreClientProtocol,
+        boardService: (any ThreadBoardServiceProtocol)? = nil
+    ) {
+        self.threadID = threadID
+        self.client = client
+        self.boardService = boardService
+        self.snapshot = .unloaded(threadID: threadID)
+    }
+
+    public func load() async {
+        do {
+            snapshot = try await client.loadThreadChrome(threadID: threadID)
+            lastLoadError = nil
+        } catch {
+            lastLoadError = error.localizedDescription
+        }
+    }
+
+    /// Destinations wired by the shell plus the ones this screen runs itself: Find, Board, and closing terminals,
+    /// which RN runs on the host from the thread screen (`useCloseThreadTerminals.ts`).
+    public func available(with destinations: ThreadChromeDestinations) -> Set<ThreadChromeActionKind> {
+        var kinds = destinations.available
+        kinds.insert(.findInThread)
+        kinds.insert(.closeTerminals)
+        if boardService != nil { kinds.insert(.openBoard) }
+        return kinds
+    }
+
+    /// Runs a menu or bar action. `messages` feeds Find.
+    public func perform(
+        _ action: ThreadChromeAction,
+        destinations: ThreadChromeDestinations,
+        messages: [ThreadMessageItem]
+    ) {
+        switch action {
+        case .findInThread:
+            openFind(messages: messages)
+        case .openBoard:
+            guard let boardService, snapshot.board != nil else { return }
+            boardViewModel = ThreadBoardViewModel(threadID: threadID, service: boardService)
+        case .gitQuickAction:
+            alert = destinations.perform(
+                ThreadGitMenuLogic.quickIntent(for: snapshot),
+                terms: snapshot.gitStatus?.terminology ?? .pullRequest
+            )
+        case .closeTerminals(let ids):
+            let sessions = snapshot.terminalSessions.filter { ids.contains($0.id) }
+            guard !sessions.isEmpty else { return }
+            pendingTerminalClose = ThreadTerminalCloseRequest(sessions: sessions)
+        default:
+            destinations.perform(action)
+        }
+    }
+
+    public func cancelTerminalClose() {
+        pendingTerminalClose = nil
+    }
+
+    /// Closes the confirmed terminals one by one, then reloads the header. RN re-checks terminal operate access
+    /// first and shows one alert when any close failed (`terminalClose.ts:38-58`).
+    public func confirmTerminalClose(_ confirmed: ThreadTerminalCloseRequest? = nil) async {
+        guard let request = confirmed ?? pendingTerminalClose else { return }
+        pendingTerminalClose = nil
+        guard snapshot.canOperateTerminal else { return }
+        var closedAll = true
+        for session in request.sessions {
+            do { _ = try await client.closeTerminalSession(sessionID: session.id) } catch { closedAll = false }
+        }
+        if !closedAll {
+            alert = ThreadChromeAlert(title: "Couldn't close terminal", message: "Check the connection and try again.")
+        }
+        await load()
+    }
+
+    /// Opens Find, or focuses the open bar again (RN `ConversationFindBar.tsx:120-123`).
+    public func openFind(messages: [ThreadMessageItem]) {
+        if let findViewModel {
+            findViewModel.open()
+            return
+        }
+        findViewModel = ConversationFindViewModel(messages: messages)
+    }
+
+    public func closeFind() {
+        findViewModel = nil
+    }
+
+    /// Keeps Find's entries in step with the conversation while the bar is open.
+    public func updateFindEntries(_ messages: [ThreadMessageItem]) {
+        findViewModel?.updateEntries(messages.filter { !$0.body.isEmpty }.map(ConversationFindEntry.init(message:)))
+    }
+
+    public func closeBoard() {
+        boardViewModel = nil
+    }
+}
+
+/// Terminals picked in the header's Close terminal submenu, with RN's one confirmation naming each of them
+/// (`terminalClose.ts:9-22`).
+public struct ThreadTerminalCloseRequest: Sendable, Equatable {
+    public let sessions: [ThreadTerminalSessionSummary]
+    public var title: String { terminalCloseCopy(labels: sessions.map(\.displayLabel)).title }
+    public var message: String { terminalCloseCopy(labels: sessions.map(\.displayLabel)).message }
+}

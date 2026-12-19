@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.*
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +37,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.max
 import kotlin.math.roundToInt
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.resolve
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -64,8 +67,8 @@ fun RemoteBrowserScreen(
         modifier = modifier.fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         RemoteBrowserHeader(
-            title = if (isDesktop) "Desktop" else "Browser",
-            closeLabel = if (isDesktop) "Close desktop" else "Close browser",
+            title = stringResource(if (isDesktop) R.string.w11f_remote_desktop else R.string.w11f_remote_browser),
+            closeLabel = stringResource(R.string.w11f_remote_close_browser),
             tabs = state.tabs,
             selectedTabId = state.selectedTabId,
             onBack = onBack,
@@ -98,17 +101,12 @@ private fun RemoteBrowserHeader(
     val colors = GoatTheme.colors
     Box(Modifier.fillMaxWidth().height(GoatTokens.HeaderRowHeight).padding(horizontal = 12.dp)) {
         Text(
-            text = title,
-            fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+            text = title, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
             color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp).semantics { heading() },
         )
-        if (onBack != null) {
-            FloatingHeaderIconButton(Icons.Rounded.Close, closeLabel, onBack, Modifier.align(Alignment.CenterStart))
-        }
-        if (tabs.size > 1) {
-            TabsMenuButton(tabs, selectedTabId, onSelectTab, Modifier.align(Alignment.CenterEnd))
-        }
+        if (onBack != null) FloatingHeaderIconButton(Icons.Rounded.Close, closeLabel, onBack, Modifier.align(Alignment.CenterStart))
+        if (tabs.size > 1) TabsMenuButton(tabs, selectedTabId, onSelectTab, Modifier.align(Alignment.CenterEnd))
     }
 }
 
@@ -121,11 +119,8 @@ private fun FloatingHeaderIconButton(
 ) {
     val colors = GoatTheme.colors
     Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        shadowElevation = 2.dp,
+        onClick = onClick, shape = CircleShape, color = colors.card,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border), shadowElevation = 2.dp,
         modifier = modifier.size(GoatTokens.MinTouchTarget),
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -144,27 +139,27 @@ private fun TabsMenuButton(
     val colors = GoatTheme.colors
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
-        FloatingHeaderIconButton(Icons.Rounded.FilterNone, "Tabs", { expanded = true })
+        FloatingHeaderIconButton(Icons.Rounded.FilterNone, stringResource(R.string.w11f_remote_tabs), { expanded = true })
         DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            shape = RoundedCornerShape(GoatTokens.CardRadius),
-            containerColor = colors.card,
+            expanded = expanded, onDismissRequest = { expanded = false },
+            shape = RoundedCornerShape(GoatTokens.CardRadius), containerColor = colors.card,
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         ) {
+            val browserLabel = stringResource(R.string.w11f_remote_browser)
+            val selectedLabel = stringResource(R.string.w11f_remote_selected)
             tabs.forEachIndexed { index, tab ->
                 val isSelected = tab.tabId == selectedTabId
                 DropdownMenuItem(
                     text = {
                         Text(
-                            text = remoteBrowserTabTitle(index),
+                            text = remoteBrowserTabTitle(browserLabel, index),
                             fontSize = 15.sp, lineHeight = 20.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     },
                     trailingIcon = if (isSelected) {
-                        { Icon(Icons.Rounded.Check, "Selected", tint = colors.foreground, modifier = Modifier.size(18.dp)) }
+                        { Icon(Icons.Rounded.Check, selectedLabel, tint = colors.foreground, modifier = Modifier.size(18.dp)) }
                     } else null,
                     onClick = { expanded = false; onSelectTab(tab.tabId) },
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
@@ -194,13 +189,13 @@ private fun ControllingStrip() {
         ) {
             Icon(Icons.Rounded.NearMe, null, tint = colors.foreground, modifier = Modifier.size(14.dp))
             Text(
-                text = "You are controlling",
+                text = stringResource(R.string.w11f_remote_you_are_controlling),
                 fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
                 color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         Text(
-            text = "Tap Release control when done.",
+            text = stringResource(R.string.w11f_remote_tap_release_when_done),
             fontSize = 13.sp, lineHeight = 18.sp, color = colors.foregroundMuted,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
@@ -278,11 +273,10 @@ private fun RemoteBrowserPictureCard(
                             )
                         }
                     } else Modifier,
-                )
-                .semantics { contentDescription = "Remote browser frame" },
+                ),
         ) {
             if (bitmap != null) {
-                Image(bitmap, "Remote browser frame", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                Image(bitmap, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             }
             val cursor = frame.cursor
             if (showsCursor && cursor != null && layout.width > 0 && layout.height > 0) {
@@ -294,6 +288,7 @@ private fun RemoteBrowserPictureCard(
                 if (fitted != null) {
                     val x = fitted.left + cursor.fx.coerceIn(0.0, 1.0) * fitted.width
                     val y = fitted.top + cursor.fy.coerceIn(0.0, 1.0) * fitted.height
+                    val agentCursorLabel = stringResource(R.string.w11f_remote_agent_cursor)
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
@@ -301,7 +296,7 @@ private fun RemoteBrowserPictureCard(
                             .clip(CircleShape)
                             .background(colors.primary)
                             .border(1.5.dp, colors.onPrimary, CircleShape)
-                            .semantics { contentDescription = "Agent cursor" },
+                            .semantics { contentDescription = agentCursorLabel },
                     )
                 }
             }
@@ -314,9 +309,10 @@ private fun RemoteBrowserCurtain(state: RemoteBrowserUiState) {
     val colors = GoatTheme.colors
     val message = state.unavailableMessage
     if (message == null) {
+        val loadingLabel = stringResource(R.string.w11f_remote_loading)
         CircularProgressIndicator(
             color = colors.foregroundMuted, strokeWidth = 2.dp,
-            modifier = Modifier.size(24.dp).semantics { contentDescription = "Loading" },
+            modifier = Modifier.size(24.dp).semantics { contentDescription = loadingLabel },
         )
         return
     }
@@ -326,10 +322,10 @@ private fun RemoteBrowserCurtain(state: RemoteBrowserUiState) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(unavailableIcon(state.unavailableReason), null, tint = colors.foregroundMuted, modifier = Modifier.size(26.dp))
-        Text(message, fontSize = 15.sp, lineHeight = 20.sp, color = colors.foregroundMuted, textAlign = TextAlign.Center)
+        Text(message.resolve(), fontSize = 15.sp, lineHeight = 20.sp, color = colors.foregroundMuted, textAlign = TextAlign.Center)
         if (state.desktopStopped) {
             Text(
-                text = REMOTE_BROWSER_RESUME_ON_DESKTOP,
+                text = REMOTE_BROWSER_RESUME_ON_DESKTOP.resolve(),
                 fontSize = 13.sp, lineHeight = 18.sp, color = colors.foregroundMuted, textAlign = TextAlign.Center,
             )
         }
@@ -364,13 +360,13 @@ private fun RemoteBrowserControlDock(
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (state.showsAddressBar) AddressBar(state, viewModel)
-            state.errorMessage?.let { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = colors.danger) }
+            state.errorMessage?.let { Text(it.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.danger) }
             val notices = buildList {
                 state.statusNotice?.let(::add)
                 if (state.showStop) add(remoteBrowserStopDisclosure(state.remoteMachineName))
                 if (state.browserStopped) add(REMOTE_BROWSER_STOPPED_STATUS)
             }
-            notices.forEach { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = colors.foregroundMuted) }
+            notices.forEach { Text(it.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.foregroundMuted) }
             ControlRow(state, viewModel)
             if (state.canInteract) TextEntry(state, viewModel)
         }
@@ -382,11 +378,12 @@ private fun AddressBar(state: RemoteBrowserUiState, viewModel: RemoteBrowserView
     val colors = GoatTheme.colors
     val canEdit = state.canInteract && !state.addressOpening
     val canGo = canEdit && state.addressText.trim().isNotEmpty()
+    val goLabel = stringResource(R.string.w11f_remote_go)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             RecessedCapsuleField(
                 value = state.addressText, onValueChange = viewModel::updateAddress,
-                placeholder = "Enter a URL", accessibilityLabel = "Address",
+                placeholder = stringResource(R.string.w11f_remote_enter_url), accessibilityLabel = stringResource(R.string.w11f_remote_address),
                 enabled = canEdit, isError = state.addressError != null,
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
@@ -399,17 +396,17 @@ private fun AddressBar(state: RemoteBrowserUiState, viewModel: RemoteBrowserView
                 Box(
                     modifier = Modifier
                         .defaultMinSize(minWidth = 56.dp, minHeight = GoatTokens.MinTouchTarget)
-                        .semantics { contentDescription = "Opening address" },
+                        .semantics { contentDescription = goLabel },
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(color = colors.foregroundMuted, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
                 }
             } else {
-                DockSecondaryCapsuleButton("Go", enabled = canGo, onClick = viewModel::submitAddress)
+                DockSecondaryCapsuleButton(goLabel, enabled = canGo, onClick = viewModel::submitAddress)
             }
         }
         state.addressError?.let { error ->
-            Text(error, fontSize = 13.sp, lineHeight = 18.sp, color = colors.danger, modifier = Modifier.padding(horizontal = 16.dp))
+            Text(error.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.danger, modifier = Modifier.padding(horizontal = 16.dp))
         }
     }
 }
@@ -428,21 +425,21 @@ private fun ControlRow(state: RemoteBrowserUiState, viewModel: RemoteBrowserView
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (state.showStop) {
-                val label = when {
-                    state.stopInFlight -> "Stopping..."
-                    state.control.surface == RemoteBrowserSurface.DESKTOP -> "Stop screen control"
-                    else -> "Stop browser control"
+                val labelRes = when {
+                    state.stopInFlight -> R.string.w11f_remote_stopping
+                    state.control.surface == RemoteBrowserSurface.DESKTOP -> R.string.w11f_remote_stop_screen_control
+                    else -> R.string.w11f_remote_stop_browser_control
                 }
                 DockSecondaryCapsuleButton(
-                    label = label, icon = Icons.Rounded.Stop, isDestructive = true,
+                    label = stringResource(labelRes), icon = Icons.Rounded.Stop, isDestructive = true,
                     enabled = !state.stopInFlight, onClick = viewModel::emergencyStop,
                 )
             }
             if (showsLeaseButton) {
                 val leased = state.hasControlLease
                 DockSecondaryCapsuleButton(
-                    label = if (leased) "Release control" else "Take control",
-                    enabled = if (leased) !state.stopInFlight else state.canTakeControl,
+                    label = stringResource(if (leased) R.string.w11f_remote_release_control else R.string.w11f_remote_take_control),
+                    enabled = if (leased) state.canReleaseControl else state.canTakeControl,
                     onClick = { if (leased) viewModel.releaseControl() else viewModel.takeControl() },
                 )
             }
@@ -484,9 +481,9 @@ private fun AdaptiveControlRow(leading: @Composable () -> Unit, trailing: @Compo
 @Composable
 private fun HistoryButtons(enabled: Boolean, viewModel: RemoteBrowserViewModel) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        HistoryButton(Icons.Rounded.ChevronLeft, "Back", enabled, viewModel::goBack)
-        HistoryButton(Icons.Rounded.ChevronRight, "Forward", enabled, viewModel::goForward)
-        HistoryButton(Icons.Rounded.Refresh, "Reload page", enabled, viewModel::reload)
+        HistoryButton(Icons.Rounded.ChevronLeft, stringResource(R.string.w11f_remote_back), enabled, viewModel::goBack)
+        HistoryButton(Icons.Rounded.ChevronRight, stringResource(R.string.w11f_remote_forward), enabled, viewModel::goForward)
+        HistoryButton(Icons.Rounded.Refresh, stringResource(R.string.w11f_remote_reload_page), enabled, viewModel::reload)
     }
 }
 
@@ -504,7 +501,9 @@ private fun HistoryButton(icon: ImageVector, description: String, enabled: Boole
 
 @Composable
 private fun TextEntry(state: RemoteBrowserUiState, viewModel: RemoteBrowserViewModel) {
-    val placeholder = if (state.control.surface == RemoteBrowserSurface.BROWSER) "Type into the browser..." else "Type text..."
+    val placeholder = stringResource(
+        if (state.control.surface == RemoteBrowserSurface.BROWSER) R.string.w11f_remote_type_into_browser else R.string.w11f_remote_type_text,
+    )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         RecessedCapsuleField(
             value = state.textDraft, onValueChange = viewModel::updateTextDraft,
@@ -516,7 +515,7 @@ private fun TextEntry(state: RemoteBrowserUiState, viewModel: RemoteBrowserViewM
             keyboardActions = KeyboardActions(onSend = { if (state.textDraft.isNotEmpty()) viewModel.sendTextDraft() }),
             modifier = Modifier.weight(1f),
         )
-        DockSecondaryCapsuleButton("Send", enabled = state.textDraft.isNotEmpty(), onClick = viewModel::sendTextDraft)
+        DockSecondaryCapsuleButton(stringResource(R.string.w11f_remote_send), enabled = state.textDraft.isNotEmpty(), onClick = viewModel::sendTextDraft)
     }
 }
 

@@ -1,5 +1,8 @@
 package si.goat.mobile.navigation
 
+// Hook for Wave 11F (N5-203/N5-205): ThreadBrowserPreview surface type.
+import si.goat.mobile.features.remotebrowser.RemoteBrowserSurface
+
 /**
  * One case per React Navigation root route (`GoatRouteName`), with the params RN routes carry. Params RN
  * reads from the link path are typed; params RN only passes in memory ride in `GoatRouteParams` until the
@@ -56,8 +59,17 @@ sealed class GoatRoute(val name: GoatRouteName) {
         val terminal: GoatTerminalTarget = GoatTerminalTarget.New,
     ) : GoatRoute(GoatRouteName.ThreadTerminal), ThreadTool
     data class ThreadInspectorFullscreen(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadInspectorFullscreen), ThreadTool
-    data class ThreadDevicePreview(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadDevicePreview), ThreadTool
-    data class ThreadBrowserPreview(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadBrowserPreview), ThreadTool
+    // Hook for Wave 11F (N5-203/N5-205): optional deviceKey (RN DevicePreviewRouteScreen.tsx:61-83,107).
+    data class ThreadDevicePreview(
+        override val ref: GoatThreadRef,
+        val deviceKey: String? = null,
+    ) : GoatRoute(GoatRouteName.ThreadDevicePreview), ThreadTool
+    // Hook for Wave 11F (N5-203/N5-205): optional tabId and surface (RN BrowserPreviewRouteScreen.tsx:71-108).
+    data class ThreadBrowserPreview(
+        override val ref: GoatThreadRef,
+        val tabId: String? = null,
+        val surface: RemoteBrowserSurface = RemoteBrowserSurface.BROWSER,
+    ) : GoatRoute(GoatRouteName.ThreadBrowserPreview), ThreadTool
     data class ThreadReview(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadReview), ThreadTool
     data class ThreadReviewComment(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadReviewComment), ThreadTool
     data class ProjectFiles(val environmentId: String, val projectId: String) : GoatRoute(GoatRouteName.ProjectFiles)
