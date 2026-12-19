@@ -266,6 +266,8 @@ class GoatBotFullViewModel(
 
     fun openHomeSheet() = edit { it.copy(homeSheetOpen = true, findOpen = false) }
 
+    fun dismissActionError() = edit { it.copy(actionErrorMessage = null) }
+
     fun closeHomeSheet() {
         searchGeneration.incrementAndGet()
         peekGeneration.incrementAndGet()

@@ -525,3 +525,9 @@ internal fun GoatBotFullUiState.peekTask(): GoatBotWorkTask? {
         ownThread = hit.ownThread,
     )
 }
+
+/**
+ * The error to alert over the open Home sheet, so a failed Home action is not hidden in the chat under it
+ * (RN MobileBotFollowedThread.tsx:48 alerts "Could not stop following this thread.").
+ */
+internal fun GoatBotFullUiState.homeSheetAlert(): String? = actionErrorMessage?.takeIf { homeSheetOpen }

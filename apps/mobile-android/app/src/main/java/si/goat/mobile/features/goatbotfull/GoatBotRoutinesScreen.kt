@@ -294,7 +294,8 @@ private fun GoatBotRoutineCardBlock(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        state.actionErrorMessage?.let { actionError ->
+        // Inside the open Home sheet the error alerts over the sheet (homeSheetAlert), so it is not drawn twice.
+        state.actionErrorMessage?.takeIf { state.homeSheetAlert() == null }?.let { actionError ->
             Text(
                 text = actionError,
                 style = MaterialTheme.typography.bodySmall,
