@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, FleetHubClient, ThreadsTerminalClient {
+) : GoatCoreClient, FleetHubClient, ThreadsTerminalClient, ThreadsListClient {
 
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
     override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
@@ -74,6 +74,18 @@ class PreviewGoatCoreClient(
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
         isOfflineProvider = { _workspace.value.isOffline },
     )
+
+    private val threadsListStore = PreviewThreadsListStore(
+        workspaceProvider = { _workspace.value },
+        loadMorePageAction = { loadMoreThreads() },
+        updateThreadsAction = { transform -> _workspace.update { it.copy(threads = transform(it.threads)) } },
+    )
+    override val threadsListMetadata get() = threadsListStore.threadsListMetadata
+    override val pendingThreadDrafts get() = threadsListStore.pendingThreadDrafts
+    override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = threadsListStore.loadThreadsIndexPage(request)
+    override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = threadsListStore.markThreadsRead(threadIds, visitedAtEpochMs)
+    override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = threadsListStore.acknowledgeThreadWoke(threadId, visitedAtEpochMs)
+    override suspend fun loadShellSummaryCounts() = threadsListStore.loadShellSummaryCounts()
 
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         threadStore.observeThread(threadId)
@@ -413,90 +425,26 @@ class PreviewGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
-    override suspend fun loadDiffSnapshot(threadId: String?, scope: DiffScope): CoreValueResult<DiffSnapshot> =
-        devSurfaceStore.loadDiffSnapshot(scope)
-
-    override suspend fun loadDiffFile(
-        threadId: String?,
-        scope: DiffScope,
-        path: String,
-    ): CoreValueResult<DiffFileDetail> = devSurfaceStore.loadDiffFile(scope, path)
-
-    override suspend fun toggleDiffFileReviewed(
-        threadId: String?,
-        scope: DiffScope,
-        path: String,
-    ): CoreValueResult<Boolean> = devSurfaceStore.toggleDiffFileReviewed(scope, path)
-
-    override suspend fun loadDiffReviewComments(
-        threadId: String?,
-        path: String,
-    ): CoreValueResult<List<PrReviewCommentItem>> = devSurfaceStore.loadDiffReviewComments(path)
-
-    override suspend fun loadFilesSnapshot(threadId: String?, dirPath: String): CoreValueResult<FilesSnapshot> =
-        devSurfaceStore.loadFilesSnapshot(dirPath)
-
-    override suspend fun setDirectoryExpanded(
-        threadId: String?,
-        dirPath: String,
-        expanded: Boolean,
-    ): CoreValueResult<FilesSnapshot> = devSurfaceStore.setDirectoryExpanded(dirPath, expanded)
-
-    override suspend fun loadFilePreview(
-        threadId: String?,
-        path: String,
-        startLine: Int,
-        endLine: Int,
-    ): CoreValueResult<FilePreviewResult> = devSurfaceStore.loadFilePreview(path, startLine, endLine)
-
-    override suspend fun searchFiles(
-        threadId: String?,
-        query: String,
-        limit: Int,
-    ): CoreValueResult<List<FileSearchMatchItem>> = devSurfaceStore.searchFiles(query, limit)
-
-    override suspend fun invalidateFilePath(threadId: String?, path: String): CoreValueResult<FilesSnapshot> =
-        devSurfaceStore.invalidateFilePath(path)
-
-    override suspend fun loadTerminalSnapshot(threadId: String?): CoreValueResult<TerminalSnapshot> =
-        devSurfaceStore.loadTerminalSnapshot()
-
-    override suspend fun selectTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> =
-        devSurfaceStore.selectTerminalSession(sessionId)
-
-    override suspend fun createTerminalSession(
-        threadId: String?,
-        cwd: String?,
-        title: String?,
-    ): CoreValueResult<TerminalSessionItem> = devSurfaceStore.createTerminalSession(threadId, cwd, title)
-
-    override suspend fun sendTerminalInput(
-        sessionId: String,
-        input: String,
-    ): CoreValueResult<TerminalSessionItem> = devSurfaceStore.sendTerminalInput(sessionId, input)
-
-    override suspend fun clearTerminalScrollback(sessionId: String): CoreValueResult<TerminalSessionItem> =
-        devSurfaceStore.clearTerminalScrollback(sessionId)
-
-    override suspend fun reconnectTerminalSession(sessionId: String): CoreValueResult<TerminalSessionItem> =
-        devSurfaceStore.reconnectTerminalSession(sessionId)
-
-    override suspend fun closeTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> =
-        devSurfaceStore.closeTerminalSession(sessionId)
-
-    override suspend fun loadPullRequests(filter: PrFilter): CoreValueResult<PrSnapshot> =
-        devSurfaceStore.loadPullRequests(filter)
-
-    override suspend fun loadPullRequestDetail(prId: String): CoreValueResult<PrDetailItem> =
-        devSurfaceStore.loadPullRequestDetail(prId)
-
-    override suspend fun setPullRequestWatched(prId: String, watched: Boolean): CoreValueResult<PrSummaryItem> =
-        devSurfaceStore.setPullRequestWatched(prId, watched)
-
-    override suspend fun performPullRequestAction(
-        prId: String,
-        action: PrActionKind,
-    ): CoreValueResult<PrDetailItem> = devSurfaceStore.performPullRequestAction(prId, action)
+    override suspend fun loadDiffSnapshot(threadId: String?, scope: DiffScope) = devSurfaceStore.loadDiffSnapshot(scope)
+    override suspend fun loadDiffFile(threadId: String?, scope: DiffScope, path: String) = devSurfaceStore.loadDiffFile(scope, path)
+    override suspend fun toggleDiffFileReviewed(threadId: String?, scope: DiffScope, path: String) = devSurfaceStore.toggleDiffFileReviewed(scope, path)
+    override suspend fun loadDiffReviewComments(threadId: String?, path: String) = devSurfaceStore.loadDiffReviewComments(path)
+    override suspend fun loadFilesSnapshot(threadId: String?, dirPath: String) = devSurfaceStore.loadFilesSnapshot(dirPath)
+    override suspend fun setDirectoryExpanded(threadId: String?, dirPath: String, expanded: Boolean) = devSurfaceStore.setDirectoryExpanded(dirPath, expanded)
+    override suspend fun loadFilePreview(threadId: String?, path: String, startLine: Int, endLine: Int) = devSurfaceStore.loadFilePreview(path, startLine, endLine)
+    override suspend fun searchFiles(threadId: String?, query: String, limit: Int) = devSurfaceStore.searchFiles(query, limit)
+    override suspend fun invalidateFilePath(threadId: String?, path: String) = devSurfaceStore.invalidateFilePath(path)
+    override suspend fun loadTerminalSnapshot(threadId: String?) = devSurfaceStore.loadTerminalSnapshot()
+    override suspend fun selectTerminalSession(sessionId: String) = devSurfaceStore.selectTerminalSession(sessionId)
+    override suspend fun createTerminalSession(threadId: String?, cwd: String?, title: String?) = devSurfaceStore.createTerminalSession(threadId, cwd, title)
+    override suspend fun sendTerminalInput(sessionId: String, input: String) = devSurfaceStore.sendTerminalInput(sessionId, input)
+    override suspend fun clearTerminalScrollback(sessionId: String) = devSurfaceStore.clearTerminalScrollback(sessionId)
+    override suspend fun reconnectTerminalSession(sessionId: String) = devSurfaceStore.reconnectTerminalSession(sessionId)
+    override suspend fun closeTerminalSession(sessionId: String) = devSurfaceStore.closeTerminalSession(sessionId)
+    override suspend fun loadPullRequests(filter: PrFilter) = devSurfaceStore.loadPullRequests(filter)
+    override suspend fun loadPullRequestDetail(prId: String) = devSurfaceStore.loadPullRequestDetail(prId)
+    override suspend fun setPullRequestWatched(prId: String, watched: Boolean) = devSurfaceStore.setPullRequestWatched(prId, watched)
+    override suspend fun performPullRequestAction(prId: String, action: PrActionKind) = devSurfaceStore.performPullRequestAction(prId, action)
 
     override suspend fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> =
         CoreValueResult.Success(PreviewPaletteData.projects(_workspace.value))
