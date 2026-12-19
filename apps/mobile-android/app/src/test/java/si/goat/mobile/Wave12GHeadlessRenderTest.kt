@@ -1,276 +1,389 @@
 package si.goat.mobile
 
-import android.app.Activity
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.os.Looper
-import android.view.View
-import android.view.WindowManager
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.io.File
-import java.time.Duration
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.resetMain
-import org.junit.Assume
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.ThreadAgentAwarenessSnapshot
+import si.goat.mobile.features.agentawareness.BackgroundStatusIcon
 import si.goat.mobile.features.agentawareness.BackgroundTask
-import si.goat.mobile.features.agentawareness.CapsuleStopPolicy
+import si.goat.mobile.features.agentawareness.CapsuleStopAction
+import si.goat.mobile.features.agentawareness.CapsuleStopKind
+import si.goat.mobile.features.agentawareness.ComposerTriggerKind
 import si.goat.mobile.features.agentawareness.ComposerTriggerMenu
 import si.goat.mobile.features.agentawareness.ComposerTriggerMenuLogic
+import si.goat.mobile.features.agentawareness.ConnectionPhase
+import si.goat.mobile.features.agentawareness.FloatingWorkingStatus
+import si.goat.mobile.features.agentawareness.FloatingWorkingStatusProducer
+import si.goat.mobile.features.agentawareness.MentionKind
 import si.goat.mobile.features.agentawareness.RunStopState
 import si.goat.mobile.features.agentawareness.SlashCommandContext
 import si.goat.mobile.features.agentawareness.SubagentEntry
 import si.goat.mobile.features.agentawareness.SubagentFloatingCapsule
 import si.goat.mobile.features.agentawareness.SubagentRoster
 import si.goat.mobile.features.agentawareness.SubagentStatus
+import si.goat.mobile.features.agentawareness.TriggerCandidate
 import si.goat.mobile.features.agentawareness.TurnRun
-import si.goat.mobile.features.cloudprojects.CloudAndProjectsViewModel
-import si.goat.mobile.features.cloudprojects.CloudProjectsRepository
-import si.goat.mobile.features.cloudprojects.GoatAccountCard
-import si.goat.mobile.features.cloudprojects.IncomingShareDraft
-import si.goat.mobile.features.cloudprojects.IncomingShareHandoff
-import si.goat.mobile.features.cloudprojects.PreviewCloudProjectsRepository
-import si.goat.mobile.features.cloudprojects.ProjectsManagerScreen
-import si.goat.mobile.features.cloudprojects.QrApprovalSheet
-import si.goat.mobile.features.cloudprojects.ThreadCloudRunStatusCard
-import si.goat.mobile.features.cloudprojects.UnavailableApprovalSigner
-import si.goat.mobile.features.reviewdecisions.DecisionEnvironment
-import si.goat.mobile.features.reviewdecisions.DecisionHistoryPage
-import si.goat.mobile.features.reviewdecisions.DecisionHistoryScreen
-import si.goat.mobile.features.reviewdecisions.PRInlineReviewScreen
-import si.goat.mobile.features.reviewdecisions.PreviewReviewDecisionsRepository
-import si.goat.mobile.features.reviewdecisions.ReviewAndDecisionsViewModel
-import si.goat.mobile.features.reviewdecisions.ReviewDiffParser
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.LocalGoatNavigator
 
 /**
- * Headless Light/Dark renders of every Wave 12G screen for PR evidence (Native Port Charter section 5).
- * The screens are not mounted in the shell yet (trunk keeper wires them), so this renders them with the
- * preview repositories through Robolectric native graphics. Skipped unless W12G_RENDER_DIR is set.
+ * Headless Light/Dark renders for Wave 12G N4 Agent Awareness surfaces:
+ * - Capsule states (working + agents counter, background waiting/PR watch/running icons,
+ *   queue segment, stop / force stop, connection, compacting)
+ * - Composer trigger menu (slash Skills section with 220dp cap + Dismiss suggestions; error row with Retry search)
+ * - ThreadAgents sheet (populated rows, empty state) inside GoatNavigationHost
+ * - ThreadBackgroundWork sheet (populated rows, empty state) inside GoatNavigationHost
+ *
+ * Skipped unless `W12G_RENDER_DIR` is set.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class Wave12GHeadlessRenderTest {
 
-    private val demoPatch = listOf(
-        "@@ -12,6 +12,7 @@ fun SubagentFloatingCapsule()",
-        "     val colors = GoatTheme.colors",
-        "-    val shape = RoundedCornerShape(14.dp)",
-        "-    Divider()",
-        "+    val shape = RoundedCornerShape(50)",
-        "+    // one capsule, flat segments",
-        "+    Surface(shape = shape) {",
-        "     Row {",
-        "         CounterSegment(pill)",
-        "         StopSegment(stop)",
-    ).joinToString("\n")
-
-    private fun idle() {
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+    @Test
+    fun rendersAgentAwarenessStatesInLightAndDark() {
+        val outDir = Wave12GN4RenderHarness.requireRenderDir()
+        renderCapsuleStates(outDir)
+        renderComposerSlashSkills(outDir)
+        renderComposerErrorRetry(outDir)
+        renderThreadAgentsPopulated(outDir)
+        renderThreadAgentsEmpty(outDir)
+        renderThreadBackgroundWorkPopulated(outDir)
+        renderThreadBackgroundWorkEmpty(outDir)
     }
 
-    private fun screens(): List<Pair<String, () -> (@Composable () -> Unit)>> {
-        val nowSec = System.currentTimeMillis() / 1000
-        val c22 = "A".repeat(22)
-        val p43 = "10EoZztkvF3xo8nKwSIaTXZ9Uqhkf8_olLh7-Q7SA6c"
-        val r16 = "C".repeat(16)
-        return listOf(
-            "agent-capsule" to {
-                val working = SubagentRoster.derive(
-                    listOf(TurnRun(id = "r1", ordinal = 1, startedAtMs = 1, active = true)),
-                    listOf(
-                        SubagentEntry("a", "lint", "r1", SubagentStatus.RUNNING, 2, 2),
-                        SubagentEntry("b", "tests", "r1", SubagentStatus.COMPLETED, 3, 3),
-                    ),
-                )
-                val tasks = listOf(
-                    BackgroundTask(id = "t1", label = "Audit RN parity", kind = "subagent", childThreadId = "c1"),
-                    BackgroundTask(id = "t2", label = "Run unit tests", kind = "subagent", childThreadId = "c2"),
-                )
-                val stuck = RunStopState(runId = "r1", unresponsive = true, forceStopSupported = true, canForceStop = true)
-                val content: @Composable () -> Unit = {
-                    Column(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        SubagentFloatingCapsule(SubagentRoster.pillSegment(working), CapsuleStopPolicy.statusLabel(null, emptyList(), 0, 12_000), null, {}, {})
-                        SubagentFloatingCapsule(null, CapsuleStopPolicy.statusLabel(null, tasks), CapsuleStopPolicy.resolve(null, tasks, false, true), {}, {})
-                        SubagentFloatingCapsule(null, CapsuleStopPolicy.statusLabel(stuck, emptyList()), CapsuleStopPolicy.resolve(stuck, emptyList(), false, true), {}, {})
-                        ComposerTriggerMenu(listOf(ComposerTriggerMenuLogic.bareAtCategories()), null, {})
-                    }
-                }
-                content
+    private fun renderCapsuleStates(outDir: File) {
+        val nowMs = 1_700_000_042_000L
+        val workingTurn = SubagentRoster.derive(
+            listOf(TurnRun(id = "r1", ordinal = 1, startedAtMs = nowMs - 42_000L, active = true)),
+            listOf(
+                SubagentEntry("a1", "Code reviewer", "r1", SubagentStatus.RUNNING, nowMs - 20_000L, nowMs),
+                SubagentEntry("a2", "Test runner", "r1", SubagentStatus.COMPLETED, nowMs - 30_000L, nowMs - 5_000L),
+            ),
+        )
+        val workingPill = SubagentRoster.pillSegment(workingTurn)
+        val bgStopAction = CapsuleStopAction(
+            kind = CapsuleStopKind.BACKGROUND_STOP,
+            label = "Stop",
+            accessibilityLabel = "Stop background work",
+            enabled = true,
+            runId = null,
+        )
+        val stoppingStatus = FloatingWorkingStatusProducer.stopFloatingStatus(
+            runStop = RunStopState(runId = "r1", unresponsive = false, forceStopSupported = true),
+            canOperate = true,
+            stopping = true,
+        )
+        val forceStopStatus = FloatingWorkingStatusProducer.stopFloatingStatus(
+            runStop = RunStopState(runId = "r1", unresponsive = true, forceStopSupported = true, canForceStop = true),
+            canOperate = true,
+            stopping = false,
+        )
+        val bgWaiting = FloatingWorkingStatus.Background(
+            label = "Waiting on 1 agent",
+            icon = BackgroundStatusIcon.HOURGLASS,
+            accessibilityLabel = "Waiting on 1 agent",
+            action = bgStopAction,
+        )
+        val bgPrWatch = FloatingWorkingStatus.Background(
+            label = "Watching PR #42",
+            icon = BackgroundStatusIcon.EYE,
+            accessibilityLabel = "Watching PR #42",
+            action = bgStopAction,
+        )
+        val bgRunning = FloatingWorkingStatus.Background(
+            label = "Running in background",
+            icon = BackgroundStatusIcon.TERMINAL,
+            accessibilityLabel = "Running in background",
+            action = bgStopAction,
+        )
+        val connectionStatus = FloatingWorkingStatusProducer.connectionFloatingStatus(
+            connectionState = ConnectionPhase.AVAILABLE,
+            environmentLabel = "Mac Studio",
+        )
+
+        Wave12GN4RenderHarness.renderLightAndDark(
+            outDir = outDir,
+            stem = "capsule-states",
+            afterSettle = {
+                assertShows("Waiting on 1 agent")
+                assertShows("Watching PR #42")
+                assertShows("Running in background")
+                assertShows("2 queued")
+                assertShows("Force stop")
+                assertShows("Mac Studio is not connected")
+                assertShows("Compacting")
             },
-            "composer-slash-menu" to {
-                val ctx = SlashCommandContext(atMessageStart = true, offersBoard = true, offersPlanMode = true, offersFork = true, offersClear = true, offersSideChat = true)
-                val content: @Composable () -> Unit = {
-                    Column(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
-                        ComposerTriggerMenu(ComposerTriggerMenuLogic.slashCommands("", ctx), null, {})
-                    }
-                }
-                content
-            },
-            "pr-inline-review" to {
-                val vm = ReviewAndDecisionsViewModel(PreviewReviewDecisionsRepository())
-                vm.loadReview("git:branch-range", "Changes", listOf(ReviewDiffParser.parseFilePatch("f1", "SubagentFloatingCapsule.kt", demoPatch)))
-                vm.longPressLine("SubagentFloatingCapsule.kt", 1)
-                vm.tapLine("SubagentFloatingCapsule.kt", 4)
-                val content: @Composable () -> Unit = { PRInlineReviewScreen(vm, Modifier.statusBarsPadding()) }
-                content
-            },
-            "pr-comment-sheet" to {
-                val vm = ReviewAndDecisionsViewModel(PreviewReviewDecisionsRepository())
-                vm.loadReview("git:branch-range", "Changes", listOf(ReviewDiffParser.parseFilePatch("f1", "SubagentFloatingCapsule.kt", demoPatch)))
-                vm.tapLine("SubagentFloatingCapsule.kt", 3)
-                vm.updateComment("Keep one capsule shape here.")
-                val content: @Composable () -> Unit = { PRInlineReviewScreen(vm, Modifier.statusBarsPadding()) }
-                content
-            },
-            "decision-history" to {
-                val studio = PreviewReviewDecisionsRepository.samplePage().items.single()
-                val mini = studio.copy(environmentId = "env-mini", host = "mini", title = "Ship it?", context = "Release cut")
-                val vm = ReviewAndDecisionsViewModel(
-                    PreviewReviewDecisionsRepository(DecisionHistoryPage(listOf(studio, mini))),
-                    listOf(DecisionEnvironment("env-studio", "Studio"), DecisionEnvironment("env-mini", "Mac mini")),
-                )
-                val content: @Composable () -> Unit = {
-                    DecisionHistoryScreen(vm, onBack = {}, onPairMachine = {}, modifier = Modifier.statusBarsPadding())
-                }
-                content
-            },
-            "cloud-account-run" to {
-                val vm = CloudAndProjectsViewModel(PreviewCloudProjectsRepository())
-                vm.loadCloudRun("thr-preview")
-                val content: @Composable () -> Unit = {
+        ) {
+            val navigator = Wave12GN4RenderHarness.workspaceNavigator()
+            val content: @Composable () -> Unit = {
+                CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                     Column(
                         modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        GoatAccountCard(vm)
-                        ThreadCloudRunStatusCard(threadId = "thr-preview", viewModel = vm, onOpenUrl = {})
+                        SubagentFloatingCapsule(
+                            status = FloatingWorkingStatus.Working(nowMs - 42_000L),
+                            pill = workingPill,
+                            queuedCount = 2,
+                            showScrollToEnd = true,
+                            nowMs = nowMs,
+                            onOpenAgents = {},
+                            onOpenQueue = {},
+                            onScrollToEnd = {},
+                        )
+                        SubagentFloatingCapsule(
+                            status = bgWaiting,
+                            pill = null,
+                            nowMs = nowMs,
+                            onOpenBackgroundWork = {},
+                            onStop = {},
+                        )
+                        SubagentFloatingCapsule(
+                            status = bgPrWatch,
+                            pill = null,
+                            nowMs = nowMs,
+                            onOpenBackgroundWork = {},
+                            onStop = {},
+                        )
+                        SubagentFloatingCapsule(
+                            status = bgRunning,
+                            pill = null,
+                            nowMs = nowMs,
+                            onOpenBackgroundWork = {},
+                            onStop = {},
+                        )
+                        SubagentFloatingCapsule(
+                            status = stoppingStatus,
+                            pill = null,
+                            nowMs = nowMs,
+                            onStop = {},
+                        )
+                        SubagentFloatingCapsule(
+                            status = forceStopStatus,
+                            pill = null,
+                            nowMs = nowMs,
+                            onStop = {},
+                        )
+                        SubagentFloatingCapsule(
+                            status = connectionStatus,
+                            pill = null,
+                            nowMs = nowMs,
+                            onReconnect = {},
+                        )
+                        SubagentFloatingCapsule(
+                            status = FloatingWorkingStatus.Compacting,
+                            pill = null,
+                            nowMs = nowMs,
+                        )
                     }
                 }
-                content
+            }
+            content
+        }
+    }
+
+    private fun renderComposerSlashSkills(outDir: File) {
+        val ctx = SlashCommandContext(
+            atMessageStart = false,
+            offersBoard = false,
+            offersPlanMode = false,
+            offersFork = false,
+            offersClear = false,
+            offersSideChat = false,
+        )
+        val skills = listOf(
+            TriggerCandidate("skill:cxc-dev", MentionKind.SKILL, "cxc-dev", "Implementation loop", "$" + "cxc-dev"),
+            TriggerCandidate("skill:goat2", MentionKind.SKILL, "goat2", "GOAT 2 design and build rules", "$" + "goat2"),
+            TriggerCandidate("skill:dev-design", MentionKind.SKILL, "dev-design", "UI direction and polish", "$" + "dev-design"),
+            TriggerCandidate("skill:test-mobile", MentionKind.SKILL, "test-mobile", "Paired mobile verification", "$" + "test-mobile"),
+        )
+        val combinedSections = ComposerTriggerMenuLogic.slashCommands("", ctx, skills = skills)
+        val skillSections = ComposerTriggerMenuLogic.slashCommands("skill", ctx, skills = skills)
+        Wave12GN4RenderHarness.renderLightAndDark(
+            outDir = outDir,
+            stem = "composer-slash-skills",
+            afterSettle = {
+                assertShows("Commands")
+                assertShows("Skills")
+                assertShows("/skill:cxc-dev")
+                assertShows("Dismiss suggestions")
             },
-            "projects-manager" to {
-                val vm = CloudAndProjectsViewModel(PreviewCloudProjectsRepository())
-                val content: @Composable () -> Unit = { ProjectsManagerScreen(vm, Modifier.statusBarsPadding()) }
-                content
-            },
-            "projects-remove-confirm" to {
-                val vm = CloudAndProjectsViewModel(PreviewCloudProjectsRepository())
-                vm.loadProjects()
-                idle()
-                vm.uiState.value.projects.firstOrNull()?.let { vm.requestRemoval(it.id) }
-                idle()
-                val content: @Composable () -> Unit = { ProjectsManagerScreen(vm, Modifier.statusBarsPadding()) }
-                content
-            },
-            "qr-approval-mesh" to {
-                val vm = CloudAndProjectsViewModel(PreviewCloudProjectsRepository(), signer = UnavailableApprovalSigner)
-                vm.scanQr("goat2-approve:mesh/v1?c=$c22&p=$p43&m=mesh-1&a=studio&r=$r16&e=${nowSec + 90}")
-                idle()
-                vm.updateCode("482913")
-                val content: @Composable () -> Unit = {
-                    val s by vm.uiState.collectAsState()
-                    QrApprovalSheet(s.qr, vm::updateCode, vm::approveQr, vm::closeQr, vm::requestApprovalKeyBinding, vm::selectHost)
+        ) {
+            val content: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    ComposerTriggerMenu(
+                        sections = combinedSections,
+                        emptyMessage = null,
+                        onSelect = {},
+                        triggerKind = ComposerTriggerKind.SLASH_COMMAND,
+                        onDismiss = {},
+                    )
+                    ComposerTriggerMenu(
+                        sections = skillSections,
+                        emptyMessage = null,
+                        onSelect = {},
+                        triggerKind = ComposerTriggerKind.SLASH_COMMAND,
+                        onDismiss = {},
+                    )
                 }
-                content
+            }
+            content
+        }
+    }
+
+    private fun renderComposerErrorRetry(outDir: File) {
+        Wave12GN4RenderHarness.renderLightAndDark(
+            outDir = outDir,
+            stem = "composer-error-retry",
+            afterSettle = {
+                assertShows("Could not load pull requests.")
+                assertShows("Retry search")
+                assertShows("Dismiss suggestions")
             },
-            "qr-approval-web" to {
-                val vm = CloudAndProjectsViewModel(PreviewCloudProjectsRepository(), signer = UnavailableApprovalSigner)
-                vm.scanQr("goat2-approve:web/v1?s=$r16&n=$c22&p=$p43&o=https%3A%2F%2Fapp.trygoat.ai&e=${nowSec + 60}")
-                idle()
-                val content: @Composable () -> Unit = {
-                    val s by vm.uiState.collectAsState()
-                    QrApprovalSheet(s.qr, vm::updateCode, vm::approveQr, vm::closeQr, vm::requestApprovalKeyBinding, vm::selectHost)
+        ) {
+            val content: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    ComposerTriggerMenu(
+                        sections = emptyList(),
+                        emptyMessage = null,
+                        onSelect = {},
+                        error = "Could not load pull requests.",
+                        triggerKind = ComposerTriggerKind.PULL_REQUEST,
+                        onDismiss = {},
+                        onRetrySearch = {},
+                    )
+                    ComposerTriggerMenu(
+                        sections = listOf(ComposerTriggerMenuLogic.bareAtCategories()),
+                        emptyMessage = null,
+                        onSelect = {},
+                        error = "Workspace file search timed out.",
+                        triggerKind = ComposerTriggerKind.PATH,
+                        onDismiss = {},
+                        onRetrySearch = {},
+                    )
                 }
-                content
-            },
-            "incoming-share" to {
-                val repo = object : CloudProjectsRepository by PreviewCloudProjectsRepository() {
-                    override suspend fun pendingShares(ingestNative: Boolean): Result<List<IncomingShareDraft>> =
-                        if (ingestNative) Result.failure(IllegalStateException("The shared content is not supported by the composer."))
-                        else Result.success(emptyList())
-                }
-                val vm = CloudAndProjectsViewModel(repo)
-                val content: @Composable () -> Unit = {
-                    IncomingShareHandoff(vm, draftOpen = false) { error("No draft on failed import") }
-                }
-                content
+            }
+            content
+        }
+    }
+
+    private fun renderThreadAgentsPopulated(outDir: File) {
+        Wave12GN4RenderHarness.renderRouteLightAndDark(
+            outDir = outDir,
+            stem = "thread-agents-populated",
+            route = GoatRoute.ThreadAgents(GoatThreadRef("env-studio", "thread-m3b")),
+            afterSettle = {
+                assertShows("Agents")
+                assertShows("Code reviewer")
+                assertShows("Test runner")
             },
         )
     }
 
-    @Test
-    fun rendersEveryWave12GScreenInLightAndDark() {
-        val outDir = System.getenv("W12G_RENDER_DIR")?.takeIf { it.isNotBlank() }?.let(::File)
-        Assume.assumeTrue("set W12G_RENDER_DIR to write headless renders", outDir != null)
-        outDir!!.mkdirs()
-        Dispatchers.resetMain()
-        screens().forEach { (name, factory) ->
-            listOf(false to "light", true to "dark").forEach { (dark, suffix) ->
-                val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
-                val activity = controller.get()
-                val content = factory()
-                activity.setContent {
-                    GoatNativeTheme(darkTheme = dark) {
-                        Surface(modifier = Modifier.fillMaxSize(), color = GoatTheme.colors.screen) { content() }
-                    }
-                }
-                idle()
-                val bitmap = captureAllWindows(activity)
-                File(outDir, "w12g-$name-$suffix.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                controller.pause().stop().destroy()
-                idle()
-            }
-        }
+    private fun renderThreadAgentsEmpty(outDir: File) {
+        Wave12GN4RenderHarness.renderRouteLightAndDark(
+            outDir = outDir,
+            stem = "thread-agents-empty",
+            route = GoatRoute.ThreadAgents(GoatThreadRef("env-studio", "thread-empty")),
+            coreClientFactory = { EmptyAwarenessCoreClient() },
+            afterSettle = {
+                assertShows("Agents")
+                assertShows("No agents in this turn.")
+            },
+        )
     }
 
-    private fun captureAllWindows(activity: Activity): Bitmap {
-        val decor = activity.window.decorView
-        val width = decor.width
-        val height = decor.height
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        rootViews().filter { it.isAttachedToWindow && it.width > 0 && it.height > 0 }.forEach { view ->
-            val params = view.layoutParams as? WindowManager.LayoutParams
-            if (view !== decor && params != null && (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) {
-                canvas.drawColor(android.graphics.Color.argb((params.dimAmount * 255).toInt(), 0, 0, 0))
-            }
-            val dx = if (view.width < width) (width - view.width) / 2f else 0f
-            val dy = if (view.height < height) (height - view.height) / 2f else 0f
-            canvas.save()
-            canvas.translate(dx, dy)
-            view.draw(canvas)
-            canvas.restore()
-        }
-        return bitmap
+    private fun renderThreadBackgroundWorkPopulated(outDir: File) {
+        Wave12GN4RenderHarness.renderRouteLightAndDark(
+            outDir = outDir,
+            stem = "thread-background-work-populated",
+            route = GoatRoute.ThreadBackgroundWork(GoatThreadRef("env-studio", "thread-m3b")),
+            coreClientFactory = { RichBackgroundWorkCoreClient() },
+            afterSettle = {
+                assertShows("Background work")
+                assertShows("Code reviewer")
+                assertShows("Watch PR #42 checks")
+                assertShows("Gradle unit tests")
+            },
+        )
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun rootViews(): List<View> {
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        val instance = global.getMethod("getInstance").invoke(null)
-        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<View>
-        return views.toList()
+    private fun renderThreadBackgroundWorkEmpty(outDir: File) {
+        Wave12GN4RenderHarness.renderRouteLightAndDark(
+            outDir = outDir,
+            stem = "thread-background-work-empty",
+            route = GoatRoute.ThreadBackgroundWork(GoatThreadRef("env-studio", "thread-empty")),
+            coreClientFactory = { EmptyAwarenessCoreClient() },
+            afterSettle = {
+                assertShows("Background work")
+                assertShows("Nothing running in the background.")
+            },
+        )
+    }
+}
+
+private class EmptyAwarenessCoreClient(
+    private val base: PreviewGoatCoreClient = PreviewGoatCoreClient(),
+) : GoatCoreClient by base {
+    override suspend fun loadThreadAgentAwareness(threadId: String): CoreValueResult<ThreadAgentAwarenessSnapshot> =
+        CoreValueResult.Success(ThreadAgentAwarenessSnapshot(threadId = threadId, canOperate = true))
+}
+
+private class RichBackgroundWorkCoreClient(
+    private val base: PreviewGoatCoreClient = PreviewGoatCoreClient(),
+) : GoatCoreClient by base {
+    override suspend fun loadThreadAgentAwareness(threadId: String): CoreValueResult<ThreadAgentAwarenessSnapshot> {
+        val snapshot = (base.loadThreadAgentAwareness(threadId) as CoreValueResult.Success).value
+        return CoreValueResult.Success(
+            snapshot.copy(
+                backgroundTasks = listOf(
+                    BackgroundTask(
+                        id = "bg-review",
+                        label = "Code reviewer",
+                        kind = "subagent",
+                        childThreadId = "thread-child-review",
+                        waiting = true,
+                    ),
+                    BackgroundTask(
+                        id = "pull-request-watch:42",
+                        label = "Watch PR #42 checks",
+                        kind = "monitor",
+                        childThreadId = null,
+                        waiting = false,
+                    ),
+                    BackgroundTask(
+                        id = "bg-gradle",
+                        label = "Gradle unit tests",
+                        kind = "command",
+                        childThreadId = null,
+                        waiting = false,
+                    ),
+                ),
+            ),
+        )
     }
 }
