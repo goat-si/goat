@@ -13,11 +13,11 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.CallMerge
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.CallMerge
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Folder
@@ -100,7 +100,7 @@ fun ThreadHeaderBar(
                 .heightIn(min = GoatLayout.HeaderHeight)
                 .padding(
                     horizontal = GoatLayout.ScreenHorizontalPadding - HeaderSlotInset,
-                    vertical = 2.dp,
+                    vertical = 4.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -204,7 +204,7 @@ private fun ThreadHeaderIcon.toImageVector(): ImageVector = when (this) {
     ThreadHeaderIcon.FILES -> Icons.Rounded.Folder
     ThreadHeaderIcon.TERMINAL -> Icons.Rounded.Terminal
     ThreadHeaderIcon.GIT -> Icons.Rounded.AccountTree
-    ThreadHeaderIcon.MERGE_BACK -> Icons.Rounded.CallMerge
+    ThreadHeaderIcon.MERGE_BACK -> Icons.AutoMirrored.Rounded.CallMerge
 }
 
 private fun ThreadActionsMenuItem.toGoatMenuAction(): GoatMenuAction = GoatMenuAction(
@@ -232,6 +232,6 @@ private fun menuItemIcon(id: String, title: String): ImageVector? = when {
     title == "Open files" || title == "Close files" -> Icons.Rounded.Folder
     title.startsWith("Open terminal") -> Icons.Rounded.Terminal
     title == "Open git controls" -> Icons.Rounded.AccountTree
-    title == "Merge back to source" -> Icons.Rounded.CallMerge
+    title == "Merge back to source" -> Icons.AutoMirrored.Rounded.CallMerge
     else -> null
 }

@@ -13,12 +13,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowTrace
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.ui.components.GoatHapticCue
 import si.goat.mobile.ui.components.LocalGoatHaptics
@@ -43,7 +46,16 @@ class ThreadHeaderBarTest {
         val globalClass = Class.forName("android.view.WindowManagerGlobal")
         val global = globalClass.getMethod("getInstance").invoke(null)
         val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().forEach { remove.invoke(global, it, true) }
+        ui.rootViews().forEach { view -> runCatching { remove.invoke(global, view, true) } }
+    }
+
+    @Before
+    fun configureChoreographer() {
+        // Compose Popup polls withInfiniteAnimationFrameNanos via Choreographer.postFrameCallback;
+        // a 16ms post-frame delay stops PausedLooper.idleFor from spinning infinitely in Robolectric.
+        @Suppress("DEPRECATION")
+        ShadowChoreographer.setPostFrameCallbackDelay(16)
+        ShadowTrace.setEnabled(false)
     }
 
     @OptIn(ExperimentalComposeUiApi::class)
@@ -66,6 +78,8 @@ class ThreadHeaderBarTest {
     @After
     fun tearDown() {
         removeWindows()
+        ShadowChoreographer.reset()
+        ShadowTrace.reset()
     }
 
     @Test
