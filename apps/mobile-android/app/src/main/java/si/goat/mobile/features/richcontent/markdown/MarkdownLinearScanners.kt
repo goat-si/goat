@@ -11,8 +11,8 @@ package si.goat.mobile.features.richcontent.markdown
 /** Possessive form of the CommonMark fence opener ^ {0,3}(\`{3,}|~{3,})([^\r\n]*)$: same matches, no backtracking. */
 internal val MARKDOWN_FENCE_OPEN = Regex("^ {0,3}+(\u0060{3,}+|~{3,}+)([^\\r\\n]*+)$")
 
-/** Possessive form of ^ {0,3}(\`{3,}|~{3,})(.*)$ (CodeBlockMarkdown). */
-internal val MARKDOWN_FENCE_LINE = Regex("^ {0,3}+(\u0060{3,}+|~{3,}+)(.*+)$")
+/** RN code fences use JavaScript dot, which accepts NEL (U+0085) unlike JVM dot. */
+internal val MARKDOWN_FENCE_LINE = Regex("^ {0,3}+(\u0060{3,}+|~{3,}+)([^\\r\\n\u2028\u2029]*+)$")
 
 /** Possessive form of ^ {0,3}([-*+])[ \t]+(.*)$. */
 internal val MARKDOWN_BULLET = Regex("^ {0,3}+([-*+])[ \\t]++(.*+)$")
@@ -399,20 +399,8 @@ internal fun isThematicBreakLine(line: CharSequence): Boolean {
     return count >= 3
 }
 
-/** java.util.regex \b word test at [index] (Pattern.Bound): letter, digit or '_', or a non-spacing mark on one. */
-private fun isRegexWordAt(text: CharSequence, index: Int): Boolean {
-    val cp = Character.codePointAt(text, index)
-    if (cp == '_'.code || Character.isLetterOrDigit(cp)) return true
-    if (Character.getType(cp) != Character.NON_SPACING_MARK.toInt()) return false
-    var k = index
-    while (k > 0) {
-        val before = Character.codePointBefore(text, k)
-        if (Character.isLetterOrDigit(before)) return true
-        if (Character.getType(before) != Character.NON_SPACING_MARK.toInt()) return false
-        k -= Character.charCount(before)
-    }
-    return false
-}
+// Use the same runtime word boundary as the details parser. JVM versions differ on non-ASCII letters.
+internal val DETAILS_OPEN_PREFIX = Regex("""<details\b""", RegexOption.IGNORE_CASE)
 
 /**
  * The end (index after '>') of what Regex("^ {0,3}<details\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", IGNORE_CASE).find(text)
@@ -422,11 +410,9 @@ internal fun openDetailsTagEnd(text: CharSequence, allowIndent: Boolean): Int {
     val n = text.length
     var i = 0
     if (allowIndent) while (i < n && i < 3 && text[i] == ' ') i++
-    val name = "<details"
-    if (i + name.length > n) return -1
-    for (k in name.indices) if (!isAsciiFoldEquals(text[i + k], name[k])) return -1
-    var q = i + name.length
-    if (q < n && isRegexWordAt(text, q)) return -1
+    if (i >= n || text[i] != '<') return -1
+    val prefix = DETAILS_OPEN_PREFIX.matchAt(text, i) ?: return -1
+    var q = prefix.range.last + 1
     while (q < n) {
         when (text[q]) {
             '>' -> return q + 1

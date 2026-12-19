@@ -19,7 +19,6 @@ sealed interface MarkdownDetailsSegment {
     ) : MarkdownDetailsSegment
 }
 
-private val HAS_DETAILS = Regex("""<details\b""", RegexOption.IGNORE_CASE)
 private val DETAILS_TAG = Regex("""^<(\/?)details\b""", RegexOption.IGNORE_CASE)
 private val QUOTED_ATTR = Regex(""""[^"]*"|'[^']*'""")
 private val OPEN_ATTR = Regex("""\sopen\b""", RegexOption.IGNORE_CASE)
@@ -64,7 +63,7 @@ fun splitMarkdownDetails(
     markdown: String,
     defaultSummary: String = "",
 ): List<MarkdownDetailsSegment> {
-    if (!HAS_DETAILS.containsMatchIn(markdown)) {
+    if (!DETAILS_OPEN_PREFIX.containsMatchIn(markdown)) {
         return listOf(MarkdownDetailsSegment.Markdown(markdown, 0))
     }
 

@@ -110,7 +110,8 @@ fun GenUiCardSurface(
                 .fillMaxWidth()
                 .padding(vertical = 4.dp)
                 .heightIn(min = GoatTokens.MinTouchTarget)
-                .testTag("genui-card-skeleton"),
+                .testTag("genui-card-skeleton")
+                .semantics(mergeDescendants = true) {},
             shape = RoundedCornerShape(GoatTokens.CardRadius),
             color = colors.card,
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),

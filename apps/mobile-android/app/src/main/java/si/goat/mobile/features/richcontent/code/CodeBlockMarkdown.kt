@@ -1,6 +1,7 @@
 package si.goat.mobile.features.richcontent.code
 
 import si.goat.mobile.features.richcontent.markdown.MARKDOWN_FENCE_LINE
+import si.goat.mobile.features.richcontent.markdown.isEcmaScriptWhitespace
 
 /**
  * Fences RN's enriched-markdown colours natively (`cpp/highlight/CodeBlockLanguages.cpp` entries
@@ -129,7 +130,7 @@ fun openFenceCode(markdown: String): String? {
         } else if (
             marker[0] == openMarker[0] &&
             marker.length >= openMarker.length &&
-            rest.trim().isEmpty()
+            rest.all(::isEcmaScriptWhitespace)
         ) {
             openMarker = null
         }

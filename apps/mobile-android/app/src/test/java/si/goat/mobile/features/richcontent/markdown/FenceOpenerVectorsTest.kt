@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import si.goat.mobile.features.richcontent.code.openFenceCode
 import si.goat.mobile.features.richcontent.genui.GenUiJsonValue
+import si.goat.mobile.features.richcontent.genui.card.budgetedGenUiFenceOffsets
 import si.goat.mobile.features.richcontent.genui.parseStrictGenUiJson
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualBlockSegment
 import si.goat.mobile.features.richcontent.livehtml.splitLiveVisualBlocks
@@ -49,14 +50,17 @@ class FenceOpenerVectorsTest {
             assertEquals(label, if (opener == GenUiJsonValue.Null) null else "body", openFenceCode("$line\nbody"))
             // The live parser strips CR from CRLF. A genui opener is itself the card.
             val opens = (fields.getValue("opens") as GenUiJsonValue.Bool).value
-            val segments = splitLiveVisualBlocks("$line\n```genui\n{}\n```")
-            val offsets = segments.filterIsInstance<LiveVisualBlockSegment.GenUi>().map { it.sourceOffset }
+            val markdown = "$line\n```genui\n{}\n```"
             val expectedOffsets = when {
                 line == "```genui\r" || match?.groupValues?.get(2)?.trim() == "genui" -> listOf(0)
                 opens -> emptyList()
                 else -> listOf(line.length + 1)
             }
-            assertEquals(label, expectedOffsets, offsets)
+            val cards = splitLiveVisualBlocks(markdown).filterIsInstance<LiveVisualBlockSegment.GenUi>()
+            val fences = parseRichBlocks(markdown).filterIsInstance<RichBlock.Fence>()
+            assertEquals(label, expectedOffsets, cards.map { it.sourceOffset })
+            assertEquals(label, expectedOffsets, fences.filter { it.budgetedGenUi }.map { it.sourceOffset })
+            assertEquals(label, expectedOffsets.toSet(), budgetedGenUiFenceOffsets(markdown))
         }
     }
 
