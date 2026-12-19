@@ -197,7 +197,7 @@ pub(super) async fn reset_bot_memory(host: &Host, bot_id: &BotId) -> CommandRepl
 
     Ok(CommandValue {
         bot_id: Some(bot_id.clone()),
-        bot_memory_reset: Some(result),
+        bot_memory_reset: Some(Box::new(result)),
         ..CommandValue::default()
     })
 }

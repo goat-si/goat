@@ -20,7 +20,7 @@ pub async fn reply_for_host(
         Ok(list) => HostFrame::command_ok(
             req_id,
             CommandValue {
-                list_refs: Some(list),
+                list_refs: Some(Box::new(list)),
                 ..Default::default()
             },
         ),
