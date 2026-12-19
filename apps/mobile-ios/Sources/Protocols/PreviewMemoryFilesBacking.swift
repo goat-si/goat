@@ -4,6 +4,7 @@ import Foundation
 final class PreviewMemoryFilesBacking: @unchecked Sendable {
     private let lock = NSLock()
     private var files: [String: [String: GoatCoreMemoryFileDocument]] = [:]
+    private var forgotten: [String: Set<String>] = [:]
 
     private func documents(_ environmentID: String) -> [String: GoatCoreMemoryFileDocument] {
         files[environmentID] ?? [PreviewMemoryFixture.path: PreviewMemoryFixture.document]
@@ -27,6 +28,14 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
             }
             return document
         }
+    }
+
+    func current(environmentID: String, path: String) -> GoatCoreMemoryFileDocument? {
+        lock.withLock { documents(environmentID)[path] }
+    }
+
+    func wasForgotten(environmentID: String, path: String) -> Bool {
+        lock.withLock { forgotten[environmentID]?.contains(path) == true }
     }
 
     func remove(environmentID: String, path: String, baseRevision: String) throws -> GoatCoreMemoryRemoveResult {
@@ -83,6 +92,7 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
             var current = documents(environmentID)
             let existed = current.removeValue(forKey: path) != nil
             files[environmentID] = current
+            forgotten[environmentID, default: []].insert(path)
             return GoatCoreMemoryForgetResult(tombstoneId: UUID().uuidString,
                 removedFiles: existed ? [path] : [], updatedFiles: [], scrubbedHistoryEntries: 0,
                 purgedOps: 0, removedConflicts: 0, noop: !existed, externalUntouched: nil)

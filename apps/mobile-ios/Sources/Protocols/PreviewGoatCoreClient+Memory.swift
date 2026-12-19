@@ -54,7 +54,7 @@ public extension PreviewGoatCoreClient {
 
     func listMemoryHistoryRuns(environmentID: String, limit: Int) async throws -> [GoatCoreMemoryHistoryRun] {
         try checkForcedError()
-        guard limit > 0 else { return [] }
+        guard limit > 0, !memoryFiles.wasForgotten(environmentID: environmentID, path: "USER.md") else { return [] }
         let file = GoatCoreMemoryHistoryRunFile(pageId: "USER.md", path: "USER.md", beforeRevision: nil,
             afterRevision: nil, unifiedDiff: "+Synthetic memory body", factsAdded: 1, factsMovedToHistory: 0, factsRemoved: 0)
         return [GoatCoreMemoryHistoryRun(runId: "run-1", kind: "edit", at: "2026-12-02T00:00:00Z",
@@ -63,7 +63,10 @@ public extension PreviewGoatCoreClient {
 
     func loadMemoryEffectivePrompt(environmentID: String) async throws -> GoatCoreMemoryEffectivePrompt {
         try checkForcedError()
-        let text = PreviewMemoryFixture.content
+        guard let document = memoryFiles.current(environmentID: environmentID, path: "USER.md") else {
+            return GoatCoreMemoryEffectivePrompt(botId: nil, excludeSharedMemory: false, l1Hash: "hash", slots: [], rendered: "")
+        }
+        let text = document.content
         let slot = GoatCoreMemoryPromptSlot(slot: "User Profile", path: "USER.md", charsUsed: text.count,
             charsBudget: 2000, truncatedChars: 0, included: true, reason: nil)
         return GoatCoreMemoryEffectivePrompt(botId: nil, excludeSharedMemory: false, l1Hash: "hash", slots: [slot], rendered: text)
