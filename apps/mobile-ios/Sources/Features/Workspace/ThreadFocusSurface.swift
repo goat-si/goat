@@ -79,3 +79,15 @@ extension CutoverGatedGoatCoreClient: ThreadFocusSurfaceClient {
         (underlying as? any ThreadFocusSurfaceClient)?.releaseThreadSurface()
     }
 }
+
+/// The app's client is the gate over this deferred client (`GoatAppBootstrap.coreClient`). A surface hint goes to the
+/// live client only once it exists, as scene activation does: a hint never opens the conversation stores (P16N-04).
+extension DeferredLiveGoatCoreClient: ThreadFocusSurfaceClient {
+    func focusThreadSurface(threadID: String, machineID: String?) {
+        (resolvedClientIfReady() as? any ThreadFocusSurfaceClient)?.focusThreadSurface(threadID: threadID, machineID: machineID)
+    }
+
+    func releaseThreadSurface() {
+        (resolvedClientIfReady() as? any ThreadFocusSurfaceClient)?.releaseThreadSurface()
+    }
+}
