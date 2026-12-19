@@ -67,6 +67,19 @@ struct PendingActionBody {
     id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PhoneAdmitActionBody {
+    id: String,
+    #[serde(default)]
+    code: Option<String>,
+}
+
+fn normalize_six_digit_code(raw: &str) -> Option<String> {
+    let digits: String = raw.chars().filter(|c| *c != ' ').collect();
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+}
+
 pub(super) fn host_has_paired_phones_flag(data_dir: Option<&Path>) -> bool {
     data_dir.is_some_and(goat2_host_mesh::account_join::host_has_paired_phones)
 }
@@ -434,7 +447,7 @@ async fn post_phone_admit_action(
             return *resp;
         }
     };
-    let parsed: PendingActionBody = match serde_json::from_slice(&bytes) {
+    let parsed: PhoneAdmitActionBody = match serde_json::from_slice(&bytes) {
         Ok(req) => req,
         Err(_) => {
             let mut resp = json_response(
@@ -452,6 +465,24 @@ async fn post_phone_admit_action(
         );
         attach_origin_cors(&state.http_guard, &headers, &mut r);
         return r;
+    };
+    let verified_code = if accept {
+        match parsed.code.as_deref() {
+            Some(raw_code) => {
+                let Some(normalized) = normalize_six_digit_code(raw_code) else {
+                    let mut r = json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({ "error": "invalid_verify_code", "message": "verification code must be 6 digits" }),
+                    );
+                    attach_origin_cors(&state.http_guard, &headers, &mut r);
+                    return r;
+                };
+                Some(normalized)
+            }
+            None => None,
+        }
+    } else {
+        None
     };
     // Serialize phone-admit approval/denial against logout, unbind, and account delete (P1 #4).
     let _mutation_guard = state.mutation_lock.lock().await;
@@ -483,6 +514,40 @@ async fn post_phone_admit_action(
             );
             attach_origin_cors(&state.http_guard, &headers, &mut r);
             return r;
+        }
+        if let Some(ref expected_code) = verified_code {
+            let pending_raw = match state
+                .client
+                .call(json!({ "op": "phone.account.pending" }), PEN_STATUS_TIMEOUT)
+                .await
+            {
+                Ok(v) => v,
+                Err(err) => {
+                    let mut r = pen_error_response(err);
+                    attach_origin_cors(&state.http_guard, &headers, &mut r);
+                    return r;
+                }
+            };
+            let admits = parse_phone_admits(&pending_raw);
+            let Some(item) = admits.into_iter().find(|entry| entry.id == id) else {
+                let mut r = json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "request_not_found", "message": "pending phone request not found or expired" }),
+                );
+                attach_origin_cors(&state.http_guard, &headers, &mut r);
+                return r;
+            };
+            let matches = normalize_six_digit_code(&item.code).is_some_and(|actual| {
+                crate::http_guard::constant_time_eq(actual.as_bytes(), expected_code.as_bytes())
+            });
+            if !matches {
+                let mut r = json_response(
+                    StatusCode::CONFLICT,
+                    json!({ "error": "verification_code_mismatch", "message": "verification code does not match the pending phone request" }),
+                );
+                attach_origin_cors(&state.http_guard, &headers, &mut r);
+                return r;
+            }
         }
     }
     let pen_reply = match state
@@ -1067,6 +1132,140 @@ mod tests {
         assert_eq!(body["qrRequestId"], "qr_req_rotated_2");
         assert_eq!(body["qrChallenge"], "challenge_rotated_2");
         assert_eq!(body["qrVerifyCode"], "654321");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn phone_admit_approve_verifies_optional_sas_code_and_rejects_mismatch_without_consuming()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let valid_noise_pub = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let client = RecordingClient::new(move |req| match req["op"].as_str() {
+            Some("account.status") => Ok(json!({
+                "signedIn": true,
+                "deleting": false,
+                "meshId": "mesh_phone_sas",
+                "acctGen": 9,
+                "accountId": "acct_phone_sas"
+            })),
+            Some("phone.account.pending") => Ok(json!({
+                "requests": [{
+                    "id": "AbCdEfGhIjKlMnOp",
+                    "deviceName": "Jun's iPhone",
+                    "platform": "ios",
+                    "email": "owner@trygoat.ai",
+                    "code": "482913",
+                    "fingerprint": "8D65 E213 AAAA BBBB",
+                    "at": 1_760_000_000_000u64,
+                    "expiresAt": 1_760_000_600_000u64
+                }]
+            })),
+            Some("phone.account.answer") if req["accept"] == true => Ok(json!({
+                "id": "AbCdEfGhIjKlMnOp",
+                "state": "approved",
+                "meshId": "mesh_phone_sas",
+                "acctGen": 9,
+                "accountId": "acct_phone_sas",
+                "deviceName": "Jun's iPhone",
+                "platform": "ios",
+                "noisePub": valid_noise_pub
+            })),
+            _ => Ok(json!({})),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let guard = HttpGuard::for_server(port);
+        let app = router_with_client_and_host(
+            client.clone(),
+            Some(dir.path().to_path_buf()),
+            None,
+            AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
+            "secret-ui-token".to_owned(),
+            guard.clone(),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            guard,
+            crate::http_guard::middleware,
+        ));
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // Malformed verify code -> 400 invalid_verify_code, never touches Pen.
+        let bad_fmt = http
+            .post(format!("{base}/api/account/phone-admits/approve"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(r#"{"id":"AbCdEfGhIjKlMnOp","code":"12345"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_fmt.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            bad_fmt.json::<Value>().await.unwrap()["error"],
+            "invalid_verify_code"
+        );
+
+        // Unknown/expired request id when code is supplied -> 404 request_not_found.
+        let missing = http
+            .post(format!("{base}/api/account/phone-admits/approve"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(r#"{"id":"MissingReq123456","code":"482913"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(
+            missing.json::<Value>().await.unwrap()["error"],
+            "request_not_found"
+        );
+
+        // Mismatched code -> 409 verification_code_mismatch, NEVER calls phone.account.answer, no phones persisted.
+        let mismatch = http
+            .post(format!("{base}/api/account/phone-admits/approve"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(r#"{"id":"AbCdEfGhIjKlMnOp","code":"000000"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mismatch.status(), reqwest::StatusCode::CONFLICT);
+        assert_eq!(
+            mismatch.json::<Value>().await.unwrap()["error"],
+            "verification_code_mismatch"
+        );
+        assert!(
+            !client
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c["op"] == "phone.account.answer")
+        );
+        assert!(!goat2_host_mesh::account_join::host_has_paired_phones(
+            dir.path()
+        ));
+
+        // Matching code (spaces tolerated) -> 200 approved and persisted.
+        let ok = http
+            .post(format!("{base}/api/account/phone-admits/approve"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(r#"{"id":"AbCdEfGhIjKlMnOp","code":"482 913"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        let approved: Value = ok.json().await.unwrap();
+        assert_eq!(approved["state"], "approved");
+        assert!(approved["deviceId"].as_str().is_some_and(|s| s.len() == 26));
+        assert!(goat2_host_mesh::account_join::host_has_paired_phones(
+            dir.path()
+        ));
+
         handle.abort();
     }
 }

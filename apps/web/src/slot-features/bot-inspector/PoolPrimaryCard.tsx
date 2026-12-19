@@ -5,11 +5,13 @@
 // Pool), so with the Pool off the Overview is unchanged.
 import { useId, useState } from "react";
 import type { FleetSnapshot, PoolBrainStatus } from "@goat2/contracts-rs";
+import { summarizeFleetHub } from "@goat2/client";
 import { useClient } from "../../host/HostProvider.tsx";
 import { useFleetFeed } from "../../fleet/useFleetFeed.ts";
+import { ChevronRightIcon } from "../../bot-home/BotChromeChips.tsx";
 import { fillCopy } from "../../bot-home/copy.ts";
 import { poolMachineName, poolMachinesFromFleet, poolPrimaryChoices, type PoolPrimaryChoice, type PoolPrimaryOutcome } from "@goat2/client/pool-brain";
-import { setPoolPrimary, usePoolBrain } from "../../bot-home/poolBrain.ts";
+import { setPoolPrimary, usePoolBrainSnapshot } from "../../bot-home/poolBrain.ts";
 import { usePoolCopy, type PoolCopy } from "../../bot-home/poolCopy.ts";
 import "../../bot-home/botHome.css";
 
@@ -36,9 +38,11 @@ export interface PoolPrimaryCardProps {
   readonly choices: readonly PoolPrimaryChoice[];
   readonly nameOf: (nodeId: string) => string;
   readonly onSet: (machine: string | null) => Promise<PoolPrimaryOutcome>;
+  readonly automaticHub?: boolean | undefined;
+  readonly onOpenMachines?: (() => void) | undefined;
 }
 
-export function PoolPrimaryCard({ brain, choices, nameOf, onSet }: PoolPrimaryCardProps) {
+export function PoolPrimaryCard({ brain, choices, nameOf, onSet, automaticHub = false, onOpenMachines }: PoolPrimaryCardProps) {
   const copy = usePoolCopy();
   const titleId = useId();
   const selectId = useId();
@@ -67,8 +71,52 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet }: PoolPrimaryCa
   const selected = phase.kind === "idle" ? current : phase.target;
   const answering = brain.answering ? nameOf(brain.answering) : null;
 
+  if (automaticHub) {
+    const hubNodeId = brain.primary ?? brain.answering ?? null;
+    const hubLabel =
+      hubNodeId === null
+        ? copy.answeringNobody
+        : hubNodeId === brain.machine
+          ? fillCopy(copy.thisComputer, { name: nameOf(hubNodeId) })
+          : nameOf(hubNodeId);
+    return (
+      <section aria-labelledby={titleId} data-pool-primary="" data-pool-mode="auto-hub" className="bh-inspector-section">
+        <div className="bh-section-header">
+          <h3 id={titleId} className="bh-section-label">
+            {copy.title}
+          </h3>
+        </div>
+        <div className="bh-group-card">
+          <div className="bh-group-row" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
+            <span style={{ ...MUTED, flex: "0 0 auto" }}>{copy.answeringNow}</span>
+            <span data-pool-answering={brain.answering ?? ""} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {answering ?? copy.answeringNobody}
+            </span>
+          </div>
+          <div className="bh-group-row" data-divider="true" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
+            <span style={{ ...MUTED, flex: "0 0 auto" }}>{copy.autoHubLabel}</span>
+            <span data-pool-auto-hub={hubNodeId ?? ""} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {hubLabel}
+            </span>
+          </div>
+          <div className="bh-group-item" data-divider="true" data-pool-auto-hub-guidance="" style={MUTED}>
+            {copy.autoHubHint}
+          </div>
+          {onOpenMachines ? (
+            <button type="button" className="bh-group-row" data-divider="true" data-pool-open-machines="" onClick={onOpenMachines}>
+              <span className="bh-settings-row-label">{copy.autoHubOpenMachines}</span>
+              <span className="bh-row-chevron" aria-hidden="true">
+                <ChevronRightIcon size={13} />
+              </span>
+            </button>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section aria-labelledby={titleId} data-pool-primary="" className="bh-inspector-section">
+    <section aria-labelledby={titleId} data-pool-primary="" data-pool-mode="manual" className="bh-inspector-section">
       <div className="bh-section-header">
         <h3 id={titleId} className="bh-section-label">
           {copy.title}
@@ -156,23 +204,38 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet }: PoolPrimaryCa
   );
 }
 
-function HostPoolPrimaryCardBody({ brain }: { readonly brain: PoolBrainStatus }) {
+function HostPoolPrimaryCardBody({
+  brain,
+  automaticHub,
+  onOpenMachines,
+}: {
+  readonly brain: PoolBrainStatus;
+  readonly automaticHub: boolean;
+  readonly onOpenMachines?: (() => void) | undefined;
+}) {
   const client = useClient();
   const feed = useFleetFeed();
   const snapshot: FleetSnapshot | null = feed.snapshot;
   const machines = poolMachinesFromFleet(snapshot);
+  const coordinated = summarizeFleetHub(snapshot, true).coordinated;
   return (
     <PoolPrimaryCard
       brain={brain}
       choices={poolPrimaryChoices(brain, machines)}
       nameOf={(nodeId) => poolMachineName(machines, nodeId)}
       onSet={(machine) => setPoolPrimary(client, machine)}
+      automaticHub={automaticHub || coordinated}
+      onOpenMachines={onOpenMachines}
     />
   );
 }
 
+export interface HostPoolPrimaryCardProps {
+  readonly onOpenMachines?: (() => void) | undefined;
+}
+
 /** The card on the live host: nothing until the host sends host_status.poolBrain (the Pool off draws nothing). */
-export function HostPoolPrimaryCard() {
-  const brain = usePoolBrain(useClient());
-  return brain ? <HostPoolPrimaryCardBody brain={brain} /> : null;
+export function HostPoolPrimaryCard({ onOpenMachines }: HostPoolPrimaryCardProps) {
+  const { brain, automaticHub } = usePoolBrainSnapshot(useClient());
+  return brain ? <HostPoolPrimaryCardBody brain={brain} automaticHub={automaticHub} onOpenMachines={onOpenMachines} /> : null;
 }
