@@ -17,6 +17,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var showGoatBotThreads: Bool?
     public var workingShelfEnabled: Bool?
     public var goatBotLocalAlerts: Bool?
+    /// What local alerts show on the lock screen (mobile-preferences.ts:143-144); unset means safe_generic.
+    public var goatBotLockScreenPreview: GoatBotLockScreenPreview?
     public var onboardingChecklistDismissed: Bool?
     public var themeMode: SettingsThemeMode?
     public var themeId: String?
@@ -56,6 +58,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var resolvedWorkingShelfEnabled: Bool { workingShelfEnabled ?? true }
     /// RN reads goatBotLocalAlerts !== false.
     public var resolvedGoatBotLocalAlerts: Bool { goatBotLocalAlerts ?? true }
+    /// RN lockScreenPreviewOf (state/preferences.ts:168-174): only an explicit "full" shows content.
+    public var resolvedGoatBotLockScreenPreview: GoatBotLockScreenPreview { goatBotLockScreenPreview ?? .safeGeneric }
     /// RN reads onboardingChecklistDismissed === true.
     public var resolvedOnboardingChecklistDismissed: Bool { onboardingChecklistDismissed ?? false }
     /// RN normalizeMobileThemeMode falls back to system.
@@ -114,6 +118,7 @@ extension SettingsPreferenceDocument {
         showGoatBotThreads = object["showGoatBotThreads"] as? Bool
         workingShelfEnabled = object["workingShelfEnabled"] as? Bool
         goatBotLocalAlerts = object["goatBotLocalAlerts"] as? Bool
+        goatBotLockScreenPreview = (object["goatBotLockScreenPreview"] as? String).flatMap(GoatBotLockScreenPreview.init(rawValue:))
         onboardingChecklistDismissed = object["onboardingChecklistDismissed"] as? Bool
         themeMode = (object["themeMode"] as? String).flatMap(SettingsThemeMode.init(rawValue:))
         themeId = SettingsThemeID.canonical(object["themeId"] as? String)
@@ -147,6 +152,7 @@ extension SettingsPreferenceDocument {
         put("showGoatBotThreads", showGoatBotThreads)
         put("workingShelfEnabled", workingShelfEnabled)
         put("goatBotLocalAlerts", goatBotLocalAlerts)
+        put("goatBotLockScreenPreview", goatBotLockScreenPreview?.rawValue)
         put("onboardingChecklistDismissed", onboardingChecklistDismissed)
         put("themeMode", themeMode?.rawValue)
         put("themeId", themeId)
@@ -208,4 +214,12 @@ public struct SettingsThreadProjectRef: Equatable, Sendable {
         self.environmentId = environmentId
         self.projectId = projectId
     }
+}
+
+/// RN goatBotLockScreenPreview (mobile-preferences.ts:143-144): what this device's local alerts show on the lock screen.
+public enum GoatBotLockScreenPreview: String, Equatable, Sendable {
+    /// "GOAT" and the kind of update only.
+    case safeGeneric = "safe_generic"
+    /// Thread names and message previews.
+    case full
 }

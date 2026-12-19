@@ -33,3 +33,10 @@ Lane s9 owns Settings in `apps/mobile-ios`: `Features/SettingsSuite`, `Settings`
 - P10T2-12: backup rows "{n}. {model}" with "{provider} · Remove" or "{provider} · another provider · Remove" below.
 - P10T2-13: Save with nothing changed closes the sheet and clears an earlier photo error; a save that goes through already cleared it (checked: that test passed before the change, so it is not claimed as red).
 - #6689 review P2: shared-row actions use `SettingsRowActionButtonStyle` (borderless, label at least 44 pt). Usage "Manage usage" uses it too.
+
+## RN #6446 Settings > Notifications (pass-13 R13-01..05, R13-10, R13-11)
+- RN reference: goat2 1d97969a768 (GoatBotLocalNotificationsSettings.tsx:57-226, HostNotificationSettingsSection.tsx:102-139, mobile-preferences.ts:143-144, state/preferences.ts:168-174).
+- Lock-screen privacy: GOAT Bot second row, preference `goatBotLockScreenPreview` (`safe_generic` | `full`); anything but `full` reads as `safe_generic`.
+- Alerts from agents: shown once the computer answers the notification settings read; a missing `agentScope` reads as all agents. Choosing reads the computer, updates with its settings and the new scope, then reads back; an older computer that drops the key reverts with "Update this computer to choose which agents alert you.". Saving any other host setting reads first, sends nothing when that read fails, and keeps the computer's scope.
+- Strings: 12 snake_case keys (`notifications_lock_screen_hide_title` and the rest) in all 9 locales from RN; Android `values/strings.xml` carries the same names in English for the key parity test, and the Android lane adds the translations.
+- Not built (need client and contract work): the local alert scheduler and sanitizer (R13-06..08) and the host `AgentNotificationScope` / `agent_scope` contract (R13-09). Production still has no `HostNotificationSettingsServing` implementation, so the host sections stay hidden live.
