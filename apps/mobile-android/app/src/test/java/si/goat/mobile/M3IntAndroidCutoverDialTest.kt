@@ -2,6 +2,7 @@ package si.goat.mobile
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -15,7 +16,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.ConnectionRouteKind
 import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.LiveGoatCoreClient
+import si.goat.mobile.core.NativeChangeKind
+import si.goat.mobile.core.NativeClientChange
 import si.goat.mobile.core.PairingLinkParser
 import si.goat.mobile.core.PenChannel
 import si.goat.mobile.core.PenPairingHttpResponse
@@ -250,6 +254,128 @@ class M3IntAndroidCutoverDialTest {
             SHARED,
             bridge.openedManagedSockets.last { it.first == "env-new" }.second.localNoiseKeyB64,
         )
+    }
+
+    @Test
+    fun presentButBlankOrNonStringPhoneKeyRefFailsClosedAndSurvivesARewrite() = runTest {
+        val store = MapSecretStore()
+        fun host(env: String, node: Char, refJson: String) =
+            """{"environmentId":"$env","label":"$env","nodeId":"${node.toString().repeat(26)}",""" +
+                """"remoteNoisePubB64":"serverNoisePub$node","deviceId":"dev-$env","relays":["$RELAY"],"direct":[],""" +
+                """"phoneKeyRef":$refJson}"""
+        store.entries[CutoverPairedMachineStore.KEY_PAIRED_HOSTS] =
+            "[" + listOf(host("env-blank", 'd', "\"  \""), host("env-number", 'e', "5"), host("env-null", 'f', "null")).joinToString(",") + "]"
+        store.entries[SHARED_KEY] = SHARED
+        val bridge = FakeNativeClientBridge()
+        bridge.pairPollResponses.add(
+            PenPairingHttpResponse(200, """{"deviceId":"dev-new","environmentId":"env-new","label":"New Mac"}"""),
+        )
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_766_112_510_000L },
+        )
+        runCurrent()
+        assertTrue(
+            "A present but unusable key reference never dials with the shared key: ${bridge.openedManagedSockets}",
+            bridge.openedManagedSockets.isEmpty(),
+        )
+
+        // A native pairing rewrites the list; the unusable references must stay unusable.
+        val outcome = client.pairingHost.runPenPairing(PenPairingRequest.Payload(buildPenQrV2Link(seed = 9))) {}
+        runCurrent()
+        assertTrue("Pairing succeeds, got $outcome", outcome is PenPairingOutcome.Finished && outcome.view is PenPairingView.Paired)
+        val rewritten = FakeNativeClientBridge()
+        LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = rewritten,
+            secretStore = store,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_766_112_510_000L },
+        )
+        runCurrent()
+        assertEquals(
+            "After the rewrite only the natively paired machine dials",
+            listOf("env-new" to SHARED),
+            rewritten.openedManagedSockets.map { it.first to it.second.localNoiseKeyB64 },
+        )
+    }
+
+    @Test
+    fun switchingToAnAlreadyConnectedMachineMovesTheHeaderToIt() = runTest {
+        val store = MapSecretStore()
+        CutoverPairedMachineStore(store).savePairedMachines(
+            listOf(record("env-alpha", "Alpha Mac", 'a', null), record("env-beta", "Beta Mac", 'b', null)),
+        )
+        store.entries[SHARED_KEY] = SHARED
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { true to "{}" }
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_766_112_510_000L },
+        )
+        runCurrent()
+        bridge.openedManagedSockets.forEachIndexed { index, (envId, req) ->
+            bridge.emitChange(
+                NativeClientChange(
+                    kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                    environmentId = envId,
+                    socketId = req.socketId,
+                    connected = true,
+                    attachmentEpoch = 1L,
+                    revision = index + 1L,
+                ),
+            )
+        }
+        runCurrent()
+        assertEquals("Alpha Mac", (client.workspace.value.connectionState as CoreConnectionState.Connected).environmentName)
+
+        assertEquals(CoreActionResult.Accepted, client.switchActiveHost("env-beta"))
+        runCurrent()
+        val state = client.workspace.value.connectionState
+        assertTrue("Header shows the connected target, got $state", state is CoreConnectionState.Connected)
+        assertEquals("env-beta", (state as CoreConnectionState.Connected).environmentId)
+        assertEquals("Beta Mac", client.workspace.value.activeEnvironmentName)
+    }
+
+    @Test
+    fun missingMigratedKeyIsShownOnStartupAndSwitchAndStopsAutomaticRetries() = runTest {
+        val store = MapSecretStore()
+        CutoverPairedMachineStore(store).savePairedMachines(
+            listOf(record("env-studio", "Mac Studio", 'a', KEY_REF_A), record("env-native", "Native Mac", 'b', null)),
+        )
+        store.entries[SHARED_KEY] = SHARED
+        val bridge = FakeNativeClientBridge()
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_766_112_510_000L },
+        )
+        runCurrent()
+
+        val state = client.workspace.value.connectionState
+        assertTrue("Startup shows that the active machine needs pairing again, got $state", state is CoreConnectionState.AuthExpired)
+        assertTrue((state as CoreConnectionState.AuthExpired).message.contains("Mac Studio"))
+        assertTrue(client.workspace.value.hosts.single { it.id == "env-studio" }.authExpired)
+
+        client.onNetworkAvailable()
+        advanceTimeBy(120_000L)
+        runCurrent()
+        assertFalse("No automatic retry for a missing key", client.hasPendingReconnectTimer("env-studio"))
+        assertFalse(bridge.openedManagedSockets.any { it.first == "env-studio" })
+
+        assertEquals(CoreActionResult.Accepted, client.switchActiveHost("env-native"))
+        val back = client.switchActiveHost("env-studio")
+        assertTrue("Switching back reports the missing key, got $back", back is CoreActionResult.Unavailable)
+        assertTrue((back as CoreActionResult.Unavailable).reason.contains("Mac Studio"))
+        assertTrue(client.workspace.value.connectionState is CoreConnectionState.AuthExpired)
     }
 
     private fun buildPenQrV2Link(seed: Int): String {
