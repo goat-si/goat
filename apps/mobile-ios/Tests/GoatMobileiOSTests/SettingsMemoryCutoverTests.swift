@@ -1,0 +1,50 @@
+import Testing
+@testable import GoatMobileiOSCore
+
+@Suite("Settings Memory cutover")
+struct SettingsMemoryCutoverTests {
+    @Test func everyMemoryOperationIsBlockedWhileProtectedDataIsLocked() async {
+        let provider = FakeProtectedDataProvider(available: false)
+        let protectedData = ProtectedDataGate(provider: provider)
+        let reader = LegacyExpoSecureStoreReader(
+            accessGroup: GoatAppIdentity.productionCutover.keychainAccessGroup,
+            backend: InMemoryKeychainBackend(), protectedDataGate: protectedData
+        )
+        let gate = BootstrapCutoverGate(migrator: LegacyExpoSecureStoreMigrator(
+            reader: reader, protectedDataGate: protectedData
+        ))
+        let client = CutoverGatedGoatCoreClient(underlying: PreviewGoatCoreClient(), cutoverGate: gate)
+        let operations: [@Sendable () async throws -> Void] = [
+            { _ = try await client.loadHostMemorySnapshot(environmentID: "e") },
+            { _ = try await client.readHostMemoryFile(environmentID: "e", path: "USER.md") },
+            { _ = try await client.subscribeMemorySettings(environmentID: "e") },
+            { try await client.updateMemorySettings(environmentID: "e", patch: .init(memoryEnabled: false)) },
+            { _ = try await client.loadMemoryDreamProviders(environmentID: "e") },
+            { _ = try await client.subscribeMemoryStatus(environmentID: "e") },
+            { _ = try await client.listMemoryFiles(environmentID: "e", includeConflicts: true) },
+            { _ = try await client.readMemoryFile(environmentID: "e", path: "USER.md", includeHistory: true) },
+            { _ = try await client.listMemoryHistoryRuns(environmentID: "e", limit: 100) },
+            { _ = try await client.loadMemoryEffectivePrompt(environmentID: "e") },
+            { _ = try await client.writeMemoryFile(environmentID: "e", path: "USER.md", content: "x", baseRevision: "r") },
+            { _ = try await client.removeMemoryFile(environmentID: "e", path: "USER.md", baseRevision: "r") },
+            { _ = try await client.forgetMemoryFile(environmentID: "e", path: "USER.md") },
+            { _ = try await client.searchMemory(environmentID: "e", query: "x") },
+            { _ = try await client.resetBotMemory(environmentID: "e", botID: "bot") },
+            { _ = try await client.loadMemoryExternalSources(environmentID: "e") }
+        ]
+        for (index, operation) in operations.enumerated() {
+            do {
+                try await operation()
+                Issue.record("Operation \(index) bypassed locked cutover")
+            } catch let error as GoatCoreError {
+                guard case .rpcFailure(let message) = error else {
+                    Issue.record("Operation \(index) did not return the cutover error")
+                    continue
+                }
+                #expect(message.contains("Unlock your iPhone"))
+            } catch {
+                Issue.record("Operation \(index) returned an unexpected error")
+            }
+        }
+    }
+}
