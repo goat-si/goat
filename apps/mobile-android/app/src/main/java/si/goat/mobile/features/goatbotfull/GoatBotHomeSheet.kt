@@ -1,5 +1,6 @@
 package si.goat.mobile.features.goatbotfull
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -168,14 +169,25 @@ internal fun GoatBotHomeSheet(
     onDismiss: () -> Unit,
     onEditBot: (() -> Unit)? = null,
     onNewRoutine: (() -> Unit)? = null,
+    onCustomize: (() -> Unit)? = null,
+    onPairComputer: (() -> Unit)? = null,
+    canOpenThread: (environmentId: String, threadId: String) -> Boolean = { _, _ -> false },
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val snapshot = state.snapshot
     val isMember = snapshot?.isMember == true
+    val peekTask = if (state.peekTaskId != null && GoatBotHomeWorkLogic.isWorkListEnabled(snapshot)) {
+        snapshot?.workTasks?.firstOrNull { it.taskId == state.peekTaskId }
+    } else {
+        null
+    }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (peekTask != null) viewModel.closeTaskPeek() else onDismiss()
+        },
         sheetState = sheetState,
         containerColor = colors.screen,
         contentColor = colors.foreground,
@@ -190,54 +202,80 @@ internal fun GoatBotHomeSheet(
             )
         },
     ) {
+        BackHandler(enabled = peekTask != null) {
+            viewModel.closeTaskPeek()
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp),
         ) {
-            GoatBotHomeSheetHeader(
-                selectedTab = state.homeTab,
-                onSelectTab = viewModel::selectHomeTab,
-                onClose = onDismiss,
-                onEditBot = onEditBot,
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(top = 12.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                // MobileBotWorkIdentity (`MobileBotWork.tsx:468-485`)
+            if (peekTask != null) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
                 ) {
-                    GoatBotFaceMark(size = 64.dp, botName = botName, isMember = isMember)
-                    Text(
-                        text = botName,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    GoatBotTaskPeekOverlay(
+                        task = peekTask,
+                        peek = state.peekData,
+                        loading = state.peekLoading,
+                        canOpenThread = canOpenThread,
+                        onOpenThread = onOpenThread,
+                        onBack = viewModel::closeTaskPeek,
                     )
                 }
-
-                when (state.homeTab) {
-                    GoatBotHomeTab.HOME -> {
-                        GoatBotHomeTabBody(
-                            state = state,
-                            viewModel = viewModel,
-                            onNewRoutine = onNewRoutine,
+            } else {
+                GoatBotHomeSheetHeader(
+                    selectedTab = state.homeTab,
+                    onSelectTab = viewModel::selectHomeTab,
+                    onClose = onDismiss,
+                    onEditBot = onEditBot,
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 12.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    // MobileBotWorkIdentity (`MobileBotWork.tsx:468-485`)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GoatBotFaceMark(size = 64.dp, botName = botName, isMember = isMember)
+                        Text(
+                            text = botName,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    GoatBotHomeTab.LIBRARY -> {
-                        GoatBotLibraryTabBody(
-                            snapshot = snapshot,
-                            botName = botName,
-                        )
+
+                    when (state.homeTab) {
+                        GoatBotHomeTab.HOME -> {
+                            GoatBotHomeTabBody(
+                                state = state,
+                                botName = botName,
+                                viewModel = viewModel,
+                                onCloseToChat = onDismiss,
+                                onNewRoutine = onNewRoutine,
+                                onCustomize = onCustomize,
+                                onPairComputer = onPairComputer,
+                                canOpenThread = canOpenThread,
+                                onOpenThread = onOpenThread,
+                            )
+                        }
+                        GoatBotHomeTab.LIBRARY -> {
+                            GoatBotLibraryTabBody(
+                                snapshot = snapshot,
+                                botName = botName,
+                            )
+                        }
                     }
                 }
             }
@@ -332,45 +370,6 @@ private fun GoatBotHomeSegmentedControl(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun GoatBotHomeTabBody(
-    state: GoatBotFullUiState,
-    viewModel: GoatBotFullViewModel,
-    onNewRoutine: (() -> Unit)?,
-) {
-    val colors = GoatTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Routines",
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.foreground,
-                modifier = Modifier.weight(1f),
-            )
-            if (onNewRoutine != null && state.snapshot?.isOnline == true) {
-                TextButton(
-                    onClick = onNewRoutine,
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                ) {
-                    Text(
-                        text = "New routine",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.foreground,
-                    )
-                }
-            }
-        }
-        GoatBotRoutinesBodyContent(
-            state = state,
-            viewModel = viewModel,
-            embedded = true,
-        )
     }
 }
 

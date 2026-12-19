@@ -64,6 +64,22 @@ interface GoatBotFullService {
     /** Updates the bot's model selection (`GoatBotModelPill.tsx:37`, `useGoatBotSettingsSheet.ts:68`). */
     suspend fun selectModel(selection: ComposerSelection): M4CResult<GoatBotFullSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("selectModel"))
+
+    /** Searches this bot's tasks by title (`useMobileBotTaskSearch.ts:97-110`, `channelEnvironment.searchBotTasks`). */
+    suspend fun searchBotTasks(query: String): M4CResult<GoatBotTaskSearchResult> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("searchBotTasks"))
+
+    /** Stops following a thread from Home Work (`MobileBotFollowedThread.tsx:37-47`, `channelEnvironment.stopFollowingThread`). */
+    suspend fun stopFollowingThread(environmentId: String, threadId: String): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("stopFollowingThread"))
+
+    /** Persists a hidden Home suggestion for this bot (`MobileBotSuggested.tsx:62`, `hideMobileBotSuggestion`). */
+    suspend fun hideSuggestion(suggestionId: GoatBotSuggestionId): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("hideSuggestion"))
+
+    /** Loads Task Peek thread activity and child threads (`MobileBotWork.tsx:229-233`, `MobileBotPeek.tsx:281-284`). */
+    suspend fun loadTaskPeek(taskId: String): M4CResult<GoatBotTaskPeek?> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadTaskPeek"))
 }
 
 class UnconfiguredGoatBotFullService : GoatBotFullService {
@@ -106,6 +122,16 @@ class UnconfiguredGoatBotFullService : GoatBotFullService {
     override suspend fun createRoutine(prompt: String) = missing<GoatBotFullSnapshot>("createRoutine")
 
     override suspend fun selectModel(selection: ComposerSelection) = missing<GoatBotFullSnapshot>("selectModel")
+
+    override suspend fun searchBotTasks(query: String) = missing<GoatBotTaskSearchResult>("searchBotTasks")
+
+    override suspend fun stopFollowingThread(environmentId: String, threadId: String) =
+        missing<GoatBotFullSnapshot>("stopFollowingThread")
+
+    override suspend fun hideSuggestion(suggestionId: GoatBotSuggestionId) =
+        missing<GoatBotFullSnapshot>("hideSuggestion")
+
+    override suspend fun loadTaskPeek(taskId: String) = missing<GoatBotTaskPeek?>("loadTaskPeek")
 
     private fun <T> missing(operation: String): M4CResult<T> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached(operation))
@@ -161,6 +187,72 @@ object GoatBotFullFixtures {
         ),
         availableModels = PreviewFixtures.defaultModels,
         selectedModel = ComposerSelection(),
+        computersCount = 1,
+        threadFollowsSupported = true,
+        taskSearchSupported = true,
+        followedThreads = listOf(
+            GoatBotFollowedThread(
+                environmentId = "env-studio",
+                threadId = "thr-release",
+                title = "Release verification",
+                status = "Running",
+                pullRequest = "PR #4820",
+                canStopFollowing = true,
+            ),
+        ),
+        workTasks = listOf(
+            GoatBotWorkTask(
+                taskId = "task-build",
+                title = "Audit Android Home parity",
+                section = GoatBotWorkSection.RUNNING,
+                statusLabel = "Running",
+                lastActivityLabel = "2m ago",
+                startedLabel = "Started Today, 2:00 PM",
+                unread = true,
+                workKind = GoatBotWorkKind.CODING,
+                remoteHosts = listOf("Studio Mac"),
+                threads = listOf(
+                    GoatBotWorkThreadRef(
+                        environmentId = "env-studio",
+                        threadId = "thr-audit",
+                        title = "Android parity audit",
+                    ),
+                ),
+                activityPreview = listOf(
+                    GoatBotPeekActivityItem.WorkFold(
+                        key = "fold-1",
+                        isRunning = true,
+                        durationLabel = "1m 12s",
+                        completedSteps = listOf(
+                            GoatBotPeekStep("step-1", GoatBotPeekStepKind.READ, "Read MobileBotWork.tsx"),
+                            GoatBotPeekStep("step-2", GoatBotPeekStepKind.EDIT, "Updated GoatBotHomeSheet.kt"),
+                        ),
+                        liveStep = GoatBotPeekStep("step-3", GoatBotPeekStepKind.RUN, "Running unit tests"),
+                    ),
+                    GoatBotPeekActivityItem.Message(
+                        key = "msg-1",
+                        text = "Checking suggested actions, followed threads, and task peek wiring.",
+                    ),
+                ),
+            ),
+            GoatBotWorkTask(
+                taskId = "task-digest",
+                title = "Morning digest summary",
+                section = GoatBotWorkSection.FINISHED,
+                statusLabel = "Done",
+                lastActivityLabel = "1h ago",
+                startedLabel = "Started Today, 9:00 AM",
+                done = true,
+                workKind = GoatBotWorkKind.CHORE,
+                threads = listOf(
+                    GoatBotWorkThreadRef(
+                        environmentId = "env-studio",
+                        threadId = "thr-digest",
+                        title = "Morning digest",
+                    ),
+                ),
+            ),
+        ),
     )
 }
 
@@ -346,6 +438,34 @@ class PreviewGoatBotFullService(
     override suspend fun selectModel(selection: ComposerSelection): M4CResult<GoatBotFullSnapshot> {
         current = current.copy(selectedModel = selection)
         return M4CResult.Success(current)
+    }
+
+    override suspend fun searchBotTasks(query: String): M4CResult<GoatBotTaskSearchResult> =
+        M4CResult.Success(GoatBotHomeWorkLogic.filterTasks(current.workTasks, query))
+
+    override suspend fun stopFollowingThread(environmentId: String, threadId: String): M4CResult<GoatBotFullSnapshot> {
+        val next = current.followedThreads.filterNot {
+            it.environmentId == environmentId && it.threadId == threadId
+        }
+        current = current.copy(followedThreads = next)
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun hideSuggestion(suggestionId: GoatBotSuggestionId): M4CResult<GoatBotFullSnapshot> {
+        val nextHidden = (current.hiddenSuggestions ?: emptySet()) + suggestionId
+        current = current.copy(hiddenSuggestions = nextHidden)
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun loadTaskPeek(taskId: String): M4CResult<GoatBotTaskPeek?> {
+        val task = current.workTasks.firstOrNull { it.taskId == taskId } ?: return M4CResult.Success(null)
+        return M4CResult.Success(
+            GoatBotTaskPeek(
+                taskId = task.taskId,
+                activity = task.activityPreview,
+                threads = task.threads,
+            ),
+        )
     }
 
     private fun approval(requestId: String): GoatBotEntry.Approval? =

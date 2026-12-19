@@ -11,10 +11,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.settingssuite.findComponentActivity
 import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.features.pairing.openAddEnvironment
 
 /**
  * Registers RN's GoatBot route (Stack.tsx:815; opened from BotsTabScreen.tsx:495-511 and the bot list):
@@ -27,6 +29,13 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
         val viewModel = rememberGoatBotViewModel(coreClient, bot.botId, bot.rosterEnvironmentId)
         val snapshot = viewModel.uiState.collectAsStateWithLifecycle().value.snapshot
         val environmentId = snapshot?.environmentId
+        val canOpenSettingsGoatBot = navigator.canOpen(GoatRouteName.SettingsGoatBot)
+        val editTarget = GoatBotHomeTargets.editBotRoute(snapshot, canOpenSettingsGoatBot)
+            ?.let { GoatBotHomeActionTarget.OpenSettingsGoatBot(it) }
+        val customizeTarget = GoatBotHomeTargets.customizeTarget(snapshot, canOpenSettingsGoatBot)
+        val pairTarget = GoatBotHomeTargets.pairComputerTarget(
+            navigator.canOpen(GoatRouteName.SettingsEnvironmentNew),
+        )
         GoatBotChatScreen(
             viewModel = viewModel,
             onBack = { navigator.goBack() },
@@ -39,8 +48,46 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
             } else {
                 null
             },
+            onEditBot = editTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
+            onCustomize = customizeTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
+            onPairComputer = pairTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
+            canOpenThread = { envId, threadId ->
+                GoatBotHomeTargets.threadRoute(envId, threadId, navigator::canDraw) != null
+            },
+            onOpenThread = { envId, threadId ->
+                GoatBotHomeTargets.threadRoute(envId, threadId, navigator::canDraw)?.let { route ->
+                    openGoatBotHomeTarget(navigator, GoatBotHomeActionTarget.OpenThread(route))
+                }
+            },
         )
     }
+}
+
+/**
+ * Dispatches a resolved Home target through [navigator] only when its destination is registered.
+ * Matches RN `MobileBotWork.tsx:528-548,660,887` & `GoatBotScreen.tsx:244-253,714-716`.
+ */
+fun openGoatBotHomeTarget(navigator: GoatNavigator, target: GoatBotHomeActionTarget): Boolean = when (target) {
+    is GoatBotHomeActionTarget.OpenSettingsGoatBot -> {
+        if (!navigator.canOpen(GoatRouteName.SettingsGoatBot)) {
+            false
+        } else if (navigator.canOpen(GoatRouteName.Settings)) {
+            navigator.openSettings(target.route)
+        } else {
+            navigator.navigate(target.route)
+        }
+    }
+    is GoatBotHomeActionTarget.PairComputer -> {
+        if (!navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {
+            false
+        } else {
+            navigator.openAddEnvironment(target.intent)
+        }
+    }
+    is GoatBotHomeActionTarget.OpenThread -> {
+        if (!navigator.canDraw(target.route)) false else navigator.selectDetail(target.route)
+    }
+    GoatBotHomeActionTarget.DraftNewRoutine -> false
 }
 
 /**
