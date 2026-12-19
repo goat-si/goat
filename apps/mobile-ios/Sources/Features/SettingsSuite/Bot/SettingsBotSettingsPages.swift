@@ -83,13 +83,7 @@ struct SettingsBotChannelsPage: View {
                     Text(computer)
                     Text(connections.filter { $0.status == "connected" }.count == 1 ? "1 connected channel" : "\(connections.filter { $0.status == "connected" }.count) connected channels")
                     Button("Refresh") { Task { await model.refresh() } }
-                    // RN's horizontal pill tablist (SettingsChannelsRouteScreen.tsx:148-180) as the native segmented control.
-                    Picker("Platform", selection: $model.filter) {
-                        Text("All").tag(Optional<SettingsBotChannelPlatform>.none)
-                        ForEach(model.platforms, id: \.self) { Text($0.label).tag(Optional($0)) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    SettingsChannelPlatformPills(platforms: model.platforms, selection: model.filter) { model.filter = $0 }
                 }
                 ForEach(model.platforms.filter { model.filter == nil || model.filter == $0 }, id: \.self) { platform in
                     Section(platform.label) {
