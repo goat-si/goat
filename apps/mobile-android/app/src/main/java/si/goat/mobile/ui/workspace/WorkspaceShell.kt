@@ -66,7 +66,6 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatNavigatorEffects
 import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.components.GoatFeedbackBanner
@@ -76,7 +75,7 @@ import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.inbox.InboxViewModel
 import si.goat.mobile.ui.features.inbox.InboxTabHeaderTitle
-import si.goat.mobile.ui.features.inbox.InboxTabHeaderTrailing
+import si.goat.mobile.ui.features.inbox.InboxHistoryHeader
 import si.goat.mobile.core.InboxQueueClient
 import si.goat.mobile.core.InboxQueueSnapshot
 import si.goat.mobile.ui.features.library.DEFAULT_NAVIGABLE_LIBRARY_SECTIONS
@@ -280,9 +279,7 @@ fun GoatWorkspaceApp(
                 if (snapshot.hosts.isEmpty() && !botsState.canPair()) null else { { BotsTabHeaderTrailing { botsState.openNewBot(snapshot, (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()) } } }
             } else if (selectedTab == WorkspaceTab.INBOX) {
                 // RN SettingsDecisionInbox is owned by the settings lane.
-                if (navigator.canOpen(GoatRouteName.Settings) && navigator.canOpen(GoatRouteName.SettingsDecisionInbox)) {
-                    { InboxTabHeaderTrailing { navigator.openSettings(requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsDecisionInbox))) } }
-                } else null
+                { InboxHistoryHeader(navigator) }
             } else buildHeaderTrailingAction(
                 selectedTab = selectedTab,
                 threadsGroupingMode = threadsState.groupingMode,

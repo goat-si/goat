@@ -21,6 +21,9 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.R
 import si.goat.mobile.ui.workspace.WorkspaceHeaderIconButton
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 
 /** RN features/workspace/InboxTabScreen.tsx:366-382. */
 @Composable
@@ -39,4 +42,14 @@ fun InboxTabHeaderTitle(count: Int) {
 @Composable
 fun InboxTabHeaderTrailing(onOpenDecisionHistory: () -> Unit) {
     WorkspaceHeaderIconButton(Icons.Outlined.Schedule, stringResource(R.string.inbox_queue_history), onOpenDecisionHistory)
+}
+
+/** RN InboxTabScreen.tsx:383-389 opens SettingsDecisionInbox. */
+@Composable
+fun InboxHistoryHeader(navigator: GoatNavigator) {
+    if (navigator.canOpen(GoatRouteName.Settings) && navigator.canOpen(GoatRouteName.SettingsDecisionInbox)) {
+        InboxTabHeaderTrailing {
+            navigator.openSettings(requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsDecisionInbox)))
+        }
+    }
 }

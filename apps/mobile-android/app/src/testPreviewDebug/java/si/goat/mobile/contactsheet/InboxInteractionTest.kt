@@ -5,6 +5,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -37,6 +38,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.features.inbox.InboxScreen
+import si.goat.mobile.ui.features.inbox.InboxHistoryHeader
 import si.goat.mobile.ui.theme.GoatNativeTheme
 
 /** Interaction expectations from RN InboxTabScreen.tsx:1072-1200, 1261-1292, 1395-1543. */
@@ -49,6 +51,7 @@ class InboxInteractionTest {
     // each independent activity in one test so later cases do not inherit a stopped clock.
     @Test fun allInboxInteractions() {
         val cases: List<Pair<String, () -> Unit>> = listOf(
+            "historyClockRequiresTheRegisteredDestination" to ::historyClockRequiresTheRegisteredDestination,
             "groupedApprovalOffersUndo" to ::groupedApprovalOffersUndo,
             "groupedApprovalCommitsAfterUndoWindow" to ::groupedApprovalCommitsAfterUndoWindow,
             "backgroundingFlushesAStagedApproval" to ::backgroundingFlushesAStagedApproval,
@@ -83,6 +86,31 @@ class InboxInteractionTest {
         if (failures.isNotEmpty()) throw AssertionError("${failures.size} Inbox interaction(s) failed").apply {
             failures.forEach(::addSuppressed)
         }
+    }
+
+    private fun historyClockRequiresTheRegisteredDestination() {
+        val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Settings) { Text("Settings") } }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        val registered = GoatDestinationRegistry().apply {
+            register(GoatRouteName.Settings) { Text("Settings") }
+            register(GoatRouteName.SettingsDecisionInbox) { Text("History") }
+        }
+        val registeredNavigator = GoatNavigator(GoatNavigationState(), registered)
+        val showRegistered = mutableStateOf(false)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        activityController = controller
+        controller.get().setContent {
+            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
+                InboxHistoryHeader(if (showRegistered.value) registeredNavigator else navigator)
+            }
+        }
+        val ui = ComposeWindowDriver()
+        ui.settle()
+        assertEquals(true, runCatching { node(ui, "Decision history") }.isFailure)
+        showRegistered.value = true
+        ui.settle()
+        ui.click("Decision history")
+        assertEquals(GoatRouteName.SettingsDecisionInbox, registeredNavigator.topRoute?.name)
     }
 
     @After fun closeActivity() {
