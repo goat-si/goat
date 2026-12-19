@@ -173,6 +173,19 @@ final class GenUiValidatorTests: XCTestCase {
         XCTAssertTrue(acceptsText("//\u{212A}.example/"))
     }
 
+    /// JSON keys are matched by exact code units, as RN's `raw["stateKey"]` is. Swift String keys compare canonically, so
+    /// U+212A KELVIN SIGN would stand in for K; keys that collide that way must not trap either.
+    func testJSONKeysMatchExactlyAndCollidingKeysDoNotTrap() {
+        let toggle = #"{"version":1,"cardId":"k","root":{"type":"toggle","id":"t","label":"L","state\#u{212A}ey":"on"}}"#
+        XCTAssertNotNil(failureCode(toggle), "a Kelvin-sign key is not stateKey")
+        let colliding = #"{"version":1,"cardId":"k","initialState":{"\#u{E9}a":1,"e\#u{301}a":2},"root":{"type":"divider","id":"d"}}"#
+        XCTAssertEqual(failureCode(colliding), "invalid_identifier")
+        let intents = #"{"version":1,"cardId":"k","intents":{"\#u{212A}":{"kind":"dismiss"}},"root":{"type":"divider","id":"d"}}"#
+        XCTAssertEqual(failureCode(intents), "invalid_identifier")
+        let kelvinAndK = #"{"version":1,"cardId":"k","initialState":{"\#u{212A}":1,"K":2},"root":{"type":"divider","id":"d"}}"#
+        XCTAssertEqual(failureCode(kelvinAndK), "invalid_identifier")
+    }
+
     /// The contract limits a path to 512 UTF-8 bytes (validate.rs:153); RN counts UTF-16 units. RN's refusal of any URI scheme
     /// stays (the contract refuses only file:), and case is folded for ASCII only.
     func testRelativePathTakesTheStricterLimits() {

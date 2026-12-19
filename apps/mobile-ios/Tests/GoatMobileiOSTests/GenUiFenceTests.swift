@@ -100,6 +100,11 @@ final class GenUiFenceTests: XCTestCase {
         XCTAssertFalse(isCard("genu\u{0131}"), "Turkish dotless i")
         XCTAssertFalse(isCard("\u{0130}nteractive-card"))
         XCTAssertFalse(isCard("genui x\u{60}\u{301}"), "a backtick with a combining mark is still a backtick in the info string")
+        // RN trims and splits the info string with JavaScript's whitespace (liveVisualBlocks.ts:166-174): U+FEFF is whitespace
+        // there, U+0085 is not; Foundation and Character.isWhitespace treat them the other way round.
+        XCTAssertFalse(isCard("genui\u{85}"), "U+0085 stays part of the tag")
+        XCTAssertTrue(isCard("genui\u{FEFF}"), "U+FEFF is trimmed")
+        XCTAssertTrue(isCard("genui\u{3000}title=x"), "U+3000 ends the tag")
     }
 
 
