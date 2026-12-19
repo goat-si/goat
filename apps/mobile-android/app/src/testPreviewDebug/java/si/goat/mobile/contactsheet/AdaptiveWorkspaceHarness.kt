@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.InMemoryFleetKeyValueStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -37,6 +39,7 @@ import si.goat.mobile.ui.adaptive.WindowFoldSource
 import si.goat.mobile.ui.components.LocalGoatHaptics
 import si.goat.mobile.ui.components.RecordingGoatHapticEngine
 import si.goat.mobile.ui.features.bots.BotsScreen
+import si.goat.mobile.ui.features.bots.BotsTabState
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.library.LibraryScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
@@ -124,7 +127,7 @@ internal class AdaptiveWorkspaceHarness(
         Column {
             WorkspaceTabHeader(title = tab.name.lowercase().replaceFirstChar { it.uppercase() }, accountInitial = snapshot.accountInitial, onOpenAccount = {})
             when (tab) {
-                WorkspaceTab.BOTS -> BotsScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })
+                WorkspaceTab.BOTS -> TestBots()
                 else -> ThreadsScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })
             }
         }
@@ -133,7 +136,7 @@ internal class AdaptiveWorkspaceHarness(
     @Composable
     private fun Page(tab: WorkspaceTab) {
         when (tab) {
-            WorkspaceTab.BOTS -> BotsScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })
+            WorkspaceTab.BOTS -> TestBots()
             WorkspaceTab.INBOX -> InboxScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })
             WorkspaceTab.LIBRARY -> LibraryScreen(
                 coreClient = client,
@@ -143,6 +146,13 @@ internal class AdaptiveWorkspaceHarness(
             )
             WorkspaceTab.THREADS -> Unit
         }
+    }
+
+    @Composable
+    private fun TestBots() {
+        val scope = rememberCoroutineScope()
+        val state = remember(client, scope) { BotsTabState(client, InMemoryFleetKeyValueStore(), scope, {}, { _, _ -> }, { true }) }
+        BotsScreen(client, state, onOpenPairing = {}, onManageMachines = {})
     }
 
     private fun openThreadById(id: String) {

@@ -1,5 +1,4 @@
 package si.goat.mobile.core
-
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,13 +29,64 @@ class PreviewGoatCoreClient private constructor(
     NotesHostCalls by PreviewNotesHostCalls(),
     MediaHostCalls by PreviewMediaHostCalls(),
     ComposerAttachHostCalls by PreviewComposerAttachHostCalls(),
-    FleetHubClient, ThreadsTerminalClient, ThreadsListClient, ThreadsListActionsClient {
+    FleetHubClient, GoatBotRosterClient, ThreadsTerminalClient, ThreadsListClient, ThreadsListActionsClient {
 
     constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
 
+    private val previewRosters = mutableMapOf<String, BotRosterSnapshot>()
+    private val botCreateRequests = mutableMapOf<String, Pair<List<String>, BotCreationResult>>()
+    private val _botRoster = MutableStateFlow(previewBotRoster())
+    override val botRoster: StateFlow<BotRosterSnapshot> = _botRoster.asStateFlow()
+    /** Overrides the preview-only roster for deterministic state captures. */
+    fun setPreviewBotRoster(snapshot: BotRosterSnapshot) { _botRoster.value = snapshot }
+    override fun selectBotRosterMachine(id: String?): CoreActionResult {
+        val machine = _workspace.value.hosts.find { it.id == id } ?: if (id == null) _workspace.value.hosts.firstOrNull() else null
+        if (machine == null) return CoreActionResult.Rejected("Unavailable until a computer with GOAT Bot connects")
+        _botRoster.value.environmentId?.let { previewRosters[it] = _botRoster.value }
+        val next = previewRosters[machine.id] ?: previewBotRoster()
+        _botRoster.value = next.copy(environmentId = machine.id, computerLabel = machine.name, connected = machine.isOnline)
+        return CoreActionResult.Accepted
+    }
+    override fun botCreationAvailability(id: String): BotCreationAvailability {
+        val host = _workspace.value.hosts.find { it.id == id }
+            ?: return BotCreationAvailability(false, "Unavailable until a computer with GOAT Bot connects")
+        if (!host.isOnline) return BotCreationAvailability(false, "Unavailable while ${host.name} is offline")
+        val roster = if (_botRoster.value.environmentId == id) _botRoster.value else previewRosters[id] ?: previewBotRoster()
+        val reason = newBotUnavailable(roster.copy(environmentId = id, computerLabel = host.name, connected = true))
+        return BotCreationAvailability(reason == null, reason)
+    }
+    override suspend fun retryBotRoster(): CoreActionResult { _botRoster.update { it.copy(phase = BotRosterPhase.READY, error = null, displayOnlyRefresh = false) }; return CoreActionResult.Accepted }
+    override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String): CoreValueResult<BotCreationResult> {
+        synchronized(botCreateRequests) {
+            val payload = listOf(environmentId, name, purpose, avatar)
+            botCreateRequests[requestId]?.let { (previous, bot) ->
+                return if (previous == payload) CoreValueResult.Success(bot) else CoreValueResult.Failure("Request id already used for a different bot.")
+            }
+            val target = _workspace.value.hosts.find { it.id == environmentId }
+                ?: return CoreValueResult.Failure("Unavailable until a computer with GOAT Bot connects", true)
+            if (!target.isOnline) return CoreValueResult.Failure("Unavailable while ${target.name} is offline", true)
+            val availability = botCreationAvailability(environmentId)
+            if (!availability.canCreate) return CoreValueResult.Failure(requireNotNull(availability.reason), true)
+            if (name.isBlank()) return CoreValueResult.Failure("The bot needs a name.")
+            val entry = BotRosterEntry("preview-bot-${sequence.incrementAndGet()}", name.trim(), purpose = purpose, avatar = avatar, hasSession = true)
+            if (_botRoster.value.environmentId == environmentId) _botRoster.update { it.copy(entries = it.entries + entry) }
+            else {
+                val host = _workspace.value.hosts.first { it.id == environmentId }
+                val roster = previewRosters[environmentId] ?: previewBotRoster().copy(environmentId = environmentId, computerLabel = host.name)
+                previewRosters[environmentId] = roster.copy(entries = roster.entries + entry)
+            }
+            val created = BotCreationResult(entry.id, "preview-session-${entry.id}")
+            threadStore.putThread(created.sessionThreadId, ThreadDetailSnapshot(
+                threadId = created.sessionThreadId, title = entry.name, environmentName = target.name,
+                modelLabel = "Claude Sonnet 4", isStreaming = false, items = emptyList(),
+            ))
+            botCreateRequests[requestId] = payload to created
+            return CoreValueResult.Success(created)
+        }
+    }
+
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
     override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
-
     override suspend fun setFleetHub(id: String): CoreActionResult {
         if (_workspace.value.hosts.none { it.id == id }) return CoreActionResult.Rejected("Host not found.")
         _fleetHubId.value = id
@@ -45,6 +95,7 @@ class PreviewGoatCoreClient private constructor(
 
 
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
+
 
     private val sequence = AtomicInteger(100)
 
@@ -61,10 +112,8 @@ class PreviewGoatCoreClient private constructor(
             }
         }
     private var loadedExtraPage = false
-
     private val _preferences = MutableStateFlow(AppPreferences())
     override val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
-
     private val _pairingState = MutableStateFlow<PairingState>(
         PairingState.Paired(
             environmentName = "Mac Studio (Office)",
@@ -72,7 +121,6 @@ class PreviewGoatCoreClient private constructor(
         ),
     )
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
-
     private val _workspace = MutableStateFlow(buildInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
 
@@ -80,6 +128,8 @@ class PreviewGoatCoreClient private constructor(
         // Pull request calls answer for this workspace's machines, online as the workspace says.
         pullRequestHosts.attach { _workspace.value.hosts }
     }
+
+    fun setPreviewWorkspace(snapshot: WorkspaceSnapshot) { _workspace.value = snapshot }
 
     private val threadStore = PreviewThreadStore(
         sequence = sequence,
@@ -97,7 +147,6 @@ class PreviewGoatCoreClient private constructor(
             }
         },
     )
-
     private val hostStore = PreviewHostStore(
         penChannel = penChannel,
         sequence = sequence,
@@ -105,7 +154,6 @@ class PreviewGoatCoreClient private constructor(
         pairingState = _pairingState,
         onOfflineChanged = { offline -> threadStore.setOfflineFlag(offline) },
     )
-
     internal val devSurfaceStore = PreviewDevSurfaceStore(
         sequence = sequence,
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
@@ -145,18 +193,16 @@ class PreviewGoatCoreClient private constructor(
     override suspend fun forkThread(threadId: String, newWorktree: Boolean) = threadsListStore.forkThread(threadId, newWorktree)
     override suspend fun discardPendingDraft(draftKey: String) = threadsListStore.discardPendingDraft(draftKey)
     override suspend fun readSoftDeleteReceipts(environmentId: String) = threadsListStore.readSoftDeleteReceipts(environmentId)
+
     private val usageStore = PreviewUsageStore(isOfflineProvider = { _workspace.value.isOffline })
 
 
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         threadStore.observeThread(threadId)
-
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
         threadStore.observeStreamingDelta(threadId)
-
     fun emitStreamingDelta(threadId: String, delta: String) =
         threadStore.emitStreamingDelta(threadId, delta)
-
     fun setOfflineMode(offline: Boolean) = hostStore.setOfflineMode(offline)
 
     fun simulateConnectionState(state: CoreConnectionState) = hostStore.simulateConnectionState(state)
@@ -172,78 +218,6 @@ class PreviewGoatCoreClient private constructor(
     override suspend fun reconnectActiveHost(): CoreActionResult = hostStore.reconnectActiveHost()
     override suspend fun disconnectHost(hostId: String): CoreActionResult = hostStore.disconnectHost(hostId)
     override suspend fun removeHost(hostId: String): CoreActionResult = hostStore.removeHost(hostId)
-
-    override suspend fun launchBotQuickPrompt(
-        botId: String,
-        prompt: String,
-    ): Pair<CoreActionResult, String?> {
-        val trimmed = prompt.trim()
-        if (trimmed.isEmpty()) {
-            return CoreActionResult.Rejected("Enter a prompt to launch this bot.") to null
-        }
-        val bot = _workspace.value.bots.find { it.id == botId }
-            ?: return CoreActionResult.Rejected("Bot not found.") to null
-
-        val threadId = "thread-bot-${sequence.incrementAndGet()}"
-        val summary = ThreadSummary(
-            id = threadId,
-            title = trimmed.take(48),
-            projectName = "goat",
-            environmentName = bot.environmentName,
-            updatedRelativeLabel = "now",
-            isRunning = true,
-            isOwnedByMe = true,
-            botId = bot.id,
-            lastMessagePreview = trimmed,
-            updatedEpochMs = 1_700_001_000_000L + sequence.get(),
-        )
-        _workspace.update { current ->
-            current.copy(
-                threads = listOf(summary) + current.threads,
-                bots = current.bots.map {
-                    if (it.id == botId) {
-                        it.copy(
-                            status = BotRunStatus.RUNNING,
-                            statusDetail = "Running quick prompt",
-                            activeThreadCount = it.activeThreadCount + 1,
-                        )
-                    } else {
-                        it
-                    }
-                },
-            )
-        }
-        threadStore.putThread(
-            threadId = threadId,
-            snapshot = ThreadDetailSnapshot(
-                threadId = threadId,
-                title = summary.title,
-                environmentName = bot.environmentName,
-                modelLabel = bot.defaultModelLabel,
-                isStreaming = true,
-                availableModels = PreviewFixtures.defaultModels,
-                suggestions = PreviewFixtures.defaultSuggestions,
-                items = listOf(
-                    ThreadFeedItem(
-                        id = "reply-${sequence.incrementAndGet()}",
-                        kind = ThreadMessageKind.ASSISTANT,
-                        authorLabel = bot.name,
-                        body = "Started run for: $trimmed",
-                        timestampLabel = "now",
-                        isStreaming = true,
-                    ),
-                    ThreadFeedItem(
-                        id = "prompt-${sequence.incrementAndGet()}",
-                        kind = ThreadMessageKind.USER,
-                        authorLabel = "You",
-                        body = trimmed,
-                        timestampLabel = "now",
-                    ),
-                ),
-            ),
-        )
-        return CoreActionResult.Accepted to threadId
-    }
 
     override suspend fun createThread(
         title: String?,
