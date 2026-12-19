@@ -112,3 +112,17 @@ Checks on `b47103d987`: `swift build --build-tests -Xswiftc -warnings-as-errors`
 `check-discipline` 0 findings.
 
 NOT RUN: iPad; live host; Dark "before" captures (the before set is Light only).
+
+### Pass 17 on #6761
+
+- P17D-02: the Find bar focuses its field when it appears and on every later open, as RN `autoFocus`
+  (`ConversationFindBar.tsx:120-123,161`). Red first on GOAT Dev iPhone: `testTheFindFieldTakesFocusWhenTheBarOpens`
+  failed both assertions (no first responder) on the pre-fix build and passed after.
+- P17D-04: S8 clips the card slot to its frame (its follow-up). This lane keeps `pendingTopReserve` and the band
+  placement and does not clip the feed: RN's thread header is transparent with scroll edge effects on Liquid Glass
+  (`Stack.tsx:94-95`), so RN's feed also scrolls under the header glass.
+- P17B-08 (View PR falls back to the browser from the header) waits for S10's #6747 on the trunk.
+
+Checks on the merged head (trunk `8938b40785`, with #6735): strict build passed; `swift test` 2311 XCTest, 69 skipped,
+0 failures, 401 Swift Testing passed; GOAT Dev iPhone `ThreadGitToastAccessibilityTests` and `ThreadBandReserveTests`
+7 tests, 0 failures; generic iOS Simulator build with `-warnings-as-errors` succeeded; `check-discipline` 0 findings.
