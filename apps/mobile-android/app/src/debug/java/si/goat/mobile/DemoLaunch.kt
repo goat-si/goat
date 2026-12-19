@@ -19,7 +19,7 @@ internal object DemoLaunch {
 
     fun clientFor(intent: Intent?, penChannel: PenChannel): GoatCoreClient? =
         if (intent?.getBooleanExtra(EXTRA_DEMO, false) == true) {
-            PreviewGoatCoreClient(penChannel = penChannel)
+            PreviewGoatCoreClient(penChannel = penChannel, pullRequestEnvironmentIds = mapOf("env-office" to "host-mac-lan"))
         } else {
             null
         }

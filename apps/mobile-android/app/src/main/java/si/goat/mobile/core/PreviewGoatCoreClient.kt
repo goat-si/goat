@@ -21,7 +21,8 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, PullRequestCoreCalls by PreviewPullRequestCalls(), FleetHubClient, GoatRemoteMachinesSource, GoatLibraryClient by PreviewLibraryStore(), GoatMemoryClient by PreviewLibraryStore(), GoatBotLibraryClient by PreviewBotLibraryStore() {
+    pullRequestEnvironmentIds: Map<String, String> = emptyMap(),
+) : GoatCoreClient, PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestEnvironmentIds), FleetHubClient, GoatRemoteMachinesSource, GoatLibraryClient by PreviewLibraryStore(), GoatMemoryClient by PreviewLibraryStore(), GoatBotLibraryClient by PreviewBotLibraryStore() {
     override val remoteMachines: StateFlow<Map<String, String>> = MutableStateFlow(mapOf("remote-preview" to "Remote preview"))
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
     override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()

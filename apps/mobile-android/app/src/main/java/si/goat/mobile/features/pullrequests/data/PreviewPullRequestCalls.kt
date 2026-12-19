@@ -7,7 +7,8 @@ import si.goat.mobile.features.pullrequests.data.PreviewPullRequestFixtures as F
  * In-memory [PullRequestCoreCalls] for Preview builds and tests. Writes change the demo state so a screen shows
  * the result of its own action; nothing leaves the device.
  */
-class PreviewPullRequestCalls : PullRequestCoreCalls {
+class PreviewPullRequestCalls(environmentIds: Map<String, String> = emptyMap()) : PullRequestCoreCalls {
+    private val environments = Fx.environments.map { it.copy(id = environmentIds[it.id] ?: it.id) }
     private val lock = Any()
     private val entries = Fx.entries.associateBy { key(it.repository, it.number) }.toMutableMap()
     private val bodies = mutableMapOf<String, String>()
@@ -22,7 +23,7 @@ class PreviewPullRequestCalls : PullRequestCoreCalls {
 
     private fun <T> ok(value: T): CoreValueResult<T> = CoreValueResult.Success(value)
     private fun offline(environmentId: String): CoreValueResult.Failure? =
-        if (Fx.environments.none { it.id == environmentId && it.connected }) {
+        if (environments.none { it.id == environmentId && it.connected }) {
             CoreValueResult.Failure("This environment is offline.", isUnavailable = true)
         } else {
             null
@@ -41,7 +42,7 @@ class PreviewPullRequestCalls : PullRequestCoreCalls {
     private fun reviewersOf(ref: PullRequestRef): List<PullRequestActor> =
         requestedReviewers[key(ref)] ?: listOf(Fx.actors.first { it.login == "leo" })
 
-    override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> = ok(Fx.environments)
+    override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> = ok(environments)
 
     override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput): CoreValueResult<PullRequestListResult> =
         synchronized(lock) {
