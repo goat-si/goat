@@ -197,7 +197,11 @@ public struct ThreadsTabView: View {
         let allPending = workspace.pendingNewTaskDrafts?.drafts ?? []
         let pending = pendingDrafts
         if case .loaded(let snapshot) = workspace.loadState,
-           viewModel.hasAnyThreads(layout: layout, snapshot: snapshot) || !allPending.isEmpty {
+           Self.showsList(
+               hasThreads: viewModel.hasAnyThreads(layout: layout, snapshot: snapshot),
+               hasPending: !allPending.isEmpty,
+               pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
+           ) {
                 let displayItems = ThreadsListDisplayItems.build(
                     items: layout.items, pending: pending, pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
                 )
@@ -262,6 +266,11 @@ public struct ThreadsTabView: View {
 
     /// The Decisions row heads the thread list in split view only (RN sidebar); it hides itself with nothing pending.
     static func showsDecisionsRow(usesColumns: Bool) -> Bool { usesColumns }
+
+    /// Whether the list (and not the empty state) is drawn.
+    static func showsList(hasThreads: Bool, hasPending: Bool, pendingError: String?) -> Bool {
+        hasThreads || hasPending
+    }
 
     /// RN `showTrailingDivider` (`threadListV2ListItems.ts:396-404`): divider between consecutive pending rows and
     /// before a following thread row, never before a section/shelf header or at the end of the list.
