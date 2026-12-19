@@ -88,9 +88,8 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
             "BotsTabView must never pass display name bot.machineName as machineID"
         )
         XCTAssertTrue(
-            botsTabSource.contains("openLaunchedThreadIfContextUnchanged")
-                || botsTabSource.contains("machineID: created.machineID"),
-            "BotsTabView must preserve created.machineID when opening a newly launched bot thread"
+            botsTabSource.contains("result.machineID"),
+            "A create that went to another machine opens that thread with the server machine id"
         )
     }
 
@@ -111,16 +110,15 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         }
         XCTAssertTrue(workspace.isPairingSheetPresented)
 
-        firstVM.selectedInputTab = .manualCode
-        firstVM.manualCodeText = "ABCD1234"
-        firstVM.qrPayloadText = "goat2-native://pair?host=100.84.12.9:47021"
+        firstVM.hostChanged("192.168.1.42:3773")
+        firstVM.codeChanged("ABCD1234")
 
         // Parent refresh / re-render must NOT replace the active PairingViewModel or clear typed inputs.
         await workspace.refresh()
         workspace.presentPairing()
         XCTAssertTrue(workspace.activePairingViewModel === firstVM)
-        XCTAssertEqual(workspace.activePairingViewModel?.manualCodeText, "ABCD1234")
-        XCTAssertEqual(workspace.activePairingViewModel?.qrPayloadText, "goat2-native://pair?host=100.84.12.9:47021")
+        XCTAssertEqual(workspace.activePairingViewModel?.codeInput, "ABCD1234")
+        XCTAssertEqual(workspace.activePairingViewModel?.hostInput, "192.168.1.42:3773")
 
         // Dismiss clears it; next presentation allocates a fresh PairingViewModel.
         workspace.dismissPairing()
@@ -130,7 +128,7 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         workspace.presentPairing()
         XCTAssertNotNil(workspace.activePairingViewModel)
         XCTAssertFalse(workspace.activePairingViewModel === firstVM)
-        XCTAssertEqual(workspace.activePairingViewModel?.manualCodeText, "")
+        XCTAssertEqual(workspace.activePairingViewModel?.codeInput, "")
     }
 
     func testP0_2_WorkspaceShellDoesNotRecreatePairingViewModelInlineInSheet() throws {
@@ -158,15 +156,14 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
     // MARK: - P0-4: Honest header primary action buttons
 
     @MainActor
-    func testP0_4_ThreadsAndBotsPrimaryHeaderActionsComposeOrQuickLaunchAndFallbackOnlyWhenEmpty() async {
+    func testP0_4_BotsPrimaryHeaderActionQuickLaunchesAndFallsBackOnlyWhenEmpty() async {
         let client = PreviewGoatCoreClient()
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
-        let threadsVM = ThreadsViewModel()
-        let botsVM = BotsViewModel()
-
-        // Before snapshot loads (no hosts/bots) -> fallback to pairing.
-        XCTAssertEqual(threadsVM.resolvePrimaryHeaderAction(snapshot: nil), .pairMachine)
-        XCTAssertEqual(botsVM.resolvePrimaryHeaderAction(snapshot: nil), .pairMachine)
+        // Before snapshot loads, + ignores the tap while the catalog is still loading.
+        XCTAssertEqual(
+            BotsNewBotGate.evaluate(BotsNewBotContext(loadingCatalog: true, hasMachine: false)),
+            .ignore
+        )
 
         // Loaded snapshot with active machine & bots -> Threads composes, Bots quick-launches primary bot.
         await workspace.refresh()
@@ -174,36 +171,17 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
             return XCTFail("Expected loaded snapshot")
         }
 
-        switch botsVM.resolvePrimaryHeaderAction(snapshot: snapshot) {
-        case .quickLaunch(let bot):
-            XCTAssertEqual(bot.id, "bot-main")
-        case .pairMachine:
-            XCTFail("Expected Bots header + to quick-launch primary bot when host and bots exist")
-        }
-
-        switch threadsVM.resolvePrimaryHeaderAction(snapshot: snapshot) {
-        case .composeNewThread(let defaultBot, let availableBots):
-            XCTAssertEqual(defaultBot.id, "bot-main")
-            XCTAssertEqual(availableBots.count, snapshot.bots.count)
-            threadsVM.beginNewThreadCompose(defaultBot: defaultBot)
-            XCTAssertTrue(threadsVM.isNewThreadSheetPresented)
-
-            threadsVM.composePromptText = "   "
-            let emptyAttempt = await threadsVM.submitNewThread(using: client)
-            XCTAssertNil(emptyAttempt)
-            if case .failed(let msg) = threadsVM.composeState {
-                XCTAssertTrue(msg.contains("prompt"))
-            } else {
-                XCTFail("Expected validation failure on empty prompt")
-            }
-
-            threadsVM.composePromptText = "Audit iOS core tabs"
-            let created = await threadsVM.submitNewThread(using: client)
-            XCTAssertNotNil(created)
-            XCTAssertFalse(threadsVM.isNewThreadSheetPresented)
-        case .pairMachine:
-            XCTFail("Expected Threads header compose to open new thread composer when host and bots exist")
-        }
+        XCTAssertEqual(
+            BotsNewBotGate.evaluate(
+                BotsNewBotContext(
+                    hasMachine: true,
+                    activeMachineID: snapshot.activeMachine?.id,
+                    activeMachineName: snapshot.activeMachine?.name,
+                    activeMachineOnline: snapshot.activeMachine?.status == .online
+                )
+            ),
+            .present(machineID: snapshot.activeMachine?.id ?? "")
+        )
 
         // Snapshot with no active machine or no bots -> fallback to pairing.
         let emptyBotsSnapshot = WorkspaceSnapshot(
@@ -215,8 +193,18 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
             inboxItems: [],
             librarySections: []
         )
-        XCTAssertEqual(threadsVM.resolvePrimaryHeaderAction(snapshot: emptyBotsSnapshot), .pairMachine)
-        XCTAssertEqual(botsVM.resolvePrimaryHeaderAction(snapshot: emptyBotsSnapshot), .pairMachine)
+        XCTAssertEqual(
+            BotsNewBotGate.evaluate(
+                BotsNewBotContext(
+                    hasMachine: !emptyBotsSnapshot.machines.isEmpty,
+                    activeMachineID: emptyBotsSnapshot.activeMachine?.id,
+                    activeMachineName: emptyBotsSnapshot.activeMachine?.name,
+                    activeMachineOnline: emptyBotsSnapshot.activeMachine?.status == .online
+                )
+            ),
+            .present(machineID: "mac-studio")
+        )
+        XCTAssertEqual(BotsNewBotGate.evaluate(BotsNewBotContext(hasMachine: false)), .openAddEnvironment)
     }
 
     func testP0_4_HeaderTrailingActionsDoNotUnconditionallyOpenPairing() throws {
@@ -258,35 +246,6 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         XCTAssertEqual(workspace.connectionBannerMessage, "Temporary decision RPC failure")
     }
 
-    // MARK: - P0-7: No dead no-op chevron rows in Library
-
-    @MainActor
-    func testP0_7_LibraryDestinationResolutionAndArchiveNavigation() {
-        XCTAssertEqual(LibrarySectionDestination.resolve(sectionID: "pull-requests"), .pullRequests)
-        XCTAssertEqual(LibrarySectionDestination.resolve(sectionID: "archive"), .archivedThreads)
-        XCTAssertEqual(LibrarySectionDestination.resolve(sectionID: "files"), .files)
-        XCTAssertEqual(LibrarySectionDestination.resolve(sectionID: "diff"), .diff)
-        XCTAssertEqual(LibrarySectionDestination.resolve(sectionID: "terminal"), .terminal)
-        XCTAssertNil(LibrarySectionDestination.resolve(sectionID: "notes"))
-        XCTAssertNil(LibrarySectionDestination.resolve(sectionID: "artifacts"))
-
-        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
-        workspace.selectedTab = .library
-        workspace.openArchivedThreads()
-        XCTAssertEqual(workspace.selectedTab, .threads)
-        XCTAssertEqual(workspace.pendingThreadsFilterScope, .archived)
-    }
-
-    func testP0_7_LibraryTabDoesNotRenderDeadChevronRowsForUnhandledSections() throws {
-        let libraryTabSource = try readSource("Features/Library/LibraryTabView.swift")
-        XCTAssertFalse(
-            libraryTabSource.contains("if section.id == \"pull-requests\""),
-            "LibraryTabView must route through explicit destination resolution and omit chevrons for unhandled sections"
-        )
-        XCTAssertTrue(libraryTabSource.contains("LibrarySectionDestination.resolve"))
-        XCTAssertTrue(libraryTabSource.contains("if showsDisclosure"))
-    }
-
     // MARK: - P1-1..P1-5: Design philosophy & presentation model contracts
 
     func testP1_1_And_P1_2_PurePresentationModelsEnforceMonochromeAndSilentDefaults() {
@@ -296,83 +255,62 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         XCTAssertEqual(ThreadRowStatusPresentation.presentation(for: .failed)?.tone, .neutral)
         XCTAssertEqual(ThreadRowStatusPresentation.presentation(for: .needsApproval)?.tone, .attention)
 
-        // Bots: idle is silent, working is neutral, needsAttention is attention, offline is danger; OK/Success hidden.
-        XCTAssertNil(BotActivityPresentation.presentation(for: .idle))
-        XCTAssertEqual(BotActivityPresentation.presentation(for: .working)?.tone, .neutral)
-        XCTAssertEqual(BotActivityPresentation.presentation(for: .needsAttention)?.tone, .attention)
-        XCTAssertEqual(BotActivityPresentation.presentation(for: .offline)?.tone, .danger)
-        XCTAssertFalse(BotActivityPresentation.shouldDisplayScheduleOutcome("OK"))
-        XCTAssertFalse(BotActivityPresentation.shouldDisplayScheduleOutcome("Success"))
-        XCTAssertFalse(BotActivityPresentation.shouldDisplayScheduleOutcome("   "))
-        XCTAssertTrue(BotActivityPresentation.shouldDisplayScheduleOutcome("Paused by operator"))
+        let workingBot = BotRosterItem(
+            id: "m", name: "M", roleSummary: "ignored", machineName: "Studio",
+            activityState: .working, needsYou: false, unreadCount: 0, activeThreadID: nil
+        )
+        let workingLine = BotStatusLine.resolve(workingBot, isMain: false)
+        XCTAssertEqual(workingLine.subtitle, "Working · Studio")
+        XCTAssertTrue(workingLine.working)
+        let attentionBot = BotRosterItem(
+            id: "a", name: "A", roleSummary: "", machineName: "Studio",
+            activityState: .needsAttention, needsYou: false, unreadCount: 4, activeThreadID: nil
+        )
+        XCTAssertEqual(BotStatusLine.resolve(attentionBot, isMain: false).subtitle, "Needs you · Studio")
+        let idleMain = BotRosterItem(
+            id: "bot-main", name: "GOAT", roleSummary: "Coordinator", machineName: "Studio",
+            activityState: .idle, needsYou: false, unreadCount: 0, activeThreadID: nil
+        )
+        XCTAssertEqual(BotStatusLine.resolve(idleMain, isMain: true).subtitle, "Main assistant")
+        let offlineBot = BotRosterItem(
+            id: "o", name: "O", roleSummary: "", machineName: "Studio",
+            activityState: .offline, needsYou: false, unreadCount: 0, activeThreadID: nil
+        )
+        XCTAssertEqual(BotStatusLine.resolve(offlineBot, isMain: false).subtitle, "Member bot")
 
-        // Inbox bucket headers: only needsYou uses attention; running is neutral; unreadDone & snoozed omit dots.
-        XCTAssertEqual(InboxBucketHeaderPresentation.presentation(for: .needsYou), InboxBucketHeaderPresentation(showsDot: true, tone: .attention))
-        XCTAssertEqual(InboxBucketHeaderPresentation.presentation(for: .running), InboxBucketHeaderPresentation(showsDot: true, tone: .neutral))
-        XCTAssertEqual(InboxBucketHeaderPresentation.presentation(for: .unreadDone), InboxBucketHeaderPresentation(showsDot: false, tone: .neutral))
-        XCTAssertEqual(InboxBucketHeaderPresentation.presentation(for: .snoozed), InboxBucketHeaderPresentation(showsDot: false, tone: .neutral))
-
-        // Inbox items: completedResult drops checkmark icon & unread dot, differentiates via semibold vs regular title.
-        let unreadDone = InboxDecisionItem(
-            id: "done-unread",
+        // Inbox kind chips follow RN labels and hide zero counts. Reviews/Updates buckets are gone.
+        let approval = InboxDecisionItem(
+            id: "appr",
             threadID: "t1",
-            kind: .completedResult,
-            title: "Finished build",
-            summary: "All green",
+            kind: .approval,
+            title: "Stored title",
+            summary: "Summary",
             sourceLabel: "mac-studio",
             ageLabel: "5m",
             requiresBiometricApproval: false,
-            bucket: .unreadDone,
-            isUnread: true
+            approval: InboxApprovalRequest(detail: "detail", appName: "codesign")
         )
-        let unreadDonePres = InboxItemPresentation.presentation(for: unreadDone)
-        XCTAssertNil(unreadDonePres.symbolName)
-        XCTAssertEqual(unreadDonePres.tone, .neutral)
-        XCTAssertFalse(unreadDonePres.showsUnreadDot)
-        XCTAssertTrue(unreadDonePres.usesSemiboldTitle)
-
-        let readDone = InboxDecisionItem(
-            id: "done-read",
-            threadID: "t1",
-            kind: .completedResult,
-            title: "Finished build",
-            summary: "All green",
-            sourceLabel: "mac-studio",
-            ageLabel: "5m",
-            requiresBiometricApproval: false,
-            bucket: .unreadDone,
-            isUnread: false
+        XCTAssertEqual(inboxItemTitle(approval), "codesign")
+        XCTAssertEqual(
+            inboxKindChips(in: [approval]).map(\.label),
+            ["All", "Approvals"]
         )
-        XCTAssertFalse(InboxItemPresentation.presentation(for: readDone).usesSemiboldTitle)
-
-        let failure = InboxDecisionItem(
-            id: "fail-1",
-            threadID: "t2",
-            kind: .runFailure,
-            title: "Build failed",
-            summary: "Exit 1",
-            sourceLabel: "mac-studio",
-            ageLabel: "2m",
-            requiresBiometricApproval: false,
-            bucket: .snoozed,
-            isUnread: false
-        )
-        XCTAssertEqual(InboxItemPresentation.presentation(for: failure).tone, .neutral)
+        XCTAssertEqual(inboxKindLabel(for: approval), "Approval")
+        XCTAssertFalse(inboxFilterStripVisible(queueCount: 1, machineCount: 1))
     }
 
     func testP1_1_And_P1_2_NoChromaticRunningFailedCompletedOrIdleNoise() throws {
-        let threadsComponents = try readSource("Features/Threads/ThreadsComponents.swift")
-        let threadRowCardSection = threadsComponents
-            .components(separatedBy: "public struct ThreadRowCard")
-            .dropFirst()
-            .first?
-            .components(separatedBy: "public struct NewThreadComposeSheetView")
-            .first ?? threadsComponents
-        XCTAssertFalse(threadRowCardSection.contains("palette.statusOnline"), "Thread rows must not use green statusOnline")
-        XCTAssertFalse(threadRowCardSection.contains("palette.danger"), "Failed thread rows must stay neutral ink, never red")
+        let threadRow = try readSource("Features/Threads/ThreadRowView.swift")
+        XCTAssertFalse(threadRow.contains("palette.statusOnline"), "Thread rows must not use green statusOnline")
+        // Only RN's destructive swipe (Stop) is tinted danger; a failed row's status stays neutral ink.
+        XCTAssertEqual(threadRow.components(separatedBy: "palette.danger").count - 1, 1, "Failed thread rows must stay neutral ink, never red")
+        XCTAssertTrue(threadRow.contains("primary.destructive ? palette.danger.color"))
 
         let botsComponents = try readSource("Features/Bots/BotsComponents.swift")
-        XCTAssertFalse(botsComponents.contains("palette.statusOnline"), "Working bots must not use green statusOnline")
+        XCTAssertTrue(
+            botsComponents.contains("palette.statusOnline"),
+            "Working rows use the RN online dot, not a fabricated Offline pill"
+        )
         XCTAssertFalse(botsComponents.contains("return \"Idle\""), "Default idle bots must be silent (PHIL-02)")
 
         let inboxComponents = try readSource("Features/Inbox/InboxComponents.swift")
@@ -402,13 +340,14 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         let inboxComponents = try readSource("Features/Inbox/InboxComponents.swift")
         XCTAssertFalse(inboxComponents.contains("strokeBorder"), "InboxDecisionCard must not nest strokeBorder controls inside a bordered card")
 
-        let pairingSheetSource = try readSource("Features/Pairing/PairingSheetView.swift")
-        XCTAssertFalse(pairingSheetSource.contains("strokeBorder"), "PairingSheetView must not nest bordered TextFields inside bordered pairing cards")
-        XCTAssertFalse(pairingSheetSource.contains("GoatRouteBadge("), "PairingSheetView must use borderless GoatCardRouteBadge inside cards")
 
-        let pairingComponentsSource = try readSource("Features/Pairing/PairingComponents.swift")
-        XCTAssertFalse(pairingComponentsSource.contains("GoatRouteBadge("), "MachineSwitcherSheetView must use borderless GoatCardRouteBadge inside cards")
-        XCTAssertFalse(pairingComponentsSource.contains("GoatSecondaryButton("), "Pairing cards must use borderless GoatCardActionButton inside cards")
+        // RN FleetSwitcherSheet.tsx:201-270: Machines rows have no context menu, swipe action or remove action.
+        for machinesFile in ["Features/Pairing/FleetSwitcherSheetView.swift", "Features/Pairing/FleetSwitcherRows.swift"] {
+            let machinesSource = try readSource(machinesFile)
+            XCTAssertFalse(machinesSource.contains(".contextMenu"), "\(machinesFile): Machines rows have no long-press menu")
+            XCTAssertFalse(machinesSource.contains(".swipeActions"), "\(machinesFile): Machines rows have no swipe actions")
+            XCTAssertFalse(machinesSource.contains("Remove host"), "\(machinesFile): Machines sheet never removes a machine")
+        }
 
         let libraryComponentsSource = try readSource("Features/Library/LibraryComponents.swift")
         XCTAssertFalse(libraryComponentsSource.contains("GoatRouteBadge("), "ConnectedMachinesSettingsCard must use borderless GoatCardRouteBadge inside cards")
@@ -432,7 +371,7 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
             "Inbox bucket filter bar must render unconditionally to keep invariant silhouette (PHIL-04)"
         )
 
-        let threadsComponents = try readSource("Features/Threads/ThreadsComponents.swift")
+        let threadsComponents = try readSource("Features/Threads/ThreadsFilterRow.swift")
         XCTAssertFalse(threadsComponents.contains("if !machines.isEmpty"), "Threads host filter slot must remain invariant (PHIL-04)")
         XCTAssertFalse(threadsComponents.contains("GoatFilterChip"), "Threads filter bar must use unified Menu grammar (PHIL-05)")
 
@@ -446,19 +385,6 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
             "User-facing copy must not expose internal identifier OwnedAgentsOnly"
         )
 
-        let pairingSheetSource = try readSource("Features/Pairing/PairingSheetView.swift")
-        XCTAssertFalse(
-            pairingSheetSource.contains("Point the camera"),
-            "Pairing sheet must not tell users to point a camera when no scanner exists"
-        )
-
-        let pairingVM = PairingViewModel(client: PreviewGoatCoreClient(), identity: .preview)
-        await pairingVM.submitQRPayload()
-        if case .failed(let message) = pairingVM.submissionState {
-            XCTAssertFalse(message.localizedCaseInsensitiveContains("scan"))
-        } else {
-            XCTFail("Expected empty QR payload validation error")
-        }
     }
 
     // MARK: - C-Gate Review R1 Regression Proofs
@@ -475,50 +401,6 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         await workspace.resolveDecision(id: "dec-ask-2", action: .approve)
         XCTAssertEqual(workspace.snapshot, before, "Post-decision refresh failure must preserve loaded snapshot")
         XCTAssertEqual(workspace.connectionBannerMessage, "Transient refresh error after resolve")
-    }
-
-    @MainActor
-    func testCGateR1_CancelAndReopenDuringInFlightLaunchDoesNotClobberNewDraftOrNavigateStaleThread() async {
-        let client = PausableLaunchClient()
-        let threadsVM = ThreadsViewModel()
-        let botsVM = BotsViewModel()
-        let bot = PreviewGoatCoreFixtures.sampleBots[0]
-
-        // 1. ThreadsViewModel race: launch -> cancel + reopen -> type new draft -> stale response returns
-        threadsVM.beginNewThreadCompose(defaultBot: bot)
-        threadsVM.composePromptText = "Stale first prompt"
-        let staleThreadTask = Task { @MainActor in
-            await threadsVM.submitNewThread(using: client)
-        }
-        await client.waitUntilLaunchPaused()
-
-        threadsVM.cancelNewThreadCompose()
-        threadsVM.beginNewThreadCompose(defaultBot: bot)
-        threadsVM.composePromptText = "Fresh second draft"
-
-        client.resumePausedLaunch()
-        let staleThreadResult = await staleThreadTask.value
-        XCTAssertNil(staleThreadResult, "Cancelled launch must not return a stale thread to navigate to")
-        XCTAssertTrue(threadsVM.isNewThreadSheetPresented, "Reopened compose sheet must remain open")
-        XCTAssertEqual(threadsVM.composePromptText, "Fresh second draft", "Stale launch must not wipe newer draft")
-
-        // 2. BotsViewModel race: quick launch -> cancel + reopen -> type new draft -> stale response returns
-        botsVM.beginQuickLaunch(for: bot)
-        botsVM.quickPromptText = "Stale bot prompt"
-        let staleBotTask = Task { @MainActor in
-            await botsVM.submitQuickLaunch(using: client)
-        }
-        await client.waitUntilLaunchPaused()
-
-        botsVM.cancelQuickLaunch()
-        botsVM.beginQuickLaunch(for: bot)
-        botsVM.quickPromptText = "Fresh bot draft"
-
-        client.resumePausedLaunch()
-        let staleBotResult = await staleBotTask.value
-        XCTAssertNil(staleBotResult, "Cancelled bot launch must not return a stale thread")
-        XCTAssertEqual(botsVM.launchingBot?.id, bot.id)
-        XCTAssertEqual(botsVM.quickPromptText, "Fresh bot draft", "Stale bot launch must not wipe newer draft")
     }
 
     @MainActor
@@ -816,10 +698,7 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         )
 
         // End-to-end: launch new thread on host where id != name -> refresh -> open -> load detail cleanly.
-        let threadsVM = ThreadsViewModel()
-        threadsVM.beginNewThreadCompose(defaultBot: botB)
-        threadsVM.composePromptText = "Verify host B launch"
-        guard let created = await threadsVM.submitNewThread(using: client) else {
+        guard let created = try? await client.launchBotPrompt(botID: botB.id, prompt: "Verify host B launch", modelID: nil) else {
             return XCTFail("Expected created thread")
         }
         XCTAssertEqual(created.machineID, "env-host-b")
@@ -868,10 +747,6 @@ private final class FailingPostResolveRefreshClient: GoatCoreClientProtocol, @un
     func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary { try await inner.setThreadPinned(threadID: threadID, isPinned: isPinned) }
     func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary { try await inner.setThreadArchived(threadID: threadID, isArchived: isArchived) }
     func answerDecision(decisionID: String, answer: String) async throws { try await inner.answerDecision(decisionID: decisionID, answer: answer) }
-    func snoozeInboxItem(itemID: String, durationLabel: String) async throws { try await inner.snoozeInboxItem(itemID: itemID, durationLabel: durationLabel) }
-    func unsnoozeInboxItem(itemID: String) async throws { try await inner.unsnoozeInboxItem(itemID: itemID) }
-    func markInboxItemRead(itemID: String) async throws { try await inner.markInboxItemRead(itemID: itemID) }
-    func markAllInboxRead() async throws { try await inner.markAllInboxRead() }
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot { try await inner.loadThreadDetail(threadID: threadID, machineID: machineID) }
     func sendMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?) async throws -> ThreadMessageItem { try await inner.sendMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration) }
     func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { try await inner.stopThreadRun(threadID: threadID) }
@@ -971,10 +846,6 @@ private final class PausableLaunchClient: GoatCoreClientProtocol, @unchecked Sen
     func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary { try await inner.setThreadArchived(threadID: threadID, isArchived: isArchived) }
     func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws { try await inner.resolveDecision(decisionID: decisionID, action: action) }
     func answerDecision(decisionID: String, answer: String) async throws { try await inner.answerDecision(decisionID: decisionID, answer: answer) }
-    func snoozeInboxItem(itemID: String, durationLabel: String) async throws { try await inner.snoozeInboxItem(itemID: itemID, durationLabel: durationLabel) }
-    func unsnoozeInboxItem(itemID: String) async throws { try await inner.unsnoozeInboxItem(itemID: itemID) }
-    func markInboxItemRead(itemID: String) async throws { try await inner.markInboxItemRead(itemID: itemID) }
-    func markAllInboxRead() async throws { try await inner.markAllInboxRead() }
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot { try await inner.loadThreadDetail(threadID: threadID, machineID: machineID) }
     func sendMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?) async throws -> ThreadMessageItem { try await inner.sendMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration) }
     func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { try await inner.stopThreadRun(threadID: threadID) }
@@ -1082,10 +953,6 @@ private final class CanonicalMachineIDLaunchClient: GoatCoreClientProtocol, @unc
     func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary { try await inner.setThreadArchived(threadID: threadID, isArchived: isArchived) }
     func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws { try await inner.resolveDecision(decisionID: decisionID, action: action) }
     func answerDecision(decisionID: String, answer: String) async throws { try await inner.answerDecision(decisionID: decisionID, answer: answer) }
-    func snoozeInboxItem(itemID: String, durationLabel: String) async throws { try await inner.snoozeInboxItem(itemID: itemID, durationLabel: durationLabel) }
-    func unsnoozeInboxItem(itemID: String) async throws { try await inner.unsnoozeInboxItem(itemID: itemID) }
-    func markInboxItemRead(itemID: String) async throws { try await inner.markInboxItemRead(itemID: itemID) }
-    func markAllInboxRead() async throws { try await inner.markAllInboxRead() }
     func sendMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?) async throws -> ThreadMessageItem { try await inner.sendMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration) }
     func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { try await inner.stopThreadRun(threadID: threadID) }
     func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration { try await inner.updateComposerConfiguration(threadID: threadID, configuration: configuration) }

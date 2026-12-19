@@ -3222,6 +3222,26 @@
         }
       ]
     },
+    "BotCachePolicyConfig": {
+      "description": "`BotProfile.cachePolicy`: the 1-hour prompt-cache policy of a bot's own chats. Absent (the\ndefault) = off. Applies only to subscription sign-ins with the 1-hour cache; a metered API key\nwith the 5-minute cache is never pinged.",
+      "properties": {
+        "expiryCompactionEnabled": {
+          "description": "When a large conversation (200k tokens or more) goes quiet, compact it once at 90% of the\ncache's 1-hour lifetime so the next reply does not pay for the whole context again.",
+          "type": "boolean"
+        },
+        "keepwarmWindowMinutes": {
+          "description": "How long after the bot's last reply the host keeps the prompt cache warm (one small cached\nrequest about every 50 minutes, never with the person's text or tools). Absent = off;\n1..=1440 minutes.",
+          "format": "uint16",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "BotChannelResult": {
       "description": "Unified bot channel result returned in `CommandValue.bot_channel`.",
       "oneOf": [
@@ -3523,6 +3543,29 @@
       ],
       "type": "object"
     },
+    "BotFastRoutingConfig": {
+      "description": "`BotProfile.fastRouting`: opt-in fast replies. When [Self::enabled] is true, a person's quick\nmessage (one the fast-tier classifier already marks as a quick message) may run on a faster\nsibling model of the **same provider instance**, or on a lower reasoning effort of the bot's\nown model. Absent or `enabled: false` (the default) keeps every reply on the bot's model.",
+      "properties": {
+        "allowEffortDowngrade": {
+          "description": "When no fast sibling model fits, a quick message may run on the bot's own model at a lower\nreasoning effort (`low`, else `none`) when that model offers one. Default false.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "fastModel": {
+          "description": "The fast model the person picked, a slug of the bot's own provider instance. Absent = the\nhost picks the first fast-looking sibling model of that instance's catalog.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "BotId": {
       "description": "A bot. Each bot owns one `bot` thread.",
       "type": "string"
@@ -3638,6 +3681,17 @@
         "botId": {
           "$ref": "#/$defs/BotId"
         },
+        "cachePolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotCachePolicyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "B-13 1-hour prompt-cache policy ([BotCachePolicyConfig]). Absent (the default) = off."
+        },
         "capabilities": {
           "anyOf": [
             {
@@ -3686,6 +3740,17 @@
         },
         "face": {
           "$ref": "#/$defs/BotFace"
+        },
+        "fastRouting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotFastRoutingConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "B-13 opt-in fast replies ([BotFastRoutingConfig]). Absent (the default, and in every\nprofile written before it) = every reply runs on the bot's model."
         },
         "finalConfirm": {
           "description": "When true, this bot pauses once via `request.ask` before externally visible sends, posts,\npurchases, deletions, or final submits not yet confirmed. Default false (follow through).",
@@ -4325,6 +4390,104 @@
             "person",
             "agent",
             "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CacheKeepWarmState": {
+      "anyOf": [
+        {
+          "enum": [
+            "armed",
+            "ended",
+            "stopped"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CacheKeepWarmStatus": {
+      "description": "Wire-only `ThreadCard.cacheKeepWarm`: the bot thread's 1-hour cache policy as this host\nprocess runs it. Never stored; absent when the policy is off or nothing was armed since the\nhost started.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/CacheLifecycleAction"
+        },
+        "nextAt": {
+          "description": "RFC 3339 time of the next planned request while armed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pingsSent": {
+          "description": "Keepwarm requests sent in this window.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/CacheKeepWarmState"
+        },
+        "stoppedReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheKeepWarmStopReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the host stopped early; present only when [Self::state] is `stopped`."
+        },
+        "windowEndsAt": {
+          "description": "RFC 3339 time the keepwarm window ends; absent for expiry compaction.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "action",
+        "pingsSent"
+      ],
+      "type": "object"
+    },
+    "CacheKeepWarmStopReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "clock_regression_detected",
+            "sleep_or_clock_drift_skipped",
+            "cache_ttl_expired",
+            "ping_was_cold",
+            "busy_retry_exhausted",
+            "budget_exhausted",
+            "engine_unsupported",
+            "request_failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CacheLifecycleAction": {
+      "anyOf": [
+        {
+          "enum": [
+            "keepwarm",
+            "expiry_compaction"
           ],
           "type": "string"
         },
@@ -9857,7 +10020,8 @@
         {
           "enum": [
             "approved_fallback",
-            "reply_override"
+            "reply_override",
+            "fast_route"
           ],
           "type": "string"
         },
@@ -33829,6 +33993,17 @@
           "$ref": "#/$defs/BotWorkKind",
           "description": "What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by\nthe host when the thread is created (`thread.created` `botWorkKind`) and never changed.\nSet only on threads a bot's thread started or launched (a registered bot's session thread,\nor a thread that itself carries a kind; a card's `botId` alone does not count): the bot's\n`botWorkKind` argument, else GOAT 1's rule (a worktree outside Scratch is `coding`,\nanything else `general`). Absent-only; null is invalid. Absent means not a bot's work, or\nunknown on a card created before S1b or relayed from an older host; a client never counts\nan absent kind as coding. Whether the thread runs is `activeRunId`, never `status`."
         },
+        "cacheKeepWarm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheKeepWarmStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Wire-only. The bot thread's B-13 1-hour cache policy as this host process runs it\n([crate::CacheKeepWarmStatus]). Projected by `serve_card`; omitted when None and stripped by\nthe store."
+        },
         "canPromoteToSteer": {
           "description": "Runtime-only availability of promoting a queued input into the active turn.",
           "type": "boolean"
@@ -39879,6 +40054,10 @@
           "description": "This host accepts v2 board subscriptions with channel updates.",
           "type": "boolean"
         },
+        "botCacheKeepwarm": {
+          "description": "True when an engine of this host can send a cache-only keepwarm request and an\nexpiry compaction (B-13 `EngineFactory::supports_cache_keepwarm`): the bot cache\nsettings show only then. Omitted when false.",
+          "type": "boolean"
+        },
         "botChannels": {
           "description": "True when this host serves the unified `bot_channel` command (Slack, Discord, and\nTelegram onboarding, bindings, and routing). Omitted when false (Cycle 2 default-off gate).",
           "type": "boolean"
@@ -39905,6 +40084,10 @@
         },
         "botTools": {
           "description": "True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's\nwork when they narrow). The bot Tools editor shows only then: an older host drops the\nfield and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,\n`GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.",
+          "type": "boolean"
+        },
+        "botTurnEconomy": {
+          "description": "True when this host keeps `BotProfile.fastRouting` and `BotProfile.cachePolicy` from\n`update_bot` (B-13) and serves `ThreadCard.cacheKeepWarm`. The Fast Replies & Cache\nsettings show only then: an older host drops the fields. Omitted when false.",
           "type": "boolean"
         },
         "botWorkLedger": {

@@ -235,6 +235,69 @@ extension PreviewGoatCoreClient {
         }
     }
 
+    public func fileKind(scope: FilesScope, path: String) async throws -> FileEntryKind {
+        try checkForcedError()
+        try Self.validateRelativePath(path, allowEmpty: false)
+        return try lock.withLock {
+            guard let entry = devSurfaces.directoryEntries.values.lazy.flatMap({ $0 }).first(where: { $0.path == path }) else {
+                throw GoatCoreError.rpcFailure(message: "File '\(path)' not found.")
+            }
+            return entry.kind
+        }
+    }
+
+    public func canWriteFiles(scope: FilesScope) async throws -> Bool {
+        try checkForcedError()
+        return true
+    }
+
+    public func createDirectory(scope: FilesScope, path: String) async throws {
+        try checkForcedError()
+        try Self.validateRelativePath(path, allowEmpty: false)
+        let parts = path.split(separator: "/").map(String.init)
+        guard !parts.isEmpty, !parts.contains(".") else {
+            throw GoatCoreError.rpcFailure(message: "Invalid folder name.")
+        }
+        try lock.withLock {
+            var parent = ""
+            for (index, part) in parts.enumerated() {
+                let next = parent.isEmpty ? part : "\(parent)/\(part)"
+                if let existing = devSurfaces.directoryEntries[parent]?.first(where: { $0.name == part }) {
+                    guard existing.kind == .directory, index < parts.count - 1 else {
+                        throw GoatCoreError.rpcFailure(message: "An entry already exists at \(next).")
+                    }
+                } else {
+                    let entry = FileTreeEntryItem(path: next, name: part, kind: .directory, depth: index)
+                    devSurfaces.directoryEntries[parent, default: []].append(entry)
+                    devSurfaces.directoryEntries[next] = []
+                }
+                parent = next
+            }
+            devSurfaces.filesRevision &+= 1
+        }
+    }
+
+    public func loadFileContent(scope: FilesScope, path: String) async throws -> GoatFileContent {
+        try checkForcedError()
+        try Self.validateRelativePath(path, allowEmpty: false)
+        return try lock.withLock {
+            guard let preview = devSurfaces.filePreviews[path], !preview.isBinaryBlocked,
+                  !preview.isOversizedBlocked, let slice = preview.slice else {
+                throw GoatCoreError.rpcFailure(message: "File '\(path)' is unavailable.")
+            }
+            return GoatFileContent(contents: slice.lines.map(\.text).joined(separator: "\n"), truncated: preview.meta.truncated)
+        }
+    }
+
+    public func fileAssetURL(scope: FilesScope, path: String) async throws -> URL {
+        try checkForcedError()
+        try Self.validateRelativePath(path, allowEmpty: false)
+        guard path == "assets/goat-icon.png", let url = Bundle.module.url(forResource: "PreviewFile", withExtension: "png") else {
+            throw GoatCoreError.rpcFailure(message: "No preview asset is available for '\(path)'.")
+        }
+        return url
+    }
+
     private static func validateRelativePath(_ path: String, allowEmpty: Bool) throws {
         if path.isEmpty {
             if allowEmpty { return }
@@ -246,5 +309,23 @@ extension PreviewGoatCoreClient {
             || path.split(separator: "/").contains("..") {
             throw GoatCoreError.rpcFailure(message: "Invalid workspace path '\(path)': traversal rejected.")
         }
+    }
+
+    // MARK: - Scoped tree (previews show the same fixture tree for a project or a thread)
+
+    public func loadFilesSnapshot(scope: FilesScope, dirPath: String) async throws -> FilesSnapshot {
+        try await loadFilesSnapshot(threadID: scope.threadId, dirPath: dirPath)
+    }
+
+    public func setDirectoryExpanded(scope: FilesScope, dirPath: String, expanded: Bool) async throws -> FilesSnapshot {
+        try await setDirectoryExpanded(threadID: scope.threadId, dirPath: dirPath, expanded: expanded)
+    }
+
+    public func searchFiles(scope: FilesScope, query: String, limit: Int) async throws -> [FileSearchMatchItem] {
+        try await searchFiles(threadID: scope.threadId, query: query, limit: limit)
+    }
+
+    public func invalidateFilePath(scope: FilesScope, path: String) async throws -> FilesSnapshot {
+        try await invalidateFilePath(threadID: scope.threadId, path: path)
     }
 }

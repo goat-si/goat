@@ -128,11 +128,12 @@ final class ThreadDetailComposerTests: XCTestCase {
     }
 
     @MainActor
-    func testOfflineOutboxPreventsDoubleEnqueuePreservesNewerDraftAndEnforcesInlineBiometricApproval() async {
+    func testOfflineOutboxPreventsDoubleEnqueuePreservesNewerDraftAndResolvesApprovalsWithoutBiometrics() async {
         let client = PreviewGoatCoreClient()
         client.simulateOfflineForThreadIDs.insert("thr-keychain")
 
-        // Fail-closed authorizer blocks biometric inline approval AND unknown decision IDs fail closed
+        // Unknown decision IDs fail closed; a known thread approval resolves with no biometric prompt, as in RN
+        // (use-selected-thread-requests.ts:335-362), even with an authorizer that would deny.
         let failClosedVM = ThreadDetailViewModel(
             threadID: "thr-keychain",
             machineID: "mac-studio",
@@ -147,8 +148,8 @@ final class ThreadDetailComposerTests: XCTestCase {
         XCTAssertTrue(failClosedVM.isMachineOffline)
 
         await failClosedVM.resolveInlineApproval(decisionID: "dec-1", action: .approve)
-        XCTAssertNil(failClosedVM.messages.first?.inlineApproval?.resolutionLabel)
-        XCTAssertEqual(failClosedVM.sendErrorMessage, "Biometric check failed")
+        XCTAssertEqual(failClosedVM.messages.first?.inlineApproval?.resolutionLabel, "Approved")
+        XCTAssertNotEqual(failClosedVM.sendErrorMessage, "Biometric check failed")
 
         // Offline queueing clears draft before suspension and prevents concurrent double-send
         failClosedVM.draftText = "Offline queued reply 1"

@@ -36,6 +36,26 @@ internal final class ThreadDecisionInFlightBridge {
             activeScopesByDecisionID[decisionID] = scopes
         }
     }
+
+    /// Decisions the host took but whose thread update has not arrived yet, by scope. They stay locked so a lagging
+    /// refresh that still lists the request cannot reopen it for a second submit (RN keeps the request in flight until
+    /// the projection drops it, `use-selected-thread-requests.ts:465-468`).
+    private(set) var awaitingDecisionIDsByScope: [String: Set<String>] = [:]
+
+    func markAwaitingResolution(_ decisionID: String, scopeKey: String) {
+        awaitingDecisionIDsByScope[scopeKey, default: []].insert(decisionID)
+    }
+
+    func isAwaitingResolution(_ decisionID: String, scopeKey: String) -> Bool {
+        awaitingDecisionIDsByScope[scopeKey]?.contains(decisionID) == true
+    }
+
+    /// Releases every awaited decision the thread no longer lists as open.
+    func releaseResolved(scopeKey: String, stillOpen: Set<String>) {
+        guard let awaiting = awaitingDecisionIDsByScope[scopeKey] else { return }
+        let remaining = awaiting.intersection(stillOpen)
+        awaitingDecisionIDsByScope[scopeKey] = remaining.isEmpty ? nil : remaining
+    }
 }
 
 /// Dedicated observable box isolating streaming text mutations and O(1)-amortized incremental
@@ -58,6 +78,12 @@ public final class ThreadStreamingTailStore {
     @ObservationIgnored private var activeBlockquoteConsumedLeadingSpace: Bool = false
     @ObservationIgnored private var activeBulletMarkerChar: Character? = nil
     @ObservationIgnored private var activeOpenFence: (char: Character, length: Int, language: String?, code: String)? = nil
+
+    /// The streamed text ends inside a fence that has not closed (RN keeps diagrams as code until `isComplete`).
+    /// Committed blocks end on block boundaries, so only the uncommitted tail can hold an open fence.
+    public var isInsideOpenFence: Bool {
+        activeOpenFence != nil || ThreadRichFenceRoute.endsInsideOpenFence(tailBuffer)
+    }
 
     public init() {}
 
@@ -385,19 +411,25 @@ public final class ThreadDetailViewModel {
     public let renderContract: ThreadFeedRenderContract
     public let biometricAuthorizer: any BiometricApprovalAuthorizer
     public let streamingTail = ThreadStreamingTailStore()
+    /// Folds, groups and rows the reader opened; lives as long as this thread screen (RN `ThreadFeed.tsx:226-232`).
+    public let feedState = ThreadFeedState()
 
     public var draftText: String = ""
     public var sendErrorMessage: String?
     public var isModelPickerPresented: Bool = false
     public var stagedAttachments: [ComposerAttachmentItem] = []
     public var inlineAskDrafts: [String: String] = [:]
+    /// Drafts of the pending question cards: request id, then question id (RN parent drafts, kept while paging).
+    public var pendingQuestionDrafts: [String: [String: ThreadUserInputDraftAnswer]] = [:]
+    /// A failed answer or dismissal, shown as an alert over the pending cards (RN "Could not send answer").
+    public var pendingRequestError: ThreadPendingRequestError?
     public var scrollState: ThreadScrollAnchorState = ThreadScrollAnchorState()
 
     public private(set) var isSending: Bool = false
     public private(set) var isStoppingRun: Bool = false
     public private(set) var isStagingAttachments: Bool = false
     public private(set) var inFlightOutboxIDs: Set<String> = []
-    public private(set) var inFlightDecisionIDs: Set<String> = []
+    public internal(set) var inFlightDecisionIDs: Set<String> = []
     public private(set) var loadState: ThreadDetailLoadState = .idle
     public private(set) var composerConfig: ComposerConfiguration = ComposerConfiguration()
     public private(set) var outboxEntries: [OutboxMessageEntry] = []
@@ -1044,7 +1076,7 @@ public final class ThreadDetailViewModel {
     }
 
     public func resolveInlineApproval(decisionID: String, action: InboxDecisionAction) async {
-        guard !inFlightDecisionIDs.contains(decisionID) else { return }
+        guard !isDecisionBusy(decisionID) else { return }
         sendErrorMessage = nil
         // Fail closed if approval metadata is missing or already resolved.
         guard let matchingApproval = messages.compactMap(\.inlineApproval).first(where: { $0.decisionID == decisionID }),
@@ -1061,39 +1093,14 @@ public final class ThreadDetailViewModel {
             ThreadDecisionInFlightBridge.shared.end(decisionID, scopeKey: scopeKey)
         }
 
-        if action == .approve && matchingApproval.requiresBiometricApproval {
-            let outcome = await biometricAuthorizer.authorizeApproval(
-                reason: "Authenticate to approve: \(matchingApproval.title)"
-            )
-            switch outcome {
-            case .authorized:
-                break
-            case .cancelled:
-                sendErrorMessage = "Biometric approval cancelled."
-                return
-            case .denied(let reason), .unavailable(let reason):
-                sendErrorMessage = reason
-                return
-            }
-            // Revalidate against live thread detail after biometric prompt before dispatching.
-            do {
-                let liveDetail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
-                guard let current = liveDetail.messages.compactMap(\.inlineApproval).first(where: { $0.decisionID == decisionID }),
-                      current == matchingApproval,
-                      current.resolutionLabel == nil else {
-                    sendErrorMessage = "Approval \(decisionID) changed or was already resolved before authorization completed."
-                    return
-                }
-            } catch {
-                sendErrorMessage = error.localizedDescription
-                return
-            }
-        }
+        // No biometric prompt here: RN's pending approval card sends the decision directly
+        // (use-selected-thread-requests.ts:335-362); RN uses biometrics only in the QR approval sheet.
         do {
             try await client.resolveDecision(decisionID: decisionID, action: action)
+            ThreadDecisionInFlightBridge.shared.markAwaitingResolution(decisionID, scopeKey: scopeKey)
             patchInlineApprovalResolution(
                 decisionID: decisionID,
-                label: action == .approve ? "Approved" : "Denied"
+                label: action.resolutionLabel
             )
             await refreshSilently()
         } catch {
@@ -1102,7 +1109,7 @@ public final class ThreadDetailViewModel {
     }
 
     public func answerInlineAsk(decisionID: String, answer: String) async {
-        guard !inFlightDecisionIDs.contains(decisionID) else { return }
+        guard !isDecisionBusy(decisionID) else { return }
         let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         sendErrorMessage = nil
@@ -1224,7 +1231,8 @@ public final class ThreadDetailViewModel {
                         autocompleteItems: existing.autocompleteItems,
                         outboxEntries: outboxEntries,
                         isStreamingActive: true,
-                        isMachineOffline: existing.isMachineOffline
+                        isMachineOffline: existing.isMachineOffline,
+                        feed: existing.feed
                     )
                 )
             }
@@ -1249,7 +1257,8 @@ public final class ThreadDetailViewModel {
                 autocompleteItems: existing.autocompleteItems,
                 outboxEntries: outboxEntries,
                 isStreamingActive: true,
-                isMachineOffline: existing.isMachineOffline
+                isMachineOffline: existing.isMachineOffline,
+                feed: existing.feed
             )
         )
         return ""
@@ -1311,7 +1320,8 @@ public final class ThreadDetailViewModel {
                 autocompleteItems: existing.autocompleteItems,
                 outboxEntries: outboxEntries,
                 isStreamingActive: stillStreaming,
-                isMachineOffline: existing.isMachineOffline
+                isMachineOffline: existing.isMachineOffline,
+                feed: existing.feed
             )
         )
     }
@@ -1349,9 +1359,11 @@ public final class ThreadDetailViewModel {
             autocompleteItems: detail.autocompleteItems,
             outboxEntries: detail.outboxEntries,
             isStreamingActive: detail.isStreamingActive,
-            isMachineOffline: detail.isMachineOffline
+            isMachineOffline: detail.isMachineOffline,
+            feed: detail.feed
         )
         loadState = .loaded(normalizedDetail)
+        releaseResolvedDecisions()
         composerConfig = detail.composerConfig
         outboxEntries = detail.outboxEntries
         if let streaming = merged.last(where: \.isStreaming) {
@@ -1380,7 +1392,8 @@ public final class ThreadDetailViewModel {
             autocompleteItems: existing.autocompleteItems,
             outboxEntries: outboxEntries,
             isStreamingActive: existing.isStreamingActive,
-            isMachineOffline: existing.isMachineOffline
+            isMachineOffline: existing.isMachineOffline,
+            feed: existing.feed
         )
         loadState = .loaded(updated)
         if countAsUnread, !scrollState.isPinnedToBottom, detachedCountedMessageIDs.insert(message.id).inserted {
@@ -1410,7 +1423,8 @@ public final class ThreadDetailViewModel {
                 autocompleteItems: existing.autocompleteItems,
                 outboxEntries: outboxEntries,
                 isStreamingActive: existing.isStreamingActive,
-                isMachineOffline: existing.isMachineOffline
+                isMachineOffline: existing.isMachineOffline,
+                feed: existing.feed
             )
         )
     }
@@ -1431,7 +1445,8 @@ public final class ThreadDetailViewModel {
                 autocompleteItems: existing.autocompleteItems,
                 outboxEntries: outboxEntries,
                 isStreamingActive: existing.isStreamingActive,
-                isMachineOffline: existing.isMachineOffline
+                isMachineOffline: existing.isMachineOffline,
+                feed: existing.feed
             )
         )
     }
@@ -1454,7 +1469,9 @@ public final class ThreadDetailViewModel {
                     title: approval.title,
                     summary: approval.summary,
                     requiresBiometricApproval: approval.requiresBiometricApproval,
-                    resolutionLabel: label
+                    resolutionLabel: label,
+                    options: approval.options,
+                    canRespond: approval.canRespond
                 ),
                 askRequest: msg.askRequest
             )
@@ -1469,12 +1486,13 @@ public final class ThreadDetailViewModel {
                 autocompleteItems: existing.autocompleteItems,
                 outboxEntries: outboxEntries,
                 isStreamingActive: existing.isStreamingActive,
-                isMachineOffline: existing.isMachineOffline
+                isMachineOffline: existing.isMachineOffline,
+                feed: existing.feed
             )
         )
     }
 
-    private func patchInlineAskAnswer(decisionID: String, answer: String) {
+    func patchInlineAskAnswer(decisionID: String, answer: String) {
         guard case .loaded(let existing) = loadState else { return }
         let updatedMessages = existing.messages.map { msg -> ThreadMessageItem in
             guard let ask = msg.askRequest, ask.decisionID == decisionID else { return msg }
@@ -1488,13 +1506,7 @@ public final class ThreadDetailViewModel {
                 toolCalls: msg.toolCalls,
                 diffPreview: msg.diffPreview,
                 inlineApproval: msg.inlineApproval,
-                askRequest: ThreadAskRequestCard(
-                    decisionID: ask.decisionID,
-                    question: ask.question,
-                    options: ask.options,
-                    allowCustomAnswer: ask.allowCustomAnswer,
-                    answeredText: answer
-                )
+                askRequest: ask.answered(answer)
             )
         }
         loadState = .loaded(
@@ -1507,7 +1519,8 @@ public final class ThreadDetailViewModel {
                 autocompleteItems: existing.autocompleteItems,
                 outboxEntries: outboxEntries,
                 isStreamingActive: existing.isStreamingActive,
-                isMachineOffline: existing.isMachineOffline
+                isMachineOffline: existing.isMachineOffline,
+                feed: existing.feed
             )
         )
     }

@@ -890,6 +890,16 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_bot_tools(&self) -> bool {
         false
     }
+    /// This host keeps `update_bot.fastRouting` and `update_bot.cachePolicy` and serves
+    /// `ThreadCard.cacheKeepWarm` (B-13): sent as `host_status.botTurnEconomy`.
+    fn serves_bot_turn_economy(&self) -> bool {
+        false
+    }
+    /// An engine of this host serves B-13 cache keepwarm and expiry compaction: sent as
+    /// `host_status.botCacheKeepwarm`.
+    fn serves_bot_cache_keepwarm(&self) -> bool {
+        false
+    }
     /// This host answers `identity_read` and `identity_set` (owner and machine name, first run): sent as
     /// `host_status.machineIdentity`.
     fn serves_machine_identity(&self) -> bool {

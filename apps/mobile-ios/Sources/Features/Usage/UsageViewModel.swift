@@ -1,267 +1,269 @@
 import Foundation
 import Observation
 
-/// Presentation ViewModel for the Native iOS Usage Tokens & Cost screen (`PHIL-07` Data Before Lists).
+/// Screen-local Usage state. A new view model is a new screen: nothing is written to disk.
+/// React Native keeps the same choices in `useState` (`UsageRouteScreen.tsx:112-126`).
 @Observable
 @MainActor
 public final class UsageViewModel {
-    public let service: any UsageServiceProtocol
-    public let haptics: GoatHaptics
+    public private(set) var range: UsageRange = .sevenDays
+    public private(set) var metric: UsageChartMetric = .tokens
+    public private(set) var chartKind: UsageChartKind = .bar
+    public private(set) var longRangeView: UsageLongRangeView = .heatmap
+    public private(set) var selectedDayKey: String?
+    public private(set) var selectedEnvironmentIDs: Set<String>?
+    public private(set) var snapshot: UsageSnapshot
+    public private(set) var isRefreshing = false
+    public private(set) var isLoading = false
+    public private(set) var loadError: String?
+    public private(set) var resetCreditStatus: String?
+    public private(set) var resettingAccountID: String?
 
-    public private(set) var selectedRange: UsageRange
-    public private(set) var chartMetric: UsageChartMetric = .tokens
-    public private(set) var loadState: UsageLoadState = .idle
-    public private(set) var isRefreshing: Bool = false
-    public private(set) var selectedDayIndex: Int?
-    public private(set) var selectedMachineID: String?
-
-    private var loadGeneration: UInt64 = 0
-    private var activeLoadTask: Task<Void, Never>?
+    private let service: (any UsageServiceProtocol)?
+    private let tabParam: String?
+    private var choice: UsageTab?
+    private var scopeIsFleet = false
+    private var reloadGeneration = 0
+    /// The time the current window was chosen. A range change or refresh reads the clock again, like RN's
+    /// usageRangeWindow(range) in selectWindow and refreshWindow (UsageRouteScreen.tsx:372-391).
+    public private(set) var now: Date
+    public let timeZone: TimeZone
+    @ObservationIgnored private let clock: @MainActor () -> Date
 
     public init(
-        service: any UsageServiceProtocol,
-        haptics: GoatHaptics = .shared,
-        initialRange: UsageRange = .sevenDays
+        service: (any UsageServiceProtocol)? = nil,
+        tabParam: String? = nil,
+        now: Date? = nil,
+        timeZone: TimeZone = .current,
+        initialSnapshot: UsageSnapshot = .noEnvironments,
+        clock: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.service = service
-        self.haptics = haptics
-        self.selectedRange = initialRange
-    }
-
-    public var snapshot: UsageSnapshot? {
-        if case .loaded(let snap) = loadState { return snap }
-        return nil
-    }
-
-    public var fleetStatus: UsageFleetLedgerStatus {
-        snapshot?.fleetStatus ?? .silent
-    }
-
-    public var showsFleetStatusBar: Bool {
-        fleetStatus.isVisible
-    }
-
-    public var visibleSections: [UsageSectionKind] {
-        snapshot?.visibleSections ?? []
-    }
-
-    public var selectedDailyPoint: UsageDailyPoint? {
-        guard let daily = snapshot?.daily,
-              let index = selectedDayIndex,
-              daily.indices.contains(index) else {
-            return nil
-        }
-        return daily[index]
-    }
-
-    /// Normalized `0.0 ... 1.0` bar heights for the active metric, guaranteed NaN-free even on all-zero data.
-    public var normalizedDailyRatios: [Double] {
-        guard let daily = snapshot?.daily, !daily.isEmpty else { return [] }
-        let values = daily.map { $0.value(for: chartMetric) }
-        guard let maxValue = values.max(), maxValue.isFinite, maxValue > 0 else {
-            return Array(repeating: 0.0, count: daily.count)
-        }
-        return values.map { value in
-            guard value.isFinite, value > 0 else { return 0.0 }
-            return min(1.0, max(0.0, value / maxValue))
-        }
-    }
-
-    public var sortedModels: [UsageModelBreakdownItem] {
-        guard let models = snapshot?.models else { return [] }
-        return models.sorted { lhs, rhs in
-            let leftMetric: Double
-            let rightMetric: Double
-            switch chartMetric {
-            case .tokens:
-                leftMetric = Double(lhs.safeTotalTokens)
-                rightMetric = Double(rhs.safeTotalTokens)
-            case .cost:
-                leftMetric = lhs.safeEstimatedCostUsd ?? -1.0
-                rightMetric = rhs.safeEstimatedCostUsd ?? -1.0
-            }
-            if leftMetric != rightMetric {
-                return leftMetric > rightMetric
-            }
-            if lhs.modelName != rhs.modelName {
-                return lhs.modelName.localizedStandardCompare(rhs.modelName) == .orderedAscending
-            }
-            return lhs.id < rhs.id
-        }
-    }
-
-    /// Reporting machines ranked descending by active metric, followed by unsupported/unreachable machines.
-    public var sortedMachines: [UsageMachineBreakdownItem] {
-        guard let machines = snapshot?.machines else { return [] }
-        return machines.sorted { lhs, rhs in
-            let lhsReporting = lhs.status == .reporting
-            let rhsReporting = rhs.status == .reporting
-            if lhsReporting != rhsReporting {
-                return lhsReporting
-            }
-            if lhsReporting {
-                let leftMetric = chartMetric == .tokens ? Double(lhs.safeTotalTokens) : lhs.safeEstimatedCostUsd
-                let rightMetric = chartMetric == .tokens ? Double(rhs.safeTotalTokens) : rhs.safeEstimatedCostUsd
-                if leftMetric != rightMetric {
-                    return leftMetric > rightMetric
-                }
-            }
-            if lhs.name != rhs.name {
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            }
-            return lhs.id < rhs.id
-        }
-    }
-
-    public func modelShare(for item: UsageModelBreakdownItem) -> Double {
-        let models = sortedModels
-        switch chartMetric {
-        case .tokens:
-            let total = models.reduce(0.0) { $0 + Double($1.safeTotalTokens) }
-            guard total.isFinite, total > 0 else { return 0.0 }
-            return min(1.0, max(0.0, Double(item.safeTotalTokens) / total))
-        case .cost:
-            guard let cost = item.safeEstimatedCostUsd else { return 0.0 }
-            let total = models.reduce(0.0) { $0 + ($1.safeEstimatedCostUsd ?? 0.0) }
-            guard total > 0, total.isFinite else { return 0.0 }
-            return min(1.0, max(0.0, cost / total))
-        }
-    }
-
-    public func load() async {
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        let generation = reserveLoadGeneration()
-        await performLoad(generation: generation, targetRange: selectedRange)
-    }
-
-    public func selectRange(_ range: UsageRange) async {
-        if range == selectedRange, !isRefreshing, snapshot?.range == range {
-            return
-        }
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        selectedRange = range
-        selectedDayIndex = nil
-        haptics.selectionTick()
-        let generation = reserveLoadGeneration()
-        await performLoad(generation: generation, targetRange: range)
-    }
-
-    public func selectRangeInBackground(_ range: UsageRange) {
-        if range == selectedRange, !isRefreshing, snapshot?.range == range {
-            return
-        }
-        activeLoadTask?.cancel()
-        selectedRange = range
-        selectedDayIndex = nil
-        haptics.selectionTick()
-        let generation = reserveLoadGeneration()
-        if snapshot != nil {
-            isRefreshing = true
+        self.tabParam = tabParam
+        // A fixed now pins the clock (previews, evidence and tests).
+        if let now {
+            self.clock = { now }
         } else {
-            loadState = .loading
+            self.clock = clock
         }
-        activeLoadTask = Task { [weak self] in
-            await self?.performLoad(generation: generation, targetRange: range)
+        self.now = self.clock()
+        self.timeZone = timeZone
+        self.snapshot = initialSnapshot
+    }
+
+    public var fleetVisible: Bool {
+        showsFleetTab(snapshot.environments.map(\.fleetEnvironment))
+    }
+
+    public var tabOptions: [UsageTabOption] {
+        usageTabOptions(fleetVisible: fleetVisible)
+    }
+
+    public var tab: UsageTab {
+        resolveUsageTab(choice: choice, param: tabParam, fleetVisible: fleetVisible)
+    }
+
+    public var chartKindOptions: [UsageChartKind] {
+        UsageChartKind.options(for: range)
+    }
+
+    public var displayedChartKind: UsageChartKind {
+        if heatmapRangeOf(range) != nil, longRangeView == .heatmap {
+            return .heatmap
+        }
+        return chartKind == .heatmap ? .bar : chartKind
+    }
+
+    /// The window a load asks for. It follows the selected range.
+    public var window: UsageWindow {
+        usageRangeWindow(range, now: now, timeZone: timeZone)
+    }
+
+    public var selectedEnvironments: [UsageEnvironmentRecord] {
+        guard let selectedEnvironmentIDs else { return snapshot.environments }
+        return snapshot.environments.filter { selectedEnvironmentIDs.contains($0.id) }
+    }
+
+    public var merged: UsageMergedSeries {
+        if scopeIsFleet, let totals = snapshot.fleetTotals {
+            return UsageMergedSeries(
+                totals: totals,
+                providers: snapshot.fleetProviders,
+                models: [],
+                daily: snapshot.fleetDaily,
+                hourly: snapshot.fleetHourly,
+                activeDayCount: snapshot.fleetDaily.filter { $0.totalTokens > 0 }.count,
+                activeHourCount: snapshot.fleetHourly.filter { $0.totalTokens > 0 }.count
+            )
+        }
+        return mergeUsage(selectedEnvironments)
+    }
+
+    public var mergedTokens: Int { merged.totals.totalTokens }
+    public var mergedCostUsd: Double { merged.totals.costUsd }
+    public var chatGPTUsageAccounts: [String] {
+        var seen = Set<String>()
+        return selectedEnvironments.flatMap(\.chatGPTUsageAccounts).filter { seen.insert($0).inserted }
+    }
+    /// `UsageRouteScreen.tsx:189-216`.
+    public var periodOnlyModel: UsageModelRow? {
+        let series = merged
+        guard !scopeIsFleet, series.models.count == 1,
+              series.totals.totalTokens > 0 || series.totals.costUsd > 0,
+              let model = series.models.first else { return nil }
+        let summaries = selectedEnvironments.compactMap(\.modelChartData)
+        let matches: (UsageModelIdentity) -> Bool = { $0.model == model.model && $0.provider == model.provider }
+        guard summaries.allSatisfy({ summary in
+            if summary.buckets.isEmpty && summary.periodModels.isEmpty { return true }
+            guard let filter = summary.filter, filter.count == 1, let entry = filter.first else { return false }
+            return entry.model == model.model && (entry.provider == nil || entry.provider == model.provider)
+        }), summaries.allSatisfy({ !$0.buckets.contains(where: matches) }),
+            summaries.contains(where: { $0.periodModels.contains(where: matches) }) else { return nil }
+        return model
+    }
+    public var showsCostBreakdown: Bool { mergedCostUsd > 0 }
+
+    public var tokensPhase: UsageTokensPhase {
+        makeTokensPhase(snapshot: snapshot, selected: selectedEnvironments, isLoading: isLoading, loadError: loadError)
+    }
+
+    public var limitsMessage: String? {
+        makeLimitsMessage(selected: selectedEnvironments)
+    }
+
+    public var showsEnvironmentFilter: Bool {
+        tab != .fleet && (!snapshot.environments.isEmpty || selectedEnvironmentIDs != nil)
+    }
+
+    public var showsAllMachines: Bool {
+        tab == .usage
+            && !snapshot.peers.isEmpty
+            && snapshot.environments.contains { $0.connected && $0.canReadDiagnostics }
+    }
+
+    public var allEnvironmentsSelected: Bool {
+        selectedEnvironmentIDs == nil && !scopeIsFleet
+    }
+
+    public var allMachinesSelected: Bool { scopeIsFleet }
+
+    public var fleetLedgerNotice: String? {
+        guard scopeIsFleet, let status = snapshot.fleetLedgerStatus else { return nil }
+        switch status {
+        case .ready: return nil
+        case .loading: return "Reading every machine…"
+        case .failed: return "Couldn't read the other machines' usage. Try again."
+        case .unsupported:
+            return "\(snapshot.fleetLedgerHost ?? "The connected host") runs an older build that can't read other machines' usage. Update GOAT there to see it."
         }
     }
 
-    public func selectChartMetric(_ metric: UsageChartMetric) {
-        guard metric != chartMetric else { return }
-        chartMetric = metric
-        haptics.selectionTick()
+    public var showsLiveThreadSnapshots: Bool {
+        !scopeIsFleet && !selectedEnvironments.isEmpty && selectedEnvironments.allSatisfy(\.isSnapshot)
     }
 
-    public func selectDailyBar(at index: Int?) {
-        guard let index,
-              let daily = snapshot?.daily,
-              daily.indices.contains(index) else {
-            selectedDayIndex = nil
+    public func selectTab(_ tab: UsageTab) {
+        choice = tab
+    }
+
+    /// Selecting a range loads that window, like RN's windowSelection feeding useUsage. The returned task lets a
+    /// caller await the load; views ignore it.
+    @discardableResult
+    public func selectRange(_ range: UsageRange) -> Task<Void, Never>? {
+        self.range = range
+        selectedDayKey = nil
+        now = clock()
+        guard let service else { return nil }
+        return Task { await reload(service, refreshing: false) }
+    }
+
+    public func selectMetric(_ metric: UsageChartMetric) {
+        self.metric = metric
+        selectedDayKey = nil
+    }
+
+    public func selectChartKind(_ kind: UsageChartKind) {
+        if kind == .heatmap {
+            longRangeView = .heatmap
             return
         }
-        guard selectedDayIndex != index else { return }
-        selectedDayIndex = index
-        haptics.selectionTick()
-    }
-
-    public func selectMachine(id: String?) {
-        guard selectedMachineID != id else { return }
-        selectedMachineID = id
-        if id != nil {
-            haptics.tactileStep()
+        chartKind = kind
+        if heatmapRangeOf(range) != nil {
+            longRangeView = .chart
         }
     }
 
-    public func retry() async {
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        haptics.tactileStep()
-        let generation = reserveLoadGeneration()
-        await performLoad(generation: generation, targetRange: selectedRange)
+    /// `UsageDailyChart.tsx:179`. A second tap on the same day clears it.
+    public func tapDay(_ key: String) {
+        selectedDayKey = selectedDayKey == key ? nil : key
     }
 
-    public func cancelPendingLoads() {
-        loadGeneration &+= 1
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        reconcileCancelledLoad()
+    public func toggleEnvironment(_ id: String) {
+        scopeIsFleet = false
+        selectedEnvironmentIDs = toggleUsageEnvironment(
+            selected: selectedEnvironmentIDs,
+            environments: snapshot.environments.map(\.id),
+            toggledId: id
+        )
     }
 
-    private func reserveLoadGeneration() -> UInt64 {
-        loadGeneration &+= 1
-        return loadGeneration
+    public func selectAllEnvironments() {
+        scopeIsFleet = false
+        selectedEnvironmentIDs = nil
     }
 
-    private func performLoad(generation: UInt64, targetRange: UsageRange) async {
-        guard !Task.isCancelled, generation == loadGeneration else {
-            if generation == loadGeneration {
-                reconcileCancelledLoad()
-            }
-            return
-        }
+    public func selectAllMachines() {
+        scopeIsFleet = true
+        selectedEnvironmentIDs = nil
+    }
 
-        if snapshot != nil {
-            isRefreshing = true
-        } else {
-            loadState = .loading
-        }
+    public func environmentIsOn(_ id: String) -> Bool {
+        if scopeIsFleet { return false }
+        if selectedEnvironmentIDs == nil { return true }
+        return selectedEnvironmentIDs?.contains(id) == true
+    }
 
+    public func loadIfNeeded() async {
+        guard let service, !isLoading, loadError == nil, snapshot.environments.isEmpty else { return }
+        await reload(service, refreshing: false)
+    }
+
+    public func refresh() async {
+        guard let service else { return }
+        now = clock()
+        await reload(service, refreshing: true)
+    }
+
+    public func redeemResetCredit(accountID: String) async {
+        guard let service, resettingAccountID == nil else { return }
+        resettingAccountID = accountID
+        defer { resettingAccountID = nil }
         do {
-            let loaded = try await service.loadUsage(range: targetRange)
-            guard !Task.isCancelled, generation == loadGeneration else {
-                if generation == loadGeneration {
-                    reconcileCancelledLoad()
-                }
-                return
-            }
-            isRefreshing = false
-            selectedDayIndex = nil
-            selectedRange = loaded.range
-            loadState = .loaded(loaded)
+            let outcome = try await service.consumeResetCredit(accountID: accountID)
+            resetCreditStatus = UsageFormatting.resetCreditOutcome(outcome)
         } catch {
-            if error is CancellationError || Task.isCancelled {
-                if generation == loadGeneration {
-                    reconcileCancelledLoad()
-                }
-                return
-            }
-            guard generation == loadGeneration else { return }
-            isRefreshing = false
-            loadState = .failed(error.localizedDescription)
-            haptics.errorNotice()
+            resetCreditStatus = error.localizedDescription
         }
     }
 
-    private func reconcileCancelledLoad() {
-        isRefreshing = false
-        switch loadState {
-        case .loading:
-            loadState = .idle
-        case .loaded(let snap):
-            selectedRange = snap.range
-        case .idle, .failed:
-            break
+    private func reload(_ service: any UsageServiceProtocol, refreshing: Bool) async {
+        reloadGeneration += 1
+        let generation = reloadGeneration
+        if refreshing {
+            isRefreshing = true
+        } else {
+            isLoading = true
         }
+        do {
+            let result = try await service.loadUsage(window: window)
+            guard generation == reloadGeneration else { return }
+            snapshot = result
+            loadError = nil
+        } catch {
+            guard generation == reloadGeneration else { return }
+            loadError = error.localizedDescription
+        }
+        isLoading = false
+        isRefreshing = false
     }
 }

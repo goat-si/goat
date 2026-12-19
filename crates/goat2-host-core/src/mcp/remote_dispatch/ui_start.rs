@@ -232,7 +232,7 @@ pub(crate) async fn ui_list_refs(
 pub(crate) async fn ui_start_remote(
     host: &Host,
     machine: &MachineRef,
-    mut request: UiStartRequest,
+    request: UiStartRequest,
 ) -> Result<crate::api::CommandValue, crate::core::commands::Refused> {
     use crate::api::Reason;
     use crate::core::commands::Refused;

@@ -118,6 +118,9 @@ crate::open_enum! {
     ApprovedFallback => "approved_fallback",
     /// The person picked another model for this one reply.
     ReplyOverride => "reply_override",
+    /// B-13 opt-in fast replies: a quick message ran on a fast sibling model of the same provider
+    /// instance, or on a lower reasoning effort of the bot's own model.
+    FastRoute => "fast_route",
     }
 }
 

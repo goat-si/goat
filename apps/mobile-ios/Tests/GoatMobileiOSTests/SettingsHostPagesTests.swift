@@ -158,10 +158,13 @@ struct SettingsMachinesPageTests {
         view.openFleet()
         #expect(opened.fleet == 1)
     }
+    /// Remove is only in the detail page (SettingsEnvironmentDetailRouteScreen.tsx:290-296), with RN's confirm.
     @Test func removeConfirmsBeforeTheClientCall() async {
-        let (view, client, _) = model([machine("studio", "Mac Studio", .online)])
+        let client = FakeMachines([machine("studio", "Mac Studio", .online)])
+        let view = SettingsMachineDetailViewModel(environmentID: "studio", client: client)
         await view.load()
-        view.requestRemove("studio")
+        view.toggleConnection()
+        view.requestRemove()
         #expect(client.removed.isEmpty)
         #expect(view.removePrompt?.title == "Remove from this device?")
         #expect(view.removePrompt?.message == "Forget Mac Studio and its cached threads on this device. Switch it off instead to keep it saved.")
@@ -170,11 +173,9 @@ struct SettingsMachinesPageTests {
         view.cancelRemove()
         #expect(view.removePrompt == nil)
         #expect(client.removed.isEmpty)
-        view.requestRemove("studio")
+        view.requestRemove()
         await view.confirmRemove()
         #expect(client.removed == ["studio"])
-        #expect(view.rows.isEmpty)
-        #expect(view.pairingLabel == "Pair a machine")
     }
     @Test func tryAgainReconnectsAnExpiredMachine() async {
         let (view, client, _) = model([machine("studio", "Mac Studio", .authExpired)])

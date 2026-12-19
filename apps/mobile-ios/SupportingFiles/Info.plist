@@ -68,6 +68,8 @@
 	<array>
 		<string>_pen._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Allow GOAT 2 to use your camera to take photos for your messages and scan pairing QR codes.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Allow GOAT 2 to use Face ID to confirm device approvals and temporary web logins.</string>
 	<key>NSLocalNetworkUsageDescription</key>
