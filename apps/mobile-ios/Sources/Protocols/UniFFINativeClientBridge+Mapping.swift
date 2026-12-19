@@ -200,7 +200,8 @@ extension UniFFINativeClientBridge {
             payloadJSON: entry.payloadJson,
             status: outboxStatusLabel(entry.status),
             lastError: entry.lastError,
-            createdAtMs: entry.createdAtMs
+            createdAtMs: entry.createdAtMs,
+            attachmentPathCount: entry.attachmentPaths.count
         )
     }
 

@@ -41,6 +41,31 @@ final class I12LivePendingOutboxTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
+    #if canImport(GoatClientCore)
+    func testNativeOutboxWakeRefreshesEnqueueAndDeliveryWithoutWorkspaceEvents() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let native = try UniFFINativeClientBridge(
+            conversationsDBPath: directory.appendingPathComponent("conversations.sqlite").path,
+            shellStorePath: directory.appendingPathComponent("shell.sqlite").path
+        )
+        let store = NativePairedMachineStore(backend: InMemoryKeychainBackend(), accessGroup: "test.group")
+        let client = LiveGoatCoreClient(bridge: native, machineStore: store, enableNetworkMonitor: false)
+        client.lock.withLock { client.machineOrder = ["a"] }
+        let pending = list(client)
+        await pending.refreshSubmissionStates()
+        XCTAssertTrue(pending.drafts.isEmpty)
+        let fixture = entry()
+        _ = try native.enqueueOutbox(
+            entryID: fixture.entryID, clientRequestID: fixture.clientRequestID, environmentID: "a",
+            scopeID: "t", kind: .threadMessage, payloadJSON: fixture.payloadJSON, attachmentPaths: []
+        )
+        try await waitFor { pending.drafts.count == 1 }
+        try native.ackOutboxDelivered(clientRequestID: fixture.clientRequestID)
+        try await waitFor { pending.drafts.isEmpty }
+        XCTAssertTrue(try native.listOutbox(environmentID: "a", scopeID: "").isEmpty)
+    }
+    #endif
+
     func testUnfilteredBridgeListingProjectsOnlyPendingCreationsAcrossMachines() async throws {
         let client: any GoatCoreClientProtocol = liveClient()
         XCTAssertTrue(client.servesPendingNewThreadCreations)
@@ -83,6 +108,8 @@ final class I12LivePendingOutboxTests: XCTestCase {
         )
         _ = try await client.enqueueNewThread(request)
         _ = try await client.enqueueNewThread(request)
+        let reopened = liveClient()
+        _ = try await reopened.enqueueNewThread(request)
         XCTAssertEqual(bridge.outboxEntries.count, 1)
         XCTAssertEqual(changes.count, 1)
         try await waitFor { pending.drafts.count == 1 }
@@ -96,6 +123,27 @@ final class I12LivePendingOutboxTests: XCTestCase {
         XCTAssertNil(status)
         XCTAssertTrue(pending.drafts.isEmpty)
         XCTAssertTrue(bridge.recordedRPCs.isEmpty)
+    }
+
+    func testAttachmentOnlyCreationUsesPathCountAndScopedProjectMetadata() async throws {
+        let client = liveClient()
+        client.frames.catalog.updateProjects(from: ["projects": [["id": "p", "title": "Other"]]], environmentID: "a")
+        client.frames.catalog.updateProjects(from: ["projects": [["id": "p", "title": "Project"]]], environmentID: "b")
+        bridge.outboxEntries = [NativeOutboxEntryRecord(
+            entryID: "new-thread-local", clientRequestID: "cmd", environmentID: "b", scopeID: "t",
+            kind: .threadMessage,
+            payloadJSON: #"{"kind":"user","projectId":"p","workspaceStrategy":{"type":"root","branch":"local"}}"#,
+            status: "queued", lastError: "Host busy", createdAtMs: 42, attachmentPathCount: 2
+        )]
+        let rows = try await client.pendingNewThreadCreations()
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row.attachmentCount, 2)
+        XCTAssertEqual(row.projectTitle, "Project")
+        XCTAssertEqual(row.branch, "local")
+        XCTAssertEqual(row.waitReason, .serverReason("Host busy"))
+        let pending = NewTaskPendingDrafts.rows(from: [], pendingCreations: rows, environmentGate: { _ in (true, true) })
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertFalse(try XCTUnwrap(pending.first).canRetryUpload)
     }
 
     func testUploadFailureRetryRequeuesSameEntryWithoutSendingInput() async throws {

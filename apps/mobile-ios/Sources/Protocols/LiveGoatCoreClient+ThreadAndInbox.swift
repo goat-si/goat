@@ -542,6 +542,9 @@ extension LiveGoatCoreClient {
         guard retried else {
             throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.")
         }
+        if Self.newThreadMessageID(entryID: entryID) != nil {
+            notifyPendingOutboxChanged()
+        }
         let tracked = lock.withLock { outboxScopeByEntryID[entryID] }
         var resolvedID = entryID
         if let tracked, lock.withLock({ socketIDByEnv[tracked.environmentID] != nil }) {
@@ -563,7 +566,14 @@ extension LiveGoatCoreClient {
     }
 
     public func cancelOutboxMessage(entryID: String) async throws {
-        _ = try bridge.cancelOutbox(entryID: entryID)
+        guard try bridge.cancelOutbox(entryID: entryID) else {
+            throw GoatCoreError.rpcFailure(message: "The queued message could not be removed.")
+        }
+        if let messageID = Self.newThreadMessageID(entryID: entryID) {
+            _ = lock.withLock { newThreadEnqueuedByMessageID.removeValue(forKey: messageID) }
+            notifyPendingOutboxChanged()
+            return
+        }
         let tracked = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
         if let tracked, lock.withLock({ socketIDByEnv[tracked.environmentID] != nil }) {
             let params = LiveGoatCoreClientProjections.encodeJSON([
