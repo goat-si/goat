@@ -323,7 +323,7 @@ struct ThreadMediaItem: Identifiable, Equatable {
 enum ThreadMediaShare {
     private static let folderPrefix = "goat-share-"
 
-    @MainActor static func generatedFile(data: Data, name: String) throws -> URL {
+    @MainActor static func generatedFile(data: Data, name: String, mimeType: String? = nil) throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(folderPrefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let cleaned = ThreadMcpAppHost.downloadName(uri: nil, name: name)
