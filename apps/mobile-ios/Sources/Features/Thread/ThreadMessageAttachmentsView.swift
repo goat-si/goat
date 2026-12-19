@@ -90,7 +90,7 @@ public struct ThreadMessageAttachmentsView: View {
     }
 
     public var body: some View {
-        let resolvedEntries = Self.entries(for: attachments, navigator: navigator, threadRef: resolvedThreadRef)
+        let resolvedEntries = Self.entries(for: SentMediaPresentation.visible(attachments, inline: []), navigator: navigator, threadRef: resolvedThreadRef)
         let imageEntries = resolvedEntries.filter { $0.attachment.kind == .image }
         let otherEntries = resolvedEntries.filter { $0.attachment.kind != .image }
 
@@ -100,12 +100,12 @@ public struct ThreadMessageAttachmentsView: View {
                     imageCollage(imageEntries)
                 }
                 ForEach(otherEntries) { entry in
-                    switch entry.attachment.kind {
-                    case .file:
+                    switch SentMediaPresentation.kind(entry.attachment) {
+                    case .file, .pdf, .audio, .video:
                         fileCard(entry)
                     case .unknown:
                         unknownRow(entry)
-                    case .image:
+                    case .gallery:
                         EmptyView()
                     }
                 }
