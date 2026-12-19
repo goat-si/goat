@@ -203,6 +203,23 @@ final class ConnectionsSheetTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(ConnectionsSheetLayout.actionSize + 2 * ConnectionsSheetLayout.actionTargetOutset, GoatTokens.Layout.minTouchTarget)
     }
 
+    /// Keeper walk after #6725: a pairing changed the pairing page's Paired machines list, but the Environments sheet
+    /// opened afterwards still showed the old machines, because the workspace refreshed only on Done. Every change of the
+    /// paired machines now refreshes the workspace, so both lists agree without a reopen.
+    func testAPairingShowsInTheEnvironmentsSheetFromTheSameWorkspace() async throws {
+        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { _ in })
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
+        await workspace.refresh()
+        let pairing = GoatAppDestinations.pairingModel(for: AddEnvironmentRoute(), presentation: .formSheet, workspace: workspace)
+        await pairing.load()
+        pairing.penLinkChanged("goat2://pair?pen=" + String(repeating: "B", count: 40))
+        await pairing.activePenTask?.value
+        let onPairingPage = Set(pairing.pairedMachines.compactMap(\.environmentId))
+        XCTAssertTrue(onPairingPage.contains { $0.hasPrefix("paired-link") }, "the pairing page lists the new machine")
+        let sheet = GoatAppDestinations.connectionsModel(workspace: workspace)
+        XCTAssertEqual(Set(sheet.records.map(\.id)), onPairingPage)
+    }
+
     /// P15B-08, RN `ConnectionStatusDot.tsx`: connected online, connecting attention, offline and error danger; the
     /// machine symbol falls back to `server.rack` "Server" without a server config (`contracts/src/server.ts:615-622`).
     func testStatusDotTonesAndMachineSymbolFollowRN() {

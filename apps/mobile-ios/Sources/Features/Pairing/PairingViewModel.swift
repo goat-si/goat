@@ -47,6 +47,10 @@ public final class PairingViewModel: Identifiable {
     @ObservationIgnored public var onApprovalQR: ((String) -> Void)?
     /// Leaves Add Environment after a finished pairing (RN leaveSettingsPage / replace Home).
     @ObservationIgnored public var onFinished: (() -> Void)?
+    /// Runs when the paired machines change after the first load (a pairing, a replaced hub), so the workspace and
+    /// every list that follows it show the same machines as this page without waiting for Done.
+    @ObservationIgnored public var onMachinesChanged: (@MainActor () async -> Void)?
+    var pairedMachinesLoaded = false
 
     public private(set) var pairingReady = false
     public private(set) var machines: [MachineSummary] = []
