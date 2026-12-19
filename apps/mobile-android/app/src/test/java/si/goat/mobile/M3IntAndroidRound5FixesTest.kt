@@ -84,11 +84,11 @@ class M3IntAndroidRound5FixesTest {
         override fun remove(key: String): Boolean = entries.remove(key) != null
     }
 
-    private data class FakeRichText(val text: String)
-    private data class FakeNodeKind(val text: FakeRichText)
-    private data class FakeNode(val kind: FakeNodeKind)
-    private data class FakeBlock(val nodes: List<FakeNode>)
-    private data class FakeMarkdownSnapshot(
+    data class FakeRichText(val text: String)
+    data class FakeNodeKind(val text: FakeRichText)
+    data class FakeNode(val kind: FakeNodeKind)
+    data class FakeBlock(val nodes: List<FakeNode>)
+    data class FakeMarkdownSnapshot(
         val finished: Boolean,
         val committedBlocks: List<FakeBlock>,
         val tailBlocks: List<FakeBlock> = emptyList(),
