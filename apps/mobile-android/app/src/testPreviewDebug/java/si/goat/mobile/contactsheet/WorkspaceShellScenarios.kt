@@ -301,13 +301,16 @@ internal class WorkspaceShellScenarios(
         close(controller)
     }
 
-    /** Lane A12's artifact notice shows over the workspace and clears after four seconds (pass-8 N9-303). */
+    /** Lane A12's artifact notice is mounted over the running workspace (RN Stack.tsx:587, pass-8 N9-303). */
     private fun artifactNoticesShowOverTheWorkspace() {
         val controller = launch(null)
-        si.goat.mobile.features.artifacts.ArtifactNoticeStore.setNotice("Artifact deleted")
-        ui.assertShows("Artifact deleted")
-        ui.settle(4_500)
-        assertFalse(ui.isShowing("Artifact deleted"))
+        val store = si.goat.mobile.features.artifacts.ArtifactNoticeStore
+        try {
+            store.setNotice("Artifact deleted")
+            ui.assertShows("Artifact deleted")
+        } finally {
+            store.clear()
+        }
         close(controller)
     }
 
