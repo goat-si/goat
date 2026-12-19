@@ -14,6 +14,6 @@ Part 1 deliberately shows read-only expanded summaries and a minimal single-item
 
 The locked `:app:testPreviewDebugUnitTest :app:testPreviewReleaseUnitTest :app:assemblePreviewDebug` completed successfully. Each unit task reported 705 tests, zero failures and one skip (`Wave12GHeadlessRenderTest.rendersEveryWave12GScreenInLightAndDark`). The separate Inbox contact-sheet task produced ten captures; visual inspection found the machine pill label missing in the horizontally scrolling row and the initial loading skeleton missing. A follow-up constrains the shared pill and adds the RN skeleton. The full gate and captures must be repeated after that UI change.
 
-After the follow-up, the same unit and assembly tasks and the Inbox contact-sheet task completed successfully. All ten images were inspected: the machine label and loading placeholders are visible in both themes. The kind-filter capture selected an off-screen chip through test semantics, so the capture test is being changed to scroll the selected chip into view before recording it.
+After the follow-up, the same unit and assembly tasks and the Inbox contact-sheet task completed successfully. All ten images were inspected: the machine label and loading placeholders are visible in both themes. The kind-filter capture initially selected an off-screen chip through test semantics; the test now scrolls the chip into view. Its Gradle task reported BUILD SUCCESSFUL and the JUnit XML reports 1 test, 0 skips and 0 failures; the wrapper then printed a parse error after Gradle completed. All ten regenerated images were inspected under `apps/mobile-android/app/build/outputs/a2-inbox/`.
 
-NOT RUN: final-head discipline check and headless capture review.
+NOT RUN: final-head discipline check.

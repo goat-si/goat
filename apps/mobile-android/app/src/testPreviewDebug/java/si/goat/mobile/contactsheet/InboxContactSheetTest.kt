@@ -5,6 +5,14 @@ import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -23,6 +31,23 @@ import si.goat.mobile.core.*
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class InboxContactSheetTest {
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun scrollFilters(ui: ComposeWindowDriver) {
+        fun owners(view: View): List<ViewRootForTest> = when (view) {
+            is ViewRootForTest -> listOf(view)
+            is ViewGroup -> (0 until view.childCount).flatMap { owners(view.getChildAt(it)) }
+            else -> emptyList()
+        }
+        val action = ui.rootViews().asReversed().flatMap(::owners).flatMap { owner ->
+            owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+        }.firstNotNullOfOrNull { node ->
+            if (node.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange) != null)
+                node.config.getOrNull(SemanticsActions.ScrollBy)?.action else null
+        } ?: error("Inbox filter scroll action missing")
+        check(action(400f, 0f))
+        ui.settle()
+    }
+
     @Test fun renderQueueStatesInBothThemes() {
         for (theme in listOf(AppThemeMode.LIGHT, AppThemeMode.DARK)) {
             val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
@@ -56,6 +81,7 @@ class InboxContactSheetTest {
             shot("grouped-expanded")
             ui.click("Questions")
             ui.assertShows("Choose release settings")
+            scrollFilters(ui)
             shot("kind-filter")
             fleet.select("host-cloud-pen")
             ui.assertShows("No matching requests")
