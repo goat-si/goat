@@ -3,6 +3,22 @@ import Testing
 
 @Suite("Settings Memory preview")
 struct SettingsMemoryPreviewTests {
+    @Test func previewRemoveUndoAndRevisionConflict() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let original = try await client.readMemoryFile(environmentID: environment, path: "USER.md", includeHistory: false)
+        _ = try await client.removeMemoryFile(environmentID: environment, path: original.path, baseRevision: original.revision)
+        #expect(try await client.listMemoryFiles(environmentID: environment, includeConflicts: true).isEmpty)
+        _ = try await client.writeMemoryFile(environmentID: environment, path: original.path, content: original.content, baseRevision: "")
+        let restored = try await client.readMemoryFile(environmentID: environment, path: original.path, includeHistory: false)
+        #expect(restored.content == original.content)
+        do {
+            _ = try await client.writeMemoryFile(environmentID: environment, path: original.path, content: "stale", baseRevision: original.revision)
+            Issue.record("A stale revision must fail")
+        } catch { }
+        let current = try await client.readMemoryFile(environmentID: environment, path: original.path, includeHistory: false)
+        #expect(current.content == original.content)
+    }
     @Test func settingsFeedReflectsMutations() async throws {
         let client = PreviewGoatCoreClient()
         let stream = try await client.subscribeMemorySettings(environmentID: "synthetic-selected-tunnel")

@@ -16,13 +16,13 @@ final class SettingsMemoryRouteSnapshotTests: XCTestCase {
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let online = SettingsMachineRecord(id: "one", label: "One", status: .online)
+        let online = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .online)
         let offline = SettingsMachineRecord(id: "two", label: "Two", status: .offline)
         let fixtures: [(String, [String: String], [SettingsMachineRecord])] = [
             ("chooser", [:], [online, offline]),
             ("invalid", ["memoryId": "bad"], [online]),
             ("offline", ["environmentId": "two"], [offline]),
-            ("connected", ["environmentId": "one"], [online])
+            ("connected", ["environmentId": "synthetic-selected-tunnel"], [online])
         ]
         for (name, params, machines) in fixtures {
             let model = SettingsMemoryRouteViewModel(params: params, machines: machines, client: PreviewGoatCoreClient())
