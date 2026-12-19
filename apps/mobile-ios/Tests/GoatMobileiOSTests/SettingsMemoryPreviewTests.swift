@@ -27,6 +27,10 @@ struct SettingsMemoryPreviewTests {
         #expect(forgotten.removedFiles == ["USER.md"])
         let after = try await client.searchMemory(environmentID: environment, query: "Synthetic")
         #expect(after.hits.isEmpty)
+        let prompt = try await client.loadMemoryEffectivePrompt(environmentID: environment)
+        #expect(!prompt.rendered.contains("Synthetic memory body"))
+        let history = try await client.listMemoryHistoryRuns(environmentID: environment, limit: 100)
+        #expect(!history.flatMap(\.files).contains { $0.unifiedDiff.contains("Synthetic memory body") })
     }
     @Test func previewRemoveUndoAndRevisionConflict() async throws {
         let client = PreviewGoatCoreClient()
@@ -43,6 +47,16 @@ struct SettingsMemoryPreviewTests {
         } catch { }
         let current = try await client.readMemoryFile(environmentID: environment, path: original.path, includeHistory: false)
         #expect(current.content == original.content)
+    }
+
+    @Test func previewPromptFollowsTheCurrentFile() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let document = try await client.readMemoryFile(environmentID: environment, path: "USER.md", includeHistory: false)
+        _ = try await client.writeMemoryFile(environmentID: environment, path: document.path, content: "Updated body", baseRevision: document.revision)
+        let prompt = try await client.loadMemoryEffectivePrompt(environmentID: environment)
+        #expect(prompt.rendered.contains("Updated body"))
+        #expect(!prompt.rendered.contains("Synthetic memory body"))
     }
     @Test func settingsFeedReflectsMutations() async throws {
         let client = PreviewGoatCoreClient()
