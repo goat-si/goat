@@ -173,6 +173,14 @@ internal fun assertIdentifierString(field: String, value: String): String {
 }
 
 /**
+ * Unicode White_Space (Rust char::is_whitespace): the 25 scalars the contract lists in text_vectors.json
+ * (goat2 6c9e189b4f, #6768). Java's Character.isWhitespace is a different set, so the list is explicit.
+ */
+internal val GENUI_WHITE_SPACE_SCALARS: List<Int> =
+    listOf(0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x85, 0xA0, 0x1680) + (0x2000..0x200A).toList() +
+        listOf(0x2028, 0x2029, 0x202F, 0x205F, 0x3000)
+
+/**
  * Exact port of Rust `has_protocol_relative_url` (`crates/goat2-contracts/src/genui/validate.rs:79-110`):
  * expects ASCII-lowercased [lower]; blocks protocol-relative URLs after ASCII boundaries while
  * preserving `// code comments`.

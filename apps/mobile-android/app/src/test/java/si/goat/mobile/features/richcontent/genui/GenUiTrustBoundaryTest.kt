@@ -250,12 +250,9 @@ class GenUiTrustBoundaryTest {
             "docs/~draft.md" to "docs/~draft.md",
             "a/b/c.txt" to "a/b/c.txt",
             "src\\main.kt" to "src/main.kt",
-            // N16-206: contract validate_genui_relative_path blocks only file: and single-letter drives,
-            // not general RFC 3986 schemes.
-            "src:main.rs" to "src:main.rs",
-            "mailto:x" to "mailto:x",
-            "http:foo/bar" to "http:foo/bar",
-            "custom+scheme-1.0:foo" to "custom+scheme-1.0:foo",
+            // Contract at goat2 6c9e189b4f (#6768): a leading URI scheme is refused (see rejectedUnsafe), a colon
+            // later in the path is not.
+            "src/main.rs:12" to "src/main.rs:12",
             "a".repeat(512) to "a".repeat(512),
             // 170 Korean chars = 510 UTF-8 bytes + 2 ASCII = 512 UTF-8 bytes
             ("가".repeat(170) + "ab") to ("가".repeat(170) + "ab"),
@@ -265,6 +262,11 @@ class GenUiTrustBoundaryTest {
         }
 
         val rejectedUnsafe = listOf(
+            "src:main.rs",
+            "mailto:x",
+            "http:foo/bar",
+            "custom+scheme-1.0:foo",
+            "\u212Aey:x",
             "~",
             "~/x",
             "~user/file.txt",
