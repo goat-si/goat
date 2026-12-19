@@ -44,6 +44,7 @@ struct SettingsAutoSettleApplyTests {
         await waitUntil { host.isHeld }
         #expect(host.isHeld)
         #expect(!model.showsAcrossEnvironments, "RN hides the row while a write is pending")
+        #expect(model.hostControlsDisabled, "P17B-10: the Usage limits and Auto-settle controls are disabled while writing")
         await model.applyAutoSettleDefaults()
         #expect(host.applyCalls == 1, "a second tap while the first apply is in flight does nothing")
 
