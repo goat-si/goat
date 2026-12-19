@@ -13,7 +13,7 @@ final class I08MediaPresentationTests: XCTestCase {
         XCTAssertEqual(SentMediaPresentation.visible(items, inline: []), items)
     }
 
-    func testPDFVideoAndAudioGetDedicatedPresentations() {
+    @MainActor func testPDFVideoAndAudioGetDedicatedPresentations() async {
         XCTAssertEqual(SentMediaPresentation.kind(item("application/pdf")), .pdf)
         XCTAssertEqual(SentMediaPresentation.kind(item("video/mp4")), .video)
         XCTAssertEqual(SentMediaPresentation.kind(item("Audio/Mpeg; codecs=mp3")), .audio)

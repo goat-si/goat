@@ -147,7 +147,7 @@ public struct ThreadMessageCardView: View {
                 fallbackMaxWidth: ThreadRNFeedStyle.userBubbleFallbackMaxWidth
             ) {
                 messageBodyContent(isMutedProse: false, insideBorderedSurface: true)
-                    .threadMessageAttachments(message.attachments)
+                    .threadMessageAttachments(message.attachments, inlineAttachmentIDs: message.inlineAttachmentIDs)
                     .padding(.horizontal, ThreadRNFeedStyle.userBubbleHorizontalPadding)
                     .padding(.vertical, ThreadRNFeedStyle.userBubbleVerticalPadding)
                     .background(ThreadRNFeedStyle.userBubble(for: palette).color)

@@ -68,6 +68,8 @@ public struct ThreadMessageAttachmentsView: View {
 
     public let attachments: [ThreadMessageAttachment]
     public let threadRef: GoatThreadRef?
+    public let inlineAttachmentIDs: Set<String>
+    @State private var preview: ThreadMessageAttachment?
 
     public static let imageUnavailableLabel = "Image unavailable"
     private static let maxCollageWidth: CGFloat = 320
@@ -80,7 +82,8 @@ public struct ThreadMessageAttachmentsView: View {
     private static let defaultLoneAspectRatio: CGFloat = 4.0 / 3.0
     private static let fileCardMaxWidth: CGFloat = 280
 
-    public init(attachments: [ThreadMessageAttachment], threadRef: GoatThreadRef? = nil) {
+    public init(attachments: [ThreadMessageAttachment], threadRef: GoatThreadRef? = nil, inlineAttachmentIDs: Set<String> = []) {
+        self.inlineAttachmentIDs = inlineAttachmentIDs
         self.attachments = attachments
         self.threadRef = threadRef
     }
@@ -90,13 +93,22 @@ public struct ThreadMessageAttachmentsView: View {
     }
 
     public var body: some View {
-        let resolvedEntries = Self.entries(for: SentMediaPresentation.visible(attachments, inline: []), navigator: navigator, threadRef: resolvedThreadRef)
+        let visible = SentMediaPresentation.visible(attachments, inline: inlineAttachmentIDs)
+        let resolvedEntries = Self.entries(for: visible, navigator: sentAttachmentLoader == nil ? nil : navigator, threadRef: resolvedThreadRef)
         let imageEntries = resolvedEntries.filter { $0.attachment.kind == .image }
         let otherEntries = resolvedEntries.filter { $0.attachment.kind != .image }
 
         if !resolvedEntries.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                if !imageEntries.isEmpty {
+                if !inlineAttachmentIDs.isEmpty && !imageEntries.isEmpty {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 96), spacing: 8)], alignment: .leading, spacing: 8) {
+                        ForEach(imageEntries) { entry in
+                            imageTile(entry, decoded: entry.attachment.localPreviewData.flatMap(Self.decodeLocalImage), fillSlot: true)
+                                .frame(width: 96, height: 96)
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                    }
+                } else if !imageEntries.isEmpty {
                     imageCollage(imageEntries)
                 }
                 ForEach(otherEntries) { entry in
@@ -110,6 +122,18 @@ public struct ThreadMessageAttachmentsView: View {
                     }
                 }
             }
+            #if os(iOS)
+            .fullScreenCover(item: $preview) { item in gallery(item) }
+            #else
+            .sheet(item: $preview) { item in gallery(item) }
+            #endif
+        }
+    }
+
+    @ViewBuilder private func gallery(_ item: ThreadMessageAttachment) -> some View {
+        if let thread = resolvedThreadRef, let loader = sentAttachmentLoader {
+            let pages = item.kind == .image ? attachments.filter { $0.kind == .image } : [item]
+            SentMediaGallery(thread: thread, items: pages, loader: loader, selected: item.id)
         }
     }
 
@@ -330,8 +354,8 @@ public struct ThreadMessageAttachmentsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Retry loading \(entry.title)")
-            } else if image != nil, let route = entry.tapRoute, let navigator {
-                Button { _ = navigator.navigate(route) } label: { tile }
+            } else if image != nil, entry.tapRoute != nil {
+                Button { preview = entry.attachment } label: { tile }
                     .buttonStyle(.plain)
                     .accessibilityLabel(entry.accessibilityLabel)
                     .accessibilityAddTraits(.isImage)
@@ -389,14 +413,12 @@ public struct ThreadMessageAttachmentsView: View {
         )
         .padding(.vertical, 4)
 
-        if let route = entry.tapRoute, let navigator {
-            Button {
-                _ = navigator.navigate(route)
-            } label: {
-                card
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(entry.accessibilityLabel)
+        if let route = entry.tapRoute, let navigator, let thread = resolvedThreadRef, let loader = sentAttachmentLoader {
+            SentAttachmentActions(thread: thread, item: entry.attachment, loader: loader) {
+                if Self.isPDF(entry.attachment) { preview = entry.attachment }
+                else { _ = navigator.navigate(route) }
+            } label: { card }
+            .id(SentAttachmentTileIdentity(thread: thread, attachment: entry.attachment, hasLoader: true))
             .accessibilityValue(entry.accessibilityValue ?? "")
         } else {
             card
@@ -487,13 +509,14 @@ public extension View {
     @ViewBuilder
     func threadMessageAttachments(
         _ attachments: [ThreadMessageAttachment],
-        threadRef: GoatThreadRef? = nil
+        threadRef: GoatThreadRef? = nil,
+        inlineAttachmentIDs: Set<String> = []
     ) -> some View {
-        if attachments.isEmpty {
+        if SentMediaPresentation.visible(attachments, inline: inlineAttachmentIDs).isEmpty {
             self
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                ThreadMessageAttachmentsView(attachments: attachments, threadRef: threadRef)
+                ThreadMessageAttachmentsView(attachments: attachments, threadRef: threadRef, inlineAttachmentIDs: inlineAttachmentIDs)
                 self
             }
         }
