@@ -3,7 +3,8 @@ import Foundation
 
 @MainActor
 private final class SettingsAccountPreviewService: SettingsAccountServing {
-    let status: SettingsAccountStatus
+    /// Sign out and Unbind change it the way the host does (RN goat2AccountClient.ts), so a demo walk sees the tap land.
+    private var status: SettingsAccountStatus
     /// Revoke removes a session or device, so a device walk sees the tap land.
     private var sessions = [
         SettingsWebSession(id: "web-1", origin: "https://goat.example", browserLabel: "Safari", ipRegion: "Seoul", connected: true, expiresAt: Date().addingTimeInterval(3600)),
@@ -11,8 +12,14 @@ private final class SettingsAccountPreviewService: SettingsAccountServing {
     private var devices = [SettingsMeshDevice(id: "phone-1", name: "Jun's iPhone", kind: .phone, platform: "ios", connected: true)]
     init(_ status: SettingsAccountStatus) { self.status = status }
     func loadStatus(machineID: String) async throws -> SettingsAccountStatus { status }
-    func logout(machineID: String) async throws -> SettingsAccountStatus { status }
-    func unbind(machineID: String) async throws -> SettingsAccountStatus { status }
+    func logout(machineID: String) async throws -> SettingsAccountStatus {
+        status = SettingsAccountPreviewFixtures.signedOutStatus
+        return status
+    }
+    func unbind(machineID: String) async throws -> SettingsAccountStatus {
+        status.meshBound = false
+        return status
+    }
     func deleteAccount(machineID: String, phrase: String, email: String?) async throws -> SettingsAccountDeleteOutcome {
         SettingsAccountDeleteOutcome(deleted: false, inFlight: false, message: nil, steps: [], partialWarnings: [], status: status)
     }
