@@ -1,4 +1,9 @@
 import { UNFINISHED_DRIVE_PATH } from "@goat2/shared/markdownWindowsPaths";
+import {
+  lengthAfterTrimmingTrailingSpaces,
+  removeHorizontalSpaceBeforeNewlines,
+  wrapInlineMarker,
+} from "./markdownClipboardLinear";
 
 const SKIPPED_TAGS = new Set(["BUTTON", "INPUT", "SCRIPT", "STYLE", "TEMPLATE"]);
 const SKIPPED_CLASS_NAMES = ["select-none", "sr-only"];
@@ -25,13 +30,6 @@ function isSkippedElement(element: Element): boolean {
   if (SKIPPED_TAGS.has(element.tagName) || element.localName === "svg") return true;
   if (element.getAttribute("aria-hidden") === "true") return true;
   return SKIPPED_CLASS_NAMES.some((className) => element.classList.contains(className));
-}
-
-function wrapInlineMarker(content: string, marker: string): string {
-  const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(content);
-  const core = match?.[2] ?? "";
-  if (!core) return content;
-  return `${match?.[1] ?? ""}${marker}${core}${marker}${match?.[3] ?? ""}`;
 }
 
 // Highlighter spans or newlines identify block code even when its pre wrapper was not copied.
@@ -497,7 +495,7 @@ function tidyMarkdown(markdown: string): string {
   return parts
     .map((part, index) => {
       if (index % 2 === 1) return part;
-      let prose = part.replace(/[ \t]+(?=\n)/g, "").replace(/\n{3,}/g, "\n\n");
+      let prose = removeHorizontalSpaceBeforeNewlines(part).replace(/\n{3,}/g, "\n\n");
       if (index === 0) prose = prose.trimStart();
       if (index === last) prose = prose.trimEnd();
       return prose;
@@ -669,7 +667,7 @@ function htmlCellContent(cell: Element): string {
       }
       const escaped = escapeHtml(text).replaceAll("\u00a0", "&nbsp;");
       // Only ordinary spaces are trimmed by the original serializer.
-      const ordinaryEnd = escaped.replace(/ +$/, "").length;
+      const ordinaryEnd = lengthAfterTrimmingTrailingSpaces(escaped);
       if (ordinaryEnd > 0) {
         htmlParts.push(" ".repeat(trailingSpaces), escaped.slice(0, ordinaryEnd));
         trailingSpaces = escaped.length - ordinaryEnd;
