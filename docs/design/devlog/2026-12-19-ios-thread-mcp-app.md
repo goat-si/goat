@@ -280,3 +280,33 @@ relay blocked (`SecurityError`), WebContent killed once (fresh restart) and twic
 Open, not in the findings: RN asks with a system alert (`Dialog.alert`, `McpAppWebView.tsx:173-185`); native uses a full sheet,
 because an alert's button runs before the alert has gone and would reopen P1-2. NOT RUN: a live host pass (the live client does not
 conform to `GoatCoreMcpAppClient` yet).
+## Full independent report and fix-check (round 2) on `dacde50f96`
+
+The fix-check closed P0, P1-1, P1-2, P1-3, P1-4 and P1-6. It reopened P1-5 because a request id was not bounded. It also asked for the round-1
+P2s that touch the trust boundary, navigation, consent, files and limits. Every row was checked against source and RN; each red is named in its commit.
+
+| Row | Fix | Test |
+|---|---|---|
+| P1-5 ids | The relay sends a request's id only when it is a string of at most 256 characters or a finite number; the coordinator and the host bound it again; the host checks the byte count before any parse; an oversized message or a missing or oversized id is answered `id: null` with a fixed message, never echoed | `testAHugeRequestIdIsNeverParsedOrEchoed`, `testALongRequestIdIsRefusedWithoutEcho`, `testAMessageOver256KiBIsRefusedWithoutParsing`, `testOversizedRelayMessagesAndIdsAreRejectedWithoutTheirId` |
+| P2-1 navigation | fragments ignored; the asset must be http(s) with a host and no credentials or control characters; only the demo client may load a `data:` document | `testNavigationIgnoresFragmentsAndRefusesUnsafeAssets`, `testOnlyTheDemoMayLoadAnInlineDocument` |
+| P2-2 relay | constant-time secret, generation must be a number and source a real boolean, handler name, web view identity and `about:blank` sender checked, posts and size changes bound to the document | `testTheEnvelopeRefusesBooleanGenerationAndNumericSource`, `testOnlyTheRelayOnItsOwnPageIsHeard` |
+| P2-3 lifecycle | `stop()` shows loading; a view that leaves releases its pool slot (MCP app and live visual); the feed moves the pool with scene phase and memory warnings and gives on-screen slots back | `testAStoppedDocumentShowsLoading`, `testThePoolFollowsTheViewsAndTheApp` |
+| P2-4 media | tap-to-play media, inline playback, transparent web view | `testMediaNeedsATap` |
+| P2-5 files | a dot-only name saves as `attachment`; a closed share sheet answers the download as RN does | `testADotOnlyDownloadNameIsSaved`, `testADownloadIsAnsweredByHowTheShareSheetClosed` |
+| P2-7 late result | a result is counted only when a host took it | `testAResultReadWithoutAHostIsReadAgain` |
+| P2-9 dispose | a gone document cancels its requests | `testDisposeCancelsRequestsInFlight` |
+| New P2: cancelled loads | `NSURLErrorCancelled` is not a failure | `testACancelledLoadIsNotAFailure` |
+| New P2: closing modal | the share sheet waits once for a closing modal, then answers unavailable | UIKit only; NOT RUN on a simulator (see below) |
+| New P2: detach | a released web view drops its delegates and user scripts | `testANewDocumentReplacesTheWebViewInPlace` |
+| P3-1, P3-2, P3-3, P3-4 | null arguments read as empty; non-JSON answered by the relay; refusals read as RN's messages; unused parameter removed | `testNullToolArgumentsAreEmpty`, `testTheRelayEnvelope`, `testRefusalPreservesWireReasonAndReadsLikeRN` |
+
+Follow-ups (not in this PR):
+- P2-6, closed state ("The <server> app was closed" with "Show app"). It is visible parity, not a boundary, and needs RN's copy and button checked against the design.
+- P2-8, host context and frame URL parity (`userAgent`, five CSS variables, `?goat-color-scheme=`, the 420 pt first height, `prefersBorder`, server-named placeholders and labels). These are visual and layout parity, and the font and radius variables need the design token mapping.
+- The rest of P2-5: the share sheet uses the file's extension, not the app's `mimeType`. The extension decides the type on iOS, so this changes no consent or file path.
+- RN asks with a system alert and native uses a sheet: an alert runs its button before it closes, which would reopen P1-2.
+
+Rebuttal, P3-5: the #6680 review follow-ups on this branch were assigned to this PR by the coordinator, so they stay.
+
+NOT RUN: the two simulator steps the fix-check asks for (a 3 MB request id and a download named `..`). `GOAT Dev iPhone` was held by another lane
+(`control_lock_denied`), so they go through the coordinator as a gate request. The share-sheet wait for a closing modal is UIKit only and has no macOS test.

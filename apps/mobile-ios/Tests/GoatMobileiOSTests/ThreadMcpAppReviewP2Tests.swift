@@ -59,8 +59,10 @@ final class ThreadMcpAppReviewP2Tests: XCTestCase {
         let host = ThreadMcpAppHost(options: ThreadMcpAppHostOptions(
             hostVersion: "1", sandbox: [:], post: { _ in }, hostContext: { [:] },
             callTool: { _, _ in
-                do { try await Task.sleep(for: .seconds(30)) } catch { cancelled = true; throw error }
-                return [:]
+                // Never answers on its own; only cancellation ends it.
+                for await _ in AsyncStream<Int>({ _ in }) {}
+                cancelled = Task.isCancelled
+                throw CancellationError()
             },
             readResource: { _ in [:] }, openLink: { _ in }, sendMessage: { _ in }, updateModelContext: { _, _ in },
             requestDisplayMode: { $0 }, downloadFile: { _ in }, onRequestTeardown: {}, onSizeChanged: { _, _ in }))
