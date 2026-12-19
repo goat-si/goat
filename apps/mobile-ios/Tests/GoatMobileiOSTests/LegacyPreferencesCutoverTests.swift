@@ -18,19 +18,17 @@ final class LegacyPreferencesCutoverTests: XCTestCase {
     private var suiteName: String!
     private var secure = SecureItems()
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("prefs-cutover-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         suiteName = "prefs-cutover-\(UUID().uuidString)"
         secure = SecureItems()
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         GoatCoreLog.setTestSink(nil)
         UserDefaults().removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: dir)
-        super.tearDown()
     }
 
     private var dbPath: String { dir.appendingPathComponent("goat-client.db").path }

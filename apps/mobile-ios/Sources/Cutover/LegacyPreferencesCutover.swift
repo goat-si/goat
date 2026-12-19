@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Copies RN's `goat.preferences` into the native document on the first launches after cutover (C4).
 ///
@@ -10,7 +11,7 @@ import Foundation
 ///   validation, nothing is written and the next launch retries; an older source is never used in its place.
 /// - Fill per top-level key: every RN key the native document does not have is copied; a key native already has is
 ///   never touched, and nothing inside a value is merged.
-/// - Reads and validation run off the main actor; only the fill and the sentinel run on it.
+/// - Reads and validation run off the main actor; the observed preference update runs on it.
 /// - Nothing on the RN side is deleted or changed. Logs carry the source, key counts and an outcome category only.
 /// - It never blocks startup: failures are logged and retried while the sentinel is absent.
 public struct LegacyPreferencesCutover: Sendable {
@@ -145,7 +146,8 @@ public struct LegacyPreferencesCutover: Sendable {
               let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
               let payload = object["payload"] as? String,
               let number = object["updatedAt"] as? NSNumber,
-              let updatedAt = Int64(exactly: number.doubleValue.rounded()) else { return nil }
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let updatedAt = Int64(exactly: number.doubleValue), updatedAt >= 0 else { return nil }
         return (payload, updatedAt)
     }
 

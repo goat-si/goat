@@ -17,7 +17,11 @@ public final class UserDefaultsPreferenceStorage: SettingsPreferenceStorage {
     }
 
     public func loadData() -> Data? {
-        defaults.data(forKey: Self.key)
+        guard let value = defaults.object(forKey: Self.key) else { return nil }
+        if let data = value as? Data { return data }
+        if let string = value as? String { return Data(string.utf8) }
+        // A value of another type exists. Keep it protected from a cutover overwrite.
+        return Data()
     }
 
     public func saveData(_ data: Data) {
@@ -80,6 +84,10 @@ public final class SettingsPreferences {
     func fillMissingTopLevelKeys(fromJSON payload: String) -> (copied: Int, kept: Int)? {
         guard let source = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { return nil }
         var object = storedObject
+        if let current = storage.loadData() {
+            guard let fresh = try? JSONSerialization.jsonObject(with: current) as? [String: Any] else { return nil }
+            object = fresh
+        }
         var copied = 0
         var kept = 0
         for (key, value) in source {
@@ -90,10 +98,15 @@ public final class SettingsPreferences {
                 kept += 1
             }
         }
-        guard copied > 0 else { return (0, kept) }
+        guard copied > 0 else {
+            storedObject = object
+            document = SettingsPreferenceDocument(jsonObject: object)
+            return (0, kept)
+        }
         guard JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return nil }
         storage.saveData(data)
+        guard storage.loadData() == data else { return nil }
         storedObject = object
         document = SettingsPreferenceDocument(jsonObject: object)
         return (copied, kept)

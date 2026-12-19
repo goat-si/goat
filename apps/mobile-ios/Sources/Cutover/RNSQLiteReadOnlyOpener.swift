@@ -18,7 +18,7 @@ enum RNSQLiteReadOnlyOpener {
 
     static func open(path: String, fileManager: FileManager = .default) throws -> OpaquePointer {
         let hasWAL = fileManager.fileExists(atPath: path + "-wal")
-        if !hasWAL, let size = (try? fileManager.attributesOfItem(atPath: path + "-journal"))?[.size] as? NSNumber,
+        if let size = (try? fileManager.attributesOfItem(atPath: path + "-journal"))?[.size] as? NSNumber,
            size.intValue > 0 {
             throw OpenFailure(sqliteCode: SQLITE_BUSY)
         }
@@ -30,7 +30,15 @@ enum RNSQLiteReadOnlyOpener {
             if let db { sqlite3_close_v2(db) }
             throw OpenFailure(sqliteCode: result)
         }
-        _ = sqlite3_exec(opened, "PRAGMA busy_timeout = 1000;", nil, nil, nil)
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_db_readonly(opened, "main") == 1,
+              sqlite3_exec(opened, "PRAGMA query_only=ON", nil, nil, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(opened, "PRAGMA query_only", -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW, sqlite3_column_int(statement, 0) == 1 else {
+            sqlite3_close_v2(opened)
+            throw OpenFailure(sqliteCode: SQLITE_READONLY)
+        }
         return opened
     }
 }

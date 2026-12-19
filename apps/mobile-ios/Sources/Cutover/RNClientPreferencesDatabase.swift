@@ -56,10 +56,15 @@ public struct RNClientPreferencesDatabase {
         defer { sqlite3_finalize(stmt) }
         switch sqlite3_step(stmt) {
         case SQLITE_ROW:
-            guard sqlite3_column_type(stmt, 0) == SQLITE_TEXT, let text = sqlite3_column_text(stmt, 0) else {
+            guard sqlite3_column_type(stmt, 0) == SQLITE_TEXT,
+                  sqlite3_column_type(stmt, 1) == SQLITE_INTEGER,
+                  sqlite3_column_int64(stmt, 1) >= 0,
+                  sqlite3_column_bytes(stmt, 0) <= LegacyPreferencesCutover.maxPayloadBytes,
+                  let text = sqlite3_column_text(stmt, 0),
+                  let payload = String(bytes: UnsafeBufferPointer(start: text, count: Int(sqlite3_column_bytes(stmt, 0))), encoding: .utf8) else {
                 throw ReadError.unreadable
             }
-            return Row(payload: String(cString: text), updatedAt: sqlite3_column_int64(stmt, 1))
+            return Row(payload: payload, updatedAt: sqlite3_column_int64(stmt, 1))
         case SQLITE_DONE:
             return nil
         default:
