@@ -20,7 +20,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     let memorySettings = PreviewMemorySettingsBacking()
     let memoryFiles = PreviewMemoryFilesBacking()
     let legacyMemoryProjects = PreviewLegacyMemoryProjectBacking()
-    let legacyMemory = PreviewLegacyMemoryBacking()
+    let legacyMemory: PreviewLegacyMemoryBacking
 
     private var _forcedError: GoatCoreError?
     private var _simulateOfflineForThreadIDs: Set<String> = []
@@ -42,8 +42,10 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     public init(
         snapshot: WorkspaceSnapshot = PreviewGoatCoreFixtures.sampleSnapshot,
         page2Threads: [ThreadSummary] = PreviewGoatCoreFixtures.samplePage2Threads,
-        messagesByThreadID: [String: [ThreadMessageItem]] = PreviewGoatCoreFixtures.sampleMessagesByThreadID
+        messagesByThreadID: [String: [ThreadMessageItem]] = PreviewGoatCoreFixtures.sampleMessagesByThreadID,
+        legacyMemoryFixture: PreviewLegacyMemoryFixture = .userAuthored
     ) {
+        self.legacyMemory = PreviewLegacyMemoryBacking(fixture: legacyMemoryFixture)
         self.snapshot = snapshot
         self.page2Threads = page2Threads
         self.messagesByThreadID = messagesByThreadID

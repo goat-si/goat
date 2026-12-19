@@ -1,5 +1,12 @@
 import Foundation
 
+/// Synthetic cases from apps/mobile/src/testing/memoryNativeHarness.tsx:495-521 and
+/// apps/mobile/src/features/settings/SettingsMemoryRouteScreen.test.tsx:517-545.
+public enum PreviewLegacyMemoryFixture: Sendable {
+    case userAuthored
+    case threadEvidence
+}
+
 // apps/mobile/src/testing/memoryNativeHarness.tsx:495-521 and
 // apps/mobile/src/features/settings/MemoryRouteFixtures.ts:176-185.
 final class PreviewLegacyMemoryBacking: @unchecked Sendable {
@@ -19,10 +26,22 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     private var revisionOperationId = "00000000-0000-4000-8000-000000000005"
     private var revisionParents: [String] = []
     private var deleteOperationId: String?
-    private var payload: GoatCoreLegacyMemoryPayload? = .init(text: "Synthetic memory body", evidence: [.init(origin: "user", messageIds: [])], derivedFromMemoryRevisions: [])
+    private var payload: GoatCoreLegacyMemoryPayload?
     private var completed: [String: Completed] = [:]
     private var historyRecords: [GoatCoreLegacyMemoryHistoryRevision] = []
     private var changeSubscribers: [UUID: ChangeContinuation] = [:]
+
+    init(fixture: PreviewLegacyMemoryFixture) {
+        let evidence: GoatCoreLegacyMemoryEvidence
+        switch fixture {
+        case .userAuthored:
+            evidence = .init(origin: "user", messageIds: [])
+        case .threadEvidence:
+            evidence = .init(origin: "thread", sourceThread: .init(environmentId: "synthetic-selected-tunnel", threadId: "synthetic-source-thread"),
+                watermark: .init(fromEventId: "e1", toEventId: "e2", throughSequence: 2), messageIds: ["synthetic-message"])
+        }
+        payload = .init(text: "Synthetic memory body", evidence: [evidence], derivedFromMemoryRevisions: [])
+    }
 
     func subscribe(environmentID: String, memorySpaceID: String) throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {
         guard environmentID == "synthetic-selected-tunnel", memorySpaceID == "00000000-0000-4000-8000-000000000001" else {
@@ -43,6 +62,21 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
         let signal = GoatCoreLegacyMemoryChangeSignal(memorySpaceId: memorySpaceID, projectionWatermark: projectionWatermark,
             kind: kind, memoryId: memoryID)
         for continuation in changeSubscribers.values { continuation.yield(signal) }
+    }
+
+    func readSource(environmentID: String, input: GoatCoreLegacyMemoryReadSourceInput) throws -> GoatCoreLegacyMemorySourcePage {
+        try lock.withLock {
+            guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
+                  input.memoryId == "00000000-0000-4000-8000-000000000002", input.cursor == nil, (1...100).contains(input.limit),
+                  input.sourceThread == .init(environmentId: environmentID, threadId: "synthetic-source-thread"),
+                  input.messageIds == ["synthetic-message"], !forgotten,
+                  let evidence = payload?.evidence.first(where: { $0.origin == "thread" && $0.sourceThread == input.sourceThread && $0.messageIds == input.messageIds }),
+                  let watermark = evidence.watermark else {
+                throw GoatCoreError.rpcFailure(message: "Preview memory source is unavailable")
+            }
+            return GoatCoreLegacyMemorySourcePage(sourceThread: input.sourceThread, watermark: watermark,
+                messages: [.init(messageId: "synthetic-message", text: "Synthetic original body")], nextCursor: nil)
+        }
     }
 
     func read(environmentID: String, input: GoatCoreLegacyMemoryReadInput) throws -> GoatCoreLegacyMemoryItem {
@@ -170,8 +204,8 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                   input.memoryId == "00000000-0000-4000-8000-000000000002", input.scope == scope,
                   input.assertionKind == "fact", input.baseBoundary == nil,
                   !input.payload.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  input.payload.evidence == [.init(origin: "user", messageIds: [])],
-                  input.payload.derivedFromMemoryRevisions.isEmpty else {
+                  let existing = payload, input.payload.evidence == existing.evidence,
+                  input.payload.derivedFromMemoryRevisions == existing.derivedFromMemoryRevisions else {
                 throw GoatCoreError.rpcFailure(message: "Unsupported Preview memory edit")
             }
             if let previous = completed[input.operationId] {
