@@ -3,6 +3,16 @@ import Testing
 
 @Suite("Settings Memory preview")
 struct SettingsMemoryPreviewTests {
+    @Test func previewSearchAndForgetFollowCurrentFiles() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let search = try await client.searchMemory(environmentID: environment, query: "Synthetic")
+        #expect(search.hits.map(\.path) == ["USER.md"])
+        let forgotten = try await client.forgetMemoryFile(environmentID: environment, path: "USER.md")
+        #expect(forgotten.removedFiles == ["USER.md"])
+        let after = try await client.searchMemory(environmentID: environment, query: "Synthetic")
+        #expect(after.hits.isEmpty)
+    }
     @Test func previewRemoveUndoAndRevisionConflict() async throws {
         let client = PreviewGoatCoreClient()
         let environment = "synthetic-selected-tunnel"
