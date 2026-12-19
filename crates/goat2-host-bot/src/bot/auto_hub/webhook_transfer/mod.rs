@@ -27,7 +27,8 @@ use goat2_host_core::gateway::transfer::StagedWebhookImport;
 use goat2_host_core::gateway::webhooks::WebhookSecret;
 use goat2_host_ports::scheduled_tasks::webhook_transfer::{
     activate_imported_webhook_task, import_webhook_task, lock_webhook_task_for_export,
-    release_webhook_task_lock, retire_transferred_webhook_task, snapshot_webhook_task,
+    owner_webhook_writes, release_webhook_task_lock, retire_transferred_webhook_task,
+    snapshot_webhook_task, webhook_task_transfer_lock,
 };
 use goat2_pen_proto::identity::{self, PenIdentity};
 
@@ -217,6 +218,11 @@ pub fn export_portable_webhook(
             journal
         }
     };
+    // Serialized with owner routine writes: one already committed finishes its gateway sync before the lock and
+    // fence are taken (the bundle never pairs a new URL token with an old gateway credential), and one after them
+    // is refused at commit.
+    let owner_writes = owner_webhook_writes(source_data_dir);
+    let owner_writes_guard = owner_writes.lock().unwrap_or_else(|p| p.into_inner());
     // The task first (idempotent for this transfer): owner writes are refused from here, so the snapshot below is
     // the routine's final state on the source.
     if let Err(error) =
@@ -242,6 +248,7 @@ pub fn export_portable_webhook(
             _ => TransferError::Gateway,
         });
     }
+    drop(owner_writes_guard);
     if let Err(error) = relay.hold(&request.task_id, &binding) {
         // Once a bundle has left (Exported) the fence is never released locally: only the relay can prove the
         // target never activated (recovery or an abort with relay proof).
@@ -495,8 +502,15 @@ pub fn stage_portable_webhook(
             _ => TransferError::ScheduledTasks,
         };
         if mapped == TransferError::TaskAlreadyExists {
-            // The import transaction wrote nothing. Drop this transfer's fence and mark this without deleting the
-            // pre-existing generation.
+            // The import transaction wrote nothing. A task this transfer holds is its own earlier attempt (a retry
+            // with another snapshot): roll it back like recovery does. Any other task is left as it is.
+            let own_import = webhook_task_transfer_lock(target_data_dir, &bundle.task.task.id)
+                .map_err(|_| TransferError::ScheduledTasks)?
+                .is_some_and(|(holder, _)| holder == bundle.transfer_id);
+            if own_import {
+                recovery::rollback(target_data_dir, gateway, journal)?;
+                return Err(TransferError::InvalidState);
+            }
             gateway
                 .discard_activated_webhook_import(&bundle.transfer_id, &bundle.config.webhook_id)
                 .map_err(|_| TransferError::Gateway)?;
@@ -591,6 +605,7 @@ fn finish_activation(
     // Order matters for delivery safety: the endpoint goes live fenced (ingress answers a retryable 503, the
     // consumer skips it), the relay re-binds, the task is enabled, and only then does one gateway transaction make
     // the staged rows visible and drop the fence. A consumer pass can never meet a promoted row of a disabled task.
+    // The transfer keeps the task (owner writes refused) until promotion has finished, and hands it over last.
     let staged = gateway
         .staged_webhook_transfer(&journal.transfer_id)
         .map_err(|_| TransferError::Gateway)?;
@@ -630,6 +645,8 @@ fn finish_activation(
     gateway
         .promote_webhook_outbox_staging(&journal.transfer_id)
         .map_err(|_| TransferError::Gateway)?;
+    release_webhook_task_lock(target_data_dir, &journal.webhook_id, &journal.transfer_id)
+        .map_err(|_| TransferError::ScheduledTasks)?;
     journal.state = TransferJournalState::Activated;
     journal.save(target_data_dir)?;
     Ok(journal)

@@ -244,6 +244,24 @@ Two existing gateway tests changed their expectations. After retirement the fenc
 re-registering the retired id is refused, and a second gateway over the same store now sees another gateway's
 endpoint at once (`get_config` follows the store).
 
+### Round 2 of the delta review on `81de0060dd` (CHANGES_REQUIRED, five P1s)
+
+Astra 6.3 (high, default tier, same conversation) confirmed the five round-1 fixes and found five more gaps between
+the commits of the two databases. `AGENTS.md` allows at most two review rounds, so these fixes are coordinator-verified
+(failing-first tests and the fresh gates below) and are not reviewed again.
+
+| Round-2 finding | Fix | Red on `81de0060dd` -> green |
+|---|---|---|
+| Activation dropped the target task lock before gateway promotion, so a token rotation or delete in that window committed while the still-fenced gateway skipped it | `activate_imported_webhook_task` only enables the task. `finish_activation` releases the lock after `promote_webhook_outbox_staging`, and a replay enables again under the same lock | `the_target_task_stays_held_until_promotion_finishes` failed (rotation committed) |
+| Rollback dropped the gateway fence before deleting the imported task, so a crash in between let the boot routine sync register the inert endpoint and left the task locked | `recovery::rollback` deletes the task first (under the transfer lock) and drops the gateway fence and import last | `rollback_keeps_the_fence_until_the_imported_task_is_gone` failed (endpoint registered) |
+| A source export could land between an owner write's task commit and its gateway sync and pair the new URL token with the old gateway credential | `owner_webhook_writes(data_dir)` is one lock per data directory, held by `ScheduledTaskService` from commit through gateway sync and by the export while it takes the task lock and the gateway fence | `an_export_waits_for_an_owner_write_to_reach_the_gateway` failed (old secret with new token), 30/30 green runs after the fix |
+| A retry of a partly staged transfer with a different snapshot marked the journal rolled back but left the first attempt's task and lock | A conflicting import whose task this transfer holds is rolled back like recovery does, and any other task is left as it is | `a_conflicting_retry_cleans_up_this_transfers_own_import` failed (import left behind) |
+| Rollback deleted by task id and creation time, so a stale replay could delete a newer import of the same generation | `delete_task_generation` deletes only a task this transfer's lock holds, and is a no-op otherwise | `a_stale_rollback_never_deletes_a_newer_import` failed (newer import deleted) |
+
+Open P2 from round 2, left for fix-forward: `get_scheme` (used before verification by the URL-secret route in
+`goat2-host-core/src/gateway/mod.rs`) now reads the store on the async ingress task. Moving that lookup into the
+blocking verification step needs an edit to that handler beyond the one-line hook this lane may make there.
+
 ## Open Gaps
 
 1. Stage 2 (after P3-D): serve `webhook_ingress` from the relay listener, implement `HubUplink` over the Pen framing
@@ -251,6 +269,7 @@ endpoint at once (`get_config` follows the store).
    lookups, and replace the Auto-Hub `Stage2RelayUnavailable` adapter and the peer-key lookup with live ones.
 2. `publicWebhookBaseUrl` as a persisted `person_only` owner setting (contracts, settings registry, Settings UI).
 3. URL secret segment: endpoints cannot declare a URL secret yet, so the Hub refuses deliveries carrying one.
-4. P2/P3 notes for fix-forward: the Unix listener socket gets mode 0o600 right after bind (not before); the
+4. P2 from the round-2 delta review: the URL-secret route's `get_scheme` store read on the async ingress task (see above).
+5. P2/P3 notes for fix-forward: the Unix listener socket gets mode 0o600 right after bind (not before); the
    isolated listener keeps its own per-endpoint rate window, separate from the main router's; the sealed-secret
    code does not zero the X25519 shared secret after use.

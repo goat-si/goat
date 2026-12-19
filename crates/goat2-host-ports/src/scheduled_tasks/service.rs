@@ -44,8 +44,9 @@ pub struct ScheduledTaskService {
     webhook_sync: std::sync::OnceLock<Arc<dyn WebhookEndpointSync>>,
     /// Held from a routine write's commit through its gateway sync, so two overlapping writes
     /// reach the gateway in commit order and an older secret or token never overwrites a newer
-    /// one. Never held while waiting on [Self::store].
-    webhook_writes: Mutex<()>,
+    /// one. Never held while waiting on [Self::store]. Shared per data directory with Auto-Hub
+    /// webhook exports ([super::webhook_transfer::owner_webhook_writes]).
+    webhook_writes: Arc<Mutex<()>>,
     #[cfg(any(test, feature = "test-support"))]
     tick_claim_attempts: Arc<AtomicU64>,
 }
@@ -146,7 +147,7 @@ impl ScheduledTaskService {
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
             webhook_sync: std::sync::OnceLock::new(),
-            webhook_writes: Mutex::new(()),
+            webhook_writes: super::webhook_transfer::owner_webhook_writes(data_dir),
             #[cfg(any(test, feature = "test-support"))]
             tick_claim_attempts: Arc::new(AtomicU64::new(0)),
         }))
@@ -165,7 +166,7 @@ impl ScheduledTaskService {
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
             webhook_sync: std::sync::OnceLock::new(),
-            webhook_writes: Mutex::new(()),
+            webhook_writes: Arc::new(Mutex::new(())),
             #[cfg(any(test, feature = "test-support"))]
             tick_claim_attempts: Arc::new(AtomicU64::new(0)),
         }))

@@ -76,6 +76,7 @@ fn snapshot_round_trip_import_activation_and_source_retire() {
     record.pending_window = Some(false);
     record.firing_accepted = Some(true);
 
+    lock_webhook_task_for_export(&source_dir, "hook", "transfer-1").unwrap();
     let snapshot = snapshot_webhook_task(&source_dir, "hook").unwrap().unwrap();
     assert_eq!(snapshot.deliveries, vec![record]);
     assert_eq!(snapshot.admissions.len(), 1);
@@ -95,6 +96,7 @@ fn snapshot_round_trip_import_activation_and_source_retire() {
     assert_eq!(imported.deliveries, snapshot.deliveries);
     activate_imported_webhook_task(&target_dir, "hook", "transfer-1").unwrap();
     activate_imported_webhook_task(&target_dir, "hook", "transfer-1").unwrap();
+    assert!(release_webhook_task_lock(&target_dir, "hook", "transfer-1").unwrap());
     assert!(
         snapshot_webhook_task(&target_dir, "hook")
             .unwrap()
@@ -306,8 +308,8 @@ fn a_transfer_lock_refuses_owner_writes_until_it_is_released() {
     assert_eq!(webhook_task_transfer_lock(&dir, "hook").unwrap(), None);
 }
 
-/// The target's import is held by its transfer (no owner enable before activation); activation hands it over in
-/// the same transaction, and a replay after the owner changed it leaves it as the owner set it.
+/// The target's import is held by its transfer (no owner enable before activation or before promotion); the
+/// transfer hands it over last, and a replay after the owner changed it leaves it as the owner set it.
 #[test]
 fn an_import_is_held_until_activation_hands_it_to_the_owner() {
     let temp = tempfile::tempdir().unwrap();
@@ -335,6 +337,12 @@ fn an_import_is_held_until_activation_hands_it_to_the_owner() {
         Err(ScheduleError::Conflict(_))
     ));
     activate_imported_webhook_task(&dir, "hook", "transfer-1").unwrap();
+    assert!(tasks.get_task("hook").unwrap().unwrap().enabled);
+    assert!(matches!(
+        tasks.update_task(&tasks.get_task("hook").unwrap().unwrap()),
+        Err(ScheduleError::Conflict(_))
+    ));
+    assert!(release_webhook_task_lock(&dir, "hook", "transfer-1").unwrap());
     assert_eq!(webhook_task_transfer_lock(&dir, "hook").unwrap(), None);
     let mut paused = tasks.get_task("hook").unwrap().unwrap();
     assert!(paused.enabled);
@@ -342,4 +350,33 @@ fn an_import_is_held_until_activation_hands_it_to_the_owner() {
     tasks.update_task(&paused).unwrap();
     activate_imported_webhook_task(&dir, "hook", "transfer-1").unwrap();
     assert!(!tasks.get_task("hook").unwrap().unwrap().enabled);
+}
+
+/// Round 2, finding 5: a stale rollback replay of an earlier transfer never deletes a newer import of the same task
+/// generation (portable imports keep the creation time); rollback acts only under its own transfer lock.
+#[test]
+fn a_stale_rollback_never_deletes_a_newer_import() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("target");
+    let _target = store(&dir);
+    let snapshot = WebhookTaskSnapshot {
+        task: task("hook", 100),
+        admissions: vec![],
+        deliveries: vec![delivery("delivery-1", "hook")],
+        capture_armed_at_ms: None,
+    };
+    import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
+    rollback_imported_webhook_task(&dir, "hook", 100, "transfer-1").unwrap();
+    import_webhook_task(&dir, &snapshot, "transfer-2").unwrap();
+    rollback_imported_webhook_task(&dir, "hook", 100, "transfer-1").unwrap();
+    let kept = snapshot_webhook_task(&dir, "hook").unwrap();
+    assert!(kept.is_some(), "a stale rollback deleted the newer import");
+    assert_eq!(kept.unwrap().deliveries.len(), 1);
+    assert_eq!(
+        webhook_task_transfer_lock(&dir, "hook").unwrap(),
+        Some(("transfer-2".to_owned(), "target".to_owned()))
+    );
+    rollback_imported_webhook_task(&dir, "hook", 100, "transfer-2").unwrap();
+    assert!(snapshot_webhook_task(&dir, "hook").unwrap().is_none());
+    assert_eq!(webhook_task_transfer_lock(&dir, "hook").unwrap(), None);
 }

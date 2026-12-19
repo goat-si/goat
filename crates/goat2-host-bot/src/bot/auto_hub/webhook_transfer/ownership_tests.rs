@@ -408,3 +408,220 @@ fn a_sealed_url_token_and_the_sealed_secret_are_not_interchangeable() {
             .is_none()
     );
 }
+
+/// Round 2, finding 1: a crash after the task was enabled and before gateway promotion leaves the transfer owning
+/// the task, so an owner write (here a token rotation the still-fenced gateway would silently skip) is refused
+/// until promotion has finished.
+#[test]
+fn the_target_task_stays_held_until_promotion_finishes() {
+    let world = World::new();
+    world
+        .source_ingress
+        .verify_delivery(&world.request("github-delivery-1"))
+        .unwrap();
+    let bundle = world.export("transfer-promote", true).unwrap();
+    world.stage(&bundle, true).unwrap();
+    let gateway_db = world.target_dir.join("gateway.sqlite");
+    exec_sql(
+        gateway_db.clone(),
+        "CREATE TRIGGER fail_promotion BEFORE DELETE ON webhook_transfer_fences \
+         BEGIN SELECT RAISE(ABORT, 'injected crash'); END;",
+    );
+    assert_eq!(
+        world.activate("transfer-promote").unwrap_err(),
+        TransferError::Gateway
+    );
+    let (target, _) = booted_service(&world.target_dir, &world.target_gateway, &world.now);
+    assert!(
+        matches!(
+            target.rotate_webhook_token("hook", None).unwrap_err(),
+            ScheduleError::Conflict(_)
+        ),
+        "an owner write committed before promotion"
+    );
+    assert!(matches!(
+        target.delete_task("hook", None).unwrap_err(),
+        ScheduleError::Conflict(_)
+    ));
+    exec_sql(gateway_db, "DROP TRIGGER fail_promotion;");
+    assert_eq!(world.recover().unwrap().activated, 1);
+    target.rotate_webhook_token("hook", None).unwrap();
+}
+
+/// Round 2, finding 2: rollback deletes the imported task before it drops the gateway fence, so a crash in
+/// between never leaves an inert task without its fence for the boot routine sync.
+#[test]
+fn rollback_keeps_the_fence_until_the_imported_task_is_gone() {
+    let world = World::new();
+    let bundle = world.export("transfer-rollback", true).unwrap();
+    world.stage(&bundle, true).unwrap();
+    let tasks_db = world
+        .target_dir
+        .join(goat2_host_ports::scheduled_tasks::SCHEDULED_TASKS_DB_FILE);
+    exec_sql(
+        tasks_db.clone(),
+        "CREATE TRIGGER keep_import BEFORE DELETE ON scheduled_tasks \
+         BEGIN SELECT RAISE(ABORT, 'injected crash'); END;",
+    );
+    let report = world.recover().unwrap();
+    assert_eq!((report.rolled_back, report.deferred), (0, 1));
+    exec_sql(tasks_db, "DROP TRIGGER keep_import;");
+    let (_target, ingress) = booted_service(&world.target_dir, &world.target_gateway, &world.now);
+    assert!(
+        world
+            .target_gateway
+            .load_webhook_endpoint("hook")
+            .unwrap()
+            .is_none(),
+        "boot reconcile registered an endpoint for a half rolled back import"
+    );
+    assert!(ingress.get_scheme("hook").is_none());
+    assert_eq!(world.recover().unwrap().rolled_back, 1);
+    assert!(
+        snapshot_webhook_task(&world.target_dir, "hook")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        world
+            .target_gateway
+            .webhook_transfer_fence("hook")
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// Round 2, finding 4: retrying a transfer whose earlier attempt already imported the task, with a snapshot that
+/// no longer matches it, removes this transfer's own import instead of leaving it held and orphaned.
+#[test]
+fn a_conflicting_retry_cleans_up_this_transfers_own_import() {
+    let world = World::new();
+    let bundle = world.export("transfer-retry", true).unwrap();
+    let gateway_db = world.target_dir.join("gateway.sqlite");
+    exec_sql(
+        gateway_db.clone(),
+        "CREATE TRIGGER fail_staging BEFORE INSERT ON webhook_transfer_staging \
+         BEGIN SELECT RAISE(ABORT, 'injected crash'); END;",
+    );
+    assert_eq!(
+        world.stage(&bundle, true).unwrap_err(),
+        TransferError::Gateway
+    );
+    exec_sql(gateway_db, "DROP TRIGGER fail_staging;");
+    let mut changed = bundle.clone();
+    changed.task.task.title = "Changed after the first attempt".into();
+    assert!(world.stage(&changed, true).is_err());
+    assert!(
+        snapshot_webhook_task(&world.target_dir, "hook")
+            .unwrap()
+            .is_none(),
+        "the first attempt's import was left behind"
+    );
+    assert!(
+        world
+            .target_gateway
+            .webhook_transfer_fence("hook")
+            .unwrap()
+            .is_none()
+    );
+    let (target, _) = booted_service(&world.target_dir, &world.target_gateway, &world.now);
+    assert!(target.get_task("hook").unwrap().is_none());
+}
+
+/// Pauses a routine write between its task commit and its gateway sync.
+struct PausingSync {
+    inner: gateway_sync::GatewayRoutineSync,
+    committed: std::sync::mpsc::SyncSender<()>,
+    resume: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl goat2_host_ports::scheduled_tasks::WebhookEndpointSync for PausingSync {
+    fn sync(
+        &self,
+        task_id: &str,
+        task: Option<&TaskRecord>,
+        new_secret: Option<&str>,
+    ) -> Result<(), String> {
+        let _ = self.committed.send(());
+        let _ = self.resume.lock().unwrap().recv();
+        self.inner.sync(task_id, task, new_secret)
+    }
+    fn enqueue(
+        &self,
+        delivery: &goat2_host_core::gateway::store::PendingWebhook,
+    ) -> Result<(), String> {
+        self.inner.enqueue(delivery)
+    }
+}
+
+/// Round 2, finding 3: an export never lands between an owner write's task commit and its gateway sync, so the
+/// bundle's URL token and gateway secret are one consistent pair.
+#[test]
+fn an_export_waits_for_an_owner_write_to_reach_the_gateway() {
+    let world = Arc::new(World::new());
+    // Make the source endpoint the routine's own (URL token), as the routine sync registers it.
+    world
+        .source_ingress
+        .register_endpoint(WebhookEndpoint::bearer_or_path_secret(
+            "hook",
+            WebhookSecret::new(TOKEN.as_bytes().to_vec()).unwrap(),
+        ))
+        .unwrap();
+    let service = ScheduledTaskService::open(&world.source_dir, None).unwrap();
+    let now = Arc::clone(&world.now);
+    let clock: goat2_host_core::gateway::share_links::ClockFn =
+        Arc::new(move || now.load(Ordering::SeqCst));
+    let ingress = Arc::new(
+        WebhookIngressGateway::with_store(clock.clone(), Arc::clone(&world.source_gateway))
+            .unwrap(),
+    );
+    let (committed_tx, committed_rx) = std::sync::mpsc::sync_channel(1);
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    service.install_webhook_sync(Arc::new(PausingSync {
+        inner: gateway_sync::GatewayRoutineSync::new(
+            ingress,
+            Arc::clone(&world.source_gateway),
+            clock,
+        ),
+        committed: committed_tx,
+        resume: Mutex::new(resume_rx),
+    }));
+    let rotating = {
+        let service = Arc::clone(&service);
+        std::thread::spawn(move || service.rotate_webhook_token("hook", None))
+    };
+    committed_rx.recv().unwrap();
+    let (exported_tx, exported_rx) = std::sync::mpsc::channel();
+    let exporting = {
+        let world = Arc::clone(&world);
+        std::thread::spawn(move || {
+            let result = world.export("transfer-mid-write", true);
+            let _ = exported_tx.send(());
+            result
+        })
+    };
+    // Unfixed, the export finishes here, between the token commit and its gateway sync.
+    let _ = exported_rx.recv_timeout(std::time::Duration::from_millis(500));
+    resume_tx.send(()).unwrap();
+    let rotated = rotating.join().unwrap();
+    let bundle = exporting.join().unwrap().unwrap();
+    let own = *world.target.noise_priv();
+    let target = world.target.node_id();
+    let secret =
+        crypto::open_webhook_secret(&bundle.sealed_secret, "transfer-mid-write", &target, &own)
+            .unwrap();
+    let token = crypto::open_url_token(
+        bundle.sealed_url_token.as_ref().unwrap(),
+        "transfer-mid-write",
+        &target,
+        &own,
+    )
+    .unwrap();
+    assert_ne!(token, TOKEN, "the rotation committed before the export");
+    assert_eq!(
+        secret.as_bytes(),
+        token.as_bytes(),
+        "the bundle pairs the new URL token with the old gateway credential"
+    );
+    rotated.unwrap();
+}

@@ -164,15 +164,13 @@ fn recover_one(
     Err(TransferError::RelayState)
 }
 
-fn rollback(
+/// Roll an import back: the imported task first (only under this transfer's lock), the gateway fence and import
+/// last, so a crash in between never leaves an inert task without its fence for the boot routine sync.
+pub(super) fn rollback(
     data_dir: &Path,
     gateway: &GatewayStore,
     mut journal: TransferJournal,
 ) -> Result<(), TransferError> {
-    // Under this transfer's own target fence only; a webhook live here outside the transfer is refused.
-    gateway
-        .discard_activated_webhook_import(&journal.transfer_id, &journal.webhook_id)
-        .map_err(|_| TransferError::Gateway)?;
     rollback_imported_webhook_task(
         data_dir,
         &journal.webhook_id,
@@ -180,6 +178,10 @@ fn rollback(
         &journal.transfer_id,
     )
     .map_err(|_| TransferError::ScheduledTasks)?;
+    // Under this transfer's own target fence only; a webhook live here outside the transfer is refused.
+    gateway
+        .discard_activated_webhook_import(&journal.transfer_id, &journal.webhook_id)
+        .map_err(|_| TransferError::Gateway)?;
     journal.state = TransferJournalState::RolledBack;
     journal.save(data_dir)?;
     Ok(())

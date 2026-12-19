@@ -192,6 +192,23 @@ pub fn snapshot_webhook_task(
     Ok(Some(snapshot))
 }
 
+/// The process-wide lock that serializes owner routine writes, from their task commit through their gateway sync,
+/// for one data directory. [`super::ScheduledTaskService`] holds it for every routine write, and a source export
+/// holds it while it takes the task lock and the gateway fence, so an export never lands between an owner write's
+/// commit and its gateway sync (the bundle's URL token and gateway secret stay one pair).
+pub fn owner_webhook_writes(data_dir: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    Arc::clone(locks.entry(key).or_default())
+}
+
 /// Source side, before the gateway fence: `transfer_id` takes the webhook task, so owner writes (update, token
 /// rotation, delete) are refused before they commit until [`release_webhook_task_lock`] (abort) or retirement.
 /// Idempotent for the same transfer. Taken in a write transaction, so an owner write either committed before it
@@ -373,9 +390,9 @@ pub fn import_webhook_task(
     tx.commit().map_err(db_err)
 }
 
-/// Enable an imported webhook task and hand it to its owner (the transfer's lock is dropped in the same
-/// transaction), before its gateway outbox rows become visible to the consumer. Idempotent: once the lock is gone
-/// the task is the owner's, and a replay leaves it as the owner set it.
+/// Enable an imported webhook task before its gateway outbox rows become visible to the consumer. The transfer keeps
+/// the task until promotion has finished: the caller then hands it to its owner with [`release_webhook_task_lock`].
+/// Idempotent: once the lock is gone the task is the owner's, and a replay leaves it as the owner set it.
 pub fn activate_imported_webhook_task(
     data_dir: &Path,
     task_id: &str,
@@ -405,11 +422,6 @@ pub fn activate_imported_webhook_task(
         params![task_id],
     )
     .map_err(db_err)?;
-    tx.execute(
-        "DELETE FROM webhook_transfer_locks WHERE task_id = ?1 AND transfer_id = ?2",
-        params![task_id, transfer_id],
-    )
-    .map_err(db_err)?;
     tx.commit().map_err(db_err)
 }
 
@@ -434,7 +446,9 @@ pub fn retire_transferred_webhook_task(
     delete_task_generation(data_dir, task_id, imported_created_at_ms, transfer_id)
 }
 
-/// Delete one task generation and drop `transfer_id`'s lock on the task, in one transaction.
+/// Delete one task generation held by `transfer_id` and drop that lock, in one transaction. A task this transfer
+/// does not hold (a newer import by another transfer, or the owner's) is never touched, so a stale replay is a
+/// no-op.
 fn delete_task_generation(
     data_dir: &Path,
     task_id: &str,
@@ -445,23 +459,38 @@ fn delete_task_generation(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_err)?;
-    tx.execute(
-        "DELETE FROM webhook_admissions WHERE task_id = ?1 AND EXISTS \
-         (SELECT 1 FROM scheduled_tasks WHERE id = ?1 AND created_at_ms = ?2)",
-        params![task_id, created_at_ms],
-    )
-    .map_err(db_err)?;
-    tx.execute(
-        "DELETE FROM webhook_capture_arms WHERE task_id = ?1 AND EXISTS \
-         (SELECT 1 FROM scheduled_tasks WHERE id = ?1 AND created_at_ms = ?2)",
-        params![task_id, created_at_ms],
-    )
-    .map_err(db_err)?;
-    tx.execute(
-        "DELETE FROM scheduled_tasks WHERE id = ?1 AND created_at_ms = ?2",
-        params![task_id, created_at_ms],
-    )
-    .map_err(db_err)?;
+    let held: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM webhook_transfer_locks WHERE task_id = ?1 AND transfer_id = ?2)",
+            params![task_id, transfer_id],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if !held {
+        return Ok(());
+    }
+    let generation: Option<i64> = tx
+        .query_row(
+            "SELECT created_at_ms FROM scheduled_tasks WHERE id = ?1",
+            params![task_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    match generation {
+        // Another generation under this transfer's lock: neither is touched.
+        Some(created) if created != created_at_ms => return Ok(()),
+        Some(_) => {
+            for sql in [
+                "DELETE FROM webhook_admissions WHERE task_id = ?1",
+                "DELETE FROM webhook_capture_arms WHERE task_id = ?1",
+                "DELETE FROM scheduled_tasks WHERE id = ?1",
+            ] {
+                tx.execute(sql, params![task_id]).map_err(db_err)?;
+            }
+        }
+        None => {}
+    }
     tx.execute(
         "DELETE FROM webhook_transfer_locks WHERE task_id = ?1 AND transfer_id = ?2",
         params![task_id, transfer_id],
