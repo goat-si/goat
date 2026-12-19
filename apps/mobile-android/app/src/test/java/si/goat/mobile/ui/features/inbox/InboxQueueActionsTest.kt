@@ -125,4 +125,18 @@ class InboxQueueActionsTest {
         assertEquals(listOf(Triple("a", "r", "accept")), client.approvals)
         assertTrue(actions.actions.value.pending.isEmpty())
     }
+
+    @Test fun focusCannotSendFallbackDecisionTheRequestDoesNotOffer() = runTest {
+        val item = approval.copy(approvalAppName = "Sign in")
+        val client = Client(listOf(item))
+        val actions = InboxQueueActions(client, backgroundScope)
+        assertFalse(actions.approve(item, "cancel", false))
+        runCurrent()
+        assertTrue(client.approvals.isEmpty())
+        val offered = item.copy(approvalOptions = listOf(InboxApprovalOption("cancel", "Cancel")))
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(offered))
+        assertTrue(actions.approve(offered, "cancel", false))
+        runCurrent()
+        assertEquals(listOf(Triple("a", "r", "cancel")), client.approvals)
+    }
 }

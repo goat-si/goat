@@ -37,7 +37,7 @@ An XML/key/format-argument check covers the matching keys in each catalog.
 The standalone Robolectric run of the pre-change screen failed on the missing
 Focus position, absent question options, and absent approval button. The
 preview's blank-answer check and a changed-options-at-commit regression also
-failed before their fixes; the standalone Kotlin/JUnit follow-up passed 17
+failed before their fixes; the standalone Kotlin/JUnit follow-up passed 18
 queue, action, preview and localization tests. The standalone Kotlin UI compilation uses a generated
 resource-symbol stub and does not replace Android resource compilation.
 
@@ -48,6 +48,10 @@ capture walk covers expanded approval, staged approval, question draft, Focus,
 and handoff in both themes. The capture walk is not yet verified.
 The `Answer to continue` heading appears in Focus only, matching
 `InboxTabScreen.tsx:1150-1154,1480-1544`.
+Focus fallback labels can include a decision absent from the provider request;
+`useDecisionInbox.ts:340-345` rejects that decision before dispatch. A
+regression first failed on sending such a choice and now passes; an explicitly
+offered choice still sends.
 
 NOT RUN: the three flavor unit-test tasks, contact-sheet gate, preview assemble,
 changed-files discipline check, and Part 2 screenshot inspection remain pending.

@@ -48,7 +48,7 @@ class InboxQueueActions(
         val capability = if (grouped) live.responseCapability in listOf(null, InboxResponseCapability.LIVE)
             else live.responseCapability == InboxResponseCapability.LIVE
         if (live.kind != InboxQueueKind.APPROVAL || !enabled(live) || !capability ||
-            options.none { it.decision == decision }) return false
+            options.none { it.decision == decision } || live.groupedApprovalOptions.none { it.decision == decision }) return false
         if (!grouped) {
             sendApproval(live, decision, grouped = false)
             return true
@@ -79,7 +79,7 @@ class InboxQueueActions(
             val capable = live != null && if (grouped) live.responseCapability in listOf(null, InboxResponseCapability.LIVE)
                 else live.responseCapability == InboxResponseCapability.LIVE
             if (live == null || !live.canOperate || live.paused || live.responding || !capable ||
-                options.none { it.decision == decision }) {
+                options.none { it.decision == decision } || live.groupedApprovalOptions.none { it.decision == decision }) {
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
             } else client.respondInboxApproval(live.id, requireNotNull(live.requestId), decision)
         }
