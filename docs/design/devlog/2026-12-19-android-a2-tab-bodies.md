@@ -249,3 +249,38 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   the repair are below 600 lines; `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`
   exited 0 with 0 findings. The Gradle daemon was stopped. NOT RUN: the opt-in Wave12G render,
   emulator/device UI (worker brief forbids it), live host, and independent review (lead owns it).
+- 2026-12-19: review follow-up plan: register each preview-created bot session with its
+  target machine and title, then keep fleet selection holders alive for their storage identity.
+  Verify each regression red-first, commit each fix separately, merge the Android trunk while
+  retaining its shell, and rerun the full preview gate, discipline check and in-shell renders.
+  The Thread destination currently discards the environment ID when opening its detail screen;
+  that cross-lane limitation remains for the destination owner.
+  NOT RUN: follow-up regression runs, merged-head gate and screenshots.
+- 2026-12-19: preview cross-machine regression first failed with
+  `expected:<Remote helper> but was:<New thread>`; the focused rerun passed after session
+  registration in `181ab71770`. Fleet flow retention first failed with
+  `expected:<new-machine> but was:<null>` after GC; the focused suite passed after `4d7f922848`.
+  Merged Android trunk `c711dea5a4` in `feb1c23a34`, keeping the trunk usage store and Bots seam.
+  The merged-tree `:app:contactSheetPreviewDebug --tests si.goat.mobile.contactsheet.BotsContactSheetTest`
+  passed (1 test); all 18 in-shell Light/Dark Bots images were inspected. The discipline check
+  reported 0 findings and changed Kotlin files are below 600 lines (maximum 571).
+  NOT RUN: merged-tree full Debug/Release unit suites, Debug assembly, device and live-host UI.
+- 2026-12-19: merged-tree full gate `:app:testPreviewDebugUnitTest
+  :app:testPreviewReleaseUnitTest :app:assemblePreviewDebug` exited 0. Each unit task reported
+  760 tests, 0 failures, 0 errors and 1 existing opt-in Wave12G render skip. The separate
+  Bots contact-sheet task passed 1 test with no skips and generated 18 inspected images.
+  NOT RUN: the opt-in Wave12G render, emulator/device UI (worker brief forbids it), live-host
+  behavior (unbound client) and independent review (lead owns it).
+- 2026-12-19: trunk advanced during verification; merged `d8123ac490` in `6f6f05bc65`,
+  preserving its shared component changes. The locked full gate exited 0: Debug and Release
+  each reported 756 tests, 0 failures, 0 errors and 1 existing opt-in Wave12G skip; Debug
+  assembly succeeded. `:app:contactSheetPreviewDebug --tests
+  si.goat.mobile.contactsheet.BotsContactSheetTest` passed 1 test with no skips, and all 18
+  regenerated Light/Dark in-shell images were inspected. Changed Kotlin files peak at 571 lines.
+  NOT RUN: the opt-in Wave12G render, emulator/device UI, live host, and independent review.
+- 2026-12-19: merged subsequent trunk `d540490afb` in `f67087326b`; the full locked gate
+  exited 0 with 799 tests per Debug/Release suite, 0 failures, 0 errors and 1 existing opt-in
+  Wave12G skip per suite, plus successful Debug assembly. The Bots contact-sheet task passed
+  1 test with 0 skips; all 18 regenerated Light/Dark in-shell images were inspected. The
+  discipline check against the merged trunk reported 0 findings. NOT RUN: the opt-in Wave12G
+  render, emulator/device UI, live host, and independent review.
