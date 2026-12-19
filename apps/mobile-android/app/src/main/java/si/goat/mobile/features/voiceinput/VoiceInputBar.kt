@@ -27,6 +27,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -69,14 +70,18 @@ fun VoiceInputBar(
     unregisterDraftOnDispose: Boolean = false,
     registry: GlobalVoiceInputRegistry = LocalGlobalVoiceInputRegistry.current,
 ) {
-    val controller = remember(ownerKey, draft, transcriber, locale, location, onSend, label, registry) {
+    // A new onSend lambda on recomposition must not recreate the controller: that detaches the owner and drops a
+    // pending Stop and send (RN useVoiceInputController.ts:42-50 clears it on real focus loss only).
+    val currentOnSend by rememberUpdatedState(onSend)
+    val hasOnSend = onSend != null
+    val controller = remember(ownerKey, draft, transcriber, locale, location, hasOnSend, label, registry) {
         VoiceComposerController(
             ownerKey = ownerKey,
             draft = draft,
             transcriber = transcriber,
             locale = locale,
             location = location,
-            onSend = onSend,
+            onSend = if (hasOnSend) ({ currentOnSend?.invoke() }) else null,
             label = label,
             registry = registry,
         )
