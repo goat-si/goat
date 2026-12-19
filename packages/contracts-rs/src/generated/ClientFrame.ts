@@ -22,6 +22,7 @@ import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
 import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
+import type { ChatApprovalTargetBinding } from "./ChatApprovalTargetBinding.ts";
 import type { ChatAttachment } from "./ChatAttachment.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
@@ -1266,7 +1267,7 @@ expectedQueueRevision?: number, } | { "type": "resolve_request", reqId: string, 
  * Kind `decision`: the chosen option id (with outcome `decided`). A typed answer is
  * outcome `answered` with `text` and no `optionId` (host status `decisionFreeText`).
  */
-optionId?: string, } | { "type": "retry_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+optionId?: string, } | { "type": "send_chat_approval", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, chatApprovalBinding: ChatApprovalTargetBinding, } | { "type": "retry_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

@@ -22,6 +22,48 @@ struct GoatBotComposerBar: View {
     private var title: String { viewModel.bot?.name ?? "" }
 
     var body: some View {
+        VStack(spacing: 6) {
+            suggestionMenu
+            composerCapsule
+        }
+    }
+
+    /// RN GoatBotSuggestTray: the / and @ rows right above the box, shown only while something matches.
+    @ViewBuilder
+    private var suggestionMenu: some View {
+        let items = viewModel.composerSuggestions
+        if !items.isEmpty {
+            ComposerTriggerMenuView(
+                kind: viewModel.composerTrigger?.kind,
+                rows: items.map { item in
+                    ComposerTriggerRow(
+                        id: item.id,
+                        section: nil,
+                        title: item.label,
+                        subtitle: item.description,
+                        symbol: Self.symbol(item.kind),
+                        action: .insert(item.insert ?? "")
+                    )
+                },
+                emptyMessage: "",
+                onSelect: { row in
+                    if let item = items.first(where: { $0.id == row.id }) { viewModel.pickSuggestion(item) }
+                },
+                onDismiss: { viewModel.dismissSuggestions() }
+            )
+            .padding(.horizontal, 12)
+        }
+    }
+
+    private static func symbol(_ kind: GoatBotSuggestion.Kind) -> String {
+        switch kind {
+        case .machine: "desktopcomputer"
+        case .thread: "text.bubble"
+        case .command: "arrow.counterclockwise"
+        }
+    }
+
+    private var composerCapsule: some View {
         GoatBotGlassGroup(spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
                 if !viewModel.attachments.isEmpty {

@@ -1,0 +1,2 @@
+w11f_board_unavailable	Board is unavailable.	features/board/useMobileBoard.ts
+w11f_board_conflicting_machine	The thread and board must be on the same machine.	features/board/useMobileBoard.ts

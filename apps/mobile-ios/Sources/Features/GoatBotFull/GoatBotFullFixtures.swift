@@ -22,6 +22,7 @@ public enum GoatBotFullFixtures {
             id: "bot-goat",
             name: "GOAT Bot",
             machineName: "mac-studio",
+            machineID: "mac-studio",
             isConnected: true,
             chats: [
                 GoatBotChat(id: "chat-main", title: "GOAT Bot"),

@@ -241,18 +241,7 @@ public final class InboxViewModel {
         item: InboxDecisionItem,
         routes: InboxRoutes
     ) async -> Bool {
-        let answers = item.questions.map { question in
-            let key = Self.draftKey(itemID: item.id, questionID: question.id)
-            return InboxUserInputAnswer(
-                questionID: question.id,
-                selectedLabels: Array(questionSelections[key] ?? []).sorted(),
-                customAnswer: customAnswers[key]
-            )
-        }
-        let hasAnswer = answers.contains { answer in
-            !answer.selectedLabels.isEmpty || !(answer.customAnswer ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        guard hasAnswer else {
+        guard let answers = inboxAnswerPayload(for: item, selections: questionSelections, customAnswers: customAnswers) else {
             itemErrors[item.id] = "Choose or type an answer before submitting."
             return false
         }

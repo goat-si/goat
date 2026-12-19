@@ -21,9 +21,17 @@ enum MermaidDiagramExport {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(folderPrefix + UUID().uuidString, isDirectory: true)
         guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
         let url = folder.appendingPathComponent("Mermaid diagram.png")
-        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { return nil }
+        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
+            try? FileManager.default.removeItem(at: folder)
+            return nil
+        }
         CGImageDestinationAddImage(destination, image, nil)
-        return CGImageDestinationFinalize(destination) ? url : nil
+        guard CGImageDestinationFinalize(destination) else {
+            // A failed write leaves no folder behind.
+            try? FileManager.default.removeItem(at: folder)
+            return nil
+        }
+        return url
     }
 
     /// The viewer item for an exported diagram: a local export, so the menu offers Copy image and Save or share only.

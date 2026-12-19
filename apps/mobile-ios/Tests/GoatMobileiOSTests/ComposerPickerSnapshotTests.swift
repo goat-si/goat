@@ -21,7 +21,24 @@ final class ComposerPickerSnapshotTests: XCTestCase {
             supportsReasoningEffort: false
         ),
         ComposerModelOption(id: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6", providerLabel: "Anthropic"),
-        ComposerModelOption(id: "gpt-6-3-astra", displayName: "GPT-6.3 Astra", providerLabel: "OpenAI"),
+        ComposerModelOption(
+            id: "gpt-6-3-astra",
+            displayName: "GPT-6.3 Astra",
+            providerLabel: "OpenAI",
+            optionDescriptors: [
+                .select(
+                    id: "serviceTier",
+                    label: "Service Tier",
+                    options: [
+                        ProviderOptionChoice(id: "default", label: "Standard", isDefault: true),
+                        ProviderOptionChoice(id: "fast", label: "Fast"),
+                        ProviderOptionChoice(id: "ultrafast", label: "Ultrafast"),
+                    ],
+                    currentValue: "default"
+                ),
+                .boolean(id: "persistenceMode", label: "Persistence", currentValue: false),
+            ]
+        ),
         ComposerModelOption(id: "gpt-6-1-terra", displayName: "GPT-6.1 Terra", providerLabel: "OpenAI"),
         ComposerModelOption(id: "gpt-6-luna", displayName: "GPT-6 Luna", providerLabel: "OpenAI"),
         ComposerModelOption(id: "gemini-4-neon", displayName: "Gemini 4 Neon", providerLabel: "Google"),
@@ -33,8 +50,6 @@ final class ComposerPickerSnapshotTests: XCTestCase {
             "gpt-6-3-astra": ComposerModelTraits(
                 effortLevels: [.low, .medium, .high, .max],
                 defaultEffort: .medium,
-                speedLevels: [.standard, .fast, .ultrafast],
-                supportsPersistent: true,
                 isDefault: true
             ),
         ]
@@ -49,13 +64,18 @@ final class ComposerPickerSnapshotTests: XCTestCase {
         return url
     }
 
-    private func state(modelID: String, stage: ComposerPickerStage, extras: ComposerPickerExtras = ComposerPickerExtras()) -> ComposerPickerState {
+    private func state(
+        modelID: String,
+        stage: ComposerPickerStage,
+        selections: [ProviderOptionSelection] = [],
+        favorites: Set<String> = []
+    ) -> ComposerPickerState {
         let label = models.first { $0.id == modelID }?.displayName ?? modelID
         return ComposerPickerState(
             models: models,
-            config: ComposerConfiguration(modelID: modelID, modelLabel: label, effort: .high, mode: .auto),
+            config: ComposerConfiguration(modelID: modelID, modelLabel: label, effort: .high, optionSelections: selections),
             traits: traits,
-            extras: extras,
+            extras: ComposerPickerExtras(favoriteModelIDs: favorites),
             stage: stage
         )
     }
@@ -91,12 +111,12 @@ final class ComposerPickerSnapshotTests: XCTestCase {
                 (
                     "stage1-effort",
                     CGSize(width: 390, height: ComposerPickerLayout.effortStageHeight),
-                    AnyView(PickerHost(state: state(modelID: "gpt-6-3-astra", stage: .effort, extras: ComposerPickerExtras(speed: .fast))))
+                    AnyView(PickerHost(state: state(modelID: "gpt-6-3-astra", stage: .effort, selections: [ProviderOptionSelection(id: "serviceTier", value: .string("fast"))])))
                 ),
                 (
                     "stage1-persistent",
                     CGSize(width: 390, height: ComposerPickerLayout.effortStageHeight),
-                    AnyView(PickerHost(state: state(modelID: "gpt-6-3-astra", stage: .effort, extras: ComposerPickerExtras(isPersistent: true))))
+                    AnyView(PickerHost(state: state(modelID: "gpt-6-3-astra", stage: .effort, selections: [ProviderOptionSelection(id: "persistenceMode", value: .bool(true))])))
                 ),
                 (
                     "stage1-zero-option",
@@ -111,7 +131,7 @@ final class ComposerPickerSnapshotTests: XCTestCase {
                             state: state(
                                 modelID: "gpt-6-3-astra",
                                 stage: .models,
-                                extras: ComposerPickerExtras(favoriteModelIDs: ["gpt-6-1-terra"])
+                                favorites: ["gpt-6-1-terra"]
                             )
                         )
                     )
@@ -130,8 +150,27 @@ final class ComposerPickerSnapshotTests: XCTestCase {
                             )
                             ComposerRailPhraseView(
                                 phrase: ComposerRailPhrase(
-                                    config: ComposerConfiguration(modelID: "gpt-6-3-astra", modelLabel: "GPT-6.3 Astra", effort: .high, mode: .plan),
-                                    extras: ComposerPickerExtras(speed: .fast, isPersistent: true),
+                                    config: ComposerConfiguration(
+                                        modelID: "gpt-6-3-astra",
+                                        modelLabel: "GPT-6.3 Astra",
+                                        effort: .high,
+                                        optionSelections: [
+                                            ProviderOptionSelection(id: "serviceTier", value: .string("fast")),
+                                            ProviderOptionSelection(id: "persistenceMode", value: .bool(true)),
+                                        ]
+                                    ),
+                                    descriptors: [
+                                        .select(
+                                            id: "serviceTier",
+                                            label: "Service Tier",
+                                            options: [
+                                                ProviderOptionChoice(id: "default", label: "Standard", isDefault: true),
+                                                ProviderOptionChoice(id: "fast", label: "Fast"),
+                                            ],
+                                            currentValue: "default"
+                                        ),
+                                        .boolean(id: "persistenceMode", label: "Persistence", currentValue: false),
+                                    ],
                                     supportsEffort: true,
                                     providerLabel: "OpenAI"
                                 )

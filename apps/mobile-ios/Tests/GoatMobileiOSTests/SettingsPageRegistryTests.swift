@@ -9,8 +9,7 @@ struct SettingsPageRegistryTests {
             client: PreviewGoatCoreClient(),
             preferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
             identity: .preview,
-            machines: { [] },
-            onOpenFleet: {}
+            machines: { [] }
         ))
     }
 

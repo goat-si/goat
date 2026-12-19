@@ -1908,6 +1908,38 @@
       ],
       "type": "string"
     },
+    "ChatApprovalTargetBinding": {
+      "description": "The approval card a person saw when they typed a short approval (\"yes\", \"승인\") or denial\n(\"no\", \"거절\") into the composer (`send_chat_approval`). The host compares every field with\nits own open request inside the thread's actor and refuses on any difference, so a card that\nchanged, was replaced or expired between render and send is never answered from chat.\n\n- `approvalContentHash`: `\"sha256:\"` + lowercase hex SHA-256 of the UTF-8 JSON array\n  `[requestId, kind, summary, context ?? \"\", itemId ?? \"\", expiresAt ?? \"\"]` (compact JSON,\n  as `JSON.stringify` writes it).\n- `cardRevision`: the request's `openedAt` in Unix milliseconds (floor).\n- `expiresAtMs`: `expiresAt` in Unix milliseconds, or `openedAt` plus\n  [CHAT_APPROVAL_WINDOW_MS] when the request has none.",
+      "properties": {
+        "approvalContentHash": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cardRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "requestId",
+        "approvalContentHash",
+        "cardRevision",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
     "ChatAttachment": {
       "description": "v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.",
       "properties": {
@@ -17632,6 +17664,44 @@
         "threadId",
         "requestId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A person's short chat reply to the one approval card they see (\"yes\", \"y\", \"approve\",\n\"승인\", \"허용\", \"응\", \"ㅇㅇ\" accept; \"no\", \"n\", \"deny\", \"reject\", \"거절\", \"취소\" decline),\nsent instead of `send_input` only when the composer shows exactly one card that is\neligible for a chat answer. The host answers that card once (`accept` or\n`decline`), starts no turn and grants nothing beyond this request. Refusals:\n`invalid_request` (\"Approval card changed; tap the card to review.\") when the\nbinding no longer matches the thread's single open request or that request cannot\nbe answered from chat; `not_allowed` for any caller other than the owner's local\napp or a listed owner phone; `invalid_params` for text that is not exactly one of\nthe words above (send it with `send_input` as a normal message).",
+      "properties": {
+        "chatApprovalBinding": {
+          "$ref": "#/$defs/ChatApprovalTargetBinding"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "send_chat_approval",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "text",
+        "chatApprovalBinding"
       ],
       "type": "object"
     },

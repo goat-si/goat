@@ -442,7 +442,7 @@ private struct MediaStudioViewerPresentation: ViewModifier {
                     Task { await viewModel.toggleSaved(itemId: item.id) }
                 },
                 onDelete: { item in
-                    Task { await viewModel.remove(itemId: item.id) }
+                    _ = viewModel.deleteFromViewer(item)
                 },
                 onEdit: { item in
                     viewModel.applyEditFromViewer(item)

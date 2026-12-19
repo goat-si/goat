@@ -345,6 +345,15 @@ pub(super) async fn connection(
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
                         }
+                        // Lane W2-B12: a chat approval from a phone needs a listed owner-trust pairing.
+                        if let Some(ref p) = phone
+                            && matches!(frame, ClientFrame::SendChatApproval { .. })
+                            && !p.may_answer_chat_approval()
+                        {
+                            let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
+                            phone::deny_frame(&tx, &frame, req_id, sub_id);
+                            continue;
+                        }
                         // Consume every phone list here, before generic settings or local dispatch.
                         if let Some(ref p) = phone
                             && let ClientFrame::ListBots { req_id, machine, .. } = &frame

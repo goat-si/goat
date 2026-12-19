@@ -14,9 +14,8 @@ import UIKit
 /// Light and Dark at 2x. Without the variable the case skips and nothing is written.
 @MainActor
 final class S13aLiveSurfaceSnapshotTests: XCTestCase {
-    private func settle(_ what: String, _ condition: () -> Bool) async {
-        for _ in 0..<50_000 where !condition() { await Task.yield() }
-        XCTAssertTrue(condition(), "snapshot state never settled: \(what)")
+    private func settle(_ what: String, _ condition: @escaping @MainActor () -> Bool) async {
+        await waitUntilObserved("snapshot state settled: \(what)", condition)
     }
 
     func testWriteS13aSnapshots() async throws {

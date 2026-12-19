@@ -1,24 +1,10 @@
 import Foundation
 
-public enum PullRequestsLoadState: Sendable, Equatable {
+public enum PullRequestsListLoadState: Sendable, Equatable {
     case idle
     case loading
-    case loaded(PrSnapshot)
+    case loaded
     case failed(String)
-}
-
-public enum PullRequestDetailLoadState: Sendable, Equatable {
-    case idle
-    case loading
-    case loaded(PrDetailItem)
-    case failed(String)
-}
-
-public enum PrActionMessageTone: Sendable, Equatable {
-    case neutral
-    case success
-    case warning
-    case error
 }
 
 public extension PrCheckConclusion {
@@ -37,75 +23,230 @@ public extension PrCheckConclusion {
     }
 }
 
-public enum PrStateFilterOption: String, CaseIterable, Identifiable, Sendable, Equatable {
-    case all = "All"
-    case open = "Open"
-    case draft = "Draft"
-    case merged = "Merged"
-    case closed = "Closed"
+/// RN `PullRequestsScreen` empty states (`PullRequestsScreen.tsx:435-467`).
+public enum PullRequestListEmptyReason: Sendable, Equatable {
+    case error(String)
+    case connectEnvironment
+    case environmentOffline
+    case unavailableForProject
+    case noRepositories
+    case noSearchResults
+    case noMatchingPullRequests
 
-    public var id: String { rawValue }
-
-    public var prState: PrState? {
+    public var title: String {
         switch self {
-        case .all: return nil
-        case .open: return .open
-        case .draft: return .draft
-        case .merged: return .merged
-        case .closed: return .closed
+        case .error:
+            return "Couldn't load pull requests"
+        case .connectEnvironment:
+            return "Connect an environment"
+        case .environmentOffline:
+            return "Environment offline"
+        case .unavailableForProject:
+            return "Pull requests are unavailable for this project."
+        case .noRepositories:
+            return "No repositories found"
+        case .noSearchResults:
+            return "No results"
+        case .noMatchingPullRequests:
+            return "No matching pull requests"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .error(let message):
+            return message
+        case .connectEnvironment:
+            return "Add an environment in Settings to browse its pull requests."
+        case .environmentOffline:
+            return "Reconnect to load pull requests that aren't saved on this device."
+        case .unavailableForProject:
+            return "No supported Git remote found for this project."
+        case .noRepositories:
+            return "None of the selected environments' projects have a supported Git repository."
+        case .noSearchResults, .noMatchingPullRequests:
+            return "Pull requests from the selected environments' projects appear here."
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .error:
+            return "exclamationmark.triangle"
+        case .connectEnvironment:
+            return "desktopcomputer"
+        case .environmentOffline:
+            return "wifi.slash"
+        case .unavailableForProject, .noRepositories:
+            return "folder"
+        case .noSearchResults:
+            return "magnifyingglass"
+        case .noMatchingPullRequests:
+            return "arrow.triangle.pull"
         }
     }
 }
 
-public enum PendingPrConfirmation: Identifiable, Sendable, Equatable {
-    case merge(prID: String, number: UInt64, headSHA: String, method: PrMergeMethod)
-    case approve(prID: String, number: UInt64, headSHA: String)
-    case requestChanges(prID: String, number: UInt64, headSHA: String, body: String)
-    case close(prID: String, number: UInt64, headSHA: String)
-    case reopen(prID: String, number: UInt64, headSHA: String)
+public enum PullRequestListRowContextAction: String, Sendable, Equatable, Hashable {
+    case open
+    case requestReview
+    case ready
+    case draft
+    case close
+    case reopen
+    case copyLink
+    case openOnProvider
+}
+
+public struct PendingPullRequestListConfirmation: Identifiable, Sendable, Equatable {
+    public let entry: PullRequestListEntry
+    public let mutation: PullRequestMutationAction
+
+    public init(entry: PullRequestListEntry, mutation: PullRequestMutationAction) {
+        self.entry = entry
+        self.mutation = mutation
+    }
 
     public var id: String {
-        switch self {
-        case .merge(let id, _, _, let method): return "merge-\(id)-\(method.rawValue)"
-        case .approve(let id, _, _): return "approve-\(id)"
-        case .requestChanges(let id, _, _, _): return "changes-\(id)"
-        case .close(let id, _, _): return "close-\(id)"
-        case .reopen(let id, _, _): return "reopen-\(id)"
+        "\(entry.id):\(actionKey)"
+    }
+
+    private var actionKey: String {
+        switch mutation {
+        case .close: return "close"
+        case .reopen: return "reopen"
+        case .ready: return "ready"
+        case .draft: return "draft"
+        default: return "other"
         }
     }
 
-    public var title: String {
-        switch self {
-        case .merge(_, let number, _, let method): return "\(method.rawValue) merge PR #\(number)?"
-        case .approve(_, let number, _): return "Approve PR #\(number)?"
-        case .requestChanges(_, let number, _, _): return "Request changes on PR #\(number)?"
-        case .close(_, let number, _): return "Close PR #\(number)?"
-        case .reopen(_, let number, _): return "Reopen PR #\(number)?"
+    public var actionTitle: String {
+        switch mutation {
+        case .close:
+            return PullRequestListFormatting.closeLabel(for: entry)
+        case .reopen:
+            return PullRequestListFormatting.reopenLabel(for: entry)
+        case .ready:
+            return "Mark ready for review"
+        case .draft:
+            return "Convert to draft"
+        default:
+            return "Update"
         }
     }
 
-    public var confirmButtonTitle: String {
-        switch self {
-        case .merge(_, _, _, let method): return "Confirm \(method.rawValue) Merge"
-        case .approve: return "Confirm Approve"
-        case .requestChanges: return "Submit Changes Requested"
-        case .close: return "Confirm Close"
-        case .reopen: return "Confirm Reopen"
-        }
+    public var dialogTitle: String {
+        "\(actionTitle)?"
+    }
+
+    public var dialogMessage: String {
+        "#\(entry.number) · \(entry.title)"
     }
 
     public var isDestructive: Bool {
-        switch self {
-        case .close, .requestChanges: return true
-        case .merge, .approve, .reopen: return false
-        }
+        if case .close = mutation { return true }
+        return false
+    }
+}
+
+public struct PullRequestListAlert: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let message: String
+
+    public init(id: String = UUID().uuidString, title: String, message: String) {
+        self.id = id
+        self.title = title
+        self.message = message
+    }
+}
+
+/// Captures the active list filter scope compared against saved views (`PullRequestSavedViewsMenu.tsx:17`).
+public struct PullRequestSavedViewScope: Sendable, Equatable {
+    public let environmentId: String?
+    public let controls: PullRequestListControls
+    public let query: String
+
+    public init(environmentId: String?, controls: PullRequestListControls, query: String) {
+        self.environmentId = environmentId
+        self.controls = controls
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    public var shortSHA: String {
+    public func matches(_ view: PullRequestSavedView) -> Bool {
+        view.environmentId == environmentId
+            && view.controls == controls
+            && view.query.trimmingCharacters(in: .whitespacesAndNewlines) == query
+    }
+}
+
+public enum PullRequestSavedViewNameError: Sendable, Equatable {
+    case empty
+    case tooLong
+    case duplicate
+
+    public var message: String {
         switch self {
-        case .merge(_, _, let sha, _), .approve(_, _, let sha), .requestChanges(_, _, let sha, _),
-             .close(_, _, let sha), .reopen(_, _, let sha):
-            return String(sha.prefix(7))
+        case .empty:
+            return "Enter a name for this view."
+        case .tooLong:
+            return "Use 80 characters or fewer."
+        case .duplicate:
+            return "A view with this name already exists."
         }
+    }
+}
+
+public enum PullRequestListFormatting {
+    public static func openLabel(for entry: PullRequestListEntry) -> String {
+        entry.changeRequestSingular.lowercased() == "merge request"
+            ? "Open merge request"
+            : "Open pull request"
+    }
+
+    public static func closeLabel(for entry: PullRequestListEntry) -> String {
+        entry.changeRequestSingular.lowercased() == "merge request"
+            ? "Close merge request"
+            : "Close pull request"
+    }
+
+    public static func reopenLabel(for entry: PullRequestListEntry) -> String {
+        entry.changeRequestSingular.lowercased() == "merge request"
+            ? "Reopen merge request"
+            : "Reopen pull request"
+    }
+
+    public static func openOnProviderLabel(for entry: PullRequestListEntry) -> String {
+        let trimmed = entry.providerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Open in browser" : "Open on \(trimmed)"
+    }
+
+    public static func distinctIgnoringCase(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        var output: [String] = []
+        for value in values {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                output.append(trimmed)
+            }
+        }
+        return output
+    }
+
+    public static func validateSavedViewName(
+        _ raw: String,
+        existing: [PullRequestSavedView],
+        excludingID: String? = nil
+    ) -> PullRequestSavedViewNameError? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .empty }
+        if trimmed.count > PullRequestPreferencesStore.maxViewNameLength { return .tooLong }
+        let duplicate = existing.contains {
+            $0.id != excludingID && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        return duplicate ? .duplicate : nil
     }
 }
