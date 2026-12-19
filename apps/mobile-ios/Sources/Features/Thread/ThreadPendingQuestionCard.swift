@@ -12,7 +12,7 @@ struct ThreadPendingQuestionCard: View {
     @Binding var isCollapsed: Bool
     let isResponding: Bool
     @Binding var drafts: [String: ThreadUserInputDraftAnswer]
-    /// The thread's keyboard dismissal requests (a feed tap, a submit, a send): each one takes focus off the answer.
+    /// A submit or send dismisses the keyboard. Feed taps use the separate reveal path below.
     var dismissRequests = 0
     /// The thread's feed taps (they leave this card's keyboard up, RN collapseComposer blurs only the composer).
     var feedTapRequests = 0
@@ -51,7 +51,7 @@ struct ThreadPendingQuestionCard: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Expand user input, \(questionCountLabel)")
         } else {
-            card
+            card.questionAnswerFocus(dismissRequests: dismissRequests) { focusedQuestionID = nil }
         }
     }
 
@@ -186,7 +186,6 @@ struct ThreadPendingQuestionCard: View {
             }
         }
         .padding(.top, 4)
-        .onChange(of: dismissRequests) { _, _ in focusedQuestionID = nil }
     }
 
     static func customAnswerID(_ questionID: String) -> String { "custom-answer-\(questionID)" }
@@ -242,5 +241,11 @@ struct ThreadPendingQuestionCard: View {
         .disabled(disabled)
         .accessibilityValue(question.multiSelect ? (selected ? "checked" : "unchecked") : "")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+extension View {
+    func questionAnswerFocus(dismissRequests: Int, clear: @escaping () -> Void) -> some View {
+        onChange(of: dismissRequests) { _, _ in clear() }
     }
 }
