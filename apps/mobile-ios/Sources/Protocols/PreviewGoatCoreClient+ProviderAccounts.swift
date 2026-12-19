@@ -25,6 +25,7 @@ final class PreviewProviderAccountsBacking: @unchecked Sendable {
 }
 
 extension PreviewGoatCoreClient {
+    public var canLoadProviderAccounts: Bool { true }
     public func loadProviderAccounts(environmentID: String) async throws -> SettingsProviderEnvironment {
         try checkForcedError()
         return try providerAccounts.lock.withLock { try providerAccounts.check(environmentID); return providerAccounts.environment }

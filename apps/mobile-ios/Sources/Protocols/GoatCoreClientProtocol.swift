@@ -37,6 +37,9 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
     func loadWorkspaceMedia(threadID: String, path: String) async throws -> URL
     /// False while no binding can serve workspace media; the feed then draws the alt text without a tap.
     var canLoadWorkspaceMedia: Bool { get }
+    /// False while no binding serves the Settings > Provider accounts calls; the route then stays unregistered so no
+    /// entry opens a page that can only fail (P16M-02).
+    var canLoadProviderAccounts: Bool { get }
     // RN ThreadAgentsSheet.tsx:54-75 and SubagentStopButton.tsx:23-47.
     func subscribeThreadAgents(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadAgentRoster, any Error>
     func subscribeThreadBackgroundWork(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadBackgroundWork, any Error>

@@ -24,6 +24,8 @@ struct SettingsProviderAccountsWiringTests {
         let live = SettingsPageContext(client: UnconfiguredGoatCoreClient(), preferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
             identity: .dev, machines: { [] }, scope: SettingsScopeStore())
         #expect(!SettingsPageDestinations.live(live).canOpen(.settingsProviderAccounts))
+        #expect(!UnconfiguredGoatCoreClient().canLoadProviderAccounts)
+        #expect(PreviewGoatCoreClient().canLoadProviderAccounts)
     }
 
     @Test func pageReadsTheSharedSettingsScope() {

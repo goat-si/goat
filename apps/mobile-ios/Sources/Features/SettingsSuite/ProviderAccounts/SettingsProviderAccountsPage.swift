@@ -174,7 +174,10 @@ extension SettingsPageDestinations {
         providerAccountsBuilders(context, scope: .shared(context))
     }
     @MainActor public static func providerAccountsBuilders(_ context: SettingsPageContext, scope: SettingsProviderAccountsScope?) -> [SettingsRouteName: Builder] {
-        [.settingsProviderAccounts: { request, open in
+        // P16M-02: no route while the client cannot serve these calls, so Media Studio's setup link and other entries
+        // stay hidden (RN only reaches this screen on a host that answers it).
+        guard context.client.canLoadProviderAccounts else { return [:] }
+        return [.settingsProviderAccounts: { request, open in
             let targetSource: @MainActor () -> [String] = { context.machines().filter(\.isOnline).map(\.id) }
             let available = targetSource()
             let ids = scope?.selectedEnvironmentIDs()

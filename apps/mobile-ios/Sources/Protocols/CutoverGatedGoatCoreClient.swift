@@ -606,6 +606,7 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         )
     }
     // MARK: - Provider Accounts (Settings lane)
+    public var canLoadProviderAccounts: Bool { underlying.canLoadProviderAccounts }
     public func loadProviderAccounts(environmentID: String) async throws -> SettingsProviderEnvironment {
         try await ensureCutoverAllowed(operation: "loading provider accounts"); return try await underlying.loadProviderAccounts(environmentID: environmentID) }
     public func subscribeProviderAuth(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error> {

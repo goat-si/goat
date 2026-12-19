@@ -2,6 +2,7 @@ import Foundation
 
 /// Unattached clients fail honestly (apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:225-243).
 public extension GoatCoreClientProtocol {
+    var canLoadProviderAccounts: Bool { false }
     func loadProviderAccounts(environmentID: String) async throws -> SettingsProviderEnvironment {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadProviderAccounts")
     }
