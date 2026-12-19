@@ -24,12 +24,14 @@ class NewTaskFleetBranchTest {
         store.update("r1") { it.copy(text = "Profile", selectedBranch = "main") }
         controller.start("r1", project)
         assertNull(client.fleetStarts.last().branch)
-        // An existing worktree runs as it is, on its branch.
-        store.update("r1") { it.copy(worktreePath = "/Users/studio/.goat2/worktrees/goat/x") }
-        controller.start("r1", project)
+        // An existing worktree runs as it is, on its branch (each start uses its own draft since Started is non-reentrant).
+        controller.ensureLoaded("r2", project)
+        store.update("r2") { it.copy(text = "Profile", selectedBranch = "main", worktreePath = "/Users/studio/.goat2/worktrees/goat/x") }
+        controller.start("r2", project)
         assertEquals("main", client.fleetStarts.last().branch)
-        store.update("r1") { it.copy(workspaceMode = NewTaskWorkspaceMode.WORKTREE, worktreePath = null) }
-        controller.start("r1", project)
+        controller.ensureLoaded("r3", project)
+        store.update("r3") { it.copy(text = "Profile", selectedBranch = "main", workspaceMode = NewTaskWorkspaceMode.WORKTREE, worktreePath = null) }
+        controller.start("r3", project)
         assertEquals("main", client.fleetStarts.last().branch)
     }
 
