@@ -124,6 +124,16 @@ fun genUiWorkspaceRelativePathOrNull(path: String): String? = try {
 }
 
 /**
+ * The open_file handler, or null (button disabled). RN gets its handler only from screens that have a file
+ * context (GenUiCardHost.tsx:53-56, 81-82; GoatBotMarkdown.tsx:140-151 gates on environment and thread). On
+ * Android every open goes to the ThreadFile route, so a handler counts only with [fileContext]: ThreadFile
+ * registered and a scope with environment and thread. Then the caller's handler wins, then the scope's, then
+ * [default] (the ThreadFile navigation file links use).
+ */
+fun <T> selectGenUiOpenFileHandler(fileContext: Boolean, explicit: T?, fromScope: T?, default: () -> T): T? =
+    if (!fileContext) null else explicit ?: fromScope ?: default()
+
+/**
  * Host capability gate for `GenUiCardHost` (`GenUiCardHost.tsx:73-86`).
  * Card-local intents are always enabled; host-facing intents require `canOperateHost` and a handler.
  */

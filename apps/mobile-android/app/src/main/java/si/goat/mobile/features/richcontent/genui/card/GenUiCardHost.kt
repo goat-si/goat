@@ -23,10 +23,10 @@ import si.goat.mobile.navigation.LocalGoatNavigator
  *
  * Mirrors RN `apps/mobile/src/features/genui/GenUiCardHost.tsx`.
  *
- * When [onOpenFile] is null and the enclosing [LocalRichContentScope] gives no `onGenUiOpenFile`,
- * `open_file` falls back to navigating to [GoatRoute.ThreadFile] under the same gating as
- * `MarkdownFileLinks` (`navigator.canOpen(GoatRouteName.ThreadFile)` and a scope with non-blank
- * `environmentId` and `threadId`).
+ * `open_file` is enabled only with the file context `MarkdownFileLinks` uses
+ * (`navigator.canOpen(GoatRouteName.ThreadFile)` and a scope with non-blank `environmentId` and
+ * `threadId`), whoever supplies the handler; it is checked again on tap. Without [onOpenFile] or a scope
+ * `onGenUiOpenFile`, it navigates to [GoatRoute.ThreadFile].
  */
 @Composable
 fun GenUiCardHost(
@@ -48,26 +48,27 @@ fun GenUiCardHost(
     val effectiveCanOperateHost = canOperateHost ?: (scope?.canOperateHost ?: true)
     val effectiveFollowUp = onFollowUp ?: scope?.onGenUiFollowUp
     val effectiveComposerPrefill = onComposerPrefill ?: scope?.onGenUiComposerPrefill
-    val effectiveOpenFile: ((String, Int?) -> Unit)? = onOpenFile
-        ?: scope?.onGenUiOpenFile
-        ?: if (canOpenMarkdownFileLinks(navigator, scope)) {
-            val envId = scope!!.environmentId
-            val thrId = scope.threadId!!
-            { relativePath, line ->
-                val validated = genUiWorkspaceRelativePathOrNull(relativePath)
-                if (validated != null) {
-                    navigator.navigate(
-                        GoatRoute.ThreadFile(
-                            scope = GoatFilesScope(environmentId = envId, threadId = thrId),
-                            path = fileRoutePathSegments(validated),
-                            line = line,
-                        ),
-                    )
-                }
+    val effectiveOpenFile: ((String, Int?) -> Unit)? = selectGenUiOpenFileHandler(
+        fileContext = canOpenMarkdownFileLinks(navigator, scope),
+        explicit = onOpenFile,
+        fromScope = scope?.onGenUiOpenFile,
+    ) {
+        val envId = scope!!.environmentId
+        val thrId = scope.threadId!!
+        val openThreadFile: (String, Int?) -> Unit = { relativePath, line ->
+            val validated = genUiWorkspaceRelativePathOrNull(relativePath)
+            if (validated != null) {
+                navigator.navigate(
+                    GoatRoute.ThreadFile(
+                        scope = GoatFilesScope(environmentId = envId, threadId = thrId),
+                        path = fileRoutePathSegments(validated),
+                        line = line,
+                    ),
+                )
             }
-        } else {
-            null
         }
+        openThreadFile
+    }
 
     val copy = GenUiCardCopy(
         streamingLabel = stringResource(R.string.genui_preparing),
@@ -114,7 +115,11 @@ fun GenUiCardHost(
             }
             is GenUiResolvedIntent.OpenFile -> {
                 val relativePath = genUiWorkspaceRelativePathOrNull(intent.relativePath)
-                if (relativePath != null && effectiveCanOperateHost && effectiveOpenFile != null) {
+                if (relativePath != null &&
+                    effectiveCanOperateHost &&
+                    effectiveOpenFile != null &&
+                    canOpenMarkdownFileLinks(navigator, scope)
+                ) {
                     effectiveOpenFile(relativePath, intent.line)
                     true
                 } else {
