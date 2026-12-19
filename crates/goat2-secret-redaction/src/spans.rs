@@ -441,3 +441,129 @@ pub(crate) fn redact_snapshot_with(
     }
     render_closing_exposed(snapshot, merged, &all_rules, &mut opts)
 }
+
+/// Inspects `snapshot` against `base` rules (filtered by `high_confidence_only`) and returns the
+/// earliest matching rule ID and byte span without mutating the input or returning secret bytes.
+pub(crate) fn find_first_rule_match(
+    snapshot: &[u8],
+    base: &'static [CompiledRule],
+    replacement: &[u8],
+    high_confidence_only: bool,
+) -> Option<(&'static str, usize, usize)> {
+    if snapshot.is_empty() {
+        return None;
+    }
+    let mut opts = ScanOptions {
+        replacement,
+        preserve_auth_scheme: false,
+        formats: MarkerFormats::default(),
+    };
+    let mut best: Option<(usize, u32, &'static str, usize)> = None;
+    let mut consider = |start: usize, end: usize, priority: u32, rule_id: &'static str| {
+        if start >= end {
+            return;
+        }
+        let replace = match best {
+            None => true,
+            Some((best_start, best_prio, _, _)) => {
+                start < best_start || (start == best_start && priority < best_prio)
+            }
+        };
+        if replace {
+            best = Some((start, priority, rule_id, end));
+        }
+    };
+
+    let mut pem_candidates = Vec::new();
+    for (idx, compiled) in base.iter().enumerate() {
+        if compiled.rule.is_pem() {
+            let before = pem_candidates.len();
+            collect_credential_spans_in_slice(
+                snapshot,
+                0,
+                compiled,
+                idx as u32,
+                &mut opts,
+                &[],
+                &mut pem_candidates,
+            );
+            for span in &pem_candidates[before..] {
+                consider(span.start, span.end, span.priority, compiled.rule.id());
+            }
+        }
+    }
+    let merged_pems = merge_spans(pem_candidates);
+    let pem_blocks: Vec<ByteRange> = merged_pems
+        .iter()
+        .filter(|span| span.start < span.end)
+        .map(|span| ByteRange {
+            start: span.start,
+            end: span.end,
+        })
+        .collect();
+    let segments = non_pem_segments(snapshot.len(), &pem_blocks);
+
+    let mut spans = Vec::new();
+    for (idx, compiled) in base.iter().enumerate() {
+        if compiled.rule.is_pem() {
+            continue;
+        }
+        if high_confidence_only && compiled.rule.is_text_context_only() {
+            continue;
+        }
+        spans.clear();
+        let priority = idx as u32;
+        if matches!(compiled.rule, TextRule::Luhn { .. }) {
+            for seg in &segments {
+                collect_card_spans_in_slice(
+                    &snapshot[seg.start..seg.end],
+                    seg.start,
+                    compiled,
+                    priority,
+                    &mut spans,
+                );
+            }
+        } else if compiled.rule.is_structural() {
+            collect_credential_spans_in_slice(
+                snapshot,
+                0,
+                compiled,
+                priority,
+                &mut opts,
+                &pem_blocks,
+                &mut spans,
+            );
+            if !pem_blocks.is_empty() && compiled.rule.needs_pem_boundary_start_check() {
+                for seg in &segments {
+                    if seg.start > 0 {
+                        collect_boundary_start_span(
+                            &snapshot[seg.start..seg.end],
+                            seg.start,
+                            compiled,
+                            priority,
+                            &mut opts,
+                            &mut spans,
+                        );
+                    }
+                }
+            }
+        } else {
+            for seg in &segments {
+                collect_credential_spans_in_slice(
+                    &snapshot[seg.start..seg.end],
+                    seg.start,
+                    compiled,
+                    priority,
+                    &mut opts,
+                    &[],
+                    &mut spans,
+                );
+            }
+        }
+        for span in &spans {
+            consider(span.start, span.end, span.priority, compiled.rule.id());
+        }
+    }
+
+    best.map(|(start, _, rule_id, end)| (rule_id, start, end))
+}

@@ -23,6 +23,8 @@ pub mod host_reader;
 pub mod mcp_oauth_sealed;
 pub mod mcp_oauth_store;
 pub mod one_password;
+mod outbound_upload_archive;
+mod outbound_upload_binary;
 pub mod outbound_upload_guard;
 pub mod passkeys;
 /// Project secrets: validation, process-start resolution and the per-host check (P15-PR5).
@@ -60,9 +62,9 @@ pub use mcp_oauth_sealed::{
 };
 pub use one_password::OnePasswordReader;
 pub use outbound_upload_guard::{
-    ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadViolation,
-    check_outbound_upload_bytes, check_outbound_upload_file, check_outbound_upload_filename,
-    check_outbound_upload_path, check_outbound_upload_text,
+    ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadLocation,
+    OutboundUploadViolation, check_outbound_upload_bytes, check_outbound_upload_file,
+    check_outbound_upload_filename, check_outbound_upload_path, check_outbound_upload_text,
 };
 #[cfg(unix)]
 pub use passkeys::UnixSocketMacPasskeyBridge;

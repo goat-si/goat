@@ -3015,6 +3015,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "flate2",
  "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
@@ -3036,6 +3037,7 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
