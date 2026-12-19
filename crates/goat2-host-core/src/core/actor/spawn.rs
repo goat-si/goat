@@ -37,6 +37,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         | Msg::FreshSessionInput(..)
         | Msg::UiInput(..)
         | Msg::TracedInput(..)
+        | Msg::ChatApproval(..)
         | Msg::InputWithCeiling(..)
         | Msg::ApprovedInput(..)
         | Msg::Wake(..)
