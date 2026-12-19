@@ -51,8 +51,9 @@ pub(crate) fn bind_probe(port: u16) -> io::Result<()> {
 pub(crate) fn bind_failure(err: &io::Error) -> String {
     match err.kind() {
         io::ErrorKind::PermissionDenied => {
-            "excluded or reserved by the operating system (access denied; on Windows \
-             `netsh interface ipv4 show excludedportrange protocol=tcp` lists the excluded ranges)"
+            "access denied: the operating system excludes or reserves it, or another program holds it \
+             exclusively (on Windows `netsh interface ipv4 show excludedportrange protocol=tcp` lists the \
+             excluded ranges)"
                 .to_owned()
         }
         io::ErrorKind::AddrInUse => "in use by another program".to_owned(),
@@ -185,11 +186,12 @@ pub(crate) async fn start_emulator_on_port(
     let deadline = tokio::time::Instant::now() + BOOT_TIMEOUT;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
+            let message = format!(
+                "The emulator process for {avd} on console port {port} exited ({status}) before adb listed {serial} online."
+            );
             return Err(DeviceError::boot_failed(
                 "launch_failed",
-                format!(
-                    "The emulator process for {avd} on console port {port} exited ({status}) before adb listed {serial} online."
-                ),
+                with_adb_server_problem(message).await,
             ));
         }
         if android_adb::adb_lists_online(&serial).await {
@@ -197,15 +199,25 @@ pub(crate) async fn start_emulator_on_port(
         }
         if tokio::time::Instant::now() >= deadline {
             let _ = child.start_kill();
+            let message = format!(
+                "{avd} did not come online as {serial} within {} seconds; GOAT stopped the emulator it started.",
+                BOOT_TIMEOUT.as_secs()
+            );
             return Err(DeviceError::boot_failed(
                 "timeout",
-                format!(
-                    "{avd} did not come online as {serial} within {} seconds; GOAT stopped the emulator it started.",
-                    BOOT_TIMEOUT.as_secs()
-                ),
+                with_adb_server_problem(message).await,
             ));
         }
         tokio::time::sleep(BOOT_POLL).await;
+    }
+}
+
+/// `message`, followed by why the configured adb server cannot be used when that is the case: adb that cannot reach
+/// its server neither lists a new emulator nor shows the emulators already running.
+async fn with_adb_server_problem(message: String) -> String {
+    match android_adb::adb_server_problem().await {
+        Some(problem) => format!("{message}\n\n{problem}"),
+        None => message,
     }
 }
 
@@ -273,7 +285,8 @@ mod tests {
         assert!(message.contains("goat-dev"), "{message}");
         assert!(message.contains("5554: used by emulator-5554"), "{message}");
         assert!(
-            message.contains("5556-5688: excluded or reserved by the operating system"),
+            message
+                .contains("5556-5688: access denied: the operating system excludes or reserves it"),
             "{message}"
         );
         assert!(message.contains("excludedportrange"), "{message}");
