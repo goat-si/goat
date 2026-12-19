@@ -298,3 +298,12 @@ class Wave11FStoreVoiceDraftBinding(
 /** RN composerDraftKey scopes the dictation owner by environment and thread. */
 fun wave11fDictationOwnerKey(environmentId: String, threadId: String): String = "thread:$environmentId:$threadId"
 
+/**
+ * RN useIsFocused for the composer's dictation owner (useVoiceInputController.ts:42-50): a screen in a stack entry is
+ * focused only while it is the top entry, so a form sheet over the thread unfocuses it; the home pane (no entry key,
+ * where tablets keep the thread) is focused only while nothing is pushed or presented over it. An unfocused owner
+ * shows the app-root edge pill.
+ */
+fun wave11fNavigationFocused(stack: List<si.goat.mobile.navigation.GoatStackEntry>, entryKey: Long?): Boolean =
+    if (entryKey == null) stack.isEmpty() else stack.lastOrNull()?.key == entryKey
+

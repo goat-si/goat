@@ -502,6 +502,8 @@ fun Wave11FDictationControl(
 ) {
     val transcriber = surfaces.services.thread?.voiceTranscriber ?: return
     val ownerKey = wave11fDictationOwnerKey(surfaces.environmentId, surfaces.threadId)
+    // A form sheet or a page over the thread unfocuses its dictation, so the app-root edge pill shows (RN useIsFocused).
+    val focused = wave11fNavigationFocused(LocalGoatNavigator.current.stack, si.goat.mobile.navigation.LocalGoatEntryKey.current)
     if (draftStore != null) {
         // The shell's draft store outlives this screen, so the session keeps its draft when the thread is left
         // and the edge pill finishes it (RN ThreadComposer.tsx:385-398, useVoiceInputController.ts:42-50).
@@ -514,6 +516,7 @@ fun Wave11FDictationControl(
             transcriber = transcriber,
             label = title,
             disabled = disabled,
+            isFocused = focused,
             registry = LocalGlobalVoiceInputRegistry.current,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         )
@@ -529,6 +532,7 @@ fun Wave11FDictationControl(
             transcriber = transcriber,
             label = title,
             disabled = disabled,
+            isFocused = focused,
             unregisterDraftOnDispose = true,
             registry = LocalGlobalVoiceInputRegistry.current,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),

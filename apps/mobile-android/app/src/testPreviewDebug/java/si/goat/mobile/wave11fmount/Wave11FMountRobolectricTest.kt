@@ -9,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -122,14 +123,31 @@ class Wave11FMountRobolectricTest {
         // transcript into the same draft instead of failing as stale.
         ui.click("Start dictation")
         ui.assertShows("Finish dictation")
+        assertTrue("the focused thread owns dictation, so no pill", findDescription { it.contains("dictating into") } == null)
+        // A form sheet over the thread unfocuses it like RN useIsFocused, so the app-root pill shows over the sheet
+        // (RN App.tsx:479 mounts the control above every screen).
+        ui.click("Git")
+        ui.assertShows("dictating into M3-B Android 4-screen interactive MVP")
+        controller.get().onBackPressedDispatcher.onBackPressed()
+        ui.settle()
+        ui.assertShows("Finish dictation")
+        assertTrue("back on the thread, the pill hides again", findDescription { it.contains("dictating into") } == null)
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
         ui.assertShows("dictating into M3-B Android 4-screen interactive MVP")
-        // The pill floats above the shell's new-thread button and tab bar, never over them (RN EdgeDictationPill.tsx:68-71
-        // clears the Android FAB; the native shell also has an 80 dp tab bar below it).
-        val pill = boundsOf { it.contains("dictating into") }
-        val fab = boundsOf { it == "New thread" }
-        assertTrue("edge pill $pill must not cover the New thread button $fab", pill.bottom <= fab.top)
+        // RN EdgeDictationPill.tsx:68-71 on Android: max(inset, 16) + 16 + fabSize(56) + 12 above the window bottom.
+        val decor = controller.get().window.decorView
+        val density = decor.resources.displayMetrics.density
+        val navInset = androidx.core.view.ViewCompat.getRootWindowInsets(decor)
+            ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+        val expectedOffset = maxOf(navInset / density, 16f) + 16f + 56f + 12f
+        val pill = requireNotNull(findDescription { it.contains("dictating into") })
+        assertEquals(
+            "edge pill bottom offset in dp",
+            expectedOffset.toDouble(),
+            ((decor.height - pill.bottom) / density).toDouble(),
+            1.0,
+        )
         ui.click("M3-B Android 4-screen interactive MVP")
         ui.assertShows("Open Files")
         ui.click("Finish dictation")
@@ -157,13 +175,12 @@ class Wave11FMountRobolectricTest {
             .mapNotNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
     }
 
-    /** Window bounds of the first node whose content description matches. */
+    /** Window bounds of the first node whose content description matches, or null when none is on screen. */
     @OptIn(ExperimentalComposeUiApi::class)
-    private fun boundsOf(matches: (String) -> Boolean): androidx.compose.ui.geometry.Rect =
+    private fun findDescription(matches: (String) -> Boolean): androidx.compose.ui.geometry.Rect? =
         ui.rootViews().flatMap(::composeRoots).flatMap { owner ->
             owner.measureAndLayoutForTest()
             owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
         }.firstOrNull { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any(matches) }
             ?.boundsInWindow
-            ?: throw AssertionError("no node matches")
 }

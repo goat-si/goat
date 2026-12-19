@@ -1,12 +1,21 @@
 package si.goat.mobile.wave11fmount
 
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import si.goat.mobile.features.voiceinput.VoiceTranscriptCommit
 import si.goat.mobile.features.voiceinput.resolveVoiceTranscriptCommit
 import si.goat.mobile.features.wave11f.Wave11FStoreVoiceDraftBinding
+import si.goat.mobile.features.voiceinput.edgePillBottomOffset
 import si.goat.mobile.features.wave11f.wave11fDictationOwnerKey
+import si.goat.mobile.features.wave11f.wave11fNavigationFocused
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatStackEntry
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 
 /**
@@ -42,5 +51,25 @@ class Wave11FDictationBindingTest {
     fun ownerKeyIsScopedByEnvironmentAndThread() {
         assertNotEquals(wave11fDictationOwnerKey("a", "t1"), wave11fDictationOwnerKey("b", "t1"))
         assertEquals("thread:a:t1", wave11fDictationOwnerKey("a", "t1"))
+    }
+
+    /** Parity pass 11 N12-203: RN useIsFocused, so a sheet or a pushed page over the thread shows the edge pill. */
+    @Test
+    fun dictationIsFocusedOnlyWhenNothingCoversTheThread() {
+        val thread = GoatStackEntry(1, GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env", "t1"))))
+        val sheet = GoatStackEntry(2, GoatRoute.Settings)
+        // The thread as a stack entry (phones): focused only on top.
+        assertTrue(wave11fNavigationFocused(listOf(thread), thread.key))
+        assertFalse(wave11fNavigationFocused(listOf(thread, sheet), thread.key))
+        // The thread in the home pane (tablets): focused only while nothing is pushed over it.
+        assertTrue(wave11fNavigationFocused(emptyList(), null))
+        assertFalse(wave11fNavigationFocused(listOf(sheet), null))
+    }
+
+    /** Parity pass 11 N12-202: RN EdgeDictationPill.tsx:68-71, max(inset, 16) + 16 + fabSize + 12 on every screen. */
+    @Test
+    fun edgePillSitsAtRnOffset() {
+        assertEquals(100.dp, edgePillBottomOffset(0.dp))
+        assertEquals(132.dp, edgePillBottomOffset(48.dp))
     }
 }
