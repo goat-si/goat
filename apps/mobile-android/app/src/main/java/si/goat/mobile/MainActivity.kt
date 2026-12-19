@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetCoordinator
 import si.goat.mobile.navigation.GoatShellViewModel
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.theme.GoatPaletteTheme
@@ -47,6 +48,11 @@ class MainActivity : ComponentActivity() {
             }
 
             val workspaceContent: @Composable () -> Unit = {
+                SubscriptionUsageWidgetCoordinator(
+                    coreClient = client,
+                    preferences = preferences,
+                    darkTheme = darkTheme,
+                )
                 GoatWorkspaceApp(
                     coreClient = client,
                     cutoverStateFlow = app.cutoverMigrationState,
