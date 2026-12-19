@@ -90,6 +90,7 @@ data class ThreadFeedMessage(
     val createdAt: Long,
     val updatedAt: Long = createdAt,
     val checkpoint: ThreadFeedCheckpoint? = null,
+    val lifecycle: ThreadFeedLifecycle = ThreadFeedLifecycle.COMPLETED,
 )
 sealed interface ThreadFeedSourceEntry {
     data class Message(val message: ThreadFeedMessage) : ThreadFeedSourceEntry
