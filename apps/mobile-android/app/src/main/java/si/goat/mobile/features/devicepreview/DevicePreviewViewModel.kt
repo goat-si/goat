@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.Wave11FText
 
 /**
  * Device preview state. Frame bytes are compared with contentEquals because a JPEG is not a data-class value.
@@ -25,7 +27,8 @@ class DevicePreviewUiState(
     val inputConnected: Boolean = false,
     val orientation: DeviceOrientation = DeviceOrientation.PORTRAIT,
     val consecutiveErrors: Int = 0,
-    val errorMessage: String? = null,
+    val errorMessage: Wave11FText? = null,
+    val loadError: String? = null,
     val shuttingDown: Boolean = false,
     val controlsVisible: Boolean = true,
     val screenWidth: Int = 0,
@@ -34,7 +37,7 @@ class DevicePreviewUiState(
     val selected: DevicePreview?
         get() = selectDevicePreview(previews, selectedKey)
 
-    val blockReason: String?
+    val blockReason: Wave11FText?
         get() = if (liveAccess == DeviceLiveAccess.OFF) deviceLiveAccessMessage(DeviceLiveAccess.OFF) else null
 
     val isStreamMounted: Boolean
@@ -59,7 +62,8 @@ class DevicePreviewUiState(
         inputConnected: Boolean = this.inputConnected,
         orientation: DeviceOrientation = this.orientation,
         consecutiveErrors: Int = this.consecutiveErrors,
-        errorMessage: String? = this.errorMessage,
+        errorMessage: Wave11FText? = this.errorMessage,
+        loadError: String? = this.loadError,
         shuttingDown: Boolean = this.shuttingDown,
         controlsVisible: Boolean = this.controlsVisible,
         screenWidth: Int = this.screenWidth,
@@ -78,6 +82,7 @@ class DevicePreviewUiState(
         orientation = orientation,
         consecutiveErrors = consecutiveErrors,
         errorMessage = errorMessage,
+        loadError = loadError,
         shuttingDown = shuttingDown,
         controlsVisible = controlsVisible,
         screenWidth = screenWidth,
@@ -107,6 +112,7 @@ class DevicePreviewUiState(
             orientation == other.orientation &&
             consecutiveErrors == other.consecutiveErrors &&
             errorMessage == other.errorMessage &&
+            loadError == other.loadError &&
             shuttingDown == other.shuttingDown &&
             controlsVisible == other.controlsVisible &&
             screenWidth == other.screenWidth &&
@@ -127,6 +133,7 @@ class DevicePreviewUiState(
         result = 31 * result + orientation.hashCode()
         result = 31 * result + consecutiveErrors
         result = 31 * result + (errorMessage?.hashCode() ?: 0)
+        result = 31 * result + (loadError?.hashCode() ?: 0)
         result = 31 * result + shuttingDown.hashCode()
         result = 31 * result + controlsVisible.hashCode()
         result = 31 * result + screenWidth
@@ -146,16 +153,23 @@ class DevicePreviewUiState(
 class DevicePreviewViewModel(
     private val client: DevicePreviewClient,
     private val threadId: String,
+    initialDeviceKey: String? = null,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(DevicePreviewUiState())
+    private val _uiState = MutableStateFlow(
+        DevicePreviewUiState(selectedKey = DevicePreviewKey.parse(initialDeviceKey)),
+    )
     val uiState: StateFlow<DevicePreviewUiState> = _uiState.asStateFlow()
+
+    fun setLoadError(message: String?) {
+        _uiState.update { it.copy(loadError = message?.trim()?.ifEmpty { null }) }
+    }
 
     fun setDevices(all: List<DevicePreview>) {
         _uiState.update { state ->
             val previews = threadDevicePreviews(all, threadId)
             val resolved = selectDevicePreview(previews, state.selectedKey)
             val changed = resolved?.key != state.selected?.key
-            val next = state.copy(previews = previews, selectedKey = resolved?.key)
+            val next = state.copy(previews = previews, selectedKey = resolved?.key, loadError = null)
             if (changed) {
                 next.copy(
                     streamGeneration = state.streamGeneration + 1,
@@ -223,7 +237,7 @@ class DevicePreviewViewModel(
                 inputConnected = false,
                 controlsVisible = true,
                 consecutiveErrors = state.consecutiveErrors + 1,
-                errorMessage = message,
+                errorMessage = Wave11FText.Raw(message),
             )
         }
     }
@@ -304,7 +318,7 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                _uiState.update { it.copy(errorMessage = SHUTDOWN_FAILURE) }
+                _uiState.update { it.copy(errorMessage = Wave11FText.Res(R.string.w11f_device_could_not_shut_down)) }
             } finally {
                 _uiState.update { it.copy(shuttingDown = false) }
             }
@@ -322,13 +336,8 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                _uiState.update { it.copy(errorMessage = SEND_FAILURE) }
+                _uiState.update { it.copy(errorMessage = Wave11FText.Res(R.string.w11f_device_could_not_send_action)) }
             }
         }
-    }
-
-    private companion object {
-        const val SEND_FAILURE = "Could not send device action. Try again."
-        const val SHUTDOWN_FAILURE = "Could not shut down device"
     }
 }

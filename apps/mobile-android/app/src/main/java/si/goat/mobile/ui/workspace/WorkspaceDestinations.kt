@@ -61,14 +61,25 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     }
     if (remoteBrowserSource != null) {
         register(GoatRouteName.ThreadBrowserPreview) { route ->
+            val browserRoute = route as GoatRoute.ThreadBrowserPreview
             val navigator = LocalGoatNavigator.current
-            RemoteBrowserDestination(checkNotNull(route.threadRef).threadId, remoteBrowserSource) { navigator.goBack() }
+            RemoteBrowserDestination(
+                threadId = browserRoute.ref.threadId,
+                source = remoteBrowserSource,
+                tabId = browserRoute.tabId,
+                surface = browserRoute.surface,
+            ) { navigator.goBack() }
         }
     }
     if (devicePreviewSource != null) {
         register(GoatRouteName.ThreadDevicePreview) { route ->
+            val deviceRoute = route as GoatRoute.ThreadDevicePreview
             val navigator = LocalGoatNavigator.current
-            DevicePreviewDestination(checkNotNull(route.threadRef).threadId, devicePreviewSource) { navigator.goBack() }
+            DevicePreviewDestination(
+                threadId = deviceRoute.ref.threadId,
+                source = devicePreviewSource,
+                initialDeviceKey = deviceRoute.deviceKey,
+            ) { navigator.goBack() }
         }
     }
 }

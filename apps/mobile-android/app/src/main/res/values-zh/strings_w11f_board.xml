@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_board_title">看板</string>
+    <string name="w11f_board_close">关闭看板</string>
+    <string name="w11f_board_read_only">只读</string>
+    <string name="w11f_board_loading">加载中</string>
+    <string name="w11f_board_try_again">重试</string>
+    <string name="w11f_board_channel_all">全部</string>
+    <string name="w11f_board_activity">活动</string>
+    <string name="w11f_board_no_updates_in_channel">#%1$s 暂无动态。选择“全部”查看其他频道。</string>
+    <string name="w11f_board_needs_you">待你处理</string>
+    <string name="w11f_board_nothing_needs_attention">没有需要你处理的事项。</string>
+    <string name="w11f_board_left_or_finished_count">已离开或已完成 · %1$s</string>
+    <string name="w11f_board_resolving">处理中…</string>
+    <string name="w11f_board_clear_all">全部清除</string>
+    <string name="w11f_board_left_the_board">已离开看板</string>
+    <string name="w11f_board_finished">已完成</string>
+    <string name="w11f_board_update_unavailable">此更新不可用。</string>
+    <string name="w11f_board_go_to_seq">转到 #%1$s</string>
+    <string name="w11f_board_resolve">标记已解决</string>
+    <string name="w11f_board_quick_steer">快速指导</string>
+    <string name="w11f_board_resume">继续</string>
+    <string name="w11f_board_hold">暂停</string>
+    <string name="w11f_board_steer_held">发送已暂停。草稿已保存。</string>
+    <string name="w11f_board_send_guidance_to">向 %1$s 发送指导</string>
+    <string name="w11f_board_steer_placeholder">需要更改什么？</string>
+    <string name="w11f_board_sending">正在发送...</string>
+    <string name="w11f_board_send">发送</string>
+    <string name="w11f_board_goal">目标</string>
+    <string name="w11f_board_outcomes">成果</string>
+    <string name="w11f_board_show_all_outcomes">显示所有成果</string>
+    <string name="w11f_board_read_only_notice">此看板为只读。</string>
+    <string name="w11f_board_add_outcome">添加成果</string>
+    <string name="w11f_board_members">成员</string>
+    <string name="w11f_board_status_working">正在处理</string>
+    <string name="w11f_board_status_done">完成</string>
+    <string name="w11f_board_status_waiting">等待中</string>
+    <string name="w11f_board_status_muted">已静音</string>
+    <string name="w11f_board_plan_conflict">计划已更改。保存前请先检查。</string>
+    <string name="w11f_board_resolve_forbidden">请更新该看板所在机器上的 GOAT，才能在这里清除事项。</string>
+    <string name="w11f_board_resolve_failed">无法清除此项，请重试。</string>
+    <string name="w11f_board_steer_departed">%1$s 已不在此看板中。请选择接收这条消息的成员。</string>
+    <string name="w11f_board_need_you_count">%1$s 项需要您处理</string>
+    <string name="w11f_board_active_count">%1$s 个进行中</string>
+    <string name="w11f_board_remote_outdated">更新 %1$s 上的 GOAT</string>
+    <string name="w11f_board_remote_unavailable">%1$s 不可用</string>
+    <string name="w11f_board_join_confirm_title">加入 %1$s 的看板？</string>
+    <string name="w11f_board_cancel">取消</string>
+    <string name="w11f_board_join">加入看板</string>
+    <string name="w11f_board_handoff_details">交接详情</string>
+    <string name="w11f_board_open_thread">打开对话</string>
+    <string name="w11f_board_back">返回</string>
+</resources>

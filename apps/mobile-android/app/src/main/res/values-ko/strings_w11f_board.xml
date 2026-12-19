@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_board_title">보드</string>
+    <string name="w11f_board_close">보드 닫기</string>
+    <string name="w11f_board_read_only">읽기 전용</string>
+    <string name="w11f_board_loading">불러오는 중</string>
+    <string name="w11f_board_try_again">다시 시도</string>
+    <string name="w11f_board_channel_all">전체</string>
+    <string name="w11f_board_activity">활동</string>
+    <string name="w11f_board_no_updates_in_channel">#%1$s에 소식이 없습니다. 전체를 눌러 다른 채널을 확인하세요.</string>
+    <string name="w11f_board_needs_you">확인 필요</string>
+    <string name="w11f_board_nothing_needs_attention">확인이 필요한 항목이 없어요.</string>
+    <string name="w11f_board_left_or_finished_count">떠났거나 끝난 멤버 · %1$s</string>
+    <string name="w11f_board_resolving">처리 중…</string>
+    <string name="w11f_board_clear_all">모두 정리</string>
+    <string name="w11f_board_left_the_board">보드를 떠남</string>
+    <string name="w11f_board_finished">완료됨</string>
+    <string name="w11f_board_update_unavailable">이 업데이트를 볼 수 없어요.</string>
+    <string name="w11f_board_go_to_seq">#%1$s로 이동</string>
+    <string name="w11f_board_resolve">해결</string>
+    <string name="w11f_board_quick_steer">빠른 지시</string>
+    <string name="w11f_board_resume">다시 시작</string>
+    <string name="w11f_board_hold">일시 중지</string>
+    <string name="w11f_board_steer_held">전송이 일시 중지됐어요. 작성 중인 내용은 저장됐어요.</string>
+    <string name="w11f_board_send_guidance_to">%1$s에게 지시 보내기</string>
+    <string name="w11f_board_steer_placeholder">무엇을 바꾸면 될까요?</string>
+    <string name="w11f_board_sending">전송 중...</string>
+    <string name="w11f_board_send">보내기</string>
+    <string name="w11f_board_goal">목표</string>
+    <string name="w11f_board_outcomes">결과</string>
+    <string name="w11f_board_show_all_outcomes">모든 결과 보기</string>
+    <string name="w11f_board_read_only_notice">이 보드는 읽기 전용이에요.</string>
+    <string name="w11f_board_add_outcome">결과 추가</string>
+    <string name="w11f_board_members">멤버</string>
+    <string name="w11f_board_status_working">작업 중</string>
+    <string name="w11f_board_status_done">완료</string>
+    <string name="w11f_board_status_waiting">대기 중</string>
+    <string name="w11f_board_status_muted">음소거</string>
+    <string name="w11f_board_plan_conflict">계획이 변경됐어요. 저장하기 전에 확인해 주세요.</string>
+    <string name="w11f_board_resolve_forbidden">이 보드가 있는 기기의 GOAT를 업데이트하면 여기서 정리할 수 있어요.</string>
+    <string name="w11f_board_resolve_failed">이 항목을 정리하지 못했어요. 다시 시도해 주세요.</string>
+    <string name="w11f_board_steer_departed">%1$s 멤버가 이 보드에서 나갔어요. 이 메시지를 받을 멤버를 골라 주세요.</string>
+    <string name="w11f_board_need_you_count">%1$s건 확인 필요</string>
+    <string name="w11f_board_active_count">%1$s개 진행 중</string>
+    <string name="w11f_board_remote_outdated">%1$s의 GOAT 업데이트</string>
+    <string name="w11f_board_remote_unavailable">%1$s을(를) 사용할 수 없습니다</string>
+    <string name="w11f_board_join_confirm_title">%1$s의 보드에 참여할까요?</string>
+    <string name="w11f_board_cancel">취소</string>
+    <string name="w11f_board_join">보드에 참여</string>
+    <string name="w11f_board_handoff_details">인계 내용</string>
+    <string name="w11f_board_open_thread">스레드 열기</string>
+    <string name="w11f_board_back">뒤로</string>
+</resources>
