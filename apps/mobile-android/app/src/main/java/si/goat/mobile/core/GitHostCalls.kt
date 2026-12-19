@@ -429,9 +429,9 @@ class PreviewGitHostCalls : GitHostCalls {
             hasWorkingTreeChanges = false,
             workingTreeFiles = emptyList(),
             pr = GitBranchPrInfo(
-                number = 6436,
+                number = 6541,
                 state = "open",
-                url = "https://github.com/goat-si/goat/pull/6436",
+                url = "https://github.com/goat-si/goat/pull/6541",
             ),
             cwd = "/Users/demo/.goat2/worktrees/goat/fix-relay-reconnect-jitter",
             worktreePath = "/Users/demo/.goat2/worktrees/goat/fix-relay-reconnect-jitter",
