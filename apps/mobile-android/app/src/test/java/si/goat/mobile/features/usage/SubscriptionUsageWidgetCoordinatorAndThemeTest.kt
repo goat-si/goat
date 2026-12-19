@@ -299,6 +299,73 @@ class SubscriptionUsageWidgetCoordinatorAndThemeTest {
     }
 
     @Test
+    @Config(sdk = [30])
+    fun preApi31KeepsSystemMatchedXmlInksWhenThemeModeOverridesAppearance() {
+        val darkOverrideTheme = SubscriptionUsageWidgetTheme(
+            mode = "dark",
+            light = SubscriptionUsageWidgetPalette("#FCFEFD", "#15171B", "#363E49", "#126847", "#D8DCE3", "#B51D2B"),
+            dark = SubscriptionUsageWidgetPalette("#222924", "#F1F2F5", "#BCC2CF", "#80D6A1", "#434A45", "#FF7B86"),
+        )
+        val env = UsageEnvironmentSummary(
+            environmentId = "env-1",
+            label = "Studio",
+            connected = true,
+            limitGroups = listOf(
+                UsageLimitGroup(
+                    id = "group-codex",
+                    provider = UsageProviderKind.CODEX,
+                    origin = UsageLimitOriginKind.LOGIN,
+                    title = "Codex",
+                    accounts = listOf(
+                        UsageLimitAccount(
+                            key = "codex-1",
+                            accountId = "codex-1",
+                            environmentId = "env-1",
+                            provider = UsageProviderKind.CODEX,
+                            displayName = "Alex",
+                            observedAtEpochMs = nowMs,
+                            windows = listOf(
+                                UsageLimitWindow("s1", "5-hour", UsageLimitWindowKind.SESSION, 35.0, nowMs + 600_000L),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            configuredWidgetProviders = setOf(UsageProviderKind.CODEX),
+        )
+        val snapshot = buildWidgetSnapshot(
+            environments = listOf(env),
+            nowEpochMs = nowMs,
+            deepLinkUrl = SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl(),
+            zoneId = utc,
+            theme = darkOverrideTheme,
+        )
+        val lightConfig = Configuration(context.resources.configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_NO
+        }
+        val lightContext = context.createConfigurationContext(lightConfig)
+        val inflated = SubscriptionUsageWidgetProvider.buildRemoteViews(
+            context = lightContext,
+            snapshot = snapshot,
+            widthDp = 280,
+            heightDp = 180,
+            nowEpochMs = nowMs,
+            zoneId = utc,
+        ).apply(lightContext, FrameLayout(lightContext))
+
+        // On API 30, widget_root keeps light XML surface -> text must keep light XML ink (not white #F1F2F5).
+        val row = inflated.findViewById<LinearLayout>(R.id.widget_rows_container).getChildAt(0)
+        assertEquals(
+            lightContext.getColor(R.color.widget_ink_primary),
+            row.findViewById<TextView>(R.id.widget_row_header).currentTextColor,
+        )
+        assertEquals(
+            lightContext.getColor(R.color.widget_ink_muted),
+            inflated.findViewById<TextView>(R.id.widget_footer).currentTextColor,
+        )
+    }
+
+    @Test
     fun mainActivityPublishesWidgetSnapshotOnLaunchWithoutOpeningUsageScreen() {
         assertNull(SubscriptionUsageWidgetStore.loadSnapshot(context))
         val intent = Intent(context, MainActivity::class.java).putExtra(DemoLaunch.EXTRA_DEMO, true)

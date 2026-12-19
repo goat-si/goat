@@ -154,7 +154,11 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
 
             val isDarkSurface = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
-            val palette = snapshot.theme?.resolvePalette(isDarkSurface)
+            val palette = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                snapshot.theme?.resolvePalette(isDarkSurface)
+            } else {
+                null
+            }
             val surfaceColor = parseWidgetHexColor(palette?.background)
                 ?: context.getColor(R.color.widget_surface)
             val primaryInk = parseWidgetHexColor(palette?.foreground)

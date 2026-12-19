@@ -71,14 +71,16 @@ Bring native Android (`apps/mobile-android`) to full React Native parity (`origi
 - **Widget scheme hook**: `SubscriptionUsageWidgetProvider.defaultWidgetAppScheme()` centralizes the per-flavor scheme (`preview` -> `goat2-native`, `dev` -> `goat2-native-dev`, `production` -> `goat2`); lane A1's BuildConfig scheme field is not on `origin/goat2_native_android_trunk` yet (`d8123ac490`), so the hook comment marks the single line to swap once A1 lands it.
 - **Verification (fresh, `--no-daemon --max-workers=3`, shared lock `/tmp/goat2-android-gradle.lock`)**:
   - `:app:testDebugUnitTest :app:assemblePreviewDebug` — exit 0
-    - `testPreviewDebugUnitTest`: **711 tests, 0 failures, 0 errors, 1 skipped** (95 suites)
-    - `contactSheetPreviewDebug`: **8 tests, 0 failures, 0 errors, 0 skipped** (8 suites; `UsageHeadlessRenderTest` generates 22 Light/Dark renders including `usage-account-not-attached-{light,dark}` and `usage-widget-grove-{light,dark}`)
-    - `testDevDebugUnitTest`: **711 tests, 0 failures, 0 errors, 1 skipped** (95 suites)
-    - `testProductionDebugUnitTest`: **711 tests, 0 failures, 0 errors, 1 skipped** (95 suites)
+    - `testPreviewDebugUnitTest`: **772 tests, 0 failures, 0 errors, 1 skipped** (112 suites)
+    - `contactSheetPreviewDebug`: **15 tests, 0 failures, 0 errors, 0 skipped** (15 suites; `UsageHeadlessRenderTest` generates 22 Light/Dark renders including `usage-account-not-attached-{light,dark}` and `usage-widget-grove-{light,dark}`)
+    - `testDevDebugUnitTest`: **772 tests, 0 failures, 0 errors, 1 skipped** (112 suites)
+    - `testProductionDebugUnitTest`: **772 tests, 0 failures, 0 errors, 1 skipped** (112 suites)
     - `:app:assemblePreviewDebug`: passed
   - `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`: **0 finding(s)**
-  - Largest touched file: `UsageViewModel.kt` (593 lines <= 600); zero edits to `WorkspaceShell`, tab bodies, `ThreadDetailScreen`, `ui/theme/`, `features/settingssuite/`, `values/strings.xml`, or Gradle dependencies.
-- **Independent Code Review**: pending fresh `antigravity / gemini-4-neon` (`thought_level: xhigh`) review (recorded after review completes).
+  - Largest touched file: `UsageViewModel.kt` (599 lines <= 600); zero edits to `WorkspaceShell`, tab bodies, `ThreadDetailScreen`, `ui/theme/`, `features/settingssuite/`, `values/strings.xml`, or Gradle dependencies.
+- **Independent Code Review**: `antigravity / gemini-4-neon` (`thought_level: xhigh`, 2 rounds):
+  - Round 1: flagged 1 P0 (`UsageDestinations.kt` calling `openAddEnvironment(GoatRouteParams)` after trunk commit `aa4e99cd09` changed signature to `ConnectHubIntent?`), 2 P1s (transient widget failure overwriting cached snapshot/alarms; shared `isRefreshing` cross-talk between summary and scoped jobs), plus non-blocking P2s. Merged `origin/goat2_native_android_trunk` (`d8123ac490`) and fixed all 3 blockers + surgical P2s in `bce9fde8bc`.
+  - Round 2: confirmed all 3 Round 1 blockers resolved; caught 1 P1 regression on API 24–30 widget text colors when theme mode overrides system appearance without API 31+ `setBackgroundTintList`. Fixed red-first by gating `snapshot.theme?.resolvePalette(isDarkSurface)` to `Build.VERSION.SDK_INT >= Build.VERSION_CODES.S` with `@Config(sdk = [30])` regression test.
 - **NOT RUN**:
   - `NOT RUN: Android emulator / live device verification` (no Android emulator installed on lidge; UI, account error/not-attached states, and themed widgets verified via Robolectric unit tests and 22 headless Light/Dark renders).
   - `NOT RUN: Usage on a live GOAT 2 host` (live UniFFI usage client calls are wired by M3-INT; `UnboundGoatCoreClient` exposes the standard not-attached state).
