@@ -239,7 +239,7 @@ class A8GitRenderTest {
             "progress-running",
             "Pushing…",
             prepare = { GitActionStateStore.beginOperation(toastRef, "Pushing…") },
-        ) { GitActionProgressOverlay(toastRef, Modifier.padding(12.dp)) }
+        ) { GitActionProgressOverlay(toastRef, preview, Modifier.padding(12.dp)) }
         renderPair(
             "progress-success-pr",
             "Open PR",
@@ -250,12 +250,12 @@ class A8GitRenderTest {
                     GitActionNotification(false, "Created PR #42", prUrl = "https://github.com/goat-si/goat/pull/42"),
                 )
             },
-        ) { GitActionProgressOverlay(toastRef, Modifier.padding(12.dp)) }
+        ) { GitActionProgressOverlay(toastRef, preview, Modifier.padding(12.dp)) }
         renderPair(
             "progress-error",
             "Dismiss message",
             prepare = { GitActionStateStore.showError(toastRef, "Push rejected: fetch first") },
-        ) { GitActionProgressOverlay(toastRef, Modifier.padding(12.dp)) }
+        ) { GitActionProgressOverlay(toastRef, preview, Modifier.padding(12.dp)) }
 
         // 6. Interactive navigation & route-gating checks
         verifyInteractiveNavigation(activity, preview, env)

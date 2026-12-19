@@ -1,0 +1,24 @@
+package si.goat.mobile.features.git
+
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatThreadRef
+
+/**
+ * The in-app `PullRequest` route for one of a thread's pull requests, or null when the browser should open it
+ * (RN `useOpenPullRequest` -> `nativePullRequestDestination`, native/useOpenPullRequest.ts:23-44). RN takes the
+ * project from the thread; the Android client exposes it on lane A7's thread pull request links, so the URL is
+ * looked up there. No project, no matching link or a failed load means the browser.
+ */
+suspend fun resolveThreadPullRequestRoute(
+    prCalls: PullRequestCoreCalls,
+    ref: GoatThreadRef,
+    url: String,
+): GoatRoute.PullRequest? {
+    val links = (prCalls.loadThreadPullRequests(ref.environmentId, ref.threadId) as? CoreValueResult.Success)?.value
+        ?: return null
+    val link = links.firstOrNull { it.url == url } ?: return null
+    val projectId = link.projectId ?: return null
+    return GoatRoute.PullRequest(ref.environmentId, projectId, link.repository, link.number)
+}

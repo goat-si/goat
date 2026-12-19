@@ -24,6 +24,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,8 +36,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import si.goat.mobile.core.GitSourceControlProviderKind
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -95,7 +99,7 @@ fun gitActionProgressOpenLabel(prUrl: String?): String? {
  * [GitActionStateStore.RESULT_DISMISS_MS], a failure stays until "Dismiss message".
  */
 @Composable
-fun GitActionProgressOverlay(ref: GoatThreadRef, modifier: Modifier = Modifier) {
+fun GitActionProgressOverlay(ref: GoatThreadRef, prCalls: PullRequestCoreCalls, modifier: Modifier = Modifier) {
     val snapshot by GitActionStateStore.state.collectAsState()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val running = snapshot.operationLabels[ref] != null
@@ -108,13 +112,36 @@ fun GitActionProgressOverlay(ref: GoatThreadRef, modifier: Modifier = Modifier) 
     }
     val progress = gitActionProgressFor(snapshot, ref, nowMs)
     if (progress.phase == GitActionProgressPhase.IDLE) return
-    GitActionProgressToast(progress, onDismiss = { GitActionStateStore.dismissNotification(ref) }, modifier = modifier)
+    val navigator = LocalGoatNavigator.current
+    val uriHandler = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    GitActionProgressToast(
+        progress = progress,
+        onDismiss = { GitActionStateStore.dismissNotification(ref) },
+        // RN Toast action -> openPullRequest (GitActionProgressOverlay.tsx): the pull request in the app when it
+        // resolves, else the browser (N8-301).
+        onOpenPullRequest = { url ->
+            scope.launch {
+                val prRoute = resolveThreadPullRequestRoute(prCalls, ref, url)
+                if (prRoute != null && navigator.canDraw(prRoute)) {
+                    navigator.push(prRoute)
+                } else {
+                    runCatching { uriHandler.openUri(url) }
+                }
+            }
+        },
+        modifier = modifier,
+    )
 }
 
 @Composable
-private fun GitActionProgressToast(progress: GitActionProgress, onDismiss: () -> Unit, modifier: Modifier) {
+private fun GitActionProgressToast(
+    progress: GitActionProgress,
+    onDismiss: () -> Unit,
+    onOpenPullRequest: (String) -> Unit,
+    modifier: Modifier,
+) {
     val colors = GoatTheme.colors
-    val uriHandler = LocalUriHandler.current
     val message = progress.label ?: "Source control"
     // RN Toast singleLine joins message and description (components/ui/Toast.tsx:51-54).
     val line = if (progress.description != null) "$message: ${progress.description}" else message
@@ -164,7 +191,7 @@ private fun GitActionProgressToast(progress: GitActionProgress, onDismiss: () ->
             }
             val url = progress.prUrl
             if (openLabel != null && url != null) {
-                TextButton(onClick = { runCatching { uriHandler.openUri(url) } }) {
+                TextButton(onClick = { onOpenPullRequest(url) }) {
                     Text(openLabel, color = colors.foreground)
                 }
             }

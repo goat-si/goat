@@ -223,7 +223,6 @@ fun GitOverviewDestination(
     val menuItems = if (isRepo) buildGitMenuItems(status, busy, hasPrimaryRemote) else emptyList()
 
     val canOpenReview = navigator.canOpen(GoatRouteName.ThreadReview)
-    val canOpenThreadPrs = navigator.canOpen(GoatRouteName.ThreadPullRequests)
 
     fun openExternalUrl(url: String?, shortLabel: String, singular: String) {
         if (url.isNullOrBlank()) {
@@ -233,6 +232,23 @@ fun GitOverviewDestination(
         val opened = runCatching { uriHandler.openUri(url) }.isSuccess
         if (!opened) {
             alertDialog = "Unable to open $shortLabel" to "The $singular could not be opened."
+        }
+    }
+
+    // RN openPullRequest (GitOverviewSheet.tsx:173-182, LinkedPullRequestList.tsx:85-94): that pull request in the app
+    // when the route resolves and is registered, else the browser (N8-301).
+    fun openPullRequest(url: String?, shortLabel: String, singular: String) {
+        if (url.isNullOrBlank()) {
+            openExternalUrl(url, shortLabel, singular)
+            return
+        }
+        scope.launch {
+            val prRoute = resolveThreadPullRequestRoute(coreClient, route.ref, url)
+            if (prRoute != null && navigator.canDraw(prRoute)) {
+                navigator.push(prRoute)
+            } else {
+                openExternalUrl(url, shortLabel, singular)
+            }
         }
     }
 
@@ -324,7 +340,7 @@ fun GitOverviewDestination(
                             when {
                                 item.kind == GitMenuItemKind.OPEN_PR -> {
                                     val prUrl = status?.pr?.takeIf { it.state == "open" }?.url
-                                    openExternalUrl(prUrl, terminology.shortLabel, terminology.singular)
+                                    openPullRequest(prUrl, terminology.shortLabel, terminology.singular)
                                 }
                                 item.dialogAction == GitDialogAction.COMMIT -> {
                                     if (navigator.canOpen(GoatRouteName.GitCommit)) {
@@ -423,13 +439,7 @@ fun GitOverviewDestination(
                     canEdit = caps?.canLinkPullRequests == true,
                     canWatch = caps?.canWatchPullRequests == true,
                     canStartWatch = caps?.canStartWatchPullRequests == true,
-                    onOpen = { pr ->
-                        if (canOpenThreadPrs) {
-                            navigator.push(GoatRoute.ThreadPullRequests(route.ref))
-                        } else {
-                            openExternalUrl(pr.url, terminology.shortLabel, terminology.singular)
-                        }
-                    },
+                    onOpen = { pr -> openPullRequest(pr.url, terminology.shortLabel, terminology.singular) },
                     onCopyLink = { pr -> clipboard.setText(AnnotatedString(pr.url)) },
                     onOpenInBrowser = { pr -> openExternalUrl(pr.url, terminology.shortLabel, terminology.singular) },
                     onToggleWatch = { pr ->

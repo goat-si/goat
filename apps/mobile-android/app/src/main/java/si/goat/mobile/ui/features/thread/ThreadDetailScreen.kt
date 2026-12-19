@@ -302,6 +302,7 @@ fun ThreadDetailScreen(
             if (environmentId.isNotBlank()) {
                 GitActionProgressOverlay(
                     ref = GoatThreadRef(environmentId, threadId),
+                    prCalls = coreClient,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
