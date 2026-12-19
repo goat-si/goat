@@ -283,17 +283,9 @@ extension PreviewGoatCoreClient {
         }
     }
 
-    /// RN `deriveUnsentThreadTitle` (`lib/projectThreadStartTurn.ts:91-108`, `threadTitle.ts:13-31`): the prompt with
-    /// its whitespace collapsed, at most 72 characters, or the attachment count for an attachment-only start.
+    /// RN `deriveUnsentThreadTitle`, through the one shared rule (`ThreadUnsentTitle`: 72 UTF-16 units).
     static func unsentThreadTitle(text: String, attachmentCount: Int) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty && attachmentCount > 0 {
-            return attachmentCount == 1 ? "1 attachment" : "\(attachmentCount) attachments"
-        }
-        let collapsed = trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ").precomposedStringWithCanonicalMapping
-        let title = collapsed.isEmpty ? "New thread" : collapsed
-        guard title.count > 72 else { return title }
-        return String(title.prefix(69)).trimmingCharacters(in: .whitespaces) + "..."
+        ThreadUnsentTitle.derive(ThreadUnsentTitle.Prompt(text: text, attachmentCount: attachmentCount))
     }
 
     public func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef? {
