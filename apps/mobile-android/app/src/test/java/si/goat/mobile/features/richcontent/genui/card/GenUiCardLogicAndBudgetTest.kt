@@ -96,6 +96,12 @@ class GenUiCardLogicAndBudgetTest {
         assertEquals(NO_GENUI_BUDGET, plan9.remaining)
         val after9Offset = depth9.lastIndexOf("```genui")
         assertFalse("Card after a depth-9 fold must be over budget", after9Offset in plan9.budgetedFenceOffsets)
+        // Review 8 round 2: the 9th fold itself still renders with the budget it was handed
+        // (assistantMarkdownGenUi.ts:40-47, AssistantMarkdownBlocks.tsx:165-180), so its card is a card.
+        assertTrue(
+            "The card inside the depth-9 fold keeps the fold's budget",
+            depth9.indexOf("```genui") in plan9.budgetedFenceOffsets,
+        )
     }
 
     @Test
