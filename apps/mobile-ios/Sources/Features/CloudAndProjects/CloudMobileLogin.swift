@@ -128,3 +128,36 @@ final class MobileLoginBrowser: NSObject, ASWebAuthenticationPresentationContext
         else { continuation?.resume(throwing: CancellationError()) }
     }
 }
+
+/// One account coordinator per gated client, shared by every route that presents its account card.
+final class MobileAccountSlot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var client: (any CloudAccountClient)?
+    func get(_ make: () -> any CloudAccountClient) -> any CloudAccountClient {
+        lock.withLock {
+            if let client { return client }
+            let created = make()
+            client = created
+            return created
+        }
+    }
+}
+
+struct MobileSessionFence: Sendable {
+    private(set) var generation = UUID()
+    private(set) var signingOut = false
+
+    mutating func invalidate() { generation = UUID() }
+
+    mutating func beginSignOut() throws {
+        guard !signingOut else { throw CancellationError() }
+        signingOut = true
+        invalidate()
+    }
+
+    mutating func endSignOut() { signingOut = false }
+
+    func check(_ token: UUID) throws {
+        guard !signingOut, generation == token, !Task.isCancelled else { throw CancellationError() }
+    }
+}

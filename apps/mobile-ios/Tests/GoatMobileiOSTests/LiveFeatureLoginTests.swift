@@ -17,4 +17,16 @@ final class LiveFeatureLoginTests: XCTestCase {
         XCTAssertThrowsError(try CloudMobileLogin(start: start, scheme: "goat2-dev.evil"))
         XCTAssertNotEqual(flow.state, try CloudMobileLogin(start: start, scheme: "goat2-dev").state)
     }
+
+    func testSignOutInvalidatesPendingAdmissionThroughCleanup() throws {
+        var fence = MobileSessionFence()
+        let prior = fence.generation
+        try fence.beginSignOut()
+        XCTAssertThrowsError(try fence.check(prior))
+        XCTAssertThrowsError(try fence.check(fence.generation))
+        XCTAssertThrowsError(try fence.beginSignOut())
+        fence.endSignOut()
+        XCTAssertThrowsError(try fence.check(prior))
+        XCTAssertNoThrow(try fence.check(fence.generation))
+    }
 }
