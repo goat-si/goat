@@ -24,6 +24,13 @@ import si.goat.mobile.ui.theme.GoatNativeTheme
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class LiveVisualChromeRobolectricTest {
+    // Compose state written here posts to the main looper once Compose's snapshot observer runs. Run it
+    // before Robolectric's reset drops it and leaves Compose's main dispatcher stuck for later classes.
+    @org.junit.After
+    fun drainMainLooper() {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+    }
+
 
     @Test
     fun configuresWebViewWithStrictSandboxSecuritySettings() {
@@ -126,6 +133,8 @@ class LiveVisualChromeRobolectricTest {
             assertNotNull(activity.window.decorView)
         } finally {
             controller.pause().stop().destroy()
+            // Same teardown as the trunk's Compose tests: run pending frames so none is left scheduled.
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
         }
     }
 }

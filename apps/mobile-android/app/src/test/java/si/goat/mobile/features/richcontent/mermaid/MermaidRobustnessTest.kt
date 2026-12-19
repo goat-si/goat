@@ -20,6 +20,13 @@ import kotlin.coroutines.CoroutineContext
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class MermaidRobustnessTest {
+    // Compose state written here posts to the main looper once Compose's snapshot observer runs. Run it
+    // before Robolectric's reset drops it and leaves Compose's main dispatcher stuck for later classes.
+    @org.junit.After
+    fun drainMainLooper() {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+    }
+
     @Test
     fun exceedsEdgeBudget_preventsOverflowAndEnforcesExactBoundary() {
         assertTrue(exceedsEdgeBudget(currentEdges = 0, leftGroupSize = 2_000, rightGroupSize = 2_000))

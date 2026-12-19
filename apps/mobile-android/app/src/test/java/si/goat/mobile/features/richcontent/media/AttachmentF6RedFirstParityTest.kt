@@ -65,6 +65,13 @@ import java.util.zip.ZipOutputStream
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AttachmentF6RedFirstParityTest {
+    // Compose state written here posts to the main looper once Compose's snapshot observer runs. Run it
+    // before Robolectric's reset drops it and leaves Compose's main dispatcher stuck for later classes.
+    @org.junit.After
+    fun drainMainLooper() {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+    }
+
 
     @Before
     @After
@@ -362,6 +369,8 @@ class AttachmentF6RedFirstParityTest {
         } finally {
             host.close()
             controller.pause().stop().destroy()
+            // Run frames the teardown posted so none is left scheduled for the next Compose class in this sandbox.
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
         }
     }
 

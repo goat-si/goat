@@ -34,6 +34,13 @@ import si.goat.mobile.core.HostCallResult
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ArtifactsControllerTest {
+    // Compose state written here posts to the main looper once Compose's snapshot observer runs. Run it
+    // before Robolectric's reset drops it and leaves Compose's main dispatcher stuck for later classes.
+    @org.junit.After
+    fun drainMainLooper() {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+    }
+
 
     private val strings: ArtifactStrings by lazy {
         ResourcesArtifactStrings(ApplicationProvider.getApplicationContext<Context>().resources)

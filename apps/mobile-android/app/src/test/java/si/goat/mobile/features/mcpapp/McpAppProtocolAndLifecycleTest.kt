@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -33,6 +34,17 @@ import si.goat.mobile.navigation.GoatThreadTarget
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class McpAppProtocolAndLifecycleTest {
+    /**
+     * These tests write Compose state outside a composition. Once an earlier Compose test started Compose's
+     * global snapshot observer, each write posts a message to the main looper for Compose's main dispatcher.
+     * Run it here: if Robolectric's reset dropped it, that dispatcher would stay marked as scheduled and no
+     * later Compose class in this sandbox would get frames.
+     */
+    @After
+    fun drainMainLooper() {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+    }
+
 
     private class FakeMcpAppHost(
         private val forkParentMap: Map<String, String> = emptyMap(),

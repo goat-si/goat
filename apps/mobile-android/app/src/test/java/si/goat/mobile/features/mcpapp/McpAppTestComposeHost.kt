@@ -108,6 +108,9 @@ internal class McpAppTestComposeHost {
         recomposer.cancel()
         scope.cancel()
         controller.pause().stop().destroy()
+        // Run what the teardown posted before Robolectric resets the looper: a frame left scheduled on
+        // Compose's process-wide main dispatcher would starve the next Compose class in this sandbox.
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
     }
 
     private fun findComposeRoots(view: View): List<ViewRootForTest> = when (view) {
