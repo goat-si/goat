@@ -1,0 +1,428 @@
+package si.goat.mobile.features.notes
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import java.util.UUID
+import kotlinx.coroutines.launch
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.NoteModelOption
+import si.goat.mobile.core.NoteModelSelection
+import si.goat.mobile.core.NoteRemoteHostKind
+import si.goat.mobile.core.NoteRemoteProject
+import si.goat.mobile.core.NoteStartWorkOutcome
+import si.goat.mobile.core.NoteWorkTarget
+import si.goat.mobile.core.NoteWorkTargetsSnapshot
+import si.goat.mobile.features.domainkit.DomainButton
+import si.goat.mobile.features.domainkit.DomainButtonTone
+import si.goat.mobile.features.domainkit.DomainHeader
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.components.GoatFeedbackBanner
+import si.goat.mobile.ui.theme.GoatTheme
+
+/**
+ * Start work form sheet — RN `apps/mobile/src/features/notes/NoteStartWorkRouteScreen.tsx`
+ * (`Stack.tsx:697-706`, Android formSheet detent 0.92). The host sheet provides the surface,
+ * grabber, scrim, and bottom insets.
+ */
+@Composable
+fun NoteStartWorkDestination(
+    route: GoatRoute.NoteStartWork,
+    coreClient: GoatCoreClient,
+) {
+    val navigator = LocalGoatNavigator.current
+    val colors = GoatTheme.colors
+    val scope = rememberCoroutineScope()
+    val environmentId = route.params[NoteRouteParamKeys.ENVIRONMENT_ID].orEmpty()
+    val path = route.params[NoteRouteParamKeys.PATH].orEmpty()
+
+    var attempt by remember(environmentId, path) {
+        mutableStateOf(
+            NotesWorkAttemptStore.getOrCreate(environmentId, path) { UUID.randomUUID().toString() },
+        )
+    }
+    fun storeAttempt(next: NoteWorkAttempt) {
+        NotesWorkAttemptStore.put(environmentId, path, next)
+        attempt = next
+    }
+
+    var selectedHost by remember(environmentId, path) {
+        mutableStateOf((attempt.input?.target as? NoteWorkTarget.Host)?.host)
+    }
+    var selectedTarget by remember(environmentId, path) {
+        mutableStateOf(attempt.input?.target)
+    }
+    var selectedModel by remember(environmentId, path) {
+        mutableStateOf(attempt.input?.modelSelection)
+    }
+    var allowed by remember(environmentId) { mutableStateOf(true) }
+    var models by remember(environmentId) { mutableStateOf<List<NoteModelOption>>(emptyList()) }
+    var targets by remember(environmentId) { mutableStateOf<NoteWorkTargetsSnapshot?>(null) }
+    var targetsLoading by remember(environmentId) { mutableStateOf(true) }
+    var targetsError by remember(environmentId) { mutableStateOf<String?>(null) }
+    var remoteProjects by remember(environmentId, selectedHost) { mutableStateOf<List<NoteRemoteProject>?>(null) }
+    var remoteLoading by remember(environmentId, selectedHost) { mutableStateOf(false) }
+    var remoteError by remember(environmentId, selectedHost) { mutableStateOf<String?>(null) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+    var pending by remember { mutableStateOf(false) }
+    var completed by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var nodeMenuExpanded by remember { mutableStateOf(false) }
+    var modelMenuExpanded by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = pending) { /* RN usePreventRemove(pending) */ }
+
+    LaunchedEffect(completed, pending) {
+        if (completed && !pending) navigator.goBack()
+    }
+
+    LaunchedEffect(coreClient, environmentId, reloadNonce) {
+        if (environmentId.isEmpty()) return@LaunchedEffect
+        targetsLoading = true
+        targetsError = null
+        when (val access = coreClient.loadNotesEnvironmentAccess(environmentId)) {
+            is CoreValueResult.Success -> {
+                allowed = access.value.canWrite
+                models = access.value.models
+            }
+            is CoreValueResult.Failure -> allowed = false
+        }
+        when (val res = coreClient.loadNoteWorkTargets(environmentId)) {
+            is CoreValueResult.Success -> targets = res.value
+            is CoreValueResult.Failure -> targetsError = res.message
+        }
+        targetsLoading = false
+    }
+
+    LaunchedEffect(coreClient, environmentId, selectedHost, reloadNonce) {
+        val host = selectedHost ?: return@LaunchedEffect
+        remoteLoading = true
+        remoteError = null
+        when (val res = coreClient.loadNoteWorkTargetProjects(environmentId, host)) {
+            is CoreValueResult.Success -> remoteProjects = res.value
+            is CoreValueResult.Failure -> remoteError = res.message
+        }
+        remoteLoading = false
+    }
+
+    val sortedHosts = remember(targets?.hosts) {
+        targets?.hosts.orEmpty().sortedByDescending { it.kind == NoteRemoteHostKind.LINKED }
+    }
+    val hubProjects = targets?.hubProjects.orEmpty()
+    val hubProject = hubProjects.find {
+        val t = selectedTarget
+        t is NoteWorkTarget.Hub && t.projectId == it.projectId
+    } ?: hubProjects.firstOrNull()
+    val remoteProject = remoteProjects.orEmpty().find {
+        val t = selectedTarget
+        t is NoteWorkTarget.Host && t.host == selectedHost && t.projectPath == it.path
+    } ?: remoteProjects?.firstOrNull()
+
+    val effectiveTarget: NoteWorkTarget? = attempt.input?.target ?: if (selectedHost == null) {
+        hubProject?.let { NoteWorkTarget.Hub(it.projectId) }
+    } else {
+        remoteProject?.let { NoteWorkTarget.Host(selectedHost!!, it.path) }
+    }
+
+    val discoveringProjects = if (selectedHost == null) targetsLoading else remoteLoading
+    val hasProjectData = if (selectedHost == null) targets != null else remoteProjects != null
+    val loadingProjects = discoveringProjects && !hasProjectData
+    val queryError = targetsError ?: if (selectedHost == null) null else remoteError
+    val discoveryBlocked = attempt.input == null && (discoveringProjects || queryError != null)
+    val frozen = pending || completed || attempt.input != null
+
+    val selectedModelOption = models.find {
+        it.selection.instanceId == selectedModel?.instanceId && it.selection.model == selectedModel?.model
+    }
+    val groupedModels = remember(models) { models.groupBy { it.providerLabel } }
+
+    fun launchWork() {
+        val target = effectiveTarget ?: return
+        if (pending || completed || !allowed || discoveryBlocked || attempt.ambiguous) return
+        val captured = captureNoteWorkAttempt(attempt, path, target, selectedModel)
+        storeAttempt(captured)
+        val input = captured.input ?: return
+        scope.launch {
+            pending = true
+            error = null
+            when (val res = coreClient.startNoteWork(environmentId, input)) {
+                is CoreValueResult.Success -> when (val outcome = res.value) {
+                    is NoteStartWorkOutcome.Started -> {
+                        NotesWorkAttemptStore.remove(environmentId, path)
+                        completed = true
+                    }
+                    is NoteStartWorkOutcome.Ambiguous -> {
+                        storeAttempt(captured.copy(ambiguous = true))
+                        error = outcome.message
+                    }
+                }
+                is CoreValueResult.Failure -> error = res.message
+            }
+            pending = false
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        DomainHeader(
+            title = "Start work",
+            onClose = { if (!pending) navigator.goBack() },
+            showBottomBorder = true,
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = path,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foregroundMuted,
+            )
+
+            // Node picker
+            Text(
+                text = "Node",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = colors.foreground,
+                modifier = Modifier.semantics { heading() },
+            )
+            Box(Modifier.fillMaxWidth()) {
+                val nodeLabel = if (selectedHost == null) {
+                    "This hub"
+                } else {
+                    sortedHosts.find { it.host == selectedHost }?.label ?: selectedHost!!
+                }
+                DomainButton(
+                    label = nodeLabel,
+                    tone = DomainButtonTone.Secondary,
+                    enabled = !frozen,
+                    onClick = { nodeMenuExpanded = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Choose node" },
+                )
+                DropdownMenu(
+                    expanded = nodeMenuExpanded,
+                    onDismissRequest = { nodeMenuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (selectedHost == null) "✓ This hub" else "This hub") },
+                        enabled = !frozen,
+                        onClick = {
+                            nodeMenuExpanded = false
+                            if (selectedHost != null) {
+                                selectedHost = null
+                                selectedTarget = hubProjects.firstOrNull()?.let { NoteWorkTarget.Hub(it.projectId) }
+                            }
+                        },
+                    )
+                    sortedHosts.forEach { entry ->
+                        val checked = selectedHost == entry.host
+                        DropdownMenuItem(
+                            text = { Text(if (checked) "✓ ${entry.label}" else entry.label) },
+                            enabled = !frozen,
+                            onClick = {
+                                nodeMenuExpanded = false
+                                if (selectedHost != entry.host) {
+                                    selectedHost = entry.host
+                                    selectedTarget = null
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
+            // Project picker
+            Text(
+                text = "Project",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = colors.foreground,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (selectedHost == null) {
+                hubProjects.forEach { project ->
+                    val isSelected = effectiveTarget is NoteWorkTarget.Hub && effectiveTarget.projectId == project.projectId
+                    DomainButton(
+                        label = if (isSelected) "${project.title} · Selected" else project.title,
+                        tone = if (isSelected) DomainButtonTone.Primary else DomainButtonTone.Secondary,
+                        enabled = !frozen,
+                        onClick = { selectedTarget = NoteWorkTarget.Hub(project.projectId) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else {
+                remoteProjects.orEmpty().forEach { project ->
+                    val isSelected = effectiveTarget is NoteWorkTarget.Host &&
+                        effectiveTarget.host == selectedHost &&
+                        effectiveTarget.projectPath == project.path
+                    DomainButton(
+                        label = if (isSelected) "${project.title} · Selected" else project.title,
+                        tone = if (isSelected) DomainButtonTone.Primary else DomainButtonTone.Secondary,
+                        enabled = !frozen,
+                        onClick = { selectedTarget = NoteWorkTarget.Host(selectedHost!!, project.path) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            if (loadingProjects) {
+                Text(
+                    text = "Loading projects…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                )
+            } else if (
+                !discoveringProjects &&
+                queryError == null &&
+                ((selectedHost == null && hubProjects.isEmpty()) ||
+                    (selectedHost != null && remoteProjects.orEmpty().isEmpty()))
+            ) {
+                Text(
+                    text = "No projects available on this node.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                )
+            }
+
+            // Model picker
+            Text(
+                text = "Model",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = colors.foreground,
+                modifier = Modifier.semantics { heading() },
+            )
+            Box(Modifier.fillMaxWidth()) {
+                val modelLabel = if (selectedModel != null) {
+                    "${selectedModelOption?.providerLabel ?: selectedModel!!.instanceId} · ${selectedModelOption?.label ?: selectedModel!!.model}"
+                } else {
+                    "Hub default"
+                }
+                DomainButton(
+                    label = modelLabel,
+                    tone = DomainButtonTone.Secondary,
+                    enabled = !frozen,
+                    onClick = { modelMenuExpanded = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Choose model" },
+                )
+                DropdownMenu(
+                    expanded = modelMenuExpanded,
+                    onDismissRequest = { modelMenuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (selectedModel == null) "✓ Hub default" else "Hub default") },
+                        enabled = !frozen,
+                        onClick = {
+                            modelMenuExpanded = false
+                            selectedModel = null
+                        },
+                    )
+                    groupedModels.forEach { (providerLabel, options) ->
+                        HorizontalDivider()
+                        options.forEach { option ->
+                            val isSelected = option == selectedModelOption
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (isSelected) "✓ $providerLabel · ${option.label}" else "$providerLabel · ${option.label}",
+                                    )
+                                },
+                                enabled = !frozen && !option.isUnavailable,
+                                onClick = {
+                                    modelMenuExpanded = false
+                                    selectedModel = option.selection
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Work starts in the project folder with the hub's default runtime mode.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundMuted,
+            )
+            if (attempt.input != null) {
+                Text(
+                    text = "This attempt keeps the selected node, project and model when retried.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                )
+            }
+            if (attempt.ambiguous) {
+                GoatFeedbackBanner(
+                    message = "The launch outcome is unknown. Check the host's threads before choosing Start again. A retry will not launch another thread automatically.",
+                    isDanger = true,
+                )
+            }
+            val bannerError = error ?: queryError
+            if (bannerError != null) {
+                GoatFeedbackBanner(message = bannerError, isDanger = true)
+            }
+
+            DomainButton(
+                label = when {
+                    pending -> "Starting…"
+                    attempt.input != null -> "Retry this attempt"
+                    else -> "Start work"
+                },
+                tone = DomainButtonTone.Primary,
+                enabled = allowed && effectiveTarget != null && !pending && !completed && !discoveryBlocked && !attempt.ambiguous,
+                onClick = ::launchWork,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (attempt.input != null) {
+                DomainButton(
+                    label = "Start again",
+                    tone = DomainButtonTone.Secondary,
+                    enabled = !pending && !completed,
+                    onClick = {
+                        storeAttempt(beginNoteWorkAttempt(UUID.randomUUID().toString()))
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            DomainButton(
+                label = "Reload targets",
+                tone = DomainButtonTone.Secondary,
+                enabled = !pending && !completed,
+                onClick = { reloadNonce += 1 },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
