@@ -3201,6 +3201,13 @@
       ],
       "type": "string"
     },
+    "GithubRepoSlug": {
+      "description": "Validated, normalized GitHub `owner/repo` shorthand (expanded to\n`https://github.com/<owner>/<repo>.git`).",
+      "maxLength": 205,
+      "minLength": 3,
+      "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$",
+      "type": "string"
+    },
     "GoalControlAction": {
       "description": "Non-chat 1-click thread goal control action (`thread/goal/set` and\n`thread/goal/clear` without injecting chat messages).",
       "enum": [
@@ -3265,6 +3272,13 @@
         }
       },
       "type": "object"
+    },
+    "HttpsRepoUrl": {
+      "description": "Validated, normalized HTTPS-only Git repository URL (no credentials, query, fragment,\ntraversal, `file://`, `ssh://`, `ext::`, local paths, or loopback/private/link-local SSRF).",
+      "maxLength": 1024,
+      "minLength": 12,
+      "pattern": "^https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?(?:/[A-Za-z0-9._-]+){2,}/?$",
+      "type": "string"
     },
     "InheritedHistoryCursor": {
       "additionalProperties": false,
@@ -9146,6 +9160,12 @@
         },
         {
           "additionalProperties": false,
+          "not": {
+            "required": [
+              "repoUrl",
+              "githubRepo"
+            ]
+          },
           "properties": {
             "baseRef": {
               "$ref": "#/$defs/GitRefName",
@@ -9153,6 +9173,14 @@
             },
             "branch": {
               "$ref": "#/$defs/GitRefName"
+            },
+            "githubRepo": {
+              "$ref": "#/$defs/GithubRepoSlug",
+              "description": "Optional GitHub `owner/repo` shorthand normalized to `https://github.com/owner/repo.git`."
+            },
+            "repoUrl": {
+              "$ref": "#/$defs/HttpsRepoUrl",
+              "description": "Optional HTTPS Git repository URL to bootstrap as a managed bare repository."
             },
             "startFromOrigin": {
               "description": "Absent: use newWorktreesStartFromOrigin.",

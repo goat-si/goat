@@ -96,4 +96,6 @@ mod outbound_webhook_tests;
 #[cfg(test)]
 mod part8_autonomy_tests;
 #[cfg(test)]
+mod semantic_webhook_tests;
+#[cfg(test)]
 mod tests;

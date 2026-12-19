@@ -5,7 +5,25 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinuxDisplayError {
+    /// Typed preflight blocking code (`no_display`, `display_unavailable`,
+    /// `xdg_runtime_dir_invalid`).
+    pub(crate) code: &'static str,
+    /// Specific diagnostic cause (`no_display`, `xdg_runtime_dir_invalid`,
+    /// `wayland_socket_unreachable`, `x11_socket_unreachable`, `invalid_display_syntax`).
+    pub(crate) cause: &'static str,
+    /// Human-readable detail preserving the underlying display/socket error.
+    pub(crate) detail: String,
+}
+
+impl std::fmt::Display for LinuxDisplayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} [{}]", self.detail, self.cause)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LinuxDisplay {
     path: PathBuf,
     x11: bool,
@@ -105,19 +123,38 @@ fn value<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty())
 }
 
-pub(super) fn local_display(
+pub(crate) fn local_display(
     env: &[(String, String)],
-) -> Result<Option<LinuxDisplay>, &'static str> {
-    const UNAVAILABLE: &str = "display_unavailable";
-    let (path, x11) = if native_wayland(env) {
-        let name = value(env, "WAYLAND_DISPLAY").ok_or(UNAVAILABLE)?;
+) -> Result<Option<LinuxDisplay>, LinuxDisplayError> {
+    let (path, x11, unreachable_cause, display_label) = if native_wayland(env) {
+        let Some(name) = value(env, "WAYLAND_DISPLAY") else {
+            return Err(LinuxDisplayError {
+                code: "no_display",
+                cause: "no_display",
+                detail: "WAYLAND_DISPLAY is unset.".into(),
+            });
+        };
         let path = Path::new(name);
         let path = if path.is_absolute() {
             path.to_owned()
         } else {
-            Path::new(value(env, "XDG_RUNTIME_DIR").ok_or(UNAVAILABLE)?).join(path)
+            let Some(rt) = value(env, "XDG_RUNTIME_DIR") else {
+                return Err(LinuxDisplayError {
+                    code: "xdg_runtime_dir_invalid",
+                    cause: "xdg_runtime_dir_invalid",
+                    detail: format!(
+                        "XDG_RUNTIME_DIR is unset while resolving relative WAYLAND_DISPLAY={name}."
+                    ),
+                });
+            };
+            Path::new(rt).join(path)
         };
-        (path, false)
+        (
+            path,
+            false,
+            "wayland_socket_unreachable",
+            format!("WAYLAND_DISPLAY={name}"),
+        )
     } else if let Some(display) = value(env, "DISPLAY") {
         let Some(local) = display
             .strip_prefix(':')
@@ -129,15 +166,46 @@ pub(super) fn local_display(
         let (number, screen) = local.split_once('.').unwrap_or((local, "0"));
         let decimal = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
         if !decimal(number) || !decimal(screen) {
-            return Err(UNAVAILABLE);
+            return Err(LinuxDisplayError {
+                code: "display_unavailable",
+                cause: "invalid_display_syntax",
+                detail: format!("DISPLAY ({display}) has invalid local X11 display syntax."),
+            });
         }
-        let number = number.parse::<u32>().map_err(|_| UNAVAILABLE)?;
-        (PathBuf::from(format!("/tmp/.X11-unix/X{number}")), true)
-    } else {
+        let number = number.parse::<u32>().map_err(|_| LinuxDisplayError {
+            code: "display_unavailable",
+            cause: "invalid_display_syntax",
+            detail: format!("DISPLAY ({display}) display number overflows u32."),
+        })?;
+        (
+            PathBuf::from(format!("/tmp/.X11-unix/X{number}")),
+            true,
+            "x11_socket_unreachable",
+            format!("DISPLAY={display}"),
+        )
+    } else if value(env, "SWAYSOCK").is_some()
+        || value(env, "HYPRLAND_INSTANCE_SIGNATURE").is_some()
+        || value(env, "NIRI_SOCKET").is_some()
+    {
         // Preserve compositor-specific routes started from a TTY.
         return Ok(None);
+    } else {
+        return Err(LinuxDisplayError {
+            code: "no_display",
+            cause: "no_display",
+            detail: "Neither WAYLAND_DISPLAY nor DISPLAY is set.".into(),
+        });
     };
-    LinuxDisplay::probe(&path, x11).map(Some).ok_or(UNAVAILABLE)
+    LinuxDisplay::probe(&path, x11)
+        .map(Some)
+        .ok_or_else(|| LinuxDisplayError {
+            code: "display_unavailable",
+            cause: unreachable_cause,
+            detail: format!(
+                "Linux display socket {} ({display_label}) is unreachable or refused the connection.",
+                path.display()
+            ),
+        })
 }
 
 #[cfg(test)]

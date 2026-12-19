@@ -4,10 +4,6 @@
 //! the delivered peer stream type ([PeerIo]). The router itself and the access gate stay in
 //! goat2-host (moved here unchanged by PART_HOT Wave 0b).
 
-use std::pin::Pin;
-
-use tokio::io::{AsyncRead, AsyncWrite};
-
 /// The mesh protocol this host speaks on a peer stream, newest first (mesh_hello's protocolVersion,
 /// minProtocolVersion).
 pub const MESH_PROTOCOL: u32 = 1;
@@ -79,6 +75,12 @@ pub const MESH_CAP_REMOTE_SET_MODEL: &str = "remote_dispatch.set_model/1";
 /// Peer serves `PeerRpcBody::SurfaceRead` for `repo.map` with `host` ([crate::remote_surface]):
 /// the repository map of one of its threads' workspaces, for the thread's launcher or a full peer.
 pub const MESH_CAP_REMOTE_REPO_MAP: &str = "remote_dispatch.repo_map/1";
+/// Peer accepts `repoUrl` / `githubRepo` on `WorkspaceStrategy::Worktree` in
+/// `PeerRpcBody::LaunchThread` and auto-bootstraps a managed bare repository under
+/// `<data_dir>/repos/<host>/<owner>/<repo>.git` when `projectId` and `cwd` are absent. Older peers
+/// decode `WorkspaceStrategy` with `deny_unknown_fields`, so a host sends a repo-bootstrapped
+/// worktree launch only to a peer that advertises this.
+pub const MESH_CAP_REMOTE_REPO_BOOTSTRAP: &str = "remote_dispatch.repo_bootstrap/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
@@ -429,6 +431,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_SCHEDULES,
     MESH_CAP_REMOTE_SET_MODEL,
     MESH_CAP_REMOTE_REPO_MAP,
+    MESH_CAP_REMOTE_REPO_BOOTSTRAP,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
@@ -663,89 +666,9 @@ pub enum PeerRole {
     Phone,
 }
 
-/// A delivered stream with the bytes the proof read past line 3 put back in front.
-pub type PeerIo = Pin<Box<dyn PeerStream>>;
-
-pub trait PeerStream: AsyncRead + AsyncWrite + Send + std::any::Any {}
-impl<T: AsyncRead + AsyncWrite + Send + 'static> PeerStream for T {}
-
-struct Prefixed<S> {
-    delivery: Option<std::sync::Arc<goat2_mesh::pen::ServiceIdentity>>,
-    rest: Vec<u8>,
-    at: usize,
-    inner: S,
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        if self.at < self.rest.len() {
-            let n = (self.rest.len() - self.at).min(buf.remaining());
-            let at = self.at;
-            buf.put_slice(&self.rest[at..at + n]);
-            self.at += n;
-            return std::task::Poll::Ready(Ok(()));
-        }
-        Pin::new(&mut self.inner).poll_read(cx, buf)
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        data: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, data)
-    }
-    fn poll_flush(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-    fn poll_shutdown(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
-/// A peer stream with the caller's first bytes (read with the proof) in front of it.
-pub fn peer_io<S: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
-    rest: Vec<u8>,
-    stream: S,
-) -> PeerIo {
-    Box::pin(Prefixed {
-        delivery: None,
-        rest,
-        at: 0,
-        inner: stream,
-    })
-}
-
-/// Keep Pen's proof on the exact stream that carried it, including while it waits
-/// in the listener queue. A node-wide cache would let a reconnect relabel an old stream.
-pub fn delivered_peer_io(delivery: goat2_mesh::pen::Delivery) -> PeerIo {
-    Box::pin(Prefixed {
-        delivery: Some(std::sync::Arc::new(delivery.identity)),
-        rest: delivery.rest,
-        at: 0,
-        inner: delivery.stream,
-    })
-}
-
-pub fn peer_delivery(io: &PeerIo) -> Option<std::sync::Arc<goat2_mesh::pen::ServiceIdentity>> {
-    let stream: &dyn std::any::Any = io.as_ref().get_ref();
-    stream
-        .downcast_ref::<Prefixed<goat2_mesh::pen::LiveStream>>()?
-        .delivery
-        .clone()
-}
+#[path = "peer_io.rs"]
+mod peer_io_impl;
+pub use peer_io_impl::{PeerIo, PeerStream, delivered_peer_io, peer_delivery, peer_io};
 
 #[cfg(test)]
 #[path = "peer_tests.rs"]

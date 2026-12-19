@@ -2419,6 +2419,21 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// `schedule.test_filter` (`goat_schedule_test_filter`): dry-run a webhook task's filters,
+    /// semantic classifier and template against a sample payload (B-06).
+    async fn schedule_test_filter(
+        &self,
+        caller: &Caller,
+        args: crate::mcp::schedule::ScheduleTestFilterArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "schedule.test_filter is not supported here",
+            false,
+        )
+    }
     /// `scheduler.status` (`goat_scheduler_status`): read fleet placement and scheduler status.
     async fn scheduler_status(
         &self,

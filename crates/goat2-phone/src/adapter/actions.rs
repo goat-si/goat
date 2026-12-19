@@ -93,7 +93,9 @@ impl Goat2PhoneAdapter {
         secret_override: Option<Arc<dyn SecretProvider>>,
         in_batch: bool,
     ) -> CommandReceipt {
-        if command.is_mutating() && self.is_adapter_tainted(&target.device_id) {
+        if (command.is_mutating() || matches!(command, PhoneCommand::Clipboard { .. }))
+            && self.is_adapter_tainted(&target.device_id)
+        {
             return CommandReceipt {
                 verdict: CommandVerdict::Refused,
                 effect: ActionEffect::NotSent,
@@ -208,6 +210,28 @@ impl Goat2PhoneAdapter {
         let method = command.method_name();
         let mut command = command;
         let mut receipt = if self.use_sidecar_for(&device_id).await {
+            match command {
+                PhoneCommand::OpenUrl {
+                    url,
+                    target_bundle_id,
+                } => {
+                    self.note_sidecar_device(&device_id);
+                    return self
+                        .execute_sidecar_open_url(&target, url, target_bundle_id)
+                        .await;
+                }
+                PhoneCommand::Clipboard {
+                    action,
+                    text,
+                    scope,
+                } => {
+                    self.note_sidecar_device(&device_id);
+                    return self
+                        .execute_sidecar_clipboard(&target, action, text, scope)
+                        .await;
+                }
+                _ => {}
+            }
             if is_mutating && let Some(refusal) = self.sidecar_wait_auth_refusal(&device_id, method)
             {
                 return refusal;
@@ -241,148 +265,10 @@ impl Goat2PhoneAdapter {
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&device_id)
                 .and_then(|o| o.snapshot_id.clone());
-            // Two-phase 0600 UDS secret fill (`prepare_fill_secret` -> resolve -> `commit_fill_secret`):
-            // never resolves secret bytes unless phase 1 succeeds on the sidecar.
             if let Some(provider) = secret_override {
-                let PhoneCommand::FillSecret {
-                    handle,
-                    mode,
-                    snapshot_id,
-                    ref_id,
-                } = command
-                else {
-                    return CommandReceipt {
-                        verdict: CommandVerdict::Refused,
-                        effect: ActionEffect::NotSent,
-                        snapshot_id: None,
-                        error_code: Some("invalid_argument".to_owned()),
-                        nothing_sent: true,
-                        detail: json!({ "method": method }),
-                    };
-                };
-                let Some(obs_snap) = snapshot_id.or(cached_snapshot) else {
-                    return CommandReceipt {
-                        verdict: CommandVerdict::Refused,
-                        effect: ActionEffect::NotSent,
-                        snapshot_id: None,
-                        error_code: Some("no_active_snapshot".to_owned()),
-                        nothing_sent: true,
-                        detail: json!({ "method": method }),
-                    };
-                };
-                let verified_fg = match self
-                    .verify_sidecar_mutation_foreground(&target, method, None, false)
-                    .await
-                {
-                    Ok(fg) => fg,
-                    Err(refusal) => return refusal,
-                };
-                if !crate::input_budget::has_input_budget() {
-                    return crate::input_budget::deadline_exceeded_receipt(method);
-                }
-                let prepared = match self
-                    .sidecar
-                    .prepare_fill_secret_bound(
-                        &target,
-                        obs_snap.as_str(),
-                        ref_id.as_deref(),
-                        verified_fg.bundle.as_deref(),
-                        mode,
-                        verified_fg.expected_peer,
-                    )
-                    .await
-                {
-                    Ok(p) if p.prepared && !p.prepare_token.trim().is_empty() => p,
-                    Ok(_) => {
-                        return CommandReceipt {
-                            verdict: CommandVerdict::Refused,
-                            effect: ActionEffect::NotSent,
-                            snapshot_id: None,
-                            error_code: Some("secret_fill_refused".to_owned()),
-                            nothing_sent: true,
-                            detail: json!({ "method": method }),
-                        };
-                    }
-                    Err(PhoneError::Unimplemented(_)) => {
-                        return CommandReceipt {
-                            verdict: CommandVerdict::Refused,
-                            effect: ActionEffect::NotSent,
-                            snapshot_id: None,
-                            error_code: Some("secret_fill_unsupported".to_owned()),
-                            nothing_sent: true,
-                            detail: json!({ "method": method }),
-                        };
-                    }
-                    Err(err) => {
-                        return CommandReceipt {
-                            verdict: CommandVerdict::Refused,
-                            effect: ActionEffect::NotSent,
-                            snapshot_id: None,
-                            error_code: Some(swipe_error_code(&err).to_owned()),
-                            nothing_sent: true,
-                            detail: json!({ "method": method }),
-                        };
-                    }
-                };
-                let platform = self.resolve_device_platform(&device_id).await;
-                let scope = SecretAccessScope {
-                    device_id: device_id.clone(),
-                    platform,
-                    foreground_bundle: verified_fg.bundle.clone(),
-                    operation: "fill_secret".to_owned(),
-                    target_field: ref_id.clone(),
-                };
-                let secret = match provider.resolve(&handle, &scope).await {
-                    Ok(s) => s,
-                    Err(_) => {
-                        return CommandReceipt {
-                            verdict: CommandVerdict::Refused,
-                            effect: ActionEffect::NotSent,
-                            snapshot_id: None,
-                            error_code: Some("credential_unavailable".to_owned()),
-                            nothing_sent: true,
-                            detail: json!({ "method": method }),
-                        };
-                    }
-                };
-                if !crate::input_budget::has_input_budget() {
-                    drop(secret);
-                    return crate::input_budget::deadline_exceeded_receipt(method);
-                }
-                let commit_res = self
-                    .sidecar
-                    .commit_fill_secret_bound(
-                        &target,
-                        &prepared.prepare_token,
-                        secret.expose_for_driver(),
-                        mode,
-                        verified_fg.expected_peer,
-                    )
+                return self
+                    .execute_sidecar_secret_fill(&target, command, provider, cached_snapshot)
                     .await;
-                let receipt = match commit_res {
-                    Ok(mut r) => {
-                        crate::sidecar::scrub_receipt_secret(&mut r, secret.expose_for_driver());
-                        if r.effect.is_tainting() {
-                            self.mark_adapter_tainted(&device_id);
-                        }
-                        r
-                    }
-                    // The commit carried the secret: nothing proves it was not typed, so every
-                    // error stays unknown and taints, keeping the sidecar's code for the agent.
-                    Err(err) => {
-                        self.mark_adapter_tainted(&device_id);
-                        CommandReceipt {
-                            verdict: CommandVerdict::Unverifiable,
-                            effect: ActionEffect::Unknown,
-                            snapshot_id: None,
-                            error_code: Some(swipe_error_code(&err).to_owned()),
-                            nothing_sent: false,
-                            detail: json!({ "method": method }),
-                        }
-                    }
-                };
-                drop(secret);
-                return receipt;
             }
             // Validate ref targets and snapshot binding BEFORE probing live foreground so an
             // unobserved Tap/Fill fails closed with `no_active_snapshot` and never fabricates a
@@ -667,299 +553,5 @@ impl Goat2PhoneAdapter {
             self.record_observed_snapshot(&device_id, guard, observe_started_gen);
         }
         receipt
-    }
-
-    /// Executes an ordered fail-closed batch of [`PhoneCommand`] steps.
-    pub async fn act_batch(
-        &self,
-        target: impl Into<CommandTarget>,
-        request: BatchActionRequest,
-    ) -> BatchActionReceipt {
-        let target = target.into();
-        let has_mutating = request.steps.iter().any(PhoneCommand::is_mutating);
-        // A HID release is allowed on a tainted session (it is not input), but its lost or unknown
-        // outcome is as uncertain as input's: it counts for taint and error classification.
-        let has_effect = has_mutating
-            || request
-                .steps
-                .iter()
-                .any(|step| matches!(step, PhoneCommand::ReleaseHid));
-        if has_mutating && self.is_adapter_tainted(&target.device_id) {
-            return BatchActionReceipt {
-                completed_steps: 0,
-                total_steps: request.steps.len(),
-                halted: true,
-                final_verdict: CommandVerdict::Refused,
-                receipts: vec![CommandReceipt {
-                    verdict: CommandVerdict::Refused,
-                    effect: ActionEffect::NotSent,
-                    snapshot_id: None,
-                    error_code: Some("tainted_session".to_owned()),
-                    nothing_sent: true,
-                    detail: json!({
-                        "method": "phone.batch",
-                        "reason": "session is tainted; observe and clear_taint before batch",
-                    }),
-                }],
-            };
-        }
-        if self.use_sidecar_for(&target.device_id).await {
-            if has_mutating
-                && let Some(refusal) =
-                    self.sidecar_wait_auth_refusal(&target.device_id, "phone.batch")
-            {
-                return BatchActionReceipt {
-                    completed_steps: 0,
-                    total_steps: request.steps.len(),
-                    halted: true,
-                    final_verdict: CommandVerdict::Refused,
-                    receipts: vec![refusal],
-                };
-            }
-            if has_mutating && self.privacy_curtain.is_active(&target.device_id) {
-                return BatchActionReceipt {
-                    completed_steps: 0,
-                    total_steps: request.steps.len(),
-                    halted: true,
-                    final_verdict: CommandVerdict::Refused,
-                    receipts: vec![CommandReceipt {
-                        verdict: CommandVerdict::Refused,
-                        effect: ActionEffect::NotSent,
-                        snapshot_id: None,
-                        error_code: Some("privacy_curtain_active".to_owned()),
-                        nothing_sent: true,
-                        detail: json!({
-                            "method": "phone.batch",
-                            "reason": "privacy curtain is active; batch refused before sending",
-                        }),
-                    }],
-                };
-            }
-            if has_mutating && target.control_epoch.is_none() {
-                return BatchActionReceipt {
-                    completed_steps: 0,
-                    total_steps: request.steps.len(),
-                    halted: true,
-                    final_verdict: CommandVerdict::Refused,
-                    receipts: vec![CommandReceipt {
-                        verdict: CommandVerdict::Refused,
-                        effect: ActionEffect::NotSent,
-                        snapshot_id: None,
-                        error_code: Some("control_locked".to_owned()),
-                        nothing_sent: true,
-                        detail: json!({
-                            "method": "phone.batch",
-                            "reason": "explicit controlEpoch is required for mutating sidecar batch",
-                        }),
-                    }],
-                };
-            }
-            let has_swipe_step = request
-                .steps
-                .iter()
-                .any(|s| matches!(s, PhoneCommand::Swipe { .. }));
-            // Capture the exact peer verified to support atomic trajectory screening so a daemon
-            // replacement before foreground verification cannot slip an unscreened swipe batch
-            // through to a less capable daemon.
-            let swipe_atomic_peer = if has_swipe_step {
-                let (caps, peer) = self.sidecar_capabilities_with_peer().await;
-                if caps.atomic_swipe_secure_screening {
-                    peer
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let needs_stepwise_swipe_screening = has_swipe_step && swipe_atomic_peer.is_none();
-            if request.steps.iter().any(is_wait_step) || needs_stepwise_swipe_screening {
-                // Waits cannot run unguarded in one daemon batch, and swipes on a sidecar without
-                // atomic trajectory screening must probe fresh secure boxes before each swipe step
-                // (since earlier steps can change the screen). Run steps in order through
-                // `act_with_options(..., in_batch = true)` so batch steps never trigger single-action
-                // escapes (such as unlocked Home escape).
-                let mut batch =
-                    crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
-                        self.act_with_options(target.clone(), step, None, true)
-                    })
-                    .await;
-                redact_batch_receipts(&mut batch);
-                return batch;
-            }
-            let dev_lock = has_effect.then(|| self.device_recovery_lock(&target.device_id));
-            let recovery_guard = match &dev_lock {
-                Some(lock) => Some(lock.lock().await),
-                None => None,
-            };
-            if has_mutating && self.is_adapter_tainted(&target.device_id) {
-                return BatchActionReceipt {
-                    completed_steps: 0,
-                    total_steps: request.steps.len(),
-                    halted: true,
-                    final_verdict: CommandVerdict::Refused,
-                    receipts: vec![CommandReceipt {
-                        verdict: CommandVerdict::Refused,
-                        effect: ActionEffect::NotSent,
-                        snapshot_id: None,
-                        error_code: Some("tainted_session".to_owned()),
-                        nothing_sent: true,
-                        detail: json!({
-                            "method": "phone.batch",
-                            "reason": "session is tainted; observe and clear_taint before batch",
-                        }),
-                    }],
-                };
-            }
-            let batch_verified = if has_mutating {
-                for step in &request.steps {
-                    if let PhoneCommand::OpenApp { bundle_id } = step
-                        && let Err(refusal) = self
-                            .verify_sidecar_mutation_foreground(
-                                &target,
-                                "phone.open_app",
-                                Some(bundle_id.as_str()),
-                                false,
-                            )
-                            .await
-                    {
-                        return BatchActionReceipt {
-                            completed_steps: 0,
-                            total_steps: request.steps.len(),
-                            halted: true,
-                            final_verdict: CommandVerdict::Refused,
-                            receipts: vec![refusal],
-                        };
-                    }
-                }
-                let has_non_open_mutation = request
-                    .steps
-                    .iter()
-                    .any(|s| s.is_mutating() && !matches!(s, PhoneCommand::OpenApp { .. }));
-                if has_non_open_mutation {
-                    match self
-                        .verify_sidecar_mutation_foreground(
-                            &target,
-                            "phone.batch",
-                            None,
-                            has_swipe_step,
-                        )
-                        .await
-                    {
-                        Ok(fg) => Some(fg),
-                        Err(refusal) => {
-                            return BatchActionReceipt {
-                                completed_steps: 0,
-                                total_steps: request.steps.len(),
-                                halted: true,
-                                final_verdict: CommandVerdict::Refused,
-                                receipts: vec![refusal],
-                            };
-                        }
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let batch_expected_fg = batch_verified.as_ref().and_then(|v| v.bundle.as_deref());
-            let batch_expected_peer = batch_verified.as_ref().and_then(|v| v.expected_peer);
-            if has_swipe_step && batch_expected_peer != swipe_atomic_peer {
-                // Daemon changed between the atomic-screening check and foreground verification:
-                // drop the batch-level recovery lock and run stepwise so every swipe step is
-                // freshly screened against the active daemon's capabilities and secure boxes
-                // (with `in_batch = true` so batch steps never receive single-action Home escape).
-                drop(recovery_guard);
-                let mut batch =
-                    crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
-                        self.act_with_options(target.clone(), step, None, true)
-                    })
-                    .await;
-                redact_batch_receipts(&mut batch);
-                return batch;
-            }
-            if has_mutating && !crate::input_budget::has_input_budget() {
-                return BatchActionReceipt {
-                    completed_steps: 0,
-                    total_steps: request.steps.len(),
-                    halted: true,
-                    final_verdict: CommandVerdict::Refused,
-                    receipts: vec![crate::input_budget::deadline_exceeded_receipt(
-                        "phone.batch",
-                    )],
-                };
-            }
-            let mut batch = match self
-                .sidecar
-                .batch_with_foreground_bound(
-                    &target,
-                    &request,
-                    batch_expected_fg,
-                    batch_expected_peer,
-                )
-                .await
-            {
-                Ok(r) => {
-                    if has_effect && r.receipts.iter().any(|s| s.effect.is_tainting()) {
-                        self.mark_adapter_tainted(&target.device_id);
-                    }
-                    r
-                }
-                Err(err) => {
-                    if has_effect && matches!(err, PhoneError::Transport(_)) {
-                        self.mark_adapter_tainted(&target.device_id);
-                    }
-                    let receipt = sidecar_error_receipt("phone.batch", &err, has_effect);
-                    let final_verdict = receipt.verdict;
-                    BatchActionReceipt {
-                        completed_steps: 0,
-                        total_steps: request.steps.len(),
-                        halted: true,
-                        final_verdict,
-                        receipts: vec![receipt],
-                    }
-                }
-            };
-            redact_batch_receipts(&mut batch);
-            return batch;
-        }
-        let dev_lock = has_effect.then(|| self.device_recovery_lock(&target.device_id));
-        let _recovery_guard = match &dev_lock {
-            Some(lock) => Some(lock.lock().await),
-            None => None,
-        };
-        if has_mutating && self.is_adapter_tainted(&target.device_id) {
-            return BatchActionReceipt {
-                completed_steps: 0,
-                total_steps: request.steps.len(),
-                halted: true,
-                final_verdict: CommandVerdict::Refused,
-                receipts: vec![CommandReceipt {
-                    verdict: CommandVerdict::Refused,
-                    effect: ActionEffect::NotSent,
-                    snapshot_id: None,
-                    error_code: Some("tainted_session".to_owned()),
-                    nothing_sent: true,
-                    detail: json!({
-                        "method": "phone.batch",
-                        "reason": "session is tainted; observe and clear_taint before batch",
-                    }),
-                }],
-            };
-        }
-        if has_mutating && !crate::input_budget::has_input_budget() {
-            return BatchActionReceipt {
-                completed_steps: 0,
-                total_steps: request.steps.len(),
-                halted: true,
-                final_verdict: CommandVerdict::Refused,
-                receipts: vec![crate::input_budget::deadline_exceeded_receipt(
-                    "phone.batch",
-                )],
-            };
-        }
-        let mut batch = self.engine.execute_batch(target, request).await;
-        redact_batch_receipts(&mut batch);
-        batch
     }
 }

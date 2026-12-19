@@ -280,6 +280,9 @@ pub enum PeerRpcBody {
         runtime_mode: Option<RuntimeMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
+        /// Workspace strategy for the new thread. `repoUrl` / `githubRepo` on
+        /// `WorkspaceStrategy::Worktree` is sent only to a peer advertising
+        /// [crate::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP].
         #[serde(default)]
         workspace_strategy: Option<WorkspaceStrategy>,
         #[serde(default)]

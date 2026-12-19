@@ -1604,3 +1604,167 @@ async fn remote_add_project_new_folder_is_made_on_the_chosen_machine() {
     );
     assert!(!b._dir.path().join("x").exists());
 }
+
+/// P1-5: `UiStartThread`, direct `StartThread`, and `SendMessage` enforce repo-source placement
+/// rules and the `remote_dispatch.repo_bootstrap/1` peer capability gate before sending frames or
+/// persisting ownership.
+#[tokio::test]
+async fn ui_start_and_send_message_enforce_repo_source_placement_and_capability_gate() {
+    use goat2_contracts::{GithubRepoSlug, HostFrame, MeshHello, WorkspaceStrategy};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let a = make_peer("peer-a", &["peer-legacy"], FakeScript::default()).await;
+
+    // 1. Direct local StartThread combining cwd + githubRepo is refused.
+    let mut bad_local = start("peer-a", "bad-local-cwd", "hello");
+    if let ClientFrame::StartThread {
+        machine,
+        cwd,
+        workspace_strategy,
+        ..
+    } = &mut bad_local
+    {
+        *machine = None;
+        *cwd = Some("/tmp".into());
+        *workspace_strategy = Some(WorkspaceStrategy::Worktree {
+            base_ref: None,
+            branch: None,
+            start_from_origin: None,
+            submodules: None,
+            repo_url: None,
+            github_repo: Some(GithubRepoSlug::parse("owner/repo").unwrap()),
+        });
+    }
+    let err = a.host.command(bad_local).await.unwrap_err();
+    assert_eq!(err.reason, "invalid_request", "{err:?}");
+
+    // 2. SendMessage carrying githubRepo is refused.
+    let mut ok_local = start("peer-a", "plain-local", "");
+    if let ClientFrame::StartThread {
+        machine, text, cwd, ..
+    } = &mut ok_local
+    {
+        *machine = None;
+        *text = None;
+        *cwd = Some(a._dir.path().to_string_lossy().into_owned());
+    }
+    let tid = a
+        .host
+        .command(ok_local)
+        .await
+        .expect("plain local start succeeds")
+        .thread_id
+        .expect("thread id");
+    let send_repo: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "send_input",
+        "reqId": "r-send-repo",
+        "clientRequestId": "c-send-repo",
+        "threadId": tid,
+        "text": "hello",
+        "mode": "followup",
+        "workspaceStrategy": { "type": "worktree", "githubRepo": "owner/repo" }
+    }))
+    .unwrap();
+    let err = a.host.command(send_repo).await.unwrap_err();
+    assert_eq!(err.reason, "invalid_request", "{err:?}");
+
+    // 3. Remote UI start with githubRepo targeting a peer that advertises ui_start/1 but lacks
+    //    remote_dispatch.repo_bootstrap/1 is refused BEFORE sending any RPC frame.
+    let sent_frame = Arc::new(Mutex::new(false));
+    struct LegacyUiPeerDialer {
+        sent_frame: Arc<Mutex<bool>>,
+    }
+    #[async_trait]
+    impl PeerDialer for LegacyUiPeerDialer {
+        fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
+            (device_id == "peer-legacy").then(|| "peer-legacy".to_owned())
+        }
+        async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let sent = self.sent_frame.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            goat2_host::ws::peer::MESH_CAP_REMOTE_DISPATCH.into(),
+                            goat2_host::ws::peer::MESH_CAP_UI_START_THREAD.into(),
+                        ],
+                        host_version: "0.0.0-legacy".into(),
+                    },
+                    machine: serde_json::from_value(serde_json::json!({
+                        "nodeId": "peer-legacy",
+                        "name": "Legacy UI Peer"
+                    }))
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                if let Some(Ok(Message::Text(_))) = ws.next().await {
+                    *sent.lock().unwrap() = true;
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-legacy".into(),
+                peer_name: host.to_owned(),
+                expect_device: Some("peer-legacy".into()),
+            })
+        }
+    }
+    a.host.set_peer_dialer(Arc::new(LegacyUiPeerDialer {
+        sent_frame: sent_frame.clone(),
+    }));
+    let mut remote_repo_start = start("peer-legacy", "ui-repo-legacy", "hello");
+    if let ClientFrame::StartThread {
+        workspace_strategy,
+        cwd,
+        project_id,
+        ..
+    } = &mut remote_repo_start
+    {
+        *cwd = None;
+        *project_id = None;
+        *workspace_strategy = Some(WorkspaceStrategy::Worktree {
+            base_ref: None,
+            branch: None,
+            start_from_origin: None,
+            submodules: None,
+            repo_url: None,
+            github_repo: Some(GithubRepoSlug::parse("owner/repo").unwrap()),
+        });
+    }
+    let err = a.host.command(remote_repo_start).await.unwrap_err();
+    assert_eq!(err.reason, "not_available", "{err:?}");
+    assert!(
+        err.message.contains("cannot bootstrap repositories"),
+        "{}",
+        err.message
+    );
+    assert!(
+        !*sent_frame.lock().unwrap(),
+        "UiStartThread with repo source must not reach a peer lacking remote_dispatch.repo_bootstrap/1"
+    );
+
+    // 4. Remote send_input carrying githubRepo is rejected at origin BEFORE sending any frame (P1-4).
+    let remote_send_repo: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "send_input",
+        "reqId": "r-remote-send-repo",
+        "clientRequestId": "c-remote-send-repo",
+        "threadId": "thr_remote_1",
+        "machine": { "nodeId": "peer-legacy", "name": "Legacy UI Peer" },
+        "text": "hello",
+        "mode": "followup",
+        "workspaceStrategy": { "type": "worktree", "githubRepo": "owner/repo" }
+    }))
+    .unwrap();
+    let err = a.host.command(remote_send_repo).await.unwrap_err();
+    assert_eq!(err.reason, "invalid_request", "{err:?}");
+    assert!(
+        !*sent_frame.lock().unwrap(),
+        "remote send_input with repo source must be refused locally before RPC transmission"
+    );
+}

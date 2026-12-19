@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { mkdir as fsMkdir, readFile as fsReadFile, rename as fsRename, rm as fsRm, writeFile as fsWriteFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AsyncLock } from "./asyncLock.ts";
+import type { GuestCookieDetailInput } from "./guestCookiePolicy.ts";
 import { GOAT2_BROWSER_PARTITION } from "./previewContracts.ts";
 
 export const DEFAULT_BROWSER_PROFILE_ID = "default";
@@ -54,8 +55,24 @@ export interface BrowserSessionScopeInput {
   readonly tabNonce?: string | undefined;
 }
 
+export interface BrowserSessionCookiesLike {
+  set?(details: {
+    readonly url: string;
+    readonly name?: string;
+    readonly value?: string;
+    readonly domain?: string;
+    readonly path?: string;
+    readonly secure?: boolean;
+    readonly httpOnly?: boolean;
+    readonly expirationDate?: number;
+    readonly sameSite?: "unspecified" | "no_restriction" | "lax" | "strict";
+  }): Promise<void>;
+  flushStore?(): Promise<void>;
+}
+
 export interface BrowserSessionLike {
   readonly storagePath: string | null;
+  readonly cookies?: BrowserSessionCookiesLike;
   clearStorageData(options?: { storages?: Array<ClearableStorageType> }): Promise<void>;
   clearCache(): Promise<void>;
   closeAllConnections(): Promise<void>;
@@ -142,6 +159,8 @@ export interface BrowserSessionManager<TSession extends BrowserSessionLike = Bro
   /** The registered partition a session belongs to (agent profile readback); no side effects. */
   readonly partitionOfSession: (session: unknown) => string | undefined;
   readonly clearCookies: (partitions?: ReadonlyArray<string>) => Promise<void>;
+  readonly setCookies: (partition: string, cookies: ReadonlyArray<GuestCookieDetailInput>) => Promise<void>;
+  readonly flushCookies: (partition: string) => Promise<void>;
   readonly cookiesCleared: (session: TSession) => Promise<void>;
   readonly clearCache: (partitions?: ReadonlyArray<string>) => Promise<void>;
   readonly listCertificateApprovals: () => Promise<ReadonlyArray<TrustedCertificateRecord>>;
@@ -796,6 +815,36 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     }
   };
 
+  const setCookies = async (
+    partition: string,
+    cookies: ReadonlyArray<GuestCookieDetailInput>,
+  ): Promise<void> => {
+    const entry = sessions.get(partition);
+    if (!entry) throw new Error(`Unknown browser session partition: ${partition}`);
+    if (typeof entry.session.cookies?.set !== "function") {
+      throw new Error(`Browser session partition ${partition} does not support setting cookies`);
+    }
+    for (const cookie of cookies) {
+      await entry.session.cookies.set({
+        url: cookie.url,
+        name: cookie.name,
+        value: cookie.value,
+        ...(cookie.domain !== undefined ? { domain: cookie.domain } : {}),
+        ...(cookie.path !== undefined ? { path: cookie.path } : {}),
+        ...(cookie.secure !== undefined ? { secure: cookie.secure } : {}),
+        ...(cookie.httpOnly !== undefined ? { httpOnly: cookie.httpOnly } : {}),
+        ...(cookie.expirationDate !== undefined ? { expirationDate: cookie.expirationDate } : {}),
+        ...(cookie.sameSite !== undefined ? { sameSite: cookie.sameSite } : {}),
+      });
+    }
+  };
+
+  const flushCookies = async (partition: string): Promise<void> => {
+    const entry = sessions.get(partition);
+    if (!entry || typeof entry.session.cookies?.flushStore !== "function") return;
+    await entry.session.cookies.flushStore();
+  };
+
   return {
     resolvePartition: (input) => resolvePartitionScope(input.environmentId, input.profileId, input.incognito, input.tabNonce),
     isPartition: isBrowserPartition,
@@ -814,6 +863,8 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     listPartitions: () => [...sessions.keys()],
     partitionOfSession: (session) => [...sessions.entries()].find(([, entry]) => entry.session === session)?.[0],
     clearCookies,
+    setCookies,
+    flushCookies,
     cookiesCleared,
     clearCache,
     listCertificateApprovals,
