@@ -137,41 +137,36 @@ public enum LiveHtmlSecurityPolicy {
         mode: LiveHtmlRenderMode,
         stripScripts: Bool = false
     ) -> String {
-        var output = truncateToUTF8Budget(rawFragment)
+        var counter = MarkdownScanCounter()
+        return sanitizeFragment(rawFragment, mode: mode, stripScripts: stripScripts, counter: &counter)
+    }
 
-        let blockedTagPatterns = [
-            #"(?is)<base\b[^>]*>"#,
-            #"(?is)<meta\b[^>]*\bhttp-equiv\b[^>]*>"#,
-            #"(?is)<iframe\b[^>]*>.*?</iframe>"#,
-            #"(?is)<iframe\b[^>]*/>"#,
-            #"(?is)<object\b[^>]*>.*?</object>"#,
-            #"(?is)<object\b[^>]*/>"#,
-            #"(?is)<embed\b[^>]*>"#,
-            #"(?is)<link\b[^>]*>"#,
-        ]
-        for pattern in blockedTagPatterns {
-            output = replacingMatches(in: output, pattern: pattern, with: "")
-        }
+    /// The same strips, in the same order, as the regex replacements they replace (iOS feed regex sweep): the tag and
+    /// attribute patterns were quadratic on a 256 KiB fragment, so they are LiveHtmlTagStripper scans; the SVG href pattern
+    /// is linear and stays a regex.
+    static func sanitizeFragment(_ rawFragment: String, mode: LiveHtmlRenderMode, stripScripts: Bool,
+                                 counter: inout MarkdownScanCounter) -> String {
+        var output = truncateToUTF8Budget(rawFragment)
+        output = LiveHtmlTagStripper.removeTags(output, name: "base", counter: &counter)
+        output = LiveHtmlTagStripper.removeTags(output, name: "meta", attribute: "http-equiv", counter: &counter)
+        output = LiveHtmlTagStripper.removeElements(output, name: "iframe", counter: &counter)
+        output = LiveHtmlTagStripper.removeSelfClosing(output, name: "iframe", counter: &counter)
+        output = LiveHtmlTagStripper.removeElements(output, name: "object", counter: &counter)
+        output = LiveHtmlTagStripper.removeSelfClosing(output, name: "object", counter: &counter)
+        output = LiveHtmlTagStripper.removeTags(output, name: "embed", counter: &counter)
+        output = LiveHtmlTagStripper.removeTags(output, name: "link", counter: &counter)
 
         if mode == .svg || stripScripts {
-            let scriptStripPatterns = [
-                #"(?is)<script\b[^>]*>.*?</script>"#,
-                #"(?is)<script\b[^>]*/>"#,
-                #"(?is)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#,
-            ]
-            for pattern in scriptStripPatterns {
-                output = replacingMatches(in: output, pattern: pattern, with: "")
-            }
+            output = LiveHtmlTagStripper.removeElements(output, name: "script", counter: &counter)
+            output = LiveHtmlTagStripper.removeSelfClosing(output, name: "script", counter: &counter)
+            output = LiveHtmlTagStripper.removeEventAttributes(output, counter: &counter)
         }
 
         if mode == .svg {
-            let svgStripPatterns = [
-                #"(?is)<foreignObject\b[^>]*>.*?</foreignObject>"#,
-                #"(?is)\b(?:href|xlink:href|src)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text/html)[^"]*"|'\s*(?:javascript|vbscript|data:text/html)[^']*')"#,
-            ]
-            for pattern in svgStripPatterns {
-                output = replacingMatches(in: output, pattern: pattern, with: "")
-            }
+            output = LiveHtmlTagStripper.removeElements(output, name: "foreignObject", counter: &counter)
+            output = replacingMatches(in: output,
+                pattern: #"(?is)\b(?:href|xlink:href|src)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text/html)[^"]*"|'\s*(?:javascript|vbscript|data:text/html)[^']*')"#,
+                with: "")
         }
 
         return output
