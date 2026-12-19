@@ -951,8 +951,19 @@ public enum InlineMarkdownParser {
 private final class MarkdownBlockLRUCache: @unchecked Sendable {
     private let lock = NSLock()
     private let capacity: Int
-    private var storage: [String: [MarkdownBlock]] = [:]
-    private var order: [String] = []
+    // Card field names and file actions depend on exact JSON spelling. Reusing a
+    // canonically equivalent String key can substitute another message's payload.
+    private struct Source: Hashable {
+        let text: String
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.text.utf8.elementsEqual(rhs.text.utf8)
+        }
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(text)
+        }
+    }
+    private var storage: [Source: [MarkdownBlock]] = [:]
+    private var order: [Source] = []
     private var hits: Int = 0
     private var misses: Int = 0
 
@@ -960,8 +971,9 @@ private final class MarkdownBlockLRUCache: @unchecked Sendable {
         self.capacity = max(16, capacity)
     }
 
-    func get(_ key: String) -> [MarkdownBlock]? {
-        lock.withLock {
+    func get(_ text: String) -> [MarkdownBlock]? {
+        let key = Source(text: text)
+        return lock.withLock {
             guard let value = storage[key] else {
                 misses += 1
                 return nil
@@ -975,7 +987,8 @@ private final class MarkdownBlockLRUCache: @unchecked Sendable {
         }
     }
 
-    func set(_ key: String, value: [MarkdownBlock]) {
+    func set(_ text: String, value: [MarkdownBlock]) {
+        let key = Source(text: text)
         lock.withLock {
             if storage[key] != nil {
                 storage[key] = value

@@ -126,30 +126,66 @@ struct GenUiBlockPlan: Equatable {
         return (language, meta)
     }
 
-    /// <details> and </details> tags in a block of text, in order: +1 opens, -1 closes.
+    /// Only block-level details tags can open a fold. Ignore inline examples,
+    /// quoted attributes and comments. Consume each line once even on incomplete tags.
     static func foldTags(in text: String) -> [Int] {
-        let units = Array(text.utf16)
-        let open = Array("<details".utf16), close = Array("</details".utf16)
-        func matches(_ literal: [UInt16], at index: Int) -> Bool {
-            guard index + literal.count <= units.count else { return false }
-            for offset in literal.indices {
-                var unit = units[index + offset]
-                if unit >= 0x41 && unit <= 0x5A { unit += 32 }
-                if unit != literal[offset] { return false }
-            }
-            let end = index + literal.count
-            // RN's /^<\/?details\b/: a word character must not follow.
-            guard end < units.count else { return true }
-            let next = units[end]
-            return !((next >= 0x30 && next <= 0x39) || (next >= 0x41 && next <= 0x5A) || (next >= 0x61 && next <= 0x7A) || next == 0x5F)
-        }
+        guard text.utf8.contains(60) else { return [] }
+        let bytes = GenUiValidator.asciiLowercasedBytes(text)
+        let open = Array("<details".utf8), close = Array("</details".utf8)
         var tags: [Int] = []
-        var index = 0
-        while index < units.count {
-            if units[index] == 0x3C {
-                if matches(open, at: index) { tags.append(1) } else if matches(close, at: index) { tags.append(-1) }
+        var inComment = false
+        for line in bytes.split(separator: 10) {
+            var i = line.startIndex
+            var blockStart = true
+            var ticks = 0
+            while i < line.endIndex {
+                let byte = line[i]
+                if inComment {
+                    if byte == 45, line[i...].starts(with: "-->".utf8) {
+                        inComment = false
+                        i += 3
+                    } else { i += 1 }
+                    continue
+                }
+                if byte == 96 {
+                    let start = i
+                    repeat { i += 1 } while i < line.endIndex && line[i] == 96
+                    if ticks == 0 { ticks = i - start } else if ticks == i - start { ticks = 0 }
+                    blockStart = false
+                    continue
+                }
+                guard ticks == 0, byte == 60 else {
+                    if byte != 32 && byte != 9 { blockStart = false }
+                    i += 1
+                    continue
+                }
+                if line[i...].starts(with: "<!--".utf8) {
+                    inComment = true
+                    i += 4
+                    continue
+                }
+                let closing = line[i...].starts(with: close)
+                guard closing || (blockStart && line[i...].starts(with: open)) else {
+                    blockStart = false
+                    i += 1
+                    continue
+                }
+                i += closing ? close.count : open.count
+                guard i < line.endIndex, [9, 13, 32, 47, 62].contains(line[i]) else { continue }
+                var quote: UInt8?
+                while i < line.endIndex {
+                    let value = line[i]
+                    i += 1
+                    if let active = quote {
+                        if value == active { quote = nil }
+                    } else if value == 34 || value == 39 {
+                        quote = value
+                    } else if value == 62 {
+                        tags.append(closing ? -1 : 1)
+                        break
+                    }
+                }
             }
-            index += 1
         }
         return tags
     }
@@ -183,6 +219,8 @@ struct GenUiBlockPlan: Equatable {
                 }
             }
         }
+        // An unclosed deep fold extends through the current streaming chunk.
+        if deepFoldOpen { remaining = .none }
     }
 
     private static func text(of block: MarkdownBlock) -> String {
@@ -195,4 +233,3 @@ struct GenUiBlockPlan: Equatable {
         }
     }
 }
-
