@@ -27,11 +27,15 @@ import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
 import si.goat.mobile.features.settingssuite.SettingsConfirmation
 import si.goat.mobile.features.settingssuite.SettingsMutation
 import si.goat.mobile.features.settingssuite.SettingsProjectGroup
+import si.goat.mobile.features.settingssuite.SettingsRoute
 import si.goat.mobile.features.settingssuite.SettingsScope
+import si.goat.mobile.features.settingssuite.SettingsSubScreenBody
 import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
 import si.goat.mobile.features.settingssuite.SettingsSuiteService
 import si.goat.mobile.features.settingssuite.SettingsSuiteSnapshot
 import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
+import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
+import si.goat.mobile.features.settingssuite.settingsSubScreenBody
 
 /** The three fix-forward P2s from the Wave 12F3 review. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -124,5 +128,30 @@ class Wave12F4FixForwardTest {
         vm.load() // a later snapshot lists the project again
         advanceUntilIdle()
         assertNull(vm.uiState.value.effectiveScope.selectedProjectKey)
+    }
+
+    /**
+     * Pass-10 N11-204: a Settings page opened directly (goat2://settings/appearance) while the service is not
+     * attached shows the Settings list's error with Retry, never a bare header (RN SettingsRouteScreen.tsx:35-55).
+     */
+    @Test
+    fun aPageOpenedDirectlyWithoutAServiceShowsTheErrorAndRetryRecovers() = runTest(dispatcher) {
+        var attached = false
+        val service = object : SettingsSuiteService by UnconfiguredSettingsSuiteService() {
+            override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> =
+                if (attached) M4CResult.Success(SettingsSuiteFixtures.snapshot()) else UnconfiguredSettingsSuiteService().loadSnapshot()
+        }
+        val vm = SettingsSuiteViewModel(service)
+        assertEquals(SettingsSubScreenBody.Loading, settingsSubScreenBody(vm.uiState.value))
+        vm.load()
+        advanceUntilIdle()
+        val body = settingsSubScreenBody(vm.uiState.value)
+        assertTrue(body is SettingsSubScreenBody.Failed && body.message.contains("not attached"))
+        assertNull(vm.uiState.value.page(SettingsRoute.APPEARANCE))
+        attached = true
+        vm.load() // Retry
+        advanceUntilIdle()
+        assertEquals(SettingsSubScreenBody.Ready, settingsSubScreenBody(vm.uiState.value))
+        assertEquals("Appearance", vm.uiState.value.page(SettingsRoute.APPEARANCE)?.title)
     }
 }
