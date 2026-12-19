@@ -26,54 +26,58 @@ class A2LibraryShellTest {
                 .putExtra(DemoLaunch.EXTRA_DEMO, true)
             val frames = DeterministicWindowRecomposer()
             frames.withFrames {
-            val controller = Robolectric.buildActivity(MainActivity::class.java, intent)
-            try {
-            controller.setup()
-            val activity = controller.get()
-            runBlocking { activity.activeCoreClient.updateAppTheme(theme) }
-            val ui = ComposeWindowDriver(frames.clock)
-            ui.settle()
-            ui.click("Library")
-            ui.assertShows("4 memory files")
-            fun shot(name: String) {
-                val metrics = Resources.getSystem().displayMetrics
-                ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels),
-                    File("build/outputs/a2-library/$name-${theme.name.lowercase()}.png"))
-            }
-            shot("memory")
-            ui.click("people")
-            ui.assertShows("All memory · people")
-            shot("folder")
-            ui.click("Alice, people/alice.md")
-            ui.assertShows("people/alice.md")
-            shot("reader")
-            activity.onBackPressedDispatcher.onBackPressed(); ui.settle()
-            activity.onBackPressedDispatcher.onBackPressed(); ui.settle()
-            ui.click("Files"); ui.assertShows("goat2"); shot("files")
-            ui.click("Artifacts"); ui.assertShows("Release report"); shot("artifacts")
-            ui.click("Open Release report"); ui.assertShows("Release report"); shot("viewer")
-            activity.onBackPressedDispatcher.onBackPressed(); ui.settle()
-            ui.click("Filter library"); ui.assertShows("Filter artifacts by title"); shot("filter")
-            ui.type("Search artifacts", "not found"); ui.assertShows("No matching artifacts"); shot("artifacts-filtered-empty")
-            } finally { controller.pause().stop().destroy() }
+                val controller = Robolectric.buildActivity(MainActivity::class.java, intent)
+                try {
+                    controller.setup()
+                    val activity = controller.get()
+                    runBlocking { activity.activeCoreClient.updateAppTheme(theme) }
+                    val ui = ComposeWindowDriver(frames.clock)
+                    ui.settle()
+                    ui.click("Library")
+                    ui.assertShows("4 memory files")
+                    fun shot(name: String) {
+                        val metrics = Resources.getSystem().displayMetrics
+                        ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels),
+                            File("build/outputs/a2-library/$name-${theme.name.lowercase()}.png"))
+                    }
+                    shot("memory")
+                    ui.click("people")
+                    ui.assertShows("All memory · people")
+                    shot("folder")
+                    ui.click("Alice, people/alice.md")
+                    ui.assertShows("people/alice.md")
+                    shot("reader")
+                    activity.onBackPressedDispatcher.onBackPressed(); ui.settle()
+                    activity.onBackPressedDispatcher.onBackPressed(); ui.settle()
+                    ui.click("Files"); ui.assertShows("goat2"); shot("files")
+                    ui.click("Artifacts"); ui.assertShows("Release report"); shot("artifacts")
+                    ui.click("Open Release report"); ui.assertShows("Release report"); shot("viewer")
+                    activity.onBackPressedDispatcher.onBackPressed(); ui.settle()
+                    ui.click("Filter library"); ui.assertShows("Filter artifacts by title"); shot("filter")
+                    ui.type("Search artifacts", "not found"); ui.assertShows("No matching artifacts"); shot("artifacts-filtered-empty")
+                } finally {
+                    controller.pause().stop().destroy()
+                }
             }
         }
     }
+
     @Test fun artifactRouteSurvivesActivityRecreation() {
         val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
             .putExtra(DemoLaunch.EXTRA_DEMO, true)
         val frames = DeterministicWindowRecomposer()
         frames.withFrames {
-        val controller = Robolectric.buildActivity(MainActivity::class.java, intent)
-        try {
-            controller.setup()
-            val ui = ComposeWindowDriver(frames.clock)
-            ui.settle(); ui.click("Library"); ui.click("Artifacts"); ui.assertShows("Release report")
-            ui.click("Open Release report"); ui.assertShows("Versions")
-            controller.recreate(); ui.settle()
-            ui.assertShows("Release report"); ui.assertShows("Versions")
-        } finally { controller.pause().stop().destroy() }
+            val controller = Robolectric.buildActivity(MainActivity::class.java, intent)
+            try {
+                controller.setup()
+                val ui = ComposeWindowDriver(frames.clock)
+                ui.settle(); ui.click("Library"); ui.click("Artifacts"); ui.assertShows("Release report")
+                ui.click("Open Release report"); ui.assertShows("Versions")
+                controller.recreate(); ui.settle()
+                ui.assertShows("Release report"); ui.assertShows("Versions")
+            } finally {
+                controller.pause().stop().destroy()
+            }
         }
     }
-
 }

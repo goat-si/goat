@@ -54,33 +54,33 @@ class DemoContactSheetTest {
             .putExtra(DemoLaunch.EXTRA_DEMO, true)
         val frames = DeterministicWindowRecomposer()
         return frames.withFrames {
-        val controller = Robolectric.buildActivity(MainActivity::class.java, intent)
-        try {
-        controller.setup()
-        val activity = controller.get()
-        runBlocking { activity.activeCoreClient.updateAppTheme(theme) }
-        val ui = ComposeWindowDriver(frames.clock)
-        ui.settle()
-        // Robolectric windows are not in touch mode, so Compose gives the first text field initial
-        // keyboard focus. A phone does not, so drop it before the first capture.
-        activity.window.decorView.findFocus()?.clearFocus()
-        ui.settle()
-        val suffix = theme.name.lowercase()
-        val metrics = Resources.getSystem().displayMetrics
-        val shots = mutableListOf<Pair<String, File>>()
-        fun shot(name: String) {
-            val file = File(outputDir, "$name-$suffix.png")
-            ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), file)
-            shots += "$name-$suffix" to file
-        }
-        fun back() {
-            activity.onBackPressedDispatcher.onBackPressed()
-            ui.settle()
-        }
+            val controller = Robolectric.buildActivity(MainActivity::class.java, intent)
+            try {
+                controller.setup()
+                val activity = controller.get()
+                runBlocking { activity.activeCoreClient.updateAppTheme(theme) }
+                val ui = ComposeWindowDriver(frames.clock)
+                ui.settle()
+                // Robolectric windows are not in touch mode, so Compose gives the first text field initial
+                // keyboard focus. A phone does not, so drop it before the first capture.
+                activity.window.decorView.findFocus()?.clearFocus()
+                ui.settle()
+                val suffix = theme.name.lowercase()
+                val metrics = Resources.getSystem().displayMetrics
+                val shots = mutableListOf<Pair<String, File>>()
+                fun shot(name: String) {
+                    val file = File(outputDir, "$name-$suffix.png")
+                    ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), file)
+                    shots += "$name-$suffix" to file
+                }
+                fun back() {
+                    activity.onBackPressedDispatcher.onBackPressed()
+                    ui.settle()
+                }
 
-        WALK.forEach { step -> step(ui, ::shot, ::back) }
-        shots
-        } finally { controller.pause().stop().destroy() }
+                WALK.forEach { step -> step(ui, ::shot, ::back) }
+                shots
+            } finally { controller.pause().stop().destroy() }
         }
     }
 
