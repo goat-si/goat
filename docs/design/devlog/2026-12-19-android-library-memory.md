@@ -1,0 +1,9 @@
+# Android Library Memory
+
+Base `516c6b5246`. Port the Library Memory segment from `apps/mobile/src/features/library/HostMemoryBrowser.tsx`, `hostMemoryClient.ts`, `hostMemoryReader.ts`, and `features/goat-bot/MobileBotMemory.tsx`. `core/GoatMemoryClient.kt` supplies machine-scoped status, list, read, and bot notes; preview provides sample data, while an unbound session has no seam. `ui/features/library/` owns navigation, search, retries, and capability gating.
+
+Audit: a missing list method yields the unavailable card, while an offline machine shows the connection card; a known disabled capability must not call memory. Back first closes the reader, then returns from a folder, with Library search taking priority. Pending reads are cancelled on close; reconnect reads the file again only after a fresh list authorizes it.
+
+Verification: `:app:testPreviewDebugUnitTest --tests si.goat.mobile.ui.features.library.MemoryRulesTest` initially failed on missing symbols, then passed. The full locked Gradle invocation `:app:testPreviewDebugUnitTest :app:testPreviewReleaseUnitTest :app:assemblePreviewDebug` exited 0: 260 Debug tests and 257 Release tests, zero failures or skips, plus Debug assembly. The Android 15 Robolectric Memory contact sheet rendered and was visually inspected in Light and Dark: populated, folder, reader, unavailable, and bot notes. An earlier full run saw the existing demo contact walk fail on a thread navigation; it passed alone and on the final full run.
+
+NOT RUN: emulator verification (lane instruction); live host calls (the native app remains unbound); independent review (worker brief forbids subagents).

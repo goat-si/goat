@@ -49,6 +49,7 @@ fun LibraryScreen(
     val current by search.snapshot.collectAsStateWithLifecycle()
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val library = coreClient as? GoatLibraryClient
+    val capabilities by (library?.libraryPhoneCapabilities ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsStateWithLifecycle()
     val projects by (library?.libraryProjects ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }).collectAsStateWithLifecycle()
     val hosts = workspace.hosts
     val context = LocalContext.current
@@ -111,7 +112,11 @@ fun LibraryScreen(
         }
         when (current.segment) {
             LibrarySegment.FILES -> LibraryFiles(filtered, machineProjects.size, host?.name, remoteName != null, current.query, workspace.isLoading, onOpenPairing, onOpenProjectFiles)
-            LibrarySegment.MEMORY, LibrarySegment.ARTIFACTS -> Box(Modifier.weight(1f))
+            LibrarySegment.MEMORY -> Box(Modifier.weight(1f)) {
+                val caps = activeId?.let { capabilities[it] }
+                MemoryBrowser(coreClient as? GoatMemoryClient, host?.id, host?.name ?: remoteName, host?.isOnline == true && (library == null || caps?.supportsHostMemory != null), if (library == null) false else caps?.supportsHostMemory, caps?.supportsBotNotes == true, current.query, { search.segment = LibrarySegment.FILES }, onOpenPairing, !current.searchOpen, host?.isOnline == true)
+            }
+            LibrarySegment.ARTIFACTS -> Box(Modifier.weight(1f))
         }
     }
 }

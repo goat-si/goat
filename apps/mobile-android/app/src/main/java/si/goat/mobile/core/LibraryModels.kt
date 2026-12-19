@@ -23,4 +23,4 @@ interface GoatLibraryClient {
     val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>>
 }
 
-data class LibraryPhoneCapabilities(val supportsBotLibrary: Boolean = false)
+data class LibraryPhoneCapabilities(val supportsBotLibrary: Boolean = false, val supportsBotNotes: Boolean = false, val supportsHostMemory: Boolean? = null)
