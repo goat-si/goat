@@ -50,3 +50,14 @@ the budget across details folds are part 2.
   - N16-207 (P2, runtime edge cases) follows in a later PR.
 - Proof: the GenUI and splitter tests (48) pass with the Kotlin 2.0.21 compiler and JUnit run directly (~/a12-kotlinc.sh),
   because this Mac is under its disk floor for Gradle. The Gradle gate runs on the lidge relay.
+- Contract update goat2 #6768 (6c9e189b4f), which aligned the TypeScript and Rust validators with shared vectors
+  (crates/goat2-contracts/src/genui/text_vectors.json). The contract moved, so part 1 follows it again
+  (red f3c86328db, fix 7fbdb87192):
+  - the //host boundary is now any of the 25 Unicode White_Space scalars, U+FEFF, or ( " ' =, so U+00A0 or U+FEFF
+    before "//host" is rejected again (replacing the N16-201 note above);
+  - a host token with a non-ASCII scalar and a dot (., U+3002, U+FF0E, U+FF61) is rejected, with no IDNA mapping;
+  - a relativePath that starts with a URI scheme is rejected, U+212A counted as k, so "src:main.rs" and "mailto:x" are
+    rejected (replacing the N16-206 note above).
+  GenUiContractTextVectorsTest reads a copy of the vectors and pins SHA-256 6aacdcd8...0ae72 and the counts (52 text,
+  12 path, 25 whitespace), so a later contract change fails here. On the red commit 5 of 44 GenUI tests fail; after
+  the fix the GenUI and splitter tests (60) pass with ~/a12-kotlinc.sh.
