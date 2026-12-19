@@ -9,6 +9,7 @@ public struct SettingsTabRootView: View {
     @State private var model: SettingsHubViewModel
     @State private var router: SettingsRouter
     private let isOpen: Bool
+    private let embedsNavigationStack: Bool
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -16,9 +17,11 @@ public struct SettingsTabRootView: View {
         capabilities: SettingsHostCapabilities = .notExposed,
         destinations: SettingsPageDestinations = SettingsPageDestinations(),
         isOpen: Bool = true,
+        embedsNavigationStack: Bool = true,
         onExternalRoute: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
         self.isOpen = isOpen
+        self.embedsNavigationStack = embedsNavigationStack
         let router = SettingsRouter(destinations: destinations, onExternalRoute: onExternalRoute)
         _router = State(initialValue: router)
         _model = State(initialValue: SettingsHubViewModel(
@@ -31,13 +34,22 @@ public struct SettingsTabRootView: View {
     }
 
     public var body: some View {
-        NavigationStack(path: $router.path) {
-            SettingsHubView(model: model)
-                .navigationDestination(for: SettingsRouteRequest.self) { request in
-                    if let page = router.destinations.page(for: request, onOpen: router.open) {
-                        page
-                    }
+        Group {
+            if embedsNavigationStack {
+                NavigationStack(path: $router.path) {
+                    SettingsHubView(model: model)
+                        .navigationDestination(for: SettingsRouteRequest.self) { request in
+                            if let page = router.destinations.page(for: request, onOpen: router.open) {
+                                page
+                            }
+                        }
                 }
+            } else {
+                // Hosted as the workspace's Settings tab: the shell's NavigationStack (typed [GoatRoute]) already
+                // encloses this view, and a second stack nested inside it crashes SwiftUI on the next push
+                // (NavigationColumnState.boundPathChange). Settings pages then push through GoatNavigator.
+                SettingsHubView(model: model)
+            }
         }
         // The workspace keeps this tab mounted while hidden, so closing is a change of isOpen, not a disappear.
         .onChange(of: isOpen) { _, open in

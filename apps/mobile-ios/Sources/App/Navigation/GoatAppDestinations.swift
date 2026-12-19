@@ -19,11 +19,16 @@ public enum GoatAppDestinations {
         // One app-wide preference document, created once with the registrations (RN keeps one settings store).
         let settingsPreferences = SettingsPreferences(storage: UserDefaultsPreferenceStorage())
         registry.register(.settings) { [weak workspace] _ in
-            if let workspace {
+            // Drawn only while the Settings tab is open: the shell keeps hidden slots mounted inside its one
+            // NavigationStack, so a hidden hub would still put its "Settings" title, toolbar and rows into the
+            // shared navigation bar and the accessibility tree on every tab. Closing removes the hub, which resets
+            // its scope and checklist review the way settingsClosed() does.
+            if let workspace, workspace.navigator.isSettingsOpen {
                 SettingsTabRootView(
                     client: workspace.client,
                     preferences: settingsPreferences,
                     isOpen: workspace.navigator.isSettingsOpen,
+                    embedsNavigationStack: false,
                     onExternalRoute: { request in openExternalSettingsRoute(request, in: workspace.navigator) }
                 )
             }
