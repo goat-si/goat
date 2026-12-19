@@ -52,6 +52,54 @@ struct SettingsMemoryPermissionsTests {
 
 @Suite("Settings Memory Preview access feed")
 struct SettingsMemoryPreviewAccessTests {
+    @Test func readOnlyAndProxiedPreviewSessionsCannotMutateOrRead() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let space = "00000000-0000-4000-8000-000000000001"
+        let id = "00000000-0000-4000-8000-000000000002"
+        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
+            snapshot: .init(authenticated: true, permissions: ["memory:read"], proxiedByHub: false, isGoat2Pen: false))
+        let forget = GoatCoreLegacyMemoryForgetInput(memorySpaceId: space, operationId: "00000000-0000-4000-8000-000000000010",
+            memoryId: id, expectedHeads: ["00000000-0000-4000-8000-000000000004"])
+        do {
+            _ = try await client.forgetLegacyMemory(environmentID: environment, input: forget)
+            Issue.record("A read-only Preview session must not forget memory")
+        } catch { }
+        let retained = try await client.readLegacyMemory(environmentID: environment, input: .init(memorySpaceId: space, memoryId: id))
+        #expect(retained.status == "active")
+        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
+            snapshot: .init(authenticated: true, permissions: ["memory:read", "memory:write"], proxiedByHub: true, isGoat2Pen: false))
+        do {
+            _ = try await client.readLegacyMemory(environmentID: environment, input: .init(memorySpaceId: space, memoryId: id))
+            Issue.record("A hub-proxied legacy Memory read must fail")
+        } catch { }
+    }
+
+    @Test func revokedPreviewGrantsDenyReadsAndSourceAccess() async throws {
+        let client = PreviewGoatCoreClient(legacyMemoryFixture: .threadEvidence)
+        let environment = "synthetic-selected-tunnel"
+        let space = "00000000-0000-4000-8000-000000000001"
+        let id = "00000000-0000-4000-8000-000000000002"
+        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
+            snapshot: .init(authenticated: true, permissions: [], proxiedByHub: false, isGoat2Pen: false))
+        do {
+            _ = try await client.readLegacyMemory(environmentID: environment, input: .init(memorySpaceId: space, memoryId: id))
+            Issue.record("A revoked Preview read must fail")
+        } catch { }
+        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
+            snapshot: .init(authenticated: true, permissions: ["memory:read"], proxiedByHub: false, isGoat2Pen: false))
+        let source = GoatCoreLegacyMemoryReadSourceInput(memorySpaceId: space, memoryId: id, limit: 20,
+            sourceThread: .init(environmentId: environment, threadId: "synthetic-source-thread"), messageIds: ["synthetic-message"])
+        do {
+            _ = try await client.readLegacyMemorySource(environmentID: environment, input: source)
+            Issue.record("Source access also requires orchestration:read")
+        } catch { }
+        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
+            snapshot: .init(authenticated: true, permissions: ["memory:read", "orchestration:read"], proxiedByHub: false, isGoat2Pen: false))
+        let result = try await client.readLegacyMemorySource(environmentID: environment, input: source)
+        #expect(result.messages.count == 1)
+    }
+
     @Test func explicitRevocationIsPublished() async throws {
         let client = PreviewGoatCoreClient()
         let environment = "synthetic-selected-tunnel"
