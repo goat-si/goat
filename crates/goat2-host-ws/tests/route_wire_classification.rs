@@ -87,6 +87,11 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/artifacts/render/{token}/{slug}", Wire::NoStore),
     ("/api/browser/chrome-bridge/status", Wire::NoStore),
     ("/api/connectors/snapshot", Wire::NoStore),
+    ("/api/gateway/outbound-webhooks", Wire::NoStore),
+    (
+        "/api/gateway/outbound-webhooks/{id}/deliveries",
+        Wire::NoStore,
+    ),
     ("/api/connectors/bots", Wire::NoStore),
     ("/peer/connectors/snapshot", Wire::NoStore),
     (

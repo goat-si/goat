@@ -1,11 +1,13 @@
 //! Reads one discovered file incrementally: JSONL lines, whole JSON files and SQLite stores.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -177,6 +179,23 @@ pub(super) fn scan_file(
                     continue;
                 }
 
+                // Most Codex and Claude lines (tool output, messages, reasoning) can neither add an
+                // event nor change the parser state: one borrowed pass reads their `type` (and,
+                // for Claude, the session id) without building a `Value` tree. Events and parser
+                // state match the full parse. One counter differs: a skipped line that only the
+                // full parse rejects (a number out of range, a lone surrogate escape) is no longer
+                // counted in `malformed_lines_skipped`.
+                match peek_line(provider, trimmed, &cursor.parser) {
+                    LinePeek::Skip => continue,
+                    LinePeek::Malformed => {
+                        stats.malformed_lines_skipped += 1;
+                        continue;
+                    }
+                    LinePeek::Parse => {}
+                }
+
+                #[cfg(test)]
+                tests::note_full_parse();
                 let value: Value = match serde_json::from_slice(trimmed) {
                     Ok(val) => val,
                     Err(_) => {
@@ -630,3 +649,136 @@ pub(in crate::providers::usage_ledger) fn extract_file_identity(
 ) -> (Option<u64>, Option<u64>) {
     (None, None)
 }
+
+/// What the borrowed first pass decided about one JSONL line.
+enum LinePeek {
+    /// Valid JSON that can neither add an event nor change the parser state.
+    Skip,
+    /// Not UTF-8, which the full parse rejects too (counted in `malformed_lines_skipped`).
+    Malformed,
+    /// Needs the full `Value` parse and the provider parser.
+    Parse,
+}
+
+/// A Codex rollout line as far as [`super::parse::parse_codex_line`] looks before acting: the
+/// top-level `type` and, for `event_msg`, the payload's `type`. Every other field is skipped
+/// by serde without being materialized.
+#[derive(Deserialize)]
+struct CodexLinePeek<'a> {
+    #[serde(rename = "type", borrow, default)]
+    record_type: Cow<'a, str>,
+    #[serde(borrow, default)]
+    payload: Option<CodexPayloadPeek<'a>>,
+}
+
+#[derive(Deserialize)]
+struct CodexPayloadPeek<'a> {
+    #[serde(rename = "type", borrow, default)]
+    payload_type: Cow<'a, str>,
+}
+
+impl CodexLinePeek<'_> {
+    /// The record types `parse_codex_line` acts on; any other line returns `None` there without
+    /// touching the parser state.
+    fn is_relevant(&self) -> bool {
+        match self.record_type.as_ref() {
+            "session_meta" | "turn_context" | "token_usage_record" | "token_count" => true,
+            "event_msg" => self
+                .payload
+                .as_ref()
+                .is_some_and(|payload| payload.payload_type == "token_count"),
+            _ => false,
+        }
+    }
+}
+
+/// A Claude transcript line as far as [`super::parse::parse_claude_line`] looks before acting:
+/// its `type` and the session id every line may carry.
+#[derive(Deserialize)]
+struct ClaudeLinePeek<'a> {
+    #[serde(rename = "type", borrow, default)]
+    record_type: Cow<'a, str>,
+    #[serde(rename = "sessionId", default)]
+    session_id_camel: SessionIdField,
+    #[serde(rename = "session_id", default)]
+    session_id_snake: SessionIdField,
+}
+
+/// A session id key: absent, a string, or any other JSON value (which, like `null`, still hides
+/// the snake-case key, matching `get_session_id_field`).
+#[derive(Default)]
+enum SessionIdField {
+    #[default]
+    Absent,
+    Text(String),
+    Other,
+}
+
+impl<'de> Deserialize<'de> for SessionIdField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match Value::deserialize(deserializer)? {
+            Value::String(text) => Self::Text(text),
+            _ => Self::Other,
+        })
+    }
+}
+
+impl ClaudeLinePeek<'_> {
+    /// Same answer as `get_session_id_field` on the parsed line.
+    fn session_id(&self) -> Option<String> {
+        let field = match &self.session_id_camel {
+            SessionIdField::Absent => &self.session_id_snake,
+            present => present,
+        };
+        match field {
+            SessionIdField::Text(text) => {
+                let trimmed = text.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            SessionIdField::Absent | SessionIdField::Other => None,
+        }
+    }
+}
+
+/// One borrowed pass over `line`, deciding whether it needs the full parse. It never changes the
+/// parser state itself: a Claude line whose session id differs from the parser's takes the full
+/// parse, so the parser applies it exactly as before (and only for a line the full parse accepts).
+/// Only JSON objects are peeked (serde would also read a positional array into the peek struct);
+/// other lines and other providers always take the full parse.
+fn peek_line(provider: UsageProvider, line: &[u8], parser: &FileParserState) -> LinePeek {
+    if !matches!(provider, UsageProvider::Codex | UsageProvider::Claude)
+        || line.first() != Some(&b'{')
+    {
+        return LinePeek::Parse;
+    }
+    // The full parse rejects invalid UTF-8 anywhere; a skipped field is not checked by serde.
+    let Ok(line) = std::str::from_utf8(line) else {
+        return LinePeek::Malformed;
+    };
+    match provider {
+        UsageProvider::Codex => match serde_json::from_str::<CodexLinePeek<'_>>(line) {
+            Ok(peek) if peek.is_relevant() => LinePeek::Parse,
+            Ok(_) => LinePeek::Skip,
+            // Any shape the peek does not expect (a non-string `type`, a duplicate key, a
+            // non-object `payload`, invalid JSON) takes the full parse, which decides.
+            Err(_) => LinePeek::Parse,
+        },
+        UsageProvider::Claude => match serde_json::from_str::<ClaudeLinePeek<'_>>(line) {
+            Ok(peek) if peek.record_type == "assistant" => LinePeek::Parse,
+            Ok(peek) => match peek.session_id() {
+                Some(session_id) if parser.session_id.as_deref() != Some(session_id.as_str()) => {
+                    LinePeek::Parse
+                }
+                _ => LinePeek::Skip,
+            },
+            // Any shape the peek does not expect (a non-string `type`, a duplicate key, a
+            // non-object `payload`, invalid JSON) takes the full parse, which decides.
+            Err(_) => LinePeek::Parse,
+        },
+        _ => LinePeek::Parse,
+    }
+}
+
+#[cfg(test)]
+#[path = "read_tests.rs"]
+mod tests;

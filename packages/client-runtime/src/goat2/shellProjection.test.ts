@@ -9,6 +9,31 @@ import { presentThreadShell, scopeProject } from "../state/models.ts";
 import { threadWokeAt } from "../state/threadSettled.ts";
 import { applyCardChanged, applyCardRemoved, isGoat2FolderProjectId, projectShellSnapshot, realProjectShells, STAND_IN_FIELDS } from "./shellProjection.ts";
 
+const schemaSpy = vi.hoisted(() => ({
+  syncCompileCount: 0,
+  threadShellDecodeCalls: 0,
+}));
+vi.mock("effect/Schema", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("effect/Schema")>();
+  return {
+    ...actual,
+    decodeUnknownSync: ((...args: Parameters<typeof actual.decodeUnknownSync>) => {
+      schemaSpy.syncCompileCount += 1;
+      const fn = actual.decodeUnknownSync(...args);
+      return ((input: unknown, overrideOptions?: unknown) => {
+        if (
+          typeof input === "object" &&
+          input !== null &&
+          "latestAnswerExcerpt" in input &&
+          "pendingBackgroundTasks" in input
+        ) {
+          schemaSpy.threadShellDecodeCalls += 1;
+        }
+        return (fn as (value: unknown, options?: unknown) => unknown)(input, overrideOptions);
+      }) as typeof fn;
+    }) as typeof actual.decodeUnknownSync,
+  };
+});
 const planSwitch = vi.hoisted(() => ({ on: false }));
 vi.mock("@goat2/client/plan-mode-switch", () => ({
   get GOAT2_PLAN_MODE_ENABLED() {
@@ -327,5 +352,119 @@ describe("Plan mode switch", () => {
     } finally {
       planSwitch.on = false;
     }
+  });
+});
+
+describe("shellProjection hoisted single-pass decoding", () => {
+  it("hoists all Schema.decodeUnknownSync decoders to module scope and decodes each valid card once", () => {
+    const project = {
+      id: "real-1",
+      title: "Real",
+      workspaceRoot: "/real",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: at,
+      updatedAt: at,
+      deletedAt: null,
+    } as Project;
+    let excerptReadsA = 0;
+    let excerptReadsB = 0;
+    const baseA = card("a", { projectId: "real-1", latestAnswerExcerpt: "alpha" });
+    const baseB = card("b", { latestAnswerExcerpt: "beta" });
+    const trackedA: ThreadCard = {
+      ...baseA,
+      get latestAnswerExcerpt() {
+        excerptReadsA += 1;
+        return "alpha";
+      },
+    };
+    const trackedB: ThreadCard = {
+      ...baseB,
+      get latestAnswerExcerpt() {
+        excerptReadsB += 1;
+        return "beta";
+      },
+    };
+
+    const compilesBefore = schemaSpy.syncCompileCount;
+    const decodesBefore = schemaSpy.threadShellDecodeCalls;
+
+    const snap = projectShellSnapshot([trackedA, trackedB], [project], "host");
+    const snapDecodes = schemaSpy.threadShellDecodeCalls - decodesBefore;
+    const changed = applyCardChanged(baseA, [baseA, baseB]);
+    const removed = applyCardRemoved(baseA, 2);
+    const real = realProjectShells([project]);
+
+    expect(schemaSpy.syncCompileCount - compilesBefore).toBe(0);
+    expect(snapDecodes).toBe(2);
+    expect(excerptReadsA).toBe(1);
+    expect(excerptReadsB).toBe(1);
+    expect(snap.threads.map((t) => t.id)).toEqual(["a", "b"]);
+    expect(changed?.kind).toBe("thread.updated");
+    expect(removed?.kind).toBe("thread.removed");
+    expect(real).toHaveLength(1);
+  });
+
+  it("drops invalid cards without re-decoding unrelated valid cards while fixing affected lineage/children", () => {
+    let unrelatedReads = 0;
+    const unrelatedBase = card("unrelated", { latestAnswerExcerpt: "ok" });
+    const unrelated: ThreadCard = {
+      ...unrelatedBase,
+      get latestAnswerExcerpt() {
+        unrelatedReads += 1;
+        return "ok";
+      },
+    };
+    const grandparent = card("grandparent");
+    const invalidParent = card("bad-parent", {
+      parent: { threadId: "grandparent", byItemId: "item-gp" },
+      updatedAt: "not-a-date",
+    });
+    const childOfInvalid = card("child-of-bad", {
+      parent: { threadId: "bad-parent", byItemId: "item-1" },
+    });
+    const parentOfInvalidChild = card("parent-ok", { status: "idle" });
+    const invalidChild = card("bad-child", {
+      parent: { threadId: "parent-ok", byItemId: "item-2" },
+      status: "running",
+      activeRunId: "run-bad-child",
+      updatedAt: "not-a-date",
+    });
+
+    const snap = projectShellSnapshot(
+      [unrelated, grandparent, invalidParent, childOfInvalid, parentOfInvalidChild, invalidChild],
+      [],
+      "host",
+    );
+    expect(snap.threads.map((t) => t.id)).toEqual([
+      "unrelated",
+      "grandparent",
+      "child-of-bad",
+      "parent-ok",
+    ]);
+    expect(unrelatedReads).toBe(1);
+    expect(snap.threads.find((t) => t.id === "child-of-bad")?.lineage.rootThreadId).toBe(
+      "bad-parent",
+    );
+    expect(snap.threads.find((t) => t.id === "parent-ok")?.pendingBackgroundTasks).toEqual([]);
+  });
+
+  it("keeps local active children ordered before remote active children when remote cards appear first", () => {
+    const parent = card("parent", { status: "idle" });
+    const remoteChild = card("remote-child", {
+      machine: { nodeId: "peer-1", name: "Peer 1" } as NonNullable<ThreadCard["machine"]>,
+      launchedBy: { kind: "launch", threadId: "parent", via: "delegate_task", environmentId: "env-local" } as unknown as NonNullable<ThreadCard["launchedBy"]>,
+      status: "running",
+      activeRunId: "run-r",
+    });
+    const localChild = card("local-child", {
+      parent: { threadId: "parent", byItemId: "item-l" },
+      status: "running",
+      activeRunId: "run-l",
+    });
+
+    const snap = projectShellSnapshot([remoteChild, parent, localChild], [], "env-local", [], "local-node");
+    const tasks = snap.threads.find((t) => t.id === "parent")?.pendingBackgroundTasks ?? [];
+    expect(tasks.map((t) => t.taskId)).toEqual(["local-child", "goat2-remote:peer-1:remote-child"]);
   });
 });

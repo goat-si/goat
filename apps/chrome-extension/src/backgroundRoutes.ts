@@ -1,0 +1,287 @@
+// Lifecycle RPC and extension UI message routing extracted from BridgeController.
+
+import type { PersistentIdentityStore, ProfileIdentity } from "./auth.ts";
+import type { BrowserRuntimeCapabilities } from "./browserRuntime.ts";
+import type { DebuggerManager } from "./debugger.ts";
+import type { DownloadGuardManager } from "./downloads.ts";
+import type { HumanYieldManager } from "./humanYield.ts";
+import type { NativePortManager } from "./nativePort.ts";
+import {
+  BridgeOperationError,
+  isRecord,
+  type BridgeUiSnapshot,
+  type LifecycleReqFrame,
+  type UiMessage,
+} from "./protocol.ts";
+import type { TabLifecycleManager } from "./tabLifecycle.ts";
+import type { AppModePopupFallbackManager } from "./uiPanelFallback.ts";
+import type { UrlGuard } from "./urlGuard.ts";
+import type { VaultPermissionGate } from "./vaultPermissionGate.ts";
+
+export interface BridgeRoutesDeps {
+  readonly api: ChromeGlobalApi;
+  readonly capabilities: BrowserRuntimeCapabilities;
+  readonly urlGuard: UrlGuard;
+  readonly identityStore: PersistentIdentityStore;
+  readonly humanYield: HumanYieldManager;
+  readonly debuggerManager: DebuggerManager;
+  readonly tabLifecycle: TabLifecycleManager;
+  readonly downloadGuard: DownloadGuardManager;
+  readonly nativePort: NativePortManager;
+  readonly vaultGate: VaultPermissionGate;
+  readonly panelFallback: AppModePopupFallbackManager;
+  readonly persistSessionState: () => Promise<void>;
+  readonly buildUiSnapshot: () => Promise<BridgeUiSnapshot>;
+  readonly setCachedIdentity: (identity: ProfileIdentity) => void;
+}
+
+export function unsupportedDebuggerError(op: string): BridgeOperationError {
+  return new BridgeOperationError({
+    code: "unsupported_browser_api",
+    message: `Operation "${op}" requires the Chromium debugger API, which is unavailable in this browser.`,
+    nothingSent: true,
+  });
+}
+
+function readString(payload: Record<string, unknown>, key: string, fallback: string): string {
+  const val = payload[key];
+  return typeof val === "string" && val.length > 0 ? val : fallback;
+}
+
+function readOptionalString(payload: Record<string, unknown>, key: string): string | undefined {
+  const val = payload[key];
+  return typeof val === "string" ? val : undefined;
+}
+
+function readRequiredString(payload: Record<string, unknown>, key: string): string {
+  const val = payload[key];
+  if (typeof val !== "string" || val.length === 0) {
+    throw new BridgeOperationError({
+      code: "invalid_params",
+      message: `Missing required string parameter "${key}".`,
+      nothingSent: true,
+    });
+  }
+  return val;
+}
+
+function readRequiredNumber(
+  payload: Record<string, unknown>,
+  primaryKey: string,
+  fallbackKey: string,
+): number {
+  const primary = payload[primaryKey];
+  if (typeof primary === "number" && Number.isInteger(primary)) return primary;
+  const fallback = payload[fallbackKey];
+  if (typeof fallback === "number" && Number.isInteger(fallback)) return fallback;
+  throw new BridgeOperationError({
+    code: "invalid_params",
+    message: `Missing required numeric parameter "${primaryKey}".`,
+    nothingSent: true,
+  });
+}
+
+export function isUiMessage(value: unknown): value is UiMessage {
+  if (!isRecord(value)) return false;
+  const type = value["type"];
+  return typeof type === "string" && type.startsWith("goat.ui.");
+}
+
+export async function handleLifecycleReqHelper(
+  deps: BridgeRoutesDeps,
+  req: LifecycleReqFrame,
+): Promise<unknown> {
+  const payload = req.payload ?? {};
+  switch (req.op) {
+    case "open_tab": {
+      const threadKey = readString(payload, "threadKey", "default");
+      const url = readRequiredString(payload, "url");
+      return deps.tabLifecycle.openTab(threadKey, url);
+    }
+    case "list_tabs":
+      return deps.tabLifecycle.listTabs();
+    case "claim_user_tab": {
+      const threadKey = readString(payload, "threadKey", "default");
+      const externalTabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      const expectedUrl = readOptionalString(payload, "expectedUrl");
+      const expectedOrigin = readOptionalString(payload, "expectedOrigin");
+      const expectedTitle = readOptionalString(payload, "expectedTitle");
+      return deps.tabLifecycle.claimUserTab({
+        threadKey,
+        externalTabId,
+        ...(expectedUrl !== undefined ? { expectedUrl } : {}),
+        ...(expectedOrigin !== undefined ? { expectedOrigin } : {}),
+        ...(expectedTitle !== undefined ? { expectedTitle } : {}),
+      });
+    }
+    case "attach_tab": {
+      const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      if (!deps.capabilities.hasDebugger) {
+        throw unsupportedDebuggerError("attach_tab");
+      }
+      return deps.debuggerManager.attachTab(tabId);
+    }
+    case "detach_tab": {
+      const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      await deps.debuggerManager.detachTab(tabId);
+      return { detached: true };
+    }
+    case "close_tab": {
+      const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      const allowUserOwned = payload["allowUserOwned"] === true;
+      deps.tabLifecycle.assertCanCloseTab(tabId, { allowUserOwned });
+      await deps.debuggerManager.detachTab(tabId);
+      await deps.tabLifecycle.closeTab(tabId, { allowUserOwned });
+      deps.debuggerManager.clearTab(tabId);
+      deps.humanYield.clearTab(tabId);
+      deps.downloadGuard.disarmTab(tabId);
+      return { closed: true };
+    }
+    case "arm_download_guard": {
+      const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      const sessionSlug = readString(payload, "sessionSlug", "session");
+      const durationMs =
+        typeof payload["durationMs"] === "number" ? payload["durationMs"] : undefined;
+      return deps.downloadGuard.armDownloadGuard(tabId, sessionSlug, durationMs);
+    }
+    case "notify_turn_ended": {
+      const threadKey = readOptionalString(payload, "threadKey");
+      const tabIds =
+        threadKey !== undefined ? deps.tabLifecycle.getTabIdsForThread(threadKey) : undefined;
+      await deps.debuggerManager.notifyTurnEnded(tabIds);
+      return { detached: true };
+    }
+    case "sync_blocked_hosts": {
+      const hosts = Array.isArray(payload["hosts"])
+        ? payload["hosts"].filter((h): h is string => typeof h === "string")
+        : [];
+      deps.tabLifecycle.syncBlockedHosts(hosts);
+      if (Array.isArray(payload["allowlistedPrivateHosts"])) {
+        const allowlisted = payload["allowlistedPrivateHosts"].filter(
+          (h): h is string => typeof h === "string",
+        );
+        deps.urlGuard.setAllowlistedPrivateHosts(allowlisted);
+      }
+      await deps.persistSessionState();
+      return {
+        count: hosts.length,
+        allowlistedCount: deps.urlGuard.getAllowlistedPrivateHosts().length,
+      };
+    }
+    case "sync_allowlisted_hosts": {
+      const hosts = Array.isArray(payload["hosts"])
+        ? payload["hosts"].filter((h): h is string => typeof h === "string")
+        : [];
+      deps.urlGuard.setAllowlistedPrivateHosts(hosts);
+      await deps.persistSessionState();
+      return { count: deps.urlGuard.getAllowlistedPrivateHosts().length };
+    }
+    case "authorize_vault_session": {
+      const sessionId = readRequiredString(payload, "sessionId");
+      const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      const origin = readRequiredString(payload, "origin");
+      const ownerAuthorized = payload["ownerAuthorized"] === true;
+      const ttlMs = typeof payload["ttlMs"] === "number" ? payload["ttlMs"] : undefined;
+      const tabState = deps.debuggerManager.getTabState(tabId);
+      if (
+        tabState === "user_in_control" ||
+        tabState === "withheld" ||
+        tabState === "devtools_open" ||
+        tabState === "closed"
+      ) {
+        throw new BridgeOperationError({
+          code: "vault_permission_denied",
+          message: `Cannot authorize vault credentials while tab ${tabId} is in "${tabState}" state.`,
+          nothingSent: true,
+        });
+      }
+      const originDecision = deps.urlGuard.checkUrl(origin, { allowAboutBlank: false });
+      if (!originDecision.allowed) {
+        throw new BridgeOperationError({
+          code: "vault_permission_denied",
+          message: originDecision.message,
+          nothingSent: true,
+        });
+      }
+      const liveTab = await deps.api.tabs.get(tabId).catch(() => null);
+      if (!liveTab || liveTab.discarded === true) {
+        throw new BridgeOperationError({
+          code: "vault_permission_denied",
+          message: `Cannot authorize vault credentials: tab ${tabId} is unavailable or discarded.`,
+          nothingSent: true,
+        });
+      }
+      const liveDecision = deps.urlGuard.checkTab(liveTab, { allowAboutBlank: false });
+      if (
+        !liveDecision.allowed ||
+        liveDecision.normalizedOrigin.toLowerCase() !== originDecision.normalizedOrigin.toLowerCase()
+      ) {
+        throw new BridgeOperationError({
+          code: "vault_permission_denied",
+          message: "Cannot authorize vault credentials: live tab origin does not match requested origin.",
+          nothingSent: true,
+        });
+      }
+      return deps.vaultGate.grantSession({
+        sessionId,
+        tabId,
+        origin: liveDecision.normalizedOrigin,
+        ownerAuthorized,
+        ...(ttlMs !== undefined ? { ttlMs } : {}),
+      });
+    }
+    case "revoke_vault_session": {
+      const sessionId = readOptionalString(payload, "sessionId");
+      if (sessionId !== undefined && sessionId.length > 0) {
+        return { revoked: deps.vaultGate.revokeSession(sessionId) };
+      }
+      const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      return { revokedCount: deps.vaultGate.revokeForTab(tabId) };
+    }
+    case "open_panel_fallback": {
+      const windowId = readRequiredNumber(payload, "windowId", "windowId");
+      return deps.panelFallback.openForWindow(windowId);
+    }
+    default:
+      throw new BridgeOperationError({
+        code: "unsupported_op",
+        message: `Unsupported lifecycle operation: ${String(req.op)}`,
+        nothingSent: true,
+      });
+  }
+}
+
+export async function handleUiMessageHelper(
+  deps: BridgeRoutesDeps,
+  message: UiMessage,
+): Promise<BridgeUiSnapshot> {
+  switch (message.type) {
+    case "goat.ui.get_status":
+      return deps.buildUiSnapshot();
+    case "goat.ui.set_profile_label": {
+      const saved = await deps.identityStore.saveProfileLabel(message.profileLabel);
+      deps.setCachedIdentity(await deps.identityStore.loadOrCreate());
+      await deps.persistSessionState();
+      if (deps.nativePort.isAuthenticated()) {
+        await deps.nativePort.reconnectNow();
+      }
+      const snap = await deps.buildUiSnapshot();
+      return { ...snap, profileLabel: saved };
+    }
+    case "goat.ui.take_over_tab":
+      await deps.humanYield.triggerYield(message.tabId, "take_over_button");
+      return deps.buildUiSnapshot();
+    case "goat.ui.hand_back_tab":
+      deps.humanYield.handBack(message.tabId);
+      return deps.buildUiSnapshot();
+    case "goat.ui.detach_all":
+      await deps.debuggerManager.detachAll();
+      return deps.buildUiSnapshot();
+    case "goat.ui.reconnect":
+      await deps.nativePort.reconnectNow();
+      return deps.buildUiSnapshot();
+    case "goat.ui.open_panel":
+      await deps.panelFallback.openForWindow(message.windowId);
+      return deps.buildUiSnapshot();
+  }
+}

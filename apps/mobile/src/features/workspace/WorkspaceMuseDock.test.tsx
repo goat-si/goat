@@ -340,8 +340,9 @@ describe("WorkspaceMuseDock", () => {
     expect(host.querySelectorAll('[data-testid="inbox-needs-you-dot"]').length).toBe(1);
     // No sparkles slop icon anywhere in the dock
     expect(host.querySelector('[data-symbol="sparkles"]')).toBeNull();
-    // All 4 bottom tabs render visible labels and explicit iOS AX roles (GMOB-06)
-    expect(host.querySelector('[role="tabbar"]')).not.toBeNull();
+    // All 4 bottom tabs render visible labels and consistent tablist/tab AX roles across platforms
+    expect(host.querySelector('[role="tablist"]')).not.toBeNull();
+    expect(host.querySelector('[role="tabbar"]')).toBeNull();
     for (const [tab, label] of [
       ["bots", "Bots"],
       ["threads", "Threads"],
@@ -350,7 +351,7 @@ describe("WorkspaceMuseDock", () => {
     ] as const) {
       const el = host.querySelector(`[data-testid="muse-tab-${tab}"]`);
       expect(el?.textContent).toContain(label);
-      expect(el?.getAttribute("role")).toBe("button");
+      expect(el?.getAttribute("role")).toBe("tab");
     }
     expect(host.querySelector('[data-testid="dock-machine-pill"]')).toBeNull();
     expect(host.querySelector('[data-testid="fleet-switcher-sheet"]')).toBeNull();

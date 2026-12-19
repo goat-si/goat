@@ -3,8 +3,9 @@ import { workspaceAreaProps } from "../surfaces.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 // Thread-mode frame (lane F). Was the generated part ThreadFrame (board 1NEM-1 path 0); the thread boards are now drawn
 // from GOAT v1 code and are a visual check only (docs/DECISIONS.md 2026-11-29), so the frame is GOAT 2 code until v1's
-// AppSidebarLayout is lifted. Change from the generated copy: the fixed title bar control (left 91px, top 6px, after the
-// traffic lights) is a slot for v1's sidebar controls (seam goat2/ThreadSidebarTopBar.tsx) instead of a drawn toggle, and the
+// AppSidebarLayout is lifted. Change from the generated copy: the title bar control (top 6px, after the traffic lights at
+// controlsLeft, which follows the page zoom; the board drew it at a fixed 91px) is a slot for v1's sidebar controls
+// (seam goat2/ThreadSidebarTopBar.tsx) instead of a drawn toggle, and the
 // sidebar column is sidebarWidth wide (v1 threadSidebarWidth.ts rule, seam useThreadSidebarWidth) instead of 256px; 0 while
 // collapsed, when the main pane spans the workspace and its header starts after the title bar controls (headerInset, like
 // v1's --workspace-collapsed-brand-inline-size).

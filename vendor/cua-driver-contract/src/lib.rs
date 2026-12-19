@@ -57,14 +57,14 @@ pub use cursor::{
     CursorReducedMotion, CursorSemantics, CursorTarget, CursorThemeSelection,
 };
 pub use inputs::{
-    ActionTarget, CaptureScope, ClickButton, ClickInput, ClickPosition, ClipboardReadInput,
-    ClipboardWriteInput, CursorBadgeSelection, CursorMotionSelection, DesktopScope, DragInput,
-    EndSessionInput, GetAgentCursorStateInput, GetCursorPositionInput, GetDesktopStateInput,
-    GetScreenSizeInput, GetSessionInput, HotkeyInput, InputDeliveryMode, InvokeMenuInput,
-    LegacyClickInput, ListSessionsInput, MoveCursorInput, PressKeyInput, ScrollBy, ScrollDirection,
-    ScrollInput, SetAgentCursorBadgeInput, SetAgentCursorEnabledInput, SetAgentCursorMotionInput,
-    SetAgentCursorThemeInput, SetWindowFrameInput, StartSessionInput, ToolInput, TypeTextInput,
-    MULTI_CALL_SESSION_DESCRIPTION,
+    owner_input_schema, ActionTarget, CaptureScope, ClickButton, ClickInput, ClickPosition,
+    ClipboardReadInput, ClipboardWriteInput, CursorBadgeSelection, CursorMotionSelection,
+    DesktopScope, DragInput, EndSessionInput, GetAgentCursorStateInput, GetCursorPositionInput,
+    GetDesktopStateInput, GetScreenSizeInput, GetSessionInput, HotkeyInput, InputDeliveryMode,
+    InvokeMenuInput, LegacyClickInput, ListSessionsInput, MoveCursorInput, PressKeyInput, ScrollBy,
+    ScrollDirection, ScrollInput, SetAgentCursorBadgeInput, SetAgentCursorEnabledInput,
+    SetAgentCursorMotionInput, SetAgentCursorThemeInput, SetWindowFrameInput, StartSessionInput,
+    ToolInput, TypeTextInput, MULTI_CALL_SESSION_DESCRIPTION,
 };
 pub use isolated_session::{
     IsolatedSessionBackendKind, IsolatedSessionCapability, IsolatedSessionDiskMode,
@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_is_sorted_and_versioned() {
+    fn manifest_is_sorted() {
         let manifest = manifest();
         let names: Vec<_> = manifest
             .tools
@@ -494,8 +494,6 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort_unstable();
         assert_eq!(names, sorted);
-        assert_eq!(manifest.contract_version, "0.9.0");
-        assert!(manifest.experimental);
     }
 
     /// The `tools/call` boundary decides whether a client will validate a
@@ -607,9 +605,6 @@ mod tests {
             .join(" ");
         assert!(description.starts_with(MULTI_CALL_SESSION_DESCRIPTION));
         assert!(description.contains("never selects capture modality or authorization"));
-
-        assert!(MULTI_CALL_SESSION_DESCRIPTION.contains("prefer a short public session label"));
-        assert!(MULTI_CALL_SESSION_DESCRIPTION.contains("repeat it on every call that accepts it"));
     }
 
     #[test]

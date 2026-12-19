@@ -89,13 +89,6 @@ function autolinkedAndroidProject(packageName: string): string | undefined {
 }
 
 describe("goat-pen-rs linking", () => {
-  it("keeps the Go cache file behind the native owner decision", () => {
-    const bridge = NodePath.join(MODULE_DIR, "../goat-pen/go");
-    for (const name of NodeFS.readdirSync(bridge).filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))) {
-      expect(read(bridge, name), name).not.toMatch(/^func SetDirectAddrCacheFile\(/m);
-    }
-  });
-
   it("registers module classes that exist, under the names JS looks up", () => {
     expect(config.apple.modules).toEqual(["GoatPenRsModule", "GoatConversationCacheModule"]);
     for (const name of config.apple.modules) {
@@ -220,5 +213,22 @@ describe("goat-pen-rs linking", () => {
         if (/^ {2}(private |public |internal |lazy )*(let|var|val)\s+\w+[^=]*=/.test(line)) expect(line).not.toMatch(RUST_ENTRY);
       }
     }
+  });
+
+  it("holds Expo module references weakly in upload progress callbacks and keeps GoatPenHttpMediaHost Expo-free", () => {
+    const httpMediaKt = kotlinSource("GoatPenRsHttpMedia");
+    expect(httpMediaKt).not.toContain("module.sendEvent(");
+    expect(httpMediaKt.match(/GoatPenHttpUploadProgress\.weak\(/g)).toHaveLength(2);
+
+    const hostKt = read(
+      MOBILE_ROOT,
+      "../../native/android/libs/goat-pen-core/src/main/ffi-java/expo/modules/goatpenrs/core/GoatPenHttpMediaHost.kt",
+    );
+    expect(hostKt).toContain("import java.lang.ref.WeakReference");
+    expect(hostKt).toContain("WeakReference(target)");
+    expect(hostKt).not.toContain("expo.modules.kotlin");
+
+    const httpMediaSwift = read(MODULE_DIR, "ios/GoatPenRs+HttpMedia.swift");
+    expect(httpMediaSwift.match(/\[weak self\]/g)).toHaveLength(2);
   });
 });

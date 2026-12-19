@@ -7,10 +7,18 @@ const mocks = vi.hoisted(() => ({
   trim: vi.fn(() => 23),
   clearMemoryCache: vi.fn(async () => true),
   scheduleOnUI: vi.fn(),
+  scheduleMaintenance: vi.fn(),
+  cancelMaintenance: vi.fn(),
+  cleanups: [] as Array<() => void>,
   removed: [] as Array<string>,
 }));
 
-vi.mock("react", () => ({ useEffect: (effect: () => void) => effect() }));
+vi.mock("react", () => ({
+  useEffect: (effect: () => (() => void) | void) => {
+    const cleanup = effect();
+    if (cleanup) mocks.cleanups.push(cleanup);
+  },
+}));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   AppState: {
@@ -35,7 +43,15 @@ vi.mock("expo-image", () => ({ Image: { clearMemoryCache: mocks.clearMemoryCache
 vi.mock("react-native-worklets", () => ({ scheduleOnUI: mocks.scheduleOnUI }));
 vi.mock("@goat2/client-runtime/connection", () => ({ trimDefaultGoat2ThreadCursorStore: mocks.trim }));
 vi.mock("expo-video", () => ({}));
+vi.mock("./memoryWarningEviction", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./memoryWarningEviction")>()),
+  scheduleMobileCacheMaintenance: () => {
+    mocks.scheduleMaintenance();
+    return mocks.cancelMaintenance;
+  },
+}));
 
+import { registerMemoryTrimHook } from "./memoryWarningHooks";
 import { useUiRuntimeMemoryWarningGc } from "./useUiRuntimeMemoryWarningGc";
 
 describe("memory warning eviction (PERF-P1-06)", () => {
@@ -63,28 +79,40 @@ describe("memory warning eviction (PERF-P1-06)", () => {
 });
 
 
-describe("background history eviction", () => {
-  it("trims closed histories after 30 seconds in background", () => {
+describe("background eviction", () => {
+  // iOS ended the app within seconds of backgrounding, before a delayed trim could run.
+  it("evicts at once on backgrounding, with no timer, and runs the trim hooks for the background", () => {
     vi.useFakeTimers();
     mocks.trim.mockClear();
+    mocks.clearMemoryCache.mockClear();
+    const hook = vi.fn();
+    const unregister = registerMemoryTrimHook("test-background", hook);
     useUiRuntimeMemoryWarningGc();
+
     mocks.appStateListeners.get("change")!("background");
-    vi.advanceTimersByTime(29_999);
-    expect(mocks.trim).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
+
     expect(mocks.trim).toHaveBeenCalledTimes(1);
+    expect(mocks.clearMemoryCache).toHaveBeenCalledTimes(1);
+    expect(hook).toHaveBeenCalledWith("background");
+    expect(vi.getTimerCount()).toBe(0);
+    unregister();
     vi.useRealTimers();
   });
 
-  it("cancels the trim when the app returns active", () => {
-    vi.useFakeTimers();
+  it("does nothing more when the app returns active or goes inactive", () => {
     mocks.trim.mockClear();
     useUiRuntimeMemoryWarningGc();
-    mocks.appStateListeners.get("change")!("background");
-    vi.advanceTimersByTime(10_000);
+    mocks.appStateListeners.get("change")!("inactive");
     mocks.appStateListeners.get("change")!("active");
-    vi.advanceTimersByTime(30_000);
     expect(mocks.trim).not.toHaveBeenCalled();
-    vi.useRealTimers();
+  });
+
+  it("schedules the launch cache maintenance on mount and cancels it on unmount", () => {
+    mocks.scheduleMaintenance.mockClear();
+    mocks.cancelMaintenance.mockClear();
+    useUiRuntimeMemoryWarningGc();
+    expect(mocks.scheduleMaintenance).toHaveBeenCalledTimes(1);
+    mocks.cleanups.at(-1)!();
+    expect(mocks.cancelMaintenance).toHaveBeenCalledTimes(1);
   });
 });

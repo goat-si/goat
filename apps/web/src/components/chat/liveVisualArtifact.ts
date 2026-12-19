@@ -3,7 +3,7 @@
 // as a final patch when the page loads, with the chart runtime when the fragment uses it. The artifact render route
 // serves it under the Visualize sandbox CSP, as the chat's frame does.
 import type { HtmlRenderTheme } from "@goat2/client/html-render";
-import { buildLiveVisualShellHtml } from "./liveVisualShell";
+import { buildLiveVisualShellHtml } from "~/lib/liveVisual/liveVisualShell";
 
 /** JSON for an inline <script>: nothing inside can close the script element or open a comment. */
 export function inlineScriptJson(value: unknown): string {
@@ -24,7 +24,7 @@ export function standaloneLiveVisualHtml(fragment: string, title: string, theme:
 
 /** The standalone document, with the chart runtime loaded only when the fragment needs it. */
 export async function buildLiveVisualArtifactHtml(fragment: string, title: string, theme: HtmlRenderTheme | undefined): Promise<string> {
-  const mod = await import("./vizChartRuntimeLazy");
+  const mod = await import("~/lib/liveVisual/vizChartRuntimeLazy");
   const rewritten = mod.rewriteExternalChartScripts(fragment);
   const runtimeJs = mod.needsChartRuntime(fragment) ? mod.loadVizChartRuntime() : undefined;
   return standaloneLiveVisualHtml(rewritten, title, theme, runtimeJs);

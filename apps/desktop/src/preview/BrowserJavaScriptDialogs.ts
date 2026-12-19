@@ -10,6 +10,7 @@
 //   a person-owned tab asks the person Leave or Cancel through `onBeforeUnload` (#5783).
 
 import { PREVIEW_SYNC_PROMPT_CHANNEL } from "./GuestProtocol.ts";
+import { resolveDialogFrameLocation, safeDialogOriginOf } from "./dialogLocation.ts";
 
 export type JavaScriptDialogType = "alert" | "confirm" | "prompt" | "beforeunload";
 
@@ -19,8 +20,17 @@ export interface JavaScriptDialogRecord {
   readonly message: string;
   readonly defaultPromptText: string;
   readonly origin: string;
+  readonly url?: string;
   readonly autoAccepted: boolean;
   readonly timestamp: number;
+}
+
+export interface ObservedJavaScriptDialog {
+  readonly seq: number;
+  readonly type: JavaScriptDialogType;
+  readonly message: string;
+  readonly origin?: string;
+  readonly url?: string;
 }
 
 export interface JavaScriptDialogAnswer {
@@ -35,7 +45,7 @@ export interface TabDialogState {
 }
 
 interface RunDialogInfo {
-  readonly frame?: { readonly origin?: string } | null;
+  readonly frame?: { readonly origin?: string; readonly url?: string } | null;
   readonly dialogType?: string;
   readonly messageText?: string;
   readonly defaultPromptText?: string;
@@ -70,13 +80,7 @@ function normalizeDialogType(raw: unknown): JavaScriptDialogType {
 }
 
 function safeOriginOf(raw: string | undefined): string {
-  if (!raw) return "";
-  try {
-    const parsed = new URL(raw);
-    return parsed.origin === "null" ? "" : parsed.origin;
-  } catch {
-    return "";
-  }
+  return safeDialogOriginOf(raw);
 }
 
 function extractRunDialogArgs(args: ReadonlyArray<unknown>): { readonly info: RunDialogInfo; readonly callback: RunDialogCallback } | null {
@@ -261,7 +265,8 @@ export function createBrowserJavaScriptDialogs(deps?: {
       } catch {
         guestUrl = "";
       }
-      const origin = safeOriginOf(info.frame?.origin ?? guestUrl);
+      const location = resolveDialogFrameLocation(info.frame, guestUrl);
+      const origin = location.origin ?? "";
       const agentOrBackground = isAgentOrBackground();
       const presenter = presentPersonDialog();
       // BR-DIALOG-01: Agent/background tabs auto-accept alert so automation never stalls.
@@ -285,6 +290,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
         message,
         defaultPromptText,
         origin,
+        ...(location.url !== undefined ? { url: location.url } : {}),
         autoAccepted: autoAccept,
         timestamp: now(),
       };
@@ -354,10 +360,18 @@ export function createBrowserJavaScriptDialogs(deps?: {
         typeof payload["defaultPromptText"] === "string"
           ? payload["defaultPromptText"].slice(0, MAX_SYNC_PROMPT_CHARS)
           : "";
-      const rawSenderOrigin = (event as { readonly senderFrame?: { readonly origin?: unknown } | null })?.senderFrame
-        ?.origin;
+      const senderFrame = (event as { readonly senderFrame?: { readonly origin?: unknown; readonly url?: unknown } | null })?.senderFrame;
       const senderOrigin =
-        typeof rawSenderOrigin === "string" && rawSenderOrigin.length > 0 ? rawSenderOrigin : undefined;
+        typeof senderFrame?.origin === "string" && senderFrame.origin.length > 0 ? senderFrame.origin : undefined;
+      const senderUrl =
+        typeof senderFrame?.url === "string" && senderFrame.url.length > 0 ? senderFrame.url : undefined;
+      const frame =
+        senderOrigin !== undefined || senderUrl !== undefined
+          ? {
+              ...(senderOrigin !== undefined ? { origin: senderOrigin } : {}),
+              ...(senderUrl !== undefined ? { url: senderUrl } : {}),
+            }
+          : undefined;
       let replied = false;
       const reply: RunDialogCallback = (accepted, userInput) => {
         if (replied) return;
@@ -373,7 +387,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
           dialogType: "prompt",
           messageText: message,
           defaultPromptText,
-          ...(senderOrigin !== undefined ? { frame: { origin: senderOrigin } } : {}),
+          ...(frame !== undefined ? { frame } : {}),
         },
         reply,
       );
@@ -545,13 +559,19 @@ export function createBrowserJavaScriptDialogs(deps?: {
     recentAlerts(webContentsId: number): ReadonlyArray<JavaScriptDialogRecord> {
       return [...(recentAlerts.get(webContentsId) ?? [])];
     },
-    observedDialog(webContentsId: number): { readonly seq: number; readonly type: JavaScriptDialogType; readonly message: string } | null {
+    observedDialog(webContentsId: number): ObservedJavaScriptDialog | null {
+      const format = (record: JavaScriptDialogRecord): ObservedJavaScriptDialog => ({
+        seq: record.seq,
+        type: record.type,
+        message: record.message,
+        ...(record.origin.length > 0 ? { origin: record.origin } : {}),
+        ...(record.url !== undefined ? { url: record.url } : {}),
+      });
       const open = openDialogs.get(webContentsId);
-      if (open) return { seq: open.dialog.seq, type: open.dialog.type, message: open.dialog.message };
+      if (open) return format(open.dialog);
       const alerts = recentAlerts.get(webContentsId);
       const alert = alerts && alerts.length > 0 ? alerts[alerts.length - 1] : undefined;
-      if (alert) return { seq: alert.seq, type: alert.type, message: alert.message };
-      return null;
+      return alert ? format(alert) : null;
     },
     disposeFor(webContentsId: number, options?: { readonly closing?: boolean }): void {
       installed.get(webContentsId)?.dispose(options);

@@ -1,5 +1,7 @@
 //! Typed decoding in Go's order, and `encoding/json`'s `[]byte` base64.
 
+use zeroize::Zeroizing;
+
 use super::*;
 
 // ---- typed decoding in Go's order ---------------------------------------------------------------------------
@@ -47,17 +49,24 @@ impl<'a> Fields<'a> {
         self.get(name).to_vec()
     }
 
-    /// A `string` field.
-    pub fn string(&self, name: &str) -> Result<String, Error> {
-        let mut out = String::new();
+    /// A `string` field, validated in order without quadratic full-capacity wipes on duplicate members,
+    /// cloned once into [`Zeroizing`] storage.
+    pub fn string_zeroizing(&self, name: &str) -> Result<Zeroizing<String>, Error> {
+        let mut last: Option<&str> = None;
         for v in self.get(name) {
             match v {
                 Value::Null => {}
-                Value::String(s) => out.clone_from(s),
+                Value::String(s) => last = Some(s.as_str()),
                 _ => return err(format!("cannot unmarshal into string field {name}")),
             }
         }
-        Ok(out)
+        Ok(Zeroizing::new(last.unwrap_or_default().to_owned()))
+    }
+
+    /// A `string` field.
+    pub fn string(&self, name: &str) -> Result<String, Error> {
+        self.string_zeroizing(name)
+            .map(|mut z| std::mem::take(&mut *z))
     }
 
     /// A `*string` field.
@@ -183,23 +192,29 @@ impl<'a> Fields<'a> {
         Ok(out)
     }
 
-    /// A §[]byte§ field: padded standard base64 as §encoding/json§ reads it (CR and LF skipped, trailing bits
-    /// accepted), or a JSON array of numbers 0 to 255 (a §null§ element keeps the earlier byte at its index).
-    pub fn bytes(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
-        let mut out: Option<Vec<u8>> = None;
+    /// A `[]byte` field into zeroizing storage: wipes previous values on duplicate fields and partial output on error.
+    pub fn bytes_zeroizing(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
+        let mut out: Option<Zeroizing<Vec<u8>>> = None;
         for v in self.get(name) {
-            out = match v {
-                Value::Null => None,
-                Value::String(s) => Some(
-                    std_b64_decode(s)
-                        .ok_or_else(|| Error(format!("illegal base64 data in {name}")))?,
-                ),
+            match v {
+                Value::Null => {
+                    out = None;
+                }
+                Value::String(s) => {
+                    let decoded = std_b64_decode_zeroizing(s)
+                        .ok_or_else(|| Error(format!("illegal base64 data in {name}")))?;
+                    out = Some(decoded);
+                }
                 Value::Array(items) => {
-                    let prev = out.take().unwrap_or_default();
-                    let mut list = Vec::with_capacity(items.len());
+                    let prev = out.take();
+                    let mut list = Zeroizing::new(Vec::with_capacity(items.len()));
                     for (i, it) in items.iter().enumerate() {
                         match it {
-                            Value::Null => list.push(prev.get(i).copied().unwrap_or(0)),
+                            Value::Null => {
+                                list.push(
+                                    prev.as_deref().and_then(|p| p.get(i).copied()).unwrap_or(0),
+                                );
+                            }
                             it => list.push(
                                 it.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(
                                     || Error(format!("cannot unmarshal into []byte field {name}")),
@@ -207,12 +222,19 @@ impl<'a> Fields<'a> {
                             ),
                         }
                     }
-                    Some(list)
+                    out = Some(list);
                 }
                 _ => return err(format!("cannot unmarshal into []byte field {name}")),
-            };
+            }
         }
         Ok(out)
+    }
+
+    /// A §[]byte§ field: padded standard base64 as §encoding/json§ reads it (CR and LF skipped, trailing bits
+    /// accepted), or a JSON array of numbers 0 to 255 (a §null§ element keeps the earlier byte at its index).
+    pub fn bytes(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.bytes_zeroizing(name)
+            .map(|opt| opt.map(|mut z| std::mem::take(&mut *z)))
     }
 
     /// A slice field of elements with their own decoder (`[]T`): `None` is nil; `elem` decodes one element (a `null`
@@ -336,14 +358,15 @@ pub fn std_b64_encode(b: &[u8]) -> String {
     out
 }
 
-/// `encoding/json`'s decode of a `[]byte`: padded standard base64; non-zero trailing bits accepted, no newlines.
-pub fn std_b64_decode(s: &str) -> Option<Vec<u8>> {
-    let b: Vec<u8> = s.bytes().filter(|&c| c != b'\r' && c != b'\n').collect();
+/// `encoding/json`'s decode of a `[]byte` into preallocated zeroizing storage; non-zero trailing bits accepted, CR/LF skipped.
+pub fn std_b64_decode_zeroizing(s: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let mut b = Zeroizing::new(Vec::with_capacity(s.len()));
+    b.extend(s.bytes().filter(|&c| c != b'\r' && c != b'\n'));
     if !b.len().is_multiple_of(4) {
         return None;
     }
     let groups = b.len() / 4;
-    let mut out = Vec::with_capacity(groups * 3);
+    let mut out = Zeroizing::new(Vec::with_capacity(groups * 3));
     for (gi, chunk) in b.chunks(4).enumerate() {
         let pads = chunk.iter().rev().take_while(|&&c| c == b'=').count();
         if pads > 2 || (pads > 0 && gi + 1 != groups) {
@@ -359,4 +382,9 @@ pub fn std_b64_decode(s: &str) -> Option<Vec<u8>> {
         out.extend_from_slice(&bytes[1..4 - pads]);
     }
     Some(out)
+}
+
+/// `encoding/json`'s decode of a `[]byte`: padded standard base64; non-zero trailing bits accepted, no newlines.
+pub fn std_b64_decode(s: &str) -> Option<Vec<u8>> {
+    std_b64_decode_zeroizing(s).map(|mut z| std::mem::take(&mut *z))
 }

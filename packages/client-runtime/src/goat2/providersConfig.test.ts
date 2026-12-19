@@ -870,3 +870,166 @@ it("emits an empty providerStatuses sentinel if subscribe_providers ends without
     },
   ]);
 });
+
+it("emits nothing for providers frames that only move check stamps, and keeps unchanged providers on a real change", async () => {
+  const at = (minute: number) => "2026-12-01T12:0" + minute + ":00.000Z";
+  const entry = (instanceId: string, checkedAt: string, version = "0.95.0") => {
+    const base = makeProviderEntry(instanceId, instanceId);
+    return { ...base, probe: { ...base.probe, checkedAt, version } };
+  };
+  let providerSubId = "";
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_providers") {
+        providerSubId = frame.subId;
+        push({ type: "providers", subId: frame.subId, providers: [entry("codex", at(0)), entry("claudeAgent", at(0))] });
+      }
+    },
+  });
+
+  const events = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false });
+        yield* session.ready;
+        const collected: ServerConfigStreamEvent[] = [];
+        const sawInitial = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          session.subscribeServerConfig().pipe(
+            Stream.take(3),
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                collected.push(event);
+              }).pipe(
+                Effect.andThen(
+                  Effect.suspend(() => (collected.length === 2 ? Deferred.succeed(sawInitial, undefined) : Effect.void)),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* Deferred.await(sawInitial);
+        for (let minute = 1; minute <= 3; minute += 1) {
+          host.push({ type: "providers", subId: providerSubId, providers: [entry("codex", at(minute)), entry("claudeAgent", at(minute))] });
+        }
+        host.push({
+          type: "providers",
+          subId: providerSubId,
+          providers: [entry("codex", at(4)), entry("claudeAgent", at(4), "0.96.0")],
+        });
+        yield* Fiber.join(fiber);
+        return collected;
+      }),
+    ),
+  );
+
+  expect(events.map((event) => event.type)).toEqual(["snapshot", "providerStatuses", "providerStatuses"]);
+  const [, first, second] = events;
+  if (first?.type !== "providerStatuses" || second?.type !== "providerStatuses") throw new Error("unreachable");
+  // Before: the third event was the first re-check, which changed nothing but its stamps.
+  expect(second.payload.providers.map((provider) => provider.version)).toEqual(["0.95.0", "0.96.0"]);
+  expect(second.payload.providers[0]).toBe(first.payload.providers[0]);
+  expect(second.payload.providers[1]!.checkedAt).toBe(at(4));
+});
+
+it("emits the corrected list after a row whose check stamp was missing", async () => {
+  const good = makeProviderEntry("codex", "codex");
+  const { checkedAt: _dropped, ...probeWithoutStamp } = good.probe;
+  const broken = { ...good, probe: probeWithoutStamp } as unknown as ServerProviderEntry;
+  let providerSubId = "";
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_providers") {
+        providerSubId = frame.subId;
+        push({ type: "providers", subId: frame.subId, providers: [broken] });
+      }
+    },
+  });
+  const events = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false });
+        yield* session.ready;
+        const collected: ServerConfigStreamEvent[] = [];
+        const sawInitial = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          session.subscribeServerConfig().pipe(
+            Stream.take(3),
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                collected.push(event);
+              }).pipe(
+                Effect.andThen(
+                  Effect.suspend(() => (collected.length === 2 ? Deferred.succeed(sawInitial, undefined) : Effect.void)),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* Deferred.await(sawInitial);
+        host.push({ type: "providers", subId: providerSubId, providers: [good] });
+        yield* Fiber.join(fiber);
+        return collected;
+      }),
+    ),
+  );
+  const [, first, second] = events;
+  if (first?.type !== "providerStatuses" || second?.type !== "providerStatuses") throw new Error("unreachable");
+  expect(first.payload.providers).toEqual([]);
+  // Before: the corrected row compared equal to the malformed one apart from its stamp and was dropped.
+  expect(second.payload.providers.map((provider) => provider.instanceId)).toEqual(["codex"]);
+});
+
+it("applies every frame of a burst in order: a change and its revert both land", async () => {
+  const entry = (enabled: boolean) => ({ ...makeProviderEntry("codex", "codex"), enabled });
+  let providerSubId = "";
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_providers") {
+        providerSubId = frame.subId;
+        push({ type: "providers", subId: frame.subId, providers: [entry(true)] });
+      }
+    },
+  });
+  const events = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false });
+        yield* session.ready;
+        const collected: ServerConfigStreamEvent[] = [];
+        const sawInitial = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          session.subscribeServerConfig().pipe(
+            Stream.take(4),
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                collected.push(event);
+              }).pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    collected.length === 2
+                      ? Deferred.succeed(sawInitial, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                      : Effect.void,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* Deferred.await(sawInitial);
+        // While the reader is busy, the host disables the provider and enables it again: one burst.
+        host.push({ type: "providers", subId: providerSubId, providers: [entry(false)] });
+        host.push({ type: "providers", subId: providerSubId, providers: [entry(true)] });
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(fiber);
+        return collected;
+      }),
+    ),
+  );
+  const enabled = events.flatMap((event) =>
+    event.type === "providerStatuses" ? [event.payload.providers.map((provider) => provider.enabled)] : [],
+  );
+  // Before: the revert was compared with the list before the burst and dropped, leaving the provider disabled.
+  expect(enabled).toEqual([[true], [false], [true]]);
+});

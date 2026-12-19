@@ -84,6 +84,9 @@ struct Limits {
     wall: u64,
 }
 const SCREEN_CALLS_PER_CELL_MAX: usize = 64;
+/// The longest `cellWallMs` a screen cell may ask for; its default stays 30 s
+/// (`goat2_contracts::SCREEN_CELL_WALL_MAX_MS`, #6352).
+const SCREEN_CELL_WALL_MAX_MS: u64 = 120_000;
 
 impl Limits {
     fn parse(v: &Json, mode: CellMode) -> Result<Self, String> {
@@ -136,7 +139,10 @@ impl Limits {
                 "argBytes" => out.args as u64,
                 "returnBytes" => max_output,
                 "consoleBytes" => max_console,
-                "cellWallMs" => out.wall,
+                "cellWallMs" => match mode {
+                    CellMode::Screen => SCREEN_CELL_WALL_MAX_MS,
+                    CellMode::Code => out.wall,
+                },
                 // These ceilings belong to host adapters; validate the request here too.
                 "treeBytes" => 128 * 1024,
                 "imageBytes" => 2 * 1024 * 1024,

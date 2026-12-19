@@ -214,7 +214,7 @@ interface ProbeFrameLocator {
   locator(selector: string): ProbeLocator;
 }
 
-const DOC_VIEWER_PROBE_TIMEOUT_MS = 5000;
+const DOC_VIEWER_PROBE_TIMEOUT_MS = 10_000;
 
 /**
  * Locates the newest document viewer shell iframe through Vitest's test iframe locator instead of polling

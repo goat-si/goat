@@ -241,6 +241,9 @@
         "web": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
         "hosted": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)"
       },
+      "client:cancel_bot_wait": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): inspecting and cancelling active durable bot waits stays on the desktop inspector"
+      },
       "client:cancel_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },
@@ -332,6 +335,9 @@
         "hosted": "tracked:baseline",
         "mobile": "tracked:baseline"
       },
+      "client:list_bot_waits": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): inspecting and cancelling active durable bot waits stays on the desktop inspector"
+      },
       "client:list_bot_work": {
         "desktop": "na: the web reads each bot's work rows from bot_work_changed on its cards subscription, which the host replays for every bot in each cards answer (crates/goat2-host-ws/src/ws/cards_answer.rs); BotInspector reads them from the host store",
         "web": "na: the web reads each bot's work rows from bot_work_changed on its cards subscription, which the host replays for every bot in each cards answer (crates/goat2-host-ws/src/ws/cards_answer.rs); BotInspector reads them from the host store",
@@ -343,6 +349,14 @@
       },
       "client:list_queued": {
         "mobile": "tracked:#5882"
+      },
+      "client:list_team_routines": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): reading declarative team routine files from <dataDir>/team-routines/ stays on the desktop Routines workspace"
+      },
+      "client:list_webhook_deliveries": {
+        "desktop": "tracked:#6343",
+        "web": "tracked:#6343",
+        "hosted": "tracked:#6343"
       },
       "client:list_worktrees": {
         "mobile": "tracked:baseline"
@@ -419,6 +433,11 @@
       "client:remove_phones": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },
+      "client:replay_webhook_delivery": {
+        "desktop": "tracked:#6343",
+        "web": "tracked:#6343",
+        "hosted": "tracked:#6343"
+      },
       "client:resolve_bot_proposal": {
         "desktop": "tracked:baseline",
         "web": "tracked:baseline",
@@ -436,6 +455,11 @@
       },
       "client:rewind_branch": {
         "mobile": "tracked:#5882"
+      },
+      "client:rotate_webhook_token": {
+        "desktop": "tracked:#6343",
+        "web": "tracked:#6343",
+        "hosted": "tracked:#6343"
       },
       "client:screen_tab_event": {
         "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
@@ -482,6 +506,11 @@
       },
       "client:tailnet_peers_list": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:test_webhook_task": {
+        "desktop": "tracked:#6343",
+        "web": "tracked:#6343",
+        "hosted": "tracked:#6343"
       },
       "client:trust_machine": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"

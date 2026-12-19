@@ -15,7 +15,7 @@ import {
   DraftComposerAttachmentSchema,
   normalizePersistedShareDraft,
 } from "../../lib/composer-image-schema";
-import { fitComposerImage } from "../../lib/composerImageFit";
+import { discardRenderedImages, fitComposerImage } from "../../lib/composerImageFit";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import { estimateBase64ByteSize } from "../../lib/base64";
 
@@ -412,6 +412,7 @@ export async function buildIncomingShareDraft(input: {
       continue;
     }
 
+    let renderedUri: string | undefined;
     try {
       const sharedBase64 = await input.fileReader.readBase64(uri);
       // Use already-read bytes because native image loaders may not read the provider's file.
@@ -420,9 +421,10 @@ export async function buildIncomingShareDraft(input: {
         mimeType,
         base64: sharedBase64,
       });
-      const base64 = fitted?.base64 ?? sharedBase64;
+      renderedUri = fitted?.uri;
+      const base64 = fitted ? await input.fileReader.readBase64(fitted.uri) : sharedBase64;
       const sizeBytes = fitted
-        ? estimateBase64ByteSize(base64)
+        ? fitted.sizeBytes
         : (resolved?.contentSize ?? estimateBase64ByteSize(base64));
       if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
         warnings.push(
@@ -444,6 +446,8 @@ export async function buildIncomingShareDraft(input: {
     } catch {
       warnings.push(`Could not read '${fallbackName(uri, index, mimeType)}'.`);
     } finally {
+      // The draft keeps the bytes as a data URL, so a scaled render's file is not read again.
+      await discardRenderedImages([renderedUri]);
       await releaseOwnedFiles(input.fileReader, [uri, payload.value]);
     }
   }

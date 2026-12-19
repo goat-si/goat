@@ -13,6 +13,28 @@
 //! Owner: lane P3-C (with `accounting/`).
 //! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").
 
+pub mod admission;
+pub mod core;
+pub mod entitlement;
+pub mod gojson;
+pub mod gostr;
+pub mod gotime;
+pub mod http;
+pub mod jwt;
+pub mod ownerslot;
+pub mod proxy;
+pub mod revocation;
+pub mod revstream;
+pub mod sockets;
+pub mod verifier;
+pub mod ws_ticket;
+
+pub use core::{Policy, PolicyHandles};
+pub use entitlement::{Entitlement, EntitlementError};
+pub use gotime::GoTime;
+pub use sockets::{NoSockets, SocketKicks, SocketView};
+pub use verifier::EntitlementVerifier;
+
 use std::fmt;
 use std::time::Duration;
 

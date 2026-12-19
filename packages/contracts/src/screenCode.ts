@@ -110,9 +110,12 @@ export const ScreenMethod = Schema.Literals([
 ]);
 export type ScreenMethod = typeof ScreenMethod.Type;
 
+/** The longest cellWallMs a screen cell may ask for; the default stays 30 s (#6352). */
+export const SCREEN_CELL_WALL_MAX_MS = 120_000;
+
 export const ScreenRunLimits = Schema.Struct({
   sourceBytes: positive(64 * 1024),
-  cellWallMs: positive(30_000),
+  cellWallMs: positive(SCREEN_CELL_WALL_MAX_MS),
   turnWasmBytes: positive(64 * 1024 * 1024),
   heapBytes: positive(16 * 1024 * 1024),
   stackBytes: positive(1024 * 1024),
@@ -128,7 +131,10 @@ export const ScreenRunLimits = Schema.Struct({
 });
 export type ScreenRunLimits = typeof ScreenRunLimits.Type;
 
-/** GOAT's ceilings for one screen cell; a request may lower them, never raise them. */
+/**
+ * GOAT's ceilings for one screen cell; a request may lower them, never raise them, except
+ * cellWallMs, which may rise to SCREEN_CELL_WALL_MAX_MS.
+ */
 export const DEFAULT_SCREEN_RUN_LIMITS: ScreenRunLimits = {
   sourceBytes: 64 * 1024,
   cellWallMs: 30_000,

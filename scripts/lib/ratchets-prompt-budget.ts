@@ -25,6 +25,7 @@ export const PROMPT_INSTRUCTIONS_FILE = "crates/goat2-host-core/src/core/instruc
  */
 export const PROMPT_INSTRUCTIONS_FILES = [
   PROMPT_INSTRUCTIONS_FILE,
+  "crates/goat2-host-ports/src/core/instructions.rs",
   "crates/goat2-host-core/src/core/instructions_catalog.rs",
   "crates/goat2-host-core/src/core/instructions_framing.rs",
   "crates/goat2-host-ports/src/core/instructions_framing.rs",

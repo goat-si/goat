@@ -313,7 +313,7 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
         };
         let branch = format!("goat/fork-{}", uuid::Uuid::new_v4());
         Some(WorkspaceStrategy::Worktree {
-            base_ref: GitRefName::parse(&head).expect("git returned a nonempty HEAD"),
+            base_ref: Some(GitRefName::parse(&head).expect("git returned a nonempty HEAD")),
             branch: GitRefName::parse(&branch),
             start_from_origin: Some(false),
             submodules: None,

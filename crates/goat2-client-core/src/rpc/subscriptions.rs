@@ -1,0 +1,159 @@
+//! Deterministic stream subscription registry with `(environment_id, socket_id, attachment_epoch)` fencing (`M1-B`).
+
+use crate::contracts::CoreContractError;
+use crate::rpc::codec::{validate_cursor, validate_identifier};
+use crate::rpc::types::{RpcError, StreamTopic};
+use std::collections::BTreeMap;
+
+/// Active stream subscription owned by a logical UI/session scope on a specific socket attachment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveSubscription {
+    pub subscription_id: String,
+    pub environment_id: String,
+    pub socket_id: String,
+    pub attachment_epoch: u64,
+    pub scope_id: String,
+    pub topic: StreamTopic,
+}
+
+/// Pure, deterministic registry tracking active host WebSocket stream subscriptions.
+#[derive(Debug, Default)]
+pub struct SubscriptionRegistry {
+    next_seq: u64,
+    entries: BTreeMap<String, ActiveSubscription>,
+}
+
+impl SubscriptionRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Register a new subscription fenced to `(environment_id, socket_id, attachment_epoch)`.
+    pub fn register(
+        &mut self,
+        socket_id: &str,
+        attachment_epoch: u64,
+        scope_id: &str,
+        topic: StreamTopic,
+        max_active: usize,
+    ) -> Result<ActiveSubscription, RpcError> {
+        validate_identifier("environment_id", &topic.environment_id)?;
+        validate_identifier("socket_id", socket_id)?;
+        validate_identifier("scope_id", scope_id)?;
+        validate_identifier("topic", &topic.topic)?;
+        validate_cursor(topic.cursor.as_deref())?;
+
+        if self.entries.len() >= max_active {
+            return Err(RpcError::Contract(CoreContractError::CapacityExceeded {
+                resource: "rpc_subscriptions".into(),
+                limit: max_active as u64,
+            }));
+        }
+
+        let seq = self.next_seq.checked_add(1).ok_or_else(|| {
+            RpcError::Contract(CoreContractError::Internal {
+                reason: "subscription sequence counter exhausted".into(),
+            })
+        })?;
+        self.next_seq = seq;
+
+        let subscription_id = format!("sub-{seq}");
+        let entry = ActiveSubscription {
+            subscription_id: subscription_id.clone(),
+            environment_id: topic.environment_id.clone(),
+            socket_id: socket_id.to_owned(),
+            attachment_epoch,
+            scope_id: scope_id.to_owned(),
+            topic,
+        };
+        self.entries.insert(subscription_id, entry.clone());
+        Ok(entry)
+    }
+
+    /// Remove a single subscription by ID, returning the removed record if it existed.
+    pub fn remove(&mut self, subscription_id: &str) -> Option<ActiveSubscription> {
+        self.entries.remove(subscription_id)
+    }
+
+    /// Remove every subscription owned by `scope_id`, returning them in deterministic ID order.
+    pub fn remove_scope(&mut self, scope_id: &str) -> Vec<ActiveSubscription> {
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, sub)| sub.scope_id == scope_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut removed = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(sub) = self.entries.remove(&id) {
+                removed.push(sub);
+            }
+        }
+        removed
+    }
+
+    /// Remove every subscription fenced to `(environment_id, socket_id, attachment_epoch)`.
+    pub fn remove_socket(
+        &mut self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) -> Vec<ActiveSubscription> {
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, sub)| {
+                sub.environment_id == environment_id
+                    && sub.socket_id == socket_id
+                    && sub.attachment_epoch == attachment_epoch
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut removed = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(sub) = self.entries.remove(&id) {
+                removed.push(sub);
+            }
+        }
+        removed
+    }
+
+    /// Look up a subscription only if fenced to `(environment_id, socket_id, attachment_epoch)`.
+    pub fn match_and_update_cursor(
+        &mut self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+        subscription_id: &str,
+        new_cursor: Option<String>,
+    ) -> Option<ActiveSubscription> {
+        let sub = self.entries.get_mut(subscription_id)?;
+        if sub.environment_id != environment_id
+            || sub.socket_id != socket_id
+            || sub.attachment_epoch != attachment_epoch
+        {
+            return None;
+        }
+        if let Some(cursor) = new_cursor {
+            sub.topic.cursor = Some(cursor);
+        }
+        Some(sub.clone())
+    }
+
+    /// Snapshot all active subscriptions owned by `scope_id` in deterministic order.
+    pub fn list_for_scope(&self, scope_id: &str) -> Vec<ActiveSubscription> {
+        self.entries
+            .values()
+            .filter(|sub| sub.scope_id == scope_id)
+            .cloned()
+            .collect()
+    }
+}

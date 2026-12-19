@@ -41,6 +41,8 @@ pub struct McpState {
     keys_refusal: Mutex<Option<String>>,
     /// Host-managed asynchronous background processes (`process.run` / `read` / `list` / `stop`).
     bg_processes: Arc<goat2_host_terminal::bg_process::BgProcessManager>,
+    /// Outbound webhooks (B-07), fed board alerts by its listener on [Self::board]'s effect hub.
+    outbound: Arc<crate::gateway::outbound_webhooks::OutboundWebhooks>,
 }
 
 impl McpState {
@@ -52,7 +54,11 @@ impl McpState {
         connectors: Option<Arc<goat2_host_ports::connectors::ConnectorService>>,
         board: Arc<goat2_host_ports::board::HostBoardRuntime>,
     ) -> Self {
+        let outbound = Arc::<crate::gateway::outbound_webhooks::OutboundWebhooks>::default();
+        let tap = goat2_host_ports::board::OutboundBoardAlerts(Arc::clone(&outbound));
+        board.effects().register(Arc::new(tap));
         Self {
+            outbound,
             mcp_url: OnceLock::new(),
             tokens: Mutex::new(HashMap::new()),
             remote_mcp,
@@ -214,6 +220,20 @@ impl Host {
         self.inner.mcp.board()
     }
 
+    /// This host's outbound webhooks (B-07); empty until the server starts them.
+    pub fn outbound_webhooks(&self) -> &crate::gateway::outbound_webhooks::OutboundWebhooks {
+        &self.inner.mcp.outbound
+    }
+
+    /// Starts them on this host's data dir and returns their subscription API, guarded by `token`.
+    pub fn start_outbound_webhooks(&self, token: String) -> Result<axum::Router, String> {
+        let data_dir = &self.inner.opts.data_dir;
+        let outbound = self
+            .outbound_webhooks()
+            .start(data_dir, self.approval_values())?;
+        Ok(crate::gateway::outbound_webhooks::router(outbound, token))
+    }
+
     /// The host's keyed-record store: MCP keyed outcomes and the [crate::mcp::keys::KeyDomain]s
     /// (one file, one privacy check, one prune), opened on first use and kept for this host
     /// start; an open that failed is tried again on the next use.
@@ -291,3 +311,7 @@ impl super::Host {
             .map_err(|error| error.to_string())
     }
 }
+
+#[cfg(test)]
+#[path = "outbound_webhooks_tests.rs"]
+mod outbound_webhooks_tests;

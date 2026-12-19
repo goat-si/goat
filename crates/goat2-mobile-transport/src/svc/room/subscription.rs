@@ -1,5 +1,5 @@
 //! The account room subscription: the credential-safe WebSocket upgrade and the connect, replay, keepalive and
-//! reconnect loop (Go `pen/mobile/account_room.go` `AccountRoomSub`).
+//! reconnect loop (the deleted Go phone client's `AccountRoomSub`).
 
 use super::*;
 

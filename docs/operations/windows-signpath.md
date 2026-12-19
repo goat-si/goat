@@ -56,7 +56,11 @@ GitHub-hosted runner, and `scripts/release/signpath-workflows.test.ts` fails if 
    this build. A hand-made dispatch with another tag or dry-run value has no matching record.
 4. `host_xbuild` cross-builds the Windows host binaries on `ubuntu-24.04` (set `GOAT2_WINDOWS_HOSTED_XBUILD` to `off` to build
    them natively on the Windows runners instead), and `desktop_windows` packages, signs, verifies and smoke-tests each leg
-   on `windows-2025` / `windows-11-arm`, with the same step text as `desktop_other` for every shared step.
+   on `windows-2025` / `windows-11-arm`, with the same step text as `desktop_other` for every shared step. Two parallel
+   jobs build each target. `Cross-build host <key> (host)` builds `goat2-host.exe` and `Cross-build host <key> (aux)` builds
+   `goat2.exe`, `goat2-acp-mcp-bridge.exe` and `goat2-screen-cell.exe` with the same dependency features. Each job checks its
+   own binaries for build-runner paths and the static CRT, and the host job also checks the `goat2-host.exe` manifest. The
+   leg waits for both jobs, unpacks both artifacts and checks that all four binaries are there before it signs them.
 5. Each leg writes `<key>-handoff.json` with the SHA-256 and size of every file it hands over, bound to the commit, tag,
    version, channel, dry run, request and Windows run.
 6. `windows_signpath` waits (up to 300 minutes), checks that the run that finished is the one it dispatched, downloads
@@ -66,6 +70,30 @@ GitHub-hosted runner, and `scripts/release/signpath-workflows.test.ts` fails if 
    (a missing leg counts 0/3) and then fails.
 
 With signing off, nothing of this runs: the Windows legs are built in the release run as before, unsigned.
+
+## Cross-build time, LTO and caches
+
+A cold cross-build of all four binaries in one four-core job took 101 minutes for `win-arm64` (run 50357651304), and
+`desktop_windows` waited for it. Three things keep the Windows run shorter.
+
+- The host and aux jobs build in parallel (step 4 above).
+- Nightly Rust builds set `CARGO_PROFILE_RELEASE_LTO=false` (Cargo's per-crate thin-local LTO), in the cross-builds and in
+  a desktop leg that builds natively. Stable leaves it unset,
+  so `lto = "thin"` from `Cargo.toml` applies in full.
+- Nightly cross-builds restore the dependency cache (`Swatinem/rust-cache`, shared key
+  `goat2-release-xbuild-v2-<key>-nightly`) and the MSVC CRT and Windows SDK download (`goat2-release-xwin-v0.24.2-<target>`,
+  only `XWIN_CACHE_DIR/xwin`, so cargo-xwin's `clang-cl` symlink is made fresh on each runner).
+  The `ci.yml` job `warm-windows-xbuild-cache` saves both on `goat2` when `ci.yml` is dispatched there with
+  `lane=warm-hosted-cache`. A run on a tag can only read caches saved on the default branch, and a release
+  run never saves one. Dispatch that lane after the Rust manifests, the lockfile or the toolchain change. The warm job runs the
+  release job's own steps up to the cache with the same environment, so the cache key matches
+  (`scripts/release/signpath-workflows.test.ts` checks this). The repository's Actions cache holds 10 GB and evicts the least
+  recently used entries first. A nightly that finds no cache builds cold and still succeeds.
+
+Stable restores neither cache. The stable build that SignPath signs starts from an empty target directory and a fresh
+CRT and SDK download, so none of its output comes from an earlier run.
+
+Each cross-build job uploads its cargo `--timings` report as `<key>-<part>-cargo-timings` (kept 7 days).
 
 ## How a Windows leg signs
 

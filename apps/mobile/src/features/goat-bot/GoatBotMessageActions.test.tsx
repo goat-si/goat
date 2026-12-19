@@ -454,3 +454,13 @@ it("shows a visible error when copying or sharing fails", async () => {
   await act(async () => {});
   expect(native.alerts.map((alert) => alert.title)).toEqual(["Could not copy", "Could not share"]);
 });
+
+it("exposes an explicit Copy button on wide live-visual bot bubbles so Copy stays accessible", async () => {
+  const words = ["Here is the chart:", "", "```live-html", "<div>98%</div>", "```"].join("\n");
+  await show(bot(words));
+  const copyButton = container.querySelector('[data-testid="goat-bot-wide-copy-button"]');
+  expect(copyButton).not.toBeNull();
+  expect(copyButton?.getAttribute("aria-label")).toBe("Copy");
+  await tap(copyButton);
+  expect(clipboard.copy).toHaveBeenLastCalledWith(words, { target: "message" });
+});

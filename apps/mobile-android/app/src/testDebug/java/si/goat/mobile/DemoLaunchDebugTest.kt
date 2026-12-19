@@ -1,0 +1,47 @@
+package si.goat.mobile
+
+import android.content.Intent
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.core.PenChannel
+import si.goat.mobile.core.PreviewGoatCoreClient
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class DemoLaunchDebugTest {
+
+    @Test
+    fun demoExtraBootsOnPopulatedPreviewClient() {
+        val intent = Intent().putExtra(DemoLaunch.EXTRA_DEMO, true)
+        val client = DemoLaunch.clientFor(intent, PenChannel.RELEASE)
+
+        assertTrue(client is PreviewGoatCoreClient)
+        val workspace = client!!.workspace.value
+        assertTrue(workspace.threads.isNotEmpty())
+        assertTrue(workspace.bots.isNotEmpty())
+    }
+
+    @Test
+    fun plainLaunchKeepsTheRealCoreClient() {
+        assertNull(DemoLaunch.clientFor(Intent(), PenChannel.RELEASE))
+        assertNull(DemoLaunch.clientFor(Intent().putExtra(DemoLaunch.EXTRA_DEMO, false), PenChannel.RELEASE))
+        assertNull(DemoLaunch.clientFor(null, PenChannel.RELEASE))
+    }
+
+    @Test
+    fun activityStartedWithDemoExtraRendersThePreviewClient() {
+        val intent = Intent(
+            androidx.test.core.app.ApplicationProvider.getApplicationContext(),
+            MainActivity::class.java,
+        ).putExtra(DemoLaunch.EXTRA_DEMO, true)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+
+        assertTrue(controller.get().activeCoreClient is PreviewGoatCoreClient)
+        controller.pause().stop().destroy()
+    }
+}

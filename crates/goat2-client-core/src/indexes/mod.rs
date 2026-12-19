@@ -38,6 +38,7 @@ mod card;
 mod follows;
 mod launcher;
 mod remote_id;
+mod shell;
 
 pub use card::{CardKey, ChildCard, LaunchedBy};
 pub use follows::{FollowedThread, FollowedThreadKey};
@@ -46,12 +47,67 @@ pub use remote_id::{
     REMOTE_MACHINE_ID_PREFIX, RemoteThreadId, child_list_key, decode_remote_machine_thread_id,
     decode_uri_component, encode_remote_machine_thread_id, encode_uri_component, js_trim,
 };
+pub use shell::{
+    CardQueryCursor, CardQueryFilter, MAX_SHELL_CARDS_PAGE, MachineCardSummary, ShellCardKey,
+    ShellCardRecord, ShellCardsPage, ShellSummary,
+};
 
 use card::{delegated_launch, launcher_dependency, view_equal};
 use follows::{FollowTold, Follows};
 use launcher::{LauncherOwners, Owner, normalize_environment_id};
 use remote_id::{child_list_key_of, trimmed_non_empty};
+use shell::ShellCardIndex;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+
+/// Most cards one `child_cards_page` call returns.
+pub const MAX_CHILD_CARDS_PAGE: u32 = 256;
+
+/// A parent's child list at a glance, counted without copying a card (`CardIndexes::child_cards_summary`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChildCardsSummary {
+    /// Children listed under the parent.
+    pub total: u64,
+    /// Children by work status, as their rows show it (`card_work_status`).
+    pub running: u64,
+    pub waiting: u64,
+    pub failed: u64,
+    pub done: u64,
+    /// The newest `active_run_started_at` or `latest_run_completed_at` among the children, as the host wrote it.
+    /// Both are RFC 3339 UTC timestamps; they are compared by time (`2026-12-18T10:00:00Z` is older than
+    /// `2026-12-18T10:00:00.5Z`, which a plain string comparison gets wrong).
+    pub latest_activity_at: Option<String>,
+}
+
+/// The order key of an RFC 3339 UTC timestamp: the whole seconds and the fraction padded to nanoseconds, so
+/// timestamps with and without a fraction compare by time.
+fn utc_order_key(at: &str) -> (&str, u32) {
+    let trimmed = at.strip_suffix('Z').unwrap_or(at);
+    match trimmed.split_once('.') {
+        Some((seconds, fraction))
+            if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            let digits = &fraction[..fraction.len().min(9)];
+            let nanos = digits.parse::<u32>().unwrap_or(0) * 10u32.pow(9 - digits.len() as u32);
+            (seconds, nanos)
+        }
+        _ => (trimmed, 0),
+    }
+}
+
+/// One page of a parent's children, in the same order as `child_cards` (`CardIndexes::child_cards_page`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChildCardsPage {
+    pub cards: Vec<HeldCard>,
+    /// Pass it back as `after` for the next page; `None` once this page reached the end of the list. It is the
+    /// list position of the last card returned, so cards removed between two calls never shift a page (they are
+    /// simply not returned) and a new card arrives after it. A card moved into the list keeps the position it had in
+    /// the card map, which may be before the cursor: when `IndexNotifications::child_lists` names the list, read it
+    /// again from the start.
+    pub next_cursor: Option<u64>,
+    /// Children listed under the parent now.
+    pub total: u64,
+}
 
 /// A held card with the instance revision it was recorded under (a new one for every recorded card).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +282,7 @@ pub struct CardIndexes {
     delegated_by_launcher: BTreeMap<String, BTreeSet<CardKey>>,
     delegated_by_env: BTreeMap<String, BTreeSet<CardKey>>,
     follows: Follows,
+    shell_cards: ShellCardIndex,
     pending_child_lists: BTreeSet<String>,
     /// Each list's members when the frame (the calls since the last drain) first touched it.
     frame_before: BTreeMap<String, Option<Members>>,
@@ -257,6 +314,7 @@ impl CardIndexes {
             delegated_by_launcher: BTreeMap::new(),
             delegated_by_env: BTreeMap::new(),
             follows: Follows::default(),
+            shell_cards: ShellCardIndex::default(),
             pending_child_lists: BTreeSet::new(),
             frame_before: BTreeMap::new(),
             pending_bots: BTreeSet::new(),
@@ -365,7 +423,8 @@ impl CardIndexes {
         self.finish(changes)
     }
 
-    /// Forgets every card (`clearGoat2ThreadCards`): every non-empty child list is told.
+    /// Forgets every child-card entry (`clearGoat2ThreadCards`): every non-empty child list is told.
+    /// Does not clear the separate shell-card query index (use `clear_shell_cards` for that).
     pub fn clear_cards(&mut self) -> IndexNotifications {
         if self.cards.is_empty() {
             return IndexNotifications::default();
@@ -402,6 +461,110 @@ impl CardIndexes {
             .values()
             .filter_map(|member| self.held(&member.key))
             .collect()
+    }
+
+    /// Counts of the children listed under `parent_thread_id` (any encoding of a remote id) and their newest
+    /// activity, read in place: no card is copied, whatever the list's size.
+    pub fn child_cards_summary(&self, parent_thread_id: &str) -> ChildCardsSummary {
+        let mut summary = ChildCardsSummary::default();
+        let key = child_list_key(parent_thread_id);
+        let Some(members) = self.children_by_parent.get(&key) else {
+            return summary;
+        };
+        let mut latest: Option<&str> = None;
+        for held in members.values().filter_map(|m| self.cards.get(&m.key)) {
+            let card = &held.card;
+            summary.total += 1;
+            match crate::projection::card_work_status(card) {
+                crate::projection::WorkStatus::Running => summary.running += 1,
+                crate::projection::WorkStatus::Waiting => summary.waiting += 1,
+                crate::projection::WorkStatus::Failed => summary.failed += 1,
+                crate::projection::WorkStatus::Done => summary.done += 1,
+            }
+            for at in [&card.active_run_started_at, &card.latest_run_completed_at]
+                .into_iter()
+                .flatten()
+            {
+                if latest.is_none_or(|newest| utc_order_key(at) > utc_order_key(newest)) {
+                    latest = Some(at);
+                }
+            }
+        }
+        summary.latest_activity_at = latest.map(str::to_owned);
+        summary
+    }
+
+    /// Up to `limit` (1..=[MAX_CHILD_CARDS_PAGE]) children listed under `parent_thread_id` after the cursor `after`
+    /// (`None`: from the start), in `child_cards` order. Copies only the cards it returns.
+    pub fn child_cards_page(
+        &self,
+        parent_thread_id: &str,
+        after: Option<u64>,
+        limit: u32,
+    ) -> ChildCardsPage {
+        let key = child_list_key(parent_thread_id);
+        let Some(members) = self.children_by_parent.get(&key) else {
+            return ChildCardsPage::default();
+        };
+        let limit = limit.clamp(1, MAX_CHILD_CARDS_PAGE) as usize;
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let mut range = members.range((from, Bound::Unbounded));
+        let mut cards = Vec::with_capacity(limit.min(members.len()));
+        let mut last = None;
+        for (order, member) in range.by_ref() {
+            last = Some(*order);
+            if let Some(held) = self.held(&member.key) {
+                cards.push(held);
+                if cards.len() == limit {
+                    break;
+                }
+            }
+        }
+        let more = range.next().is_some();
+        ChildCardsPage {
+            cards,
+            next_cursor: if more { last } else { None },
+            total: members.len() as u64,
+        }
+    }
+
+    /// Memory pressure: releases the spare capacity of the follow lists and shell card index. The child-list
+    /// indexes are ordered maps, which hold no spare capacity. Nothing held or pending changes.
+    pub fn shrink_to_fit(&mut self) {
+        self.follows.shrink_to_fit();
+        self.shell_cards.shrink_to_fit();
+    }
+
+    /// Delta-upserts shell cards into the secondary indexed view; identical cards are skipped.
+    /// Returns how many cards were inserted or modified.
+    pub fn upsert_shell_cards(&mut self, cards: Vec<ShellCardRecord>) -> u64 {
+        self.shell_cards.upsert_cards(cards)
+    }
+
+    /// Removes shell cards by `(machine_id, thread_id)`. Returns how many cards were removed.
+    pub fn remove_shell_cards(&mut self, keys: &[ShellCardKey]) -> u64 {
+        self.shell_cards.remove_cards(keys)
+    }
+
+    /// Removes every shell card from the secondary indexed view.
+    pub fn clear_shell_cards(&mut self) {
+        self.shell_cards.clear();
+    }
+
+    /// Cursor-paged indexed query over held shell cards, sorted deterministically by
+    /// `updated_at_ms DESC, thread_id ASC, machine_id ASC`.
+    pub fn query_cards(
+        &self,
+        filter: &CardQueryFilter,
+        cursor: Option<&CardQueryCursor>,
+        limit: u32,
+    ) -> ShellCardsPage {
+        self.shell_cards.query_cards(filter, cursor, limit)
+    }
+
+    /// Global and per-machine shell card counts in O(machines).
+    pub fn shell_summary(&self) -> ShellSummary {
+        self.shell_cards.shell_summary()
     }
 
     /// The card `thread_id` on machine `node_id`.

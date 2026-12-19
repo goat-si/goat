@@ -201,12 +201,20 @@ describe("RoutinesMode + RoutinesSidebar", () => {
     // 3-pane Frame architecture: resizable sidebar + resize handle + floating main well.
     expect(container.querySelector("[data-resizable-sidebar]")).not.toBeNull();
     expect(container.querySelector("[data-sidebar-resize-handle]")).not.toBeNull();
-    expect(container.querySelector("[data-routines-sidebar]")).not.toBeNull();
-    expect(container.querySelector("[data-main-well]")).not.toBeNull();
+    const sidebar = container.querySelector("[data-routines-sidebar]");
+    const mainWell = container.querySelector("[data-main-well]");
+    expect(sidebar).not.toBeNull();
+    expect(mainWell).not.toBeNull();
+    if (!sidebar || !mainWell) throw new Error("Missing sidebar or main well");
 
-    // The sidebar owns search and its vertical tabs. The main counts are a button group.
+    // The sidebar owns search and its vertical status filter tabs. The main counts are a button
+    // group, while the main well header exposes the Routines / Team routines surface switcher.
     expect(container.querySelectorAll('input[type="search"]').length).toBe(1);
-    expect(container.querySelectorAll('[role="tablist"]').length).toBe(1);
+    expect(sidebar.querySelectorAll('[role="tablist"]').length).toBe(1);
+    expect(mainWell.querySelectorAll('[role="tablist"]').length).toBe(1);
+    expect(mainWell.querySelector('[role="tablist"][data-routines-surface-tabs]')).not.toBeNull();
+    expect(mainWell.querySelector('[data-routines-surface-tab="routines"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(mainWell.querySelector('[data-routines-surface-tab="team"]')?.getAttribute("aria-selected")).toBe("false");
 
     // Tabular counts for All / Active / Paused / Failed.
     expect(container.querySelector('[data-routines-sidebar-count="all"]')?.textContent).toBe("3");
@@ -360,5 +368,47 @@ describe("RoutinesMode + RoutinesSidebar", () => {
       container.querySelector<HTMLButtonElement>("[data-routines-sidebar-empty-create]")?.click();
     });
     expect(container.querySelector('form input[name="routineTitle"]')).not.toBeNull();
+  });
+
+  it("keeps surface tab state consistent with an open + New routine draft and re-enables Team tab on close", async () => {
+    const { store } = makeMemoryStore([makeRoutine({ id: "r-1", title: "Daily brief", enabled: true })]);
+    const { container } = await mountRoutinesMode(store);
+    await flushMicrotasks();
+
+    const routinesTab = container.querySelector<HTMLButtonElement>('[data-routines-surface-tab="routines"]');
+    const teamTab = container.querySelector<HTMLButtonElement>('[data-routines-surface-tab="team"]');
+    expect(routinesTab).not.toBeNull();
+    expect(teamTab).not.toBeNull();
+
+    // Open + New routine from the sidebar: Team tab is disabled and Routines remains selected.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-routines-sidebar-new]")?.click();
+    });
+    expect(container.querySelector('form input[name="routineTitle"]')).not.toBeNull();
+    expect(routinesTab?.getAttribute("aria-selected")).toBe("true");
+    expect(teamTab?.getAttribute("aria-selected")).toBe("false");
+    expect(teamTab?.disabled).toBe(true);
+
+    // Clicking disabled Team tab does not flip aria-selected or discard the open draft form.
+    await act(async () => {
+      teamTab?.click();
+    });
+    expect(routinesTab?.getAttribute("aria-selected")).toBe("true");
+    expect(teamTab?.getAttribute("aria-selected")).toBe("false");
+    expect(container.querySelector('form input[name="routineTitle"]')).not.toBeNull();
+
+    // Closing the form re-enables Team tab and allows switching to Team routines cleanly.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-routine-btn="secondary"]')?.click();
+    });
+    expect(container.querySelector('form input[name="routineTitle"]')).toBeNull();
+    expect(teamTab?.disabled).toBe(false);
+    await act(async () => {
+      teamTab?.click();
+    });
+    await flushMicrotasks();
+    expect(teamTab?.getAttribute("aria-selected")).toBe("true");
+    expect(routinesTab?.getAttribute("aria-selected")).toBe("false");
+    expect(container.querySelector('section[aria-label="Team routines"]')).not.toBeNull();
   });
 });

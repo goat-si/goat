@@ -1,12 +1,14 @@
 import type * as Electron from "electron";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { MACOS_WINDOW_BUTTON_RADIUS, MACOS_WINDOW_BUTTON_X } from "./macosWindowButtons.ts";
+
+export { MACOS_WINDOW_BUTTON_RADIUS, MACOS_WINDOW_BUTTON_X } from "./macosWindowButtons.ts";
 
 const TITLEBAR_HEIGHT = 40;
 // Matches --workspace-topbar-height in apps/web/src/index.css. Native macOS
-// buttons are 14 points tall and do not scale with the renderer's zoom.
+// buttons do not scale with the renderer's zoom (geometry per macOS generation: macosWindowButtons.ts).
 // GOAT 2: 40 (docs/DECISIONS.md "Top bar 40px", supersedes v1's 52).
 export const MACOS_WORKSPACE_TOPBAR_HEIGHT = 40;
-export const MACOS_WINDOW_BUTTON_RADIUS = 7;
 
 const TITLEBAR_COLOR = "#01000000"; // #00000000 does not work correctly on Linux
 const TITLEBAR_LIGHT_SYMBOL_COLOR = "#1f2937";
@@ -122,10 +124,7 @@ export function getWindowTitleBarOptions(
   if (platform === "darwin") {
     return {
       titleBarStyle: "hiddenInset",
-      trafficLightPosition: {
-        x: 16,
-        y: MACOS_WORKSPACE_TOPBAR_HEIGHT / 2 - MACOS_WINDOW_BUTTON_RADIUS,
-      },
+      trafficLightPosition: macosWindowButtonPosition(1),
     };
   }
 
@@ -139,17 +138,24 @@ export function getWindowTitleBarOptions(
   };
 }
 
+/**
+ * Where the traffic lights go for a page zoom factor: x stays at 16 window points (the buttons never scale), y centres
+ * them in the zoomed 40 px top bar and never goes above the window's top edge (a zoom far below 1 would ask for y < 0).
+ */
+export function macosWindowButtonPosition(zoomFactor: number): { x: number; y: number } {
+  const zoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+  return {
+    x: MACOS_WINDOW_BUTTON_X,
+    y: Math.max(0, Math.round((MACOS_WORKSPACE_TOPBAR_HEIGHT * zoom) / 2 - MACOS_WINDOW_BUTTON_RADIUS)),
+  };
+}
+
 // Lifted from v1 apps/desktop/src/window/DesktopWindow.ts (syncMacosWindowButtons): keeps the
-// buttons centred in the top bar when the app zoom changes.
+// buttons centred in the top bar when the app zoom changes. It only sets the position (no frame resize), so it is safe
+// on Tahoe's scene-backed windows, where a reentrant setSize/setBounds "jiggle" can deadlock AppKit.
 export function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
   if (window.isDestroyed() || window.isFullScreen()) return;
-  window.setWindowButtonPosition({
-    x: 16,
-    y: Math.round(
-      (MACOS_WORKSPACE_TOPBAR_HEIGHT * window.webContents.getZoomFactor()) / 2 -
-        MACOS_WINDOW_BUTTON_RADIUS,
-    ),
-  });
+  window.setWindowButtonPosition(macosWindowButtonPosition(window.webContents.getZoomFactor()));
 }
 
 /**

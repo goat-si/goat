@@ -222,52 +222,54 @@ async fn terminal_grant_enforcement_and_full_access_gate() {
         "auto mode must never spawn a terminal"
     );
 
-    // 2. FullAccess mode: still requires person approval; decline blocks spawn.
+    // 2. A Decline recorded in a run still stands after the thread is raised to FullAccess in
+    //    the middle of that run: terminal.list stays refused and nothing asks again.
     let (declined_id, declined_caller) =
-        start_person_run(&host, &codex, "declined", RuntimeMode::FullAccess, &cwd).await;
-    let req_op = needs_human_id(
+        start_person_run(&host, &codex, "declined", RuntimeMode::Auto, &cwd).await;
+    let req_declined = needs_human_id(
         host.mcp()
-            .terminal_open(
-                &declined_caller,
-                TerminalOpenArgs {
-                    client_request_id: "open-declined".into(),
-                },
-            )
+            .terminal_list(&declined_caller, TerminalListArgs {})
             .await,
     );
-    assert!(
-        !core.log().iter().any(|entry| entry.starts_with("run ")),
-        "pending approval must not spawn a terminal"
-    );
-    resolve_request(&host, &declined_id, &req_op, RequestOutcome::Decline).await;
+    resolve_request(&host, &declined_id, &req_declined, RequestOutcome::Decline).await;
+    host.command(ClientFrame::ChangeThread {
+        machine: None,
+        interaction_mode: None,
+        req_id: "r".into(),
+        client_request_id: "raise-declined".into(),
+        thread_id: declined_id.clone(),
+        model_selection: None,
+        runtime_mode: Some(RuntimeMode::FullAccess),
+        follow_up_mode: None,
+    })
+    .await
+    .unwrap();
+    let start = Instant::now();
+    while host
+        .store()
+        .card(&declined_id)
+        .is_none_or(|card| card.engine.runtime_mode != RuntimeMode::FullAccess)
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "runtime mode never changed"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll until the card shows the new runtime mode
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     assert_eq!(
         err_reason(
             host.mcp()
-                .terminal_open(
-                    &declined_caller,
-                    TerminalOpenArgs {
-                        client_request_id: "open-declined".into(),
-                    },
-                )
+                .terminal_list(&declined_caller, TerminalListArgs {})
                 .await
         ),
         "capability_denied"
     );
 
-    // 3. FullAccess + approved terminal:operate opens a terminal AND covers terminal:read.
+    // 3. FullAccess opens a terminal directly (no dock card) and terminal:operate covers
+    //    terminal:read.
     let (ok_id, ok_caller) =
         start_person_run(&host, &codex, "ok", RuntimeMode::FullAccess, &cwd).await;
-    let req_op2 = needs_human_id(
-        host.mcp()
-            .terminal_open(
-                &ok_caller,
-                TerminalOpenArgs {
-                    client_request_id: "open-ok".into(),
-                },
-            )
-            .await,
-    );
-    resolve_request(&host, &ok_id, &req_op2, RequestOutcome::Accept).await;
     let opened = ok_val(
         host.mcp()
             .terminal_open(
@@ -280,13 +282,19 @@ async fn terminal_grant_enforcement_and_full_access_gate() {
     );
     assert_eq!(opened["owned"], true);
     assert_eq!(opened["status"], "running");
-    // terminal:operate satisfies terminal:read without a second dock prompt.
+    // terminal:read runs without a dock prompt too.
     let list_after = ok_val(
         host.mcp()
             .terminal_list(&ok_caller, TerminalListArgs {})
             .await,
     );
     assert_eq!(list_after["terminals"].as_array().unwrap().len(), 1);
+    let opened_requests = host
+        .store()
+        .fold(&ok_id)
+        .map(|fold| fold.open_requests.len())
+        .unwrap_or_default();
+    assert_eq!(opened_requests, 0, "full-access must not open a dock card");
 }
 
 #[tokio::test]
@@ -327,24 +335,11 @@ async fn terminal_cross_thread_and_person_owned_isolation() {
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
 
+    // Both threads run in full-access, so terminal:operate needs no dock approval.
     let (id_a, caller_a) =
         start_person_run(&host, &codex, "a", RuntimeMode::FullAccess, &cwd).await;
-    let (id_b, caller_b) =
+    let (_id_b, caller_b) =
         start_person_run(&host, &codex, "b", RuntimeMode::FullAccess, &cwd).await;
-    // Approve terminal:operate for both threads.
-    for (tid, caller, key) in [(&id_a, &caller_a, "op-a"), (&id_b, &caller_b, "op-b")] {
-        let req = needs_human_id(
-            host.mcp()
-                .terminal_open(
-                    caller,
-                    TerminalOpenArgs {
-                        client_request_id: key.into(),
-                    },
-                )
-                .await,
-        );
-        resolve_request(&host, tid, &req, RequestOutcome::Accept).await;
-    }
 
     // Person opens a drawer terminal on thread A (no goat2.agent_owner label).
     let person_term = host
@@ -528,18 +523,6 @@ async fn terminal_lifecycle_write_read_cap_clear_restart_close() {
     let (host, codex, dir) = host_with_core(&core, Duration::ZERO).await;
     let cwd = dir.path().display().to_string();
     let (id, caller) = start_person_run(&host, &codex, "life", RuntimeMode::FullAccess, &cwd).await;
-    let req = needs_human_id(
-        host.mcp()
-            .terminal_open(
-                &caller,
-                TerminalOpenArgs {
-                    client_request_id: "open-1".into(),
-                },
-            )
-            .await,
-    );
-    resolve_request(&host, &id, &req, RequestOutcome::Accept).await;
-
     let opened = ok_val(
         host.mcp()
             .terminal_open(
@@ -792,9 +775,6 @@ async fn terminal_list_caps_at_100_and_sets_truncated() {
     let cwd = dir.path().display().to_string();
 
     let (id, caller) = start_person_run(&host, &codex, "cap", RuntimeMode::FullAccess, &cwd).await;
-    let req = needs_human_id(host.mcp().terminal_list(&caller, TerminalListArgs {}).await);
-    resolve_request(&host, &id, &req, RequestOutcome::Accept).await;
-
     for _ in 0..101 {
         host.files_state()
             .terminals()

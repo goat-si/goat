@@ -1,0 +1,434 @@
+//! [`super::MegazordInner`] construction, wake delivery and listener subscription, surface focus,
+//! socket attach and close, and the active markdown slot.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use crate::cache::ConversationCache;
+use crate::cache_shell_ffi::CacheShellHandle;
+use crate::composer_outbox_ffi::ComposerOutboxHandle;
+use crate::core_platform_ffi::{
+    DeepLinkRouterHandle, DiagnosticsCollectorHandle, PreferencesStoreHandle,
+};
+use crate::domains_mvp_ffi::{
+    DiffReadStoreHandle, FilesStoreHandle, PrStoreHandle, TerminalStoreHandle,
+    default_diff_parse_config,
+};
+use crate::domains_parity_ffi::{
+    GitWriteStoreHandle, LiveViewStoreHandle, MediaStudioStoreHandle, MemoryStoreHandle,
+    NotesStoreHandle,
+};
+use crate::engine::ClientCoreEngine;
+use crate::markdown_ffi::{FfiMarkdownSnapshot, StreamingMarkdownSession};
+use crate::notifications_ffi::NotificationCoordinatorHandle;
+use crate::pen_transport_ffi::PenTransportManager;
+use crate::rpc_ffi::{FfiRpcAttachOutcome, HostRpcClientHandle};
+use crate::supervisor_ffi::SupervisorHandle;
+use crate::thread_session_ffi::{FfiClientSurface, ThreadSessionHandle};
+use crate::workspace_ffi::WorkspaceHandle;
+
+use super::super::convert::{surface_to_thread_key_core, surface_to_thread_key_ffi};
+use super::super::metrics::AtomicBoundaryMetrics;
+use super::super::types::{FfiNativeClientConfig, FfiNativeClientError, NativeClientWakeListener};
+use super::{ActiveMarkdownSlot, DbPersistWorker, MegazordInner, PendingWake, RuntimeState};
+
+impl MegazordInner {
+    pub(crate) fn new(config: FfiNativeClientConfig) -> Result<Arc<Self>, FfiNativeClientError> {
+        let engine = ClientCoreEngine::new(config.engine).map_err(|e| {
+            FfiNativeClientError::InvalidConfig {
+                reason: e.to_string(),
+            }
+        })?;
+        let conversation_cache = ConversationCache::new(
+            config.conversations_db_path.clone(),
+            config.conversation_cache,
+        )
+        .map_err(|e| FfiNativeClientError::InvalidConfig {
+            reason: e.to_string(),
+        })?;
+        let shell_cache = match config.shell_store_path {
+            Some(path) => CacheShellHandle::new(path, config.shell_cache),
+            None => CacheShellHandle::from_conversations_path(
+                config.conversations_db_path,
+                config.shell_cache,
+            ),
+        }
+        .map_err(|e| FfiNativeClientError::InvalidConfig {
+            reason: e.to_string(),
+        })?;
+        let pen = PenTransportManager::new(config.pen_transport).map_err(|e| {
+            FfiNativeClientError::InvalidConfig {
+                reason: e.to_string(),
+            }
+        })?;
+
+        Ok(Arc::new_cyclic(|weak| Self {
+            lifecycle: Mutex::new(()),
+            lifecycle_epoch: AtomicU64::new(0),
+            shutdown_started: AtomicBool::new(false),
+            shutdown_complete: AtomicBool::new(false),
+            conv_write_serial: Mutex::new(()),
+            self_weak: Weak::clone(weak),
+            db_worker: DbPersistWorker::new(),
+            pen,
+            supervisor: SupervisorHandle::new(),
+            rpc: HostRpcClientHandle::new(),
+            engine,
+            workspace: WorkspaceHandle::new(),
+            thread_session: ThreadSessionHandle::new(),
+            composer_outbox: ComposerOutboxHandle::new(),
+            conversation_cache,
+            shell_cache,
+            diff_read: DiffReadStoreHandle::new(default_diff_parse_config()),
+            files: FilesStoreHandle::new(256 * 1024, 500),
+            terminal: TerminalStoreHandle::new(50),
+            prs: PrStoreHandle::new(),
+            git_write: GitWriteStoreHandle::new("default".into(), ".".into()),
+            notes: NotesStoreHandle::new("default".into()),
+            memory: MemoryStoreHandle::new("default".into()),
+            media_studio: MediaStudioStoreHandle::new("default".into()),
+            live_view: LiveViewStoreHandle::new("default".into()),
+            deep_links: DeepLinkRouterHandle::new(),
+            preferences: PreferencesStoreHandle::new(),
+            diagnostics: DiagnosticsCollectorHandle::new(),
+            notifications: NotificationCoordinatorHandle::new(),
+            runtime: Mutex::new(RuntimeState::new()),
+            active_markdown: Mutex::new(None),
+            metrics: AtomicBoundaryMetrics::default(),
+            listener_failures: AtomicU64::new(0),
+            cache_writes_enabled: AtomicBool::new(true),
+        }))
+    }
+
+    pub(crate) fn lock_runtime(
+        &self,
+    ) -> Result<MutexGuard<'_, RuntimeState>, FfiNativeClientError> {
+        self.runtime
+            .lock()
+            .map_err(|_| FfiNativeClientError::Poisoned)
+    }
+
+    fn drop_listener_safely(&self, listener: Arc<dyn NativeClientWakeListener>) {
+        if catch_unwind(AssertUnwindSafe(move || drop(listener))).is_err() {
+            self.listener_failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn deliver_wake(&self, pending: PendingWake) -> Result<(), FfiNativeClientError> {
+        let PendingWake {
+            listener,
+            signal,
+            generation,
+        } = pending;
+        self.metrics.inc_wake_signal();
+        let delivered = matches!(
+            catch_unwind(AssertUnwindSafe(|| {
+                listener.on_native_changes_available(signal)
+            })),
+            Ok(Ok(()))
+        );
+        self.drop_listener_safely(listener);
+        if !delivered {
+            self.listener_failures.fetch_add(1, Ordering::Relaxed);
+            self.lock_runtime()?.rearm_if_generation(generation);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn subscribe_wake_internal(
+        &self,
+        listener: Arc<dyn NativeClientWakeListener>,
+    ) -> Result<u64, FfiNativeClientError> {
+        let result = {
+            let mut guard = self.lock_runtime()?;
+            if guard.listener.is_some() {
+                Err(listener)
+            } else {
+                guard.next_listener_id = guard.next_listener_id.saturating_add(1);
+                let id = guard.next_listener_id;
+                guard.listener = Some((id, listener));
+                guard.wake_armed = true;
+                guard.wake_generation = guard.wake_generation.saturating_add(1);
+                let wake = guard.take_wake();
+                Ok((id, wake))
+            }
+        };
+        match result {
+            Err(rejected) => {
+                self.drop_listener_safely(rejected);
+                Err(FfiNativeClientError::ListenerAlreadySubscribed)
+            }
+            Ok((id, wake)) => {
+                if let Some(pending) = wake {
+                    self.deliver_wake(pending)?;
+                }
+                Ok(id)
+            }
+        }
+    }
+
+    pub(crate) fn unsubscribe_wake_internal(
+        &self,
+        subscription_id: u64,
+    ) -> Result<bool, FfiNativeClientError> {
+        let dropped = {
+            let mut guard = self.lock_runtime()?;
+            if guard
+                .listener
+                .as_ref()
+                .is_some_and(|(id, _)| *id == subscription_id)
+            {
+                let prev = guard.listener.take().map(|(_, cb)| cb);
+                guard.wake_armed = true;
+                guard.wake_generation = guard.wake_generation.saturating_add(1);
+                prev
+            } else {
+                None
+            }
+        };
+        let removed = dropped.is_some();
+        if let Some(listener) = dropped {
+            self.drop_listener_safely(listener);
+        }
+        Ok(removed)
+    }
+
+    pub(crate) fn set_active_surface_internal(
+        &self,
+        surface: FfiClientSurface,
+        now_ms: u64,
+    ) -> Result<(), FfiNativeClientError> {
+        let prev_key = {
+            let guard = self.lock_runtime()?;
+            surface_to_thread_key_core(guard.runtime.active_surface())
+        };
+        let active_key = surface_to_thread_key_ffi(&surface);
+
+        // When leaving a previously visible thread, close its coalescer session and clear buffered
+        // metadata so stale deltas can never mix on revisit or exhaust the 128-session cap.
+        if let Some((prev_env, prev_thr)) = prev_key
+            && active_key
+                .as_ref()
+                .is_none_or(|k| k.environment_id != prev_env || k.thread_id != prev_thr)
+        {
+            let _ = self
+                .thread_session
+                .close_thread_session(prev_env.clone(), prev_thr.clone());
+            let mut guard = self.lock_runtime()?;
+            guard.buffered_visible_meta.remove(&(prev_env, prev_thr));
+        }
+
+        let _ = self.supervisor.set_client_surface(surface.clone(), now_ms);
+        let _ = self.thread_session.set_active_surface(surface.clone());
+        let _ = self.workspace.set_active_thread(active_key.clone());
+        let _ = self
+            .workspace
+            .set_foreground(!matches!(surface, FfiClientSurface::Background));
+
+        {
+            let mut guard = self.lock_runtime()?;
+            guard.runtime.set_active_surface(surface.into());
+        }
+
+        let mut md = self
+            .active_markdown
+            .lock()
+            .map_err(|_| FfiNativeClientError::Poisoned)?;
+        match active_key {
+            Some(key) => {
+                let same = md.as_ref().is_some_and(|slot| {
+                    slot.environment_id == key.environment_id && slot.thread_id == key.thread_id
+                });
+                if !same {
+                    *md = Some(ActiveMarkdownSlot {
+                        environment_id: key.environment_id,
+                        thread_id: key.thread_id,
+                        item_id: None,
+                        session: StreamingMarkdownSession::new(),
+                    });
+                }
+            }
+            None => *md = None,
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_runtime_foreground(
+        &self,
+        foreground: bool,
+    ) -> Result<(), FfiNativeClientError> {
+        let mut guard = self.lock_runtime()?;
+        guard.runtime.set_foreground(foreground);
+        Ok(())
+    }
+
+    pub(crate) fn current_surface_ffi(&self) -> Result<FfiClientSurface, FfiNativeClientError> {
+        let guard = self.lock_runtime()?;
+        Ok(match guard.runtime.active_surface() {
+            goat2_client_core::ClientSurface::Workspace => FfiClientSurface::Workspace,
+            goat2_client_core::ClientSurface::Thread {
+                environment_id,
+                thread_id,
+            } => FfiClientSurface::Thread {
+                environment_id: environment_id.clone(),
+                thread_id: thread_id.clone(),
+            },
+            goat2_client_core::ClientSurface::Bot {
+                environment_id,
+                bot_id,
+            } => FfiClientSurface::Bot {
+                environment_id: environment_id.clone(),
+                bot_id: bot_id.clone(),
+            },
+            goat2_client_core::ClientSurface::Terminal {
+                environment_id,
+                thread_id,
+                session_id,
+            } => FfiClientSurface::Terminal {
+                environment_id: environment_id.clone(),
+                thread_id: thread_id.clone(),
+                session_id: session_id.clone(),
+            },
+            goat2_client_core::ClientSurface::Review {
+                environment_id,
+                thread_id,
+            } => FfiClientSurface::Review {
+                environment_id: environment_id.clone(),
+                thread_id: thread_id.clone(),
+            },
+            goat2_client_core::ClientSurface::Background => FfiClientSurface::Background,
+        })
+    }
+
+    pub(crate) fn attach_socket_internal(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        now_ms: u64,
+    ) -> Result<FfiRpcAttachOutcome, FfiNativeClientError> {
+        let _ = self.supervisor.on_socket_connected(
+            environment_id.to_owned(),
+            socket_id.to_owned(),
+            None,
+            now_ms,
+        );
+        let outcome = self
+            .rpc
+            .attach_socket(environment_id.to_owned(), socket_id.to_owned())
+            .map_err(|e| FfiNativeClientError::SubsystemFailed {
+                subsystem: "rpc".into(),
+                reason: e.to_string(),
+            })?;
+        let _ = self.composer_outbox.on_socket_reconnected(
+            environment_id.to_owned(),
+            outcome.attachment_epoch,
+            now_ms,
+        );
+        let wake = {
+            let mut guard = self.lock_runtime()?;
+            guard.runtime.push_socket_state(
+                environment_id.to_owned(),
+                socket_id.to_owned(),
+                true,
+                outcome.attachment_epoch,
+                None,
+            );
+            guard.take_wake()
+        };
+        if let Some(pending) = wake {
+            self.deliver_wake(pending)?;
+        }
+        Ok(outcome)
+    }
+
+    pub(crate) fn on_socket_closed_internal(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+        close_code: Option<u16>,
+        reason: String,
+        now_ms: u64,
+    ) -> Result<(), FfiNativeClientError> {
+        let _ = self.supervisor.on_socket_closed(
+            environment_id.to_owned(),
+            socket_id.to_owned(),
+            close_code,
+            reason,
+            now_ms,
+        );
+        if attachment_epoch > 0
+            && let Ok(report) = self.rpc.on_socket_closed(
+                environment_id.to_owned(),
+                socket_id.to_owned(),
+                attachment_epoch,
+                close_code,
+            )
+            && !report.was_active
+        {
+            // Already torn down on this epoch (e.g. closed synchronously by command pump);
+            // skip duplicate SocketStateChanged notification.
+            return Ok(());
+        }
+        let wake = {
+            let mut guard = self.lock_runtime()?;
+            guard.runtime.push_socket_state(
+                environment_id.to_owned(),
+                socket_id.to_owned(),
+                false,
+                attachment_epoch,
+                close_code,
+            );
+            guard.take_wake()
+        };
+        if let Some(pending) = wake {
+            self.deliver_wake(pending)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn active_markdown_snapshot_internal(
+        &self,
+    ) -> Result<Option<FfiMarkdownSnapshot>, FfiNativeClientError> {
+        let session = {
+            let md = self
+                .active_markdown
+                .lock()
+                .map_err(|_| FfiNativeClientError::Poisoned)?;
+            md.as_ref().map(|slot| Arc::clone(&slot.session))
+        };
+        match session {
+            Some(s) => s
+                .snapshot()
+                .map(Some)
+                .map_err(|e| FfiNativeClientError::SubsystemFailed {
+                    subsystem: "markdown".into(),
+                    reason: e.to_string(),
+                }),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn trim_active_markdown(
+        &self,
+        keep_active_surface: bool,
+    ) -> Result<u32, FfiNativeClientError> {
+        if keep_active_surface {
+            return Ok(0);
+        }
+        let mut md = self
+            .active_markdown
+            .lock()
+            .map_err(|_| FfiNativeClientError::Poisoned)?;
+        Ok(u32::from(md.take().is_some()))
+    }
+
+    pub(crate) fn shrink_runtime(&self) -> Result<(), FfiNativeClientError> {
+        let mut guard = self.lock_runtime()?;
+        guard.runtime.shrink_to_fit();
+        guard.known_shell_cards.clear();
+        guard.deferred_supervisor_commands.shrink_to_fit();
+        Ok(())
+    }
+}

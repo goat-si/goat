@@ -102,9 +102,6 @@ const penNative = vi.hoisted(() => ({
   onTransportActivity: vi.fn(() => ({ remove() {} })),
   compiledRelays: vi.fn(() => ["wss://relay.example"]),
 }));
-vi.mock("@goat/mobile-pen-native", () => {
-  throw new Error("the Go Pen module was loaded");
-});
 vi.mock("../../connection/penTransportBridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../connection/penTransportBridge")>()),
   resolveRustPenAdapter: async () => penNative,

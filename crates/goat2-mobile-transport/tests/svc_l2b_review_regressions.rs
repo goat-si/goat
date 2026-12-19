@@ -3,7 +3,7 @@
 use futures_util::StreamExt;
 use goat2_mobile_transport::svc::http_pool::{
     DialFence, HttpPool, PoolConfig, PoolDialer, PoolError, PoolIo, PoolRequest, PoolTarget,
-    RequestBody, parse_headers_json,
+    RequestBody, Upload, UploadBody, parse_headers_json,
 };
 use goat2_mobile_transport::svc::media_proxy::{
     MediaProxy, MediaProxyConfig, MediaUpstream, UpstreamRequest, UpstreamResponse,
@@ -599,4 +599,119 @@ async fn the_idle_limit_counts_from_the_last_progress_not_from_enrolment() {
         text.ends_with("slow-but-alive"),
         "the whole body arrived: {text}"
     );
+}
+
+#[tokio::test]
+async fn file_upload_opens_and_fstats_fd_before_send_and_rejects_non_regular_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("source.bin");
+    let original = b"fd-pinned-upload-payload".to_vec();
+    tokio::fs::write(&path, &original).await.expect("write");
+
+    let (pool, dialer, mut hosts) = test_pool(None);
+    let gate = Arc::new(Gate::default());
+    *dialer.write_gate.lock().unwrap() = Arc::clone(&gate);
+
+    let progress_events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+    let seen_progress = Arc::clone(&progress_events);
+    let upload = Upload {
+        method: Method::PUT,
+        path: "/api/upload".into(),
+        headers_json: String::new(),
+        body: UploadBody::File(path.clone()),
+        timeout_ms: 5_000,
+    };
+    let p = pool.clone();
+    let req = tokio::spawn(async move {
+        p.upload_with_progress(
+            &target(),
+            None,
+            &upload,
+            Some(Arc::new(move |sent, total| {
+                seen_progress.lock().unwrap().push((sent, total));
+            })),
+            &Cancel::new(),
+        )
+        .await
+    });
+
+    let mut host = hosts.recv().await.unwrap();
+    eventually("the upload write to be attempted", || {
+        gate.polled.load(Ordering::SeqCst)
+    })
+    .await;
+
+    // Swap the file at the original path before a single wire byte leaves the client.
+    tokio::fs::remove_file(&path).await.expect("unlink");
+    tokio::fs::write(&path, b"swapped-payload-with-different-content-and-length")
+        .await
+        .expect("write replacement");
+    gate.open();
+
+    // Read the full request head + exact original body bytes from the host end.
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 1024];
+    let head_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        let n = host.read(&mut buf).await.unwrap();
+        assert!(n > 0, "upload request ended before head");
+        raw.extend_from_slice(&buf[..n]);
+    };
+    let head = String::from_utf8_lossy(&raw[..head_end]).to_ascii_lowercase();
+    assert!(
+        head.contains(&format!("content-length: {}", original.len())),
+        "unexpected request head: {head}"
+    );
+    while raw.len() < head_end + original.len() {
+        let n = host.read(&mut buf).await.unwrap();
+        assert!(n > 0, "upload request ended before full body");
+        raw.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(
+        &raw[head_end..head_end + original.len()],
+        original.as_slice()
+    );
+
+    host.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok")
+        .await
+        .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(5), req)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("upload ok");
+    assert_eq!(res.status, 201);
+    assert_eq!(res.body, "ok");
+    assert_eq!(
+        progress_events.lock().unwrap().last().copied(),
+        Some((original.len() as u64, original.len() as u64))
+    );
+
+    // Non-regular files (directories) and missing paths are rejected via the open->fstat path.
+    let dir_upload = Upload {
+        method: Method::POST,
+        path: "/api/upload".into(),
+        headers_json: String::new(),
+        body: UploadBody::File(dir.path().to_path_buf()),
+        timeout_ms: 5_000,
+    };
+    assert!(matches!(
+        pool.upload(&target(), None, &dir_upload, &Cancel::new())
+            .await,
+        Err(PoolError::Invalid(_))
+    ));
+    let missing_upload = Upload {
+        method: Method::POST,
+        path: "/api/upload".into(),
+        headers_json: String::new(),
+        body: UploadBody::File(dir.path().join("does-not-exist.bin")),
+        timeout_ms: 5_000,
+    };
+    assert!(matches!(
+        pool.upload(&target(), None, &missing_upload, &Cancel::new())
+            .await,
+        Err(PoolError::Io(_))
+    ));
 }

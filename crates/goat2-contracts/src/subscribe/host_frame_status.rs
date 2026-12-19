@@ -415,6 +415,17 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 push: bool,
+                /// This host pages quiet launched threads per launcher (capability
+                /// [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
+                /// `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                launch_pages: bool,
+                /// This host serves cursor-paged all-threads / per-machine listing across the fleet
+                /// (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                fleet_thread_pages: bool,
                 /// This host serves images, files and pages of a thread on another machine
                 /// (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
                 /// this host streams its bytes over the direct peer link. Clients send `machine` on them only
@@ -511,6 +522,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 lan_connections: Option<crate::LanConnectionsStatus>,
+                /// The Pen implementation this host process runs and what decided it (Labs, Phase 4a-1): sent to a
+                /// local UI only. Omitted by a host before this field and to phones.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                pen_impl: Option<crate::PenImplStatus>,
                 /// True when this host runs the real computer-use engine.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
@@ -583,6 +599,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 bot_channels: bool,
+                /// True when this host serves the loopback sidecar slot ops of `bot_channel`
+                /// (`list_sidecar_slots`, `upsert_sidecar_slot`, `reconnect_sidecar_slot`,
+                /// `stop_and_restart_sidecar_slot`, `remove_sidecar_slot`). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                sidecars: bool,
                 /// True when this host resolves remote `@thread` composer context records
                 /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when
                 /// false, as a host before this field sends.

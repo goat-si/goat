@@ -180,7 +180,9 @@ fn target_tmp() -> PathBuf {
 /// Builds the oracle (the daemon package's tests with the overlay file) into the target's `tmp` folder.
 fn build_oracle() -> PathBuf {
     let pen = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pen");
-    let pen = pen.canonicalize().unwrap();
+    // Plain on Windows: Go matches overlay keys against its own (plain) file names, so a verbatim `\\?\C:\...` key
+    // never replaces anything and the oracle test is silently missing from the build.
+    let pen = goat2_engine_api::verbatim::plain_path(&pen.canonicalize().unwrap()).into_owned();
     let dir = target_tmp();
     std::fs::create_dir_all(&dir).unwrap();
     let src = dir.join("zz_p2g_oracle_test.go");
@@ -235,30 +237,28 @@ fn request(n: u8, at: i64, qr: bool) -> Pending {
     .unwrap();
     card.verify(ChannelTag::Release).unwrap();
     let fp = id.fingerprint();
-    let mut p = Pending {
-        id: fp[..9].to_owned(),
-        fingerprint: fp.clone(),
-        name: format!("node-{n}"),
-        node_id: id.node_id(),
-        sign_pub: id.sign_pub_b64(),
-        email: if n.is_multiple_of(2) {
-            "a&b<c>@example.com".into()
-        } else {
-            String::new()
-        },
-        sub: SUB.into(),
-        account_id: if n.is_multiple_of(3) {
-            "acct-1".into()
-        } else {
-            String::new()
-        },
-        kid: "kid12345".into(),
-        issuer: LOGIN.into(),
-        assertion: "hash".into(),
-        at,
-        card: Some(card),
-        ..Pending::default()
+    let mut p = Pending::default();
+    p.id = fp[..9].to_owned();
+    p.fingerprint = fp.clone();
+    p.name = format!("node-{n}");
+    p.node_id = id.node_id();
+    p.sign_pub = id.sign_pub_b64();
+    p.email = if n.is_multiple_of(2) {
+        "a&b<c>@example.com".into()
+    } else {
+        String::new()
     };
+    p.sub = SUB.into();
+    p.account_id = if n.is_multiple_of(3) {
+        "acct-1".into()
+    } else {
+        String::new()
+    };
+    p.kid = "kid12345".into();
+    p.issuer = LOGIN.into();
+    p.assertion = "hash".into();
+    p.at = at;
+    p.card = Some(card);
     if qr {
         p.request_id = "req".into();
         p.qr_challenge = "chal".into();
@@ -309,14 +309,9 @@ fn the_books_files_and_helpers_match_go() {
             if op == "deny" {
                 b.deny_key(&key, now)
             } else {
-                b.remove(
-                    &Pending {
-                        sign_pub: key.clone(),
-                        ..Pending::default()
-                    },
-                    deny,
-                    now,
-                )
+                let mut target = Pending::default();
+                target.sign_pub = key.clone();
+                b.remove(&target, deny, now)
             }
         }));
     }
@@ -438,15 +433,16 @@ fn the_books_files_and_helpers_match_go() {
     assert_eq!(json!(dev), go["device"]);
     let list: Vec<Pending> = fps
         .iter()
-        .map(|f| Pending {
-            fingerprint: (*f).into(),
-            ..Pending::default()
+        .map(|f| {
+            let mut p = Pending::default();
+            p.fingerprint = (*f).into();
+            p
         })
         .collect();
     let matched: Vec<String> = args
         .iter()
         .map(|a| match match_pending(&list, a) {
-            Ok(p) => p.fingerprint,
+            Ok(p) => p.fingerprint.clone(),
             Err(e) => format!("error: {e}"),
         })
         .collect();

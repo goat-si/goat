@@ -531,4 +531,22 @@ describe("advanceTerminalSelectionClickSequence", () => {
 
     expect([first.count, second.count, third.count]).toEqual([1, 2, 3]);
   });
+
+  it("checks surface.hasSelection() without decoding selectionText() and skips keyup encoding when Kitty releases are off", async () => {
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    surface.write("hello world");
+    harness.flushFrame();
+    surface.selectAll();
+
+    const selectionTextSpy = vi.spyOn(GhosttyTerminalCore.prototype, "selectionText");
+    expect(surface.hasSelection()).toBe(true);
+    expect(selectionTextSpy).not.toHaveBeenCalled();
+
+    const encodeSpy = vi.spyOn(GhosttyTerminalCore.prototype, "encodeKey");
+    key(surface, "a", "KeyA");
+    encodeSpy.mockClear();
+    key(surface, "a", "KeyA", {}, "keyup");
+    expect(encodeSpy).not.toHaveBeenCalled();
+  });
 });

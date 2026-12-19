@@ -92,10 +92,6 @@ const os = vi.hoisted(() => {
     path: events<Path>(),
     lan: events<{ nodeId: string }>(),
     quiesce: events<{ elapsedMs: number }>(),
-    // Whether this process made a Go dial: GoatPen records it natively in the shell (A2); the Go dial mock sets it.
-    goUsed: false,
-    // The native Go entries the shell reports (PenGoUse): the Go dial mock records each dial, as GoatPen's node() does.
-    goEntries: [] as string[],
     state: "active",
     current: { type: "WIFI", isConnected: true },
     read: vi.fn(async (): Promise<Network> => os.current),
@@ -121,20 +117,6 @@ const pen = vi.hoisted(() => ({
   localTailnet: vi.fn(async () => false),
   forgetRelayWinners: vi.fn(async () => {}),
 }));
-// Mobile Pen L3-A: production never loads the Go-linked module. Any import of it gets this trap, which records and
-// refuses every access, so a test can assert that no path reached Go.
-const goTrap = vi.hoisted(() => {
-  const touches: string[] = [];
-  const module = new Proxy({}, {
-    get(_target, key) {
-      if (typeof key !== "string" || key === "then") return undefined;
-      touches.push(key);
-      throw new Error("Go Pen module touched: " + key);
-    },
-  });
-  return { touches, module };
-});
-vi.mock("@goat/mobile-pen-native", () => goTrap.module);
 // The account room broadcast goes through the pairing group's routing (L2-A-wire), which tells each room on its
 // backend; this records the state the platform hands that routing and keeps the rest of the group real.
 const rooms = vi.hoisted(() => ({ updateActiveAccountRoomsNetworkState: vi.fn(async (_state: string) => {}) }));
@@ -158,8 +140,6 @@ const shell = vi.hoisted(() => ({
     os.platform === "android" ? "satisfied|wifi:validated:wlan0" : "satisfied|wifi|wifi:en0",
   ),
   localTailnet: vi.fn(async () => false),
-  goTransportUsed: vi.fn(() => os.goUsed),
-  goNativeEntries: vi.fn((): string[] => [...os.goEntries]),
 }));
 vi.mock("expo", () => ({
   requireOptionalNativeModule: (name: string) =>
@@ -553,7 +533,6 @@ const setupFor = (linked: boolean, options: SetupOptions = {}) => Effect.gen(fun
           path: os.path.listeners.size,
           net: os.network.listeners.size,
           sent: link.writes.map((f) => f.type),
-          goTouches: [...goTrap.touches],
         }),
       ).toBe(true);
     });
@@ -576,15 +555,10 @@ const setup = setupFor(false);
 const builds = [{ name: "Rust", linked: true }];
 
 afterEach(() => {
-  // Mobile Pen L3-A: no test path reached the Go-linked module.
-  expect(goTrap.touches).toEqual([]);
-  goTrap.touches.length = 0;
   // Each test is a launch: the relay list, the shell and the hint claim are per launch.
   resetPenRelaysForTests();
   resetPenShellForTests();
   delete (globalThis as { __GOAT_PEN_DIRECT_HINT_OWNER__?: unknown }).__GOAT_PEN_DIRECT_HINT_OWNER__;
-  os.goUsed = false;
-  os.goEntries = [];
   shell.localTailnet.mockResolvedValue(false);
   resetRustPenAdapterCacheForTests();
   resetHotShellStoreForTests();
@@ -1183,11 +1157,10 @@ it("uses a long wake delayed by eviction exactly once when the offline probe sta
     }),
   ));
 
-// Mobile Pen L3-A: the Go-linked module is a trap here (goTrap) and never loads in production. The machine socket path
-// runs without it end to end: cold launch with the production machine identity service recording the session, a
-// reconnect, a Wi-Fi to cellular move, a native-only VPN move, a background stay past the 30 s mark (Android's native
-// marks, JS timers standing still) and the Direct connection reads plus "Try direct"; the native Go record stays empty.
-it.each(["ios", "android"])("Rust only (%s): the machine socket path never touches the Go module", (platform) =>
+// Mobile Pen L3-A: the machine socket path runs on Rust end to end: cold launch with the production machine identity
+// service recording the session, a reconnect, a Wi-Fi to cellular move, a native-only VPN move, a background stay past
+// the 30 s mark (Android's native marks, JS timers standing still) and the Direct connection reads plus "Try direct".
+it.each(["ios", "android"])("Rust only (%s): the machine socket path end to end", (platform) =>
   run(
     Effect.gen(function* () {
       os.platform = platform;
@@ -1260,27 +1233,21 @@ it.each(["ios", "android"])("Rust only (%s): the machine socket path never touch
         expect(hints.directHintsNetworkChanged).toHaveBeenCalled();
         expect(h.rust!.native.penForgetNodeRelayWinner).toHaveBeenCalledWith(identified.nodeId);
         expect(h.rust!.native.penCompiledRelays).toHaveBeenCalled();
-        expect(goTrap.touches).toEqual([]);
-        expect(shell.goNativeEntries()).toEqual([]);
       } finally {
         stopQuiesce();
       }
     }),
   ));
 
-// Mobile Pen L3-A: a network change forgets the Rust relay winners only. Even when the native record says this process
-// dialed Go (an older JS runtime before an OTA, os.goUsed), nothing reaches the Go module.
-it.each([true, false])("Rust roaming forgets only Rust's relay winners (native Go record=%s)", (goUsed) =>
+// Mobile Pen L3-A: a network change forgets the Rust relay winners only.
+it("Rust roaming forgets only Rust's relay winners", () =>
   run(
     Effect.gen(function* () {
       const h = yield* setupFor(true);
-      os.goUsed = goUsed;
-      os.goEntries = goUsed ? ["dial"] : [];
       network("CELLULAR");
       yield* tick(2_000);
       expect(h.rust!.native.penForgetRelayWinners).toHaveBeenCalled();
       expect(pen.forgetRelayWinners).not.toHaveBeenCalled();
-      expect(goTrap.touches).toEqual([]);
       expect(yield* h.state).toMatchObject({ phase: "connected" });
     }),
   ));

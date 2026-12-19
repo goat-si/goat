@@ -5,6 +5,9 @@
 //! as a member's node id or, for a key that is not a member, its Noise key. The counters are read live, so `status`
 //! sees a session's bytes while it runs; its last reading is kept with `closed` once it ends.
 //!
+//! Every tracked session is also noted in the book of sessions a node revocation may close ([`MemberBook`], Go's
+//! `d.sessions` that `kickLiveSessionsByNodeID` walks).
+//!
 //! Owner: lane P2-D (sessions). Ports `pen/internal/daemon/sessionmeter.go`.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -14,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use goat2_pen_proto::control::reply::SessionMeter;
 use goat2_pen_proto::mesh::view::View;
 
+use super::members::MemberBook;
 use super::secure::{Counters, Secure};
 use crate::runtime::ports::SessionSource;
 
@@ -29,7 +33,10 @@ struct Book {
 
 /// Every session's meter.
 #[derive(Default)]
-pub struct MeterBook(Mutex<Book>);
+pub struct MeterBook {
+    book: Mutex<Book>,
+    members: MemberBook,
+}
 
 impl std::fmt::Debug for MeterBook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -67,11 +74,17 @@ fn fill(label: &mut SessionMeter, c: &Counters) {
 
 impl MeterBook {
     fn lock(&self) -> std::sync::MutexGuard<'_, Book> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.book.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Starts metering `session`, labelled from `view` (`trackSession`).
-    pub fn track(self: &Arc<Self>, view: &View, session: &Secure) -> Tracked {
+    /// The sessions a node revocation may close (accepted ones are noted by [`Self::track`]).
+    pub fn members(&self) -> &MemberBook {
+        &self.members
+    }
+
+    /// Starts metering `session`, labelled from `view` (`trackSession`), and notes it in [`Self::members`].
+    pub fn track(self: &Arc<Self>, view: &View, session: &Arc<Secure>) -> Tracked {
+        self.members.note(session);
         let remote = session.remote_b64();
         let label = SessionMeter {
             account_id: view

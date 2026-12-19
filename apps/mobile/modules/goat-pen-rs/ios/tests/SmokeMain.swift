@@ -156,7 +156,74 @@ struct SmokeMain {
     try PairingSmoke.run()
     try sleepIngressSmoke()
     try outboxSmoke()
+    try memoryTrimSmoke()
     print("smoke: ok")
+  }
+
+  /// The engine holds the bridge only through `WeakBridgeListener`: a bridge its owner drops without close() is freed
+  /// and unsubscribes in deinit (before, the engine's strong reference kept bridge and engine alive together). Memory
+  /// trims reach the engine, every attached socket and the conversation cache, and change nothing a reader sees.
+  static func memoryTrimSmoke() throws {
+    let engine = try ClientCoreEngine(config: defaultEngineConfig())
+    weak var released: GoatClientCoreBridge?
+    do {
+      let bridge = GoatClientCoreBridge(engine: engine, onBatch: { _ in }, onActivity: { _ in }, onError: { _ in })
+      try bridge.start()
+      released = bridge
+      let subscribed = try engine.stats()
+      expect(subscribed.changeListener && subscribed.activityListeners == 1, "bridge subscribed: \(subscribed)")
+    }
+    expect(released == nil, "a bridge dropped without close() is freed: the engine holds no strong reference to it")
+    let unsubscribed = try engine.stats()
+    expect(!unsubscribed.changeListener && unsubscribed.activityListeners == 0, "deinit unsubscribes: \(unsubscribed)")
+
+    // The proxy forwards while the bridge lives and throws once it is gone (the engine then re-arms the wake).
+    let drained = DispatchSemaphore(value: 0)
+    var proxy: WeakBridgeListener?
+    do {
+      let bridge = GoatClientCoreBridge(
+        engine: engine, onBatch: { _ in drained.signal() }, onActivity: { _ in }, onError: { _ in })
+      try bridge.start()
+      let forwarding = WeakBridgeListener(bridge)
+      expect(forwarding.isAttached, "proxy attached")
+      let scope = thread("t")
+      _ = try engine.openScope(scope: scope)
+      _ = try engine.ingestBatch(scope: scope, frames: [append("x", 0, "held text")])
+      expect(drained.wait(timeout: .now() + 10) == .success, "the bridge drained through the proxy")
+      try forwarding.onChangesAvailable(signal: ChangeSignal(revision: 0, pendingChanges: 0))
+      let report = try engine.trimMemory()
+      expect(report.scopes == 1 && report.pendingChanges == 0, "engine trim: \(report)")
+      expect(bridge.trimMemory() != nil, "bridge trim reaches the engine")
+      bridge.close()
+      expect(bridge.trimMemory() == nil, "a closed bridge trims nothing")
+      proxy = forwarding
+    }
+    expect(proxy?.isAttached == false, "the proxy never kept the bridge")
+    expect((try? proxy?.onChangesAvailable(signal: ChangeSignal(revision: 0, pendingChanges: 1))) == nil, "a released bridge's proxy throws")
+
+    // Every attached socket's engine is trimmed; a detached one is not.
+    let trimIngress = NativeFrameIngress()
+    for id in ["a", "b"] { trimIngress.opened(socketId: id) }
+    let sockets = GoatClientCoreSockets(ingress: trimIngress, onActivity: { _, _ in }, onError: { _, _ in })
+    expect(try sockets.attach(socketId: "a") && sockets.attach(socketId: "b"), "two sockets attach")
+    expect(sockets.trimMemory() == 2, "both engines trimmed")
+    sockets.detachAll()
+    expect(sockets.trimMemory() == 0, "nothing trimmed after detach")
+
+    // The conversation cache: nothing opened for a trim; an open cache closes idle readers and empties its -wal.
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("goat-trim-smoke-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let host = try GoatConversationCacheHost(directory: directory)
+    expect(!host.trimMemory().ran, "a cache never opened is not opened by a trim")
+    for i in 0..<20 {
+      _ = try host.saveBaseline(scope: "s\(i)", seq: UInt64(i), payload: String(repeating: "x", count: 8192), essential: true)
+    }
+    _ = try host.loadBaseline(scope: "s1")
+    let trim = host.trimMemory()
+    expect(trim.ran && trim.closedReaders == 1 && trim.walBytesAfter == 0, "cache trim: \(trim)")
+    expect((host.status()["walBytes"] as? Double) == 0, "status reports the emptied -wal")
+    expect(try host.loadBaseline(scope: "s19")?.seq == 19, "data intact after the trim")
+    _ = host.cache.shutdown()
   }
 
   /// GoatPenRs penCompiledRelays (mobile Pen L1-E): each channel answers its checked-in list, https origins in order.

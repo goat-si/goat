@@ -1472,6 +1472,107 @@ fn physical_ios_unconfirmed_lock_state_and_busy_are_retryable_with_hints() {
     assert!(!locked.retryable, "a real lock waits for the person");
 }
 
+/// #6351: an upstream failure keeps the device side's error code and what it means in the message
+/// the agent and the person read, instead of a bare "Device operation failed", and never the
+/// device's own text.
+#[test]
+fn physical_ios_upstream_error_names_the_device_side_cause() {
+    use crate::physical_ios::PhysicalIosError;
+    let raw = "transport_error: iOS wire transport error: device socket io failed \
+               (socket /var/run/usbmuxd, device 00008140-001A2B3C4D5E6F7A, token=Zm9vYmFyMTIzNDU2Nzg5MGFiY2Rl)";
+    let mapped = DeviceService::map_physical_ios_error(
+        "observe",
+        "local",
+        "UDID-1",
+        PhysicalIosError::UpstreamError(raw.to_owned()),
+    );
+    assert_eq!(mapped.reason, "upstream_error");
+    assert!(
+        mapped.message.contains(
+            "Device operation failed: transport_error: The connection to the device failed."
+        ),
+        "the sidecar's cause reaches the agent: {}",
+        mapped.message
+    );
+    assert!(
+        mapped.message.contains("transport_error"),
+        "{}",
+        mapped.message
+    );
+    for secret in [
+        "/var/run/usbmuxd",
+        "00008140-001A2B3C4D5E6F7A",
+        "Zm9vYmFy",
+        "device socket io failed",
+    ] {
+        assert!(
+            !mapped.message.contains(secret),
+            "{secret} must not leak: {}",
+            mapped.message
+        );
+    }
+}
+
+/// #6351: pixels a privacy curtain holds back are a retryable `privacy_curtain_active` with a next
+/// step, never `control_disabled` (which asks the person to switch on control that is already on).
+#[test]
+fn physical_ios_withheld_pixels_are_not_control_disabled() {
+    use crate::physical_ios::PhysicalIosError;
+    let curtain = DeviceService::map_physical_ios_error(
+        "screenshot",
+        "local",
+        "UDID-1",
+        PhysicalIosError::PrivacyCurtainActive,
+    );
+    assert_eq!(curtain.reason, "privacy_curtain_active");
+    assert!(curtain.retryable);
+    assert!(!curtain.message.to_ascii_lowercase().contains("control is"));
+    assert!(curtain.message.contains("observe"), "{}", curtain.message);
+}
+
+/// #6351: Developer Mode off maps to structured `developer_mode_disabled` with clear Settings
+/// remediation, and physical iOS recovery hints stay device-neutral (never calling an iPad an
+/// "iPhone").
+#[test]
+fn physical_ios_developer_mode_disabled_maps_with_remediation_and_device_neutral_hints() {
+    use crate::physical_ios::PhysicalIosError;
+    let err = DeviceService::map_physical_ios_error(
+        "open",
+        "local",
+        "00008140-IPAD166000000001",
+        PhysicalIosError::DeveloperModeDisabled,
+    );
+    assert_eq!(err.reason, "developer_mode_disabled");
+    assert!(!err.retryable);
+    assert!(
+        err.message
+            .contains("Settings -> Privacy & Security -> Developer Mode"),
+        "expected remediation steps, got: {}",
+        err.message
+    );
+    assert!(
+        !err.message.contains("iPhone"),
+        "iPad error message must not hardcode iPhone: {}",
+        err.message
+    );
+
+    for code in [
+        "sensor_conflict_9022",
+        "device_locked",
+        "lock_state_unknown",
+        "device_busy",
+        "privacy_curtain_active",
+        "developer_mode_disabled",
+        "control_disabled",
+    ] {
+        let hint = super::agent::physical_ios_recovery_hint(code).expect("recovery hint");
+        assert!(
+            !hint.contains("iPhone"),
+            "hint for {code} must be device-neutral (works for iPad too): {hint}"
+        );
+    }
+}
+
 /// Review P1: while a close is shutting a device down, a new open of that device is refused
 /// (retryable) instead of registering a session on a device about to stop.
 #[tokio::test]

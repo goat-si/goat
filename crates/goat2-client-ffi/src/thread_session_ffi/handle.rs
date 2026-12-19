@@ -1,0 +1,408 @@
+//! Lock-safe, panic-contained synchronous UniFFI handle for Priority Inbox & Thread Sessions.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use goat2_client_core::activity::{ActivityInboxStore, ThreadSessionCoalescer};
+use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
+
+use crate::thread_session_ffi::session_types::{
+    FfiActivityHandleStats, FfiClientSurface, FfiMemoryEvictionReport, FfiSessionCoalesceDecision,
+    FfiSessionDeltaPacket, FfiThreadSessionStats,
+};
+use crate::thread_session_ffi::types::{
+    ActivityWakeListener, FfiActivityChangeBatch, FfiActivityError, FfiActivityFilter,
+    FfiActivityItem, FfiActivityItemInput, FfiActivityItemKey, FfiActivitySummary,
+    FfiActivityWakeSignal,
+};
+
+/// Upper bound on a single pull-drain batch budget (`1 MiB`).
+const MAX_DRAIN_BUDGET_BYTES: u64 = 1024 * 1024;
+
+struct ActivityEngineState {
+    inbox: ActivityInboxStore,
+    coalescer: ThreadSessionCoalescer,
+    wake_armed: bool,
+}
+
+impl ActivityEngineState {
+    fn new() -> Self {
+        Self {
+            inbox: ActivityInboxStore::new(),
+            coalescer: ThreadSessionCoalescer::new(),
+            wake_armed: true,
+        }
+    }
+
+    fn take_wake(&mut self) -> Option<FfiActivityWakeSignal> {
+        let pending_changes = self.inbox.pending_changes();
+        if pending_changes == 0 || !self.wake_armed {
+            return None;
+        }
+        self.wake_armed = false;
+        Some(FfiActivityWakeSignal {
+            revision: self.inbox.revision(),
+            pending_changes,
+        })
+    }
+}
+
+/// UniFFI facade wrapping [`ActivityInboxStore`] and [`ThreadSessionCoalescer`] behind a strict
+/// non-nested lock hierarchy with panic-contained one-shot wake notifications and `64 KiB` pull-drain.
+#[derive(uniffi::Object)]
+pub struct ThreadSessionHandle {
+    state: Mutex<ActivityEngineState>,
+    listener: Mutex<Option<(u64, Arc<dyn ActivityWakeListener>)>>,
+    next_listener_id: AtomicU64,
+    listener_failures: AtomicU64,
+}
+
+impl ThreadSessionHandle {
+    fn lock_state(&self) -> Result<MutexGuard<'_, ActivityEngineState>, FfiActivityError> {
+        self.state.lock().map_err(|_| FfiActivityError::Poisoned)
+    }
+
+    fn lock_listener(&self) -> MutexGuard<'_, Option<(u64, Arc<dyn ActivityWakeListener>)>> {
+        self.listener.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn mutate_inbox<R>(
+        &self,
+        op: impl FnOnce(&mut ActivityInboxStore) -> Result<R, FfiActivityError>,
+    ) -> Result<R, FfiActivityError> {
+        let (result, wake) = {
+            let mut guard = self.lock_state()?;
+            let result = op(&mut guard.inbox)?;
+            let wake = guard.take_wake();
+            (result, wake)
+        };
+        if let Some(signal) = wake {
+            self.notify_wake(signal);
+        }
+        Ok(result)
+    }
+
+    fn notify_wake(&self, signal: FfiActivityWakeSignal) {
+        let listener = self.lock_listener().as_ref().map(|(_, l)| Arc::clone(l));
+        let Some(listener) = listener else {
+            // Re-arm wake when no listener is registered so subscribing later wakes immediately.
+            if let Ok(mut guard) = self.state.lock() {
+                guard.wake_armed = true;
+            }
+            return;
+        };
+
+        let outcome = catch_unwind(AssertUnwindSafe(|| listener.on_activity_wake(signal)));
+        let failed = !matches!(outcome, Ok(Ok(())));
+        if failed {
+            self.listener_failures.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut guard) = self.state.lock() {
+                guard.wake_armed = true;
+            }
+        }
+    }
+}
+
+#[uniffi::export]
+impl ThreadSessionHandle {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ActivityEngineState::new()),
+            listener: Mutex::new(None),
+            next_listener_id: AtomicU64::new(1),
+            listener_failures: AtomicU64::new(0),
+        })
+    }
+
+    /// Register the single wake-signal drainer listener. Wakes immediately if changes are pending.
+    pub fn subscribe_wake(
+        &self,
+        listener: Arc<dyn ActivityWakeListener>,
+    ) -> Result<u64, FfiActivityError> {
+        let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
+        let previous = {
+            let mut slot = self.lock_listener();
+            slot.replace((id, listener))
+        };
+        drop(previous);
+        let wake = {
+            let mut guard = self.lock_state()?;
+            guard.wake_armed = true;
+            guard.take_wake()
+        };
+        if let Some(signal) = wake {
+            self.notify_wake(signal);
+        }
+        Ok(id)
+    }
+
+    /// Unregister the active wake listener if its subscription id matches.
+    pub fn unsubscribe_wake(&self, subscription_id: u64) -> bool {
+        let removed = {
+            let mut slot = self.lock_listener();
+            if slot.as_ref().is_some_and(|(id, _)| *id == subscription_id) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        let was_removed = removed.is_some();
+        drop(removed);
+        was_removed
+    }
+
+    pub fn upsert_activity_item(
+        &self,
+        input: FfiActivityItemInput,
+        now_ms: u64,
+    ) -> Result<FfiActivityItem, FfiActivityError> {
+        self.mutate_inbox(|inbox| {
+            inbox
+                .upsert_item(input.into(), now_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn remove_activity_item(
+        &self,
+        key: FfiActivityItemKey,
+        now_ms: u64,
+    ) -> Result<bool, FfiActivityError> {
+        let core_key = key.into();
+        self.mutate_inbox(|inbox| Ok(inbox.remove_item(&core_key, now_ms)))
+    }
+
+    pub fn can_snooze(&self, key: FfiActivityItemKey) -> Result<bool, FfiActivityError> {
+        let guard = self.lock_state()?;
+        guard.inbox.can_snooze(&key.into()).map_err(Into::into)
+    }
+
+    pub fn snooze_item(
+        &self,
+        key: FfiActivityItemKey,
+        now_ms: u64,
+        until_ms: u64,
+    ) -> Result<FfiActivityItem, FfiActivityError> {
+        let core_key = key.into();
+        self.mutate_inbox(|inbox| {
+            inbox
+                .snooze_item(&core_key, now_ms, until_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn unsnooze_item(
+        &self,
+        key: FfiActivityItemKey,
+        now_ms: u64,
+    ) -> Result<FfiActivityItem, FfiActivityError> {
+        let core_key = key.into();
+        self.mutate_inbox(|inbox| {
+            inbox
+                .unsnooze_item(&core_key, now_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn process_expired_snoozes(
+        &self,
+        now_ms: u64,
+    ) -> Result<Vec<FfiActivityItemKey>, FfiActivityError> {
+        self.mutate_inbox(|inbox| {
+            Ok(inbox
+                .process_expired_snoozes(now_ms)
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+    }
+
+    pub fn mark_read(
+        &self,
+        key: FfiActivityItemKey,
+        read_at_ms: u64,
+        now_ms: u64,
+    ) -> Result<FfiActivityItem, FfiActivityError> {
+        let core_key = key.into();
+        self.mutate_inbox(|inbox| {
+            inbox
+                .mark_read(&core_key, read_at_ms, now_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn mark_unread(
+        &self,
+        key: FfiActivityItemKey,
+        now_ms: u64,
+    ) -> Result<FfiActivityItem, FfiActivityError> {
+        let core_key = key.into();
+        self.mutate_inbox(|inbox| {
+            inbox
+                .mark_unread(&core_key, now_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn mark_all_read(
+        &self,
+        filter: FfiActivityFilter,
+        read_at_ms: u64,
+        now_ms: u64,
+    ) -> Result<u32, FfiActivityError> {
+        let core_filter = filter.into();
+        self.mutate_inbox(|inbox| Ok(inbox.mark_all_read(&core_filter, read_at_ms, now_ms)))
+    }
+
+    pub fn set_settled(
+        &self,
+        key: FfiActivityItemKey,
+        settled: bool,
+        now_ms: u64,
+    ) -> Result<FfiActivityItem, FfiActivityError> {
+        let core_key = key.into();
+        self.mutate_inbox(|inbox| {
+            inbox
+                .set_settled(&core_key, settled, now_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn list_activity_items(
+        &self,
+        filter: FfiActivityFilter,
+        now_ms: u64,
+    ) -> Result<Vec<FfiActivityItem>, FfiActivityError> {
+        let guard = self.lock_state()?;
+        Ok(guard
+            .inbox
+            .list_items(&filter.into(), now_ms)
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn activity_summary(
+        &self,
+        owned_agents_only: bool,
+        now_ms: u64,
+    ) -> Result<FfiActivitySummary, FfiActivityError> {
+        let guard = self.lock_state()?;
+        Ok(guard.inbox.summary(owned_agents_only, now_ms).into())
+    }
+
+    /// Pull-drain queued activity changes within `byte_budget` (`0` defaults to `64 KiB`).
+    /// Re-arms the one-shot wake signal under lock once drained.
+    pub fn drain_activity_changes(
+        &self,
+        byte_budget: u64,
+    ) -> Result<FfiActivityChangeBatch, FfiActivityError> {
+        let clamped = if byte_budget == 0 {
+            DEFAULT_DRAIN_BATCH_BYTES
+        } else {
+            byte_budget.min(MAX_DRAIN_BUDGET_BYTES)
+        };
+        let mut guard = self.lock_state()?;
+        let batch = guard.inbox.drain_changes(clamped);
+        if !batch.has_more {
+            guard.wake_armed = true;
+        }
+        Ok(batch.into())
+    }
+
+    pub fn set_active_surface(&self, surface: FfiClientSurface) -> Result<(), FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        guard.coalescer.set_active_surface(surface.into());
+        Ok(())
+    }
+
+    pub fn open_thread_session(
+        &self,
+        environment_id: String,
+        thread_id: String,
+        now_ms: u64,
+    ) -> Result<bool, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        guard
+            .coalescer
+            .open_session(environment_id, thread_id, now_ms)
+            .map_err(Into::into)
+    }
+
+    pub fn close_thread_session(
+        &self,
+        environment_id: String,
+        thread_id: String,
+    ) -> Result<bool, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        Ok(guard.coalescer.close_session(&environment_id, &thread_id))
+    }
+
+    pub fn enqueue_session_delta(
+        &self,
+        environment_id: String,
+        thread_id: String,
+        delta: String,
+        now_ms: u64,
+    ) -> Result<FfiSessionCoalesceDecision, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        guard
+            .coalescer
+            .enqueue_delta(&environment_id, &thread_id, delta, now_ms)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn flush_due_session_deltas(
+        &self,
+        now_ms: u64,
+    ) -> Result<Vec<FfiSessionDeltaPacket>, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        Ok(guard
+            .coalescer
+            .flush_due(now_ms)
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn next_session_flush_deadline_ms(&self) -> Result<Option<u64>, FfiActivityError> {
+        let guard = self.lock_state()?;
+        Ok(guard.coalescer.next_deadline_ms())
+    }
+
+    pub fn evict_sessions_on_memory_warning(
+        &self,
+        keep_active_surface: bool,
+    ) -> Result<FfiMemoryEvictionReport, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        Ok(guard
+            .coalescer
+            .evict_on_memory_warning(keep_active_surface)
+            .into())
+    }
+
+    pub fn session_stats(&self) -> Result<FfiThreadSessionStats, FfiActivityError> {
+        let guard = self.lock_state()?;
+        Ok(guard.coalescer.stats().into())
+    }
+
+    pub fn handle_stats(&self) -> Result<FfiActivityHandleStats, FfiActivityError> {
+        let guard = self.lock_state()?;
+        Ok(FfiActivityHandleStats {
+            listener_failures: self.listener_failures.load(Ordering::Relaxed),
+            pending_changes: guard.inbox.pending_changes(),
+            revision: guard.inbox.revision(),
+            item_count: guard.inbox.len() as u32,
+            open_sessions: guard.coalescer.stats().open_sessions,
+        })
+    }
+}

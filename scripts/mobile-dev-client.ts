@@ -3,7 +3,7 @@
 // the Simulator or emulator through Metro Fast Refresh in under a second instead of a Release Hermes rebuild.
 //
 //   node scripts/mobile-dev-client.ts --platform ios                 --check (default): one JSON line, read-only
-//   node scripts/mobile-dev-client.ts --platform ios --ensure        bind Pen / build / install only on a miss, start Metro
+//   node scripts/mobile-dev-client.ts --platform ios --ensure        build / install only on a miss, start Metro
 //   node scripts/mobile-dev-client.ts --platform ios --ensure --dry-run   the steps --ensure would take; runs none
 //   node scripts/mobile-dev-client.ts --platform ios --stop          stop the Metro this tool started (and its adb reverse)
 //
@@ -19,9 +19,8 @@
 //   --build-host <host>:<path>  Android: build on lidge (that worktree, same commit) over ssh and fetch the entry
 //
 // The native fingerprint is Expo's own (@expo/fingerprint with apps/mobile/fingerprint.config.js: every resolved
-// autolinked module, config plugins, the evaluated app config, local modules including the bound GoatPen.xcframework),
-// computed in the same scrubbed APP_VARIANT=development environment the build uses. Android adds the Pen Go sources
-// (its AAR is generated during the lidge build). Builds are cached under ~/.cache/goat2/mobile-dev-client/ and only this
+// autolinked module, config plugins, the evaluated app config, local modules), computed in the same scrubbed
+// APP_VARIANT=development environment the build uses. Builds are cached under ~/.cache/goat2/mobile-dev-client/ and only this
 // tool writes entries: iOS from its own xcodebuild, Android only on lidge from scripts/android-build.sh. What is
 // installed on a device is read back from the device every time, and Metro counts as ours only when its dev manifest
 // names this checkout.
@@ -51,8 +50,6 @@ import {
   DEFAULT_PORT,
   ANDROID_AVD,
   VARIANT,
-  PEN_VENDOR,
-  ANDROID_GENERATED_IGNORES,
   type Platform,
   type Options,
   parseArgs,
@@ -67,11 +64,8 @@ import {
   treeHash,
   type Exec,
   realExec,
-  penSourceHash,
   type FingerprintInputs,
   composeFingerprint,
-  penFrameworkState,
-  penMarker,
   prebuildNeeded,
   type CacheMeta,
   verifyCacheEntry,
@@ -105,7 +99,6 @@ import {
   expoCli,
   prebuildCommand,
   iosBuildCommand,
-  penBindCommand,
   androidBuildCommand,
   isBuildHost,
   remoteEnsureCommand,
@@ -147,7 +140,6 @@ async function internalExpoFingerprint(platform: Platform): Promise<void> {
   const result = await fingerprint.createFingerprintAsync(appRoot, {
     platforms: [platform],
     silent: true,
-    ignorePaths: platform === "android" ? ANDROID_GENERATED_IGNORES : [],
   });
   process.stdout.write(JSON.stringify({ hash: result.hash, sources: result.sources.length }) + "\n");
 }
@@ -205,7 +197,6 @@ interface Snapshot {
   readonly meta: CacheMeta | null;
   readonly device: { id: string | null; name: string | null };
   readonly metroRoot: string | null;
-  readonly frameworkSha256: string | null;
   readonly prebuild: boolean;
   readonly error?: string;
 }
@@ -225,13 +216,11 @@ function missingTools(ctx: Context): string[] {
 async function snapshot(ctx: Context): Promise<Snapshot> {
   const { opts, exec, repo } = ctx;
   const tools = missingTools(ctx);
-  const pen = penSourceHash(repo, exec);
   const xcodeVersion = opts.platform === "ios" ? (exec(["xcodebuild", "-version"]).stdout.trim().replace(/\s+/g, " ") || null) : null;
-  const inputs: FingerprintInputs = { platform: opts.platform, expoHash: expoFingerprint(repo, opts.platform, ctx.env, exec), penSourceHash: pen.hash, xcodeVersion };
+  const inputs: FingerprintInputs = { platform: opts.platform, expoHash: expoFingerprint(repo, opts.platform, ctx.env, exec), penRsSourceHash: goatPenRsLinkState.sourceFingerprint(repo), xcodeVersion };
   const fingerprint = composeFingerprint(inputs);
   const paths = cachePaths(opts.home, opts.platform, fingerprint, repo);
   const meta = verifyCacheEntry(paths, opts.platform, fingerprint);
-  const penState = opts.platform === "ios" ? penFrameworkState(repo, pen.hash) : { status: null, frameworkSha256: null };
   const buildHost = opts.platform === "android" && isBuildHost(os.hostname());
   let device: { id: string | null; name: string | null } = { id: null, name: null };
   let booted = false;
@@ -261,7 +250,6 @@ async function snapshot(ctx: Context): Promise<Snapshot> {
   const probe: Probe = {
     platform: opts.platform,
     missingTools: tools,
-    pen: penState.status,
     cachePresent: meta !== null,
     buildHost,
     deviceId: device.id,
@@ -272,7 +260,7 @@ async function snapshot(ctx: Context): Promise<Snapshot> {
     remoteBuild: opts.buildHost !== undefined,
   };
   return {
-    probe, fingerprint, inputs, paths, meta, device, metroRoot: metro.projectRoot, frameworkSha256: penState.frameworkSha256,
+    probe, fingerprint, inputs, paths, meta, device, metroRoot: metro.projectRoot,
     prebuild: opts.platform === "ios" ? prebuildNeeded(repo, fingerprint) : false, error,
   };
 }
@@ -306,9 +294,8 @@ function report(ctx: Context, snap: Snapshot, extra: Record<string, unknown> = {
     schema: STATUS_SCHEMA,
     platform: opts.platform,
     fingerprint: snap.fingerprint,
-    inputs: { expo: snap.inputs.expoHash, pen: snap.inputs.penSourceHash, xcode: snap.inputs.xcodeVersion },
+    inputs: { expo: snap.inputs.expoHash, penRs: snap.inputs.penRsSourceHash, xcode: snap.inputs.xcodeVersion },
     tools: { missing: snap.probe.missingTools },
-    pen: opts.platform === "ios" ? { status: snap.probe.pen, channel: "dev" } : null,
     cache: { dir: snap.paths.dir, present: snap.probe.cachePresent, commit: snap.meta?.commit ?? null },
     device: { id: snap.device.id, name: snap.device.name ?? (opts.platform === "ios" ? opts.device : null), booted: snap.probe.deviceBooted, app: snap.probe.installed },
     metro: {
@@ -394,18 +381,6 @@ async function ensure(ctx: Context): Promise<Record<string, unknown>> {
         snap = await snapshot(ctx);
         break;
       }
-      case "bind-pen": {
-        if (!preflighted) return fail("a build step was planned without the disk preflight");
-        if (!toolPresent(exec, ["go", "version"]) || !toolPresent(exec, ["gomobile", "version"])) return fail("binding GoatPen.xcframework needs go and gomobile");
-        const bind = penBindCommand(repo);
-        run(bind.argv, { env: bind.env, timeoutMs: 1_800_000 });
-        const pen = penSourceHash(repo, exec).hash;
-        const framework = treeHash(path.join(repo, PEN_VENDOR, "GoatPen.xcframework"));
-        if (framework === null) return fail("the Pen bind wrote no GoatPen.xcframework");
-        writeJsonAtomic(path.join(repo, PEN_VENDOR, "GoatPen.source.json"), penMarker(pen, framework));
-        snap = await snapshot(ctx); // the framework bytes are a fingerprint input
-        break;
-      }
       case "prebuild": {
         if (!preflighted) return fail("a build step was planned without the disk preflight");
         // Every build links goat-pen-rs (mobile Pen L3-A): artifacts that do not match the sources are built first, and
@@ -422,7 +397,7 @@ async function ensure(ctx: Context): Promise<Record<string, unknown>> {
       }
       case "build": {
         if (!preflighted) return fail("a build step was planned without the disk preflight");
-        if (snap.meta) break; // a rebind can land on an entry that already exists
+        if (snap.meta) break; // a goat-pen-rs artifact build can move the fingerprint to an entry that already exists
         if (opts.platform === "ios") {
           const cmd = iosBuildCommand(repo, snap.paths.derivedData);
           run(cmd.argv, { cwd: cmd.cwd, timeoutMs: 3_600_000 });

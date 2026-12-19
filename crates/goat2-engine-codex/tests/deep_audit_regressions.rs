@@ -493,3 +493,95 @@ async fn active_writer_rpc_error_maps_to_actionable_conflict_guidance() {
     }
     h.session.shutdown().await;
 }
+
+#[tokio::test]
+async fn goal_resume_delayed_activation_answer_after_completion_does_not_rearm_goal() {
+    let base = load("codex-0.167.0/basic.json");
+    let find_str = |ptr: &str| {
+        base.entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::EmitInbound { frame, .. } => frame.pointer(ptr).and_then(Value::as_str),
+                _ => None,
+            })
+            .expect("recorded field")
+            .to_owned()
+    };
+    let (thread, turn) = (find_str("/result/thread/id"), find_str("/result/turn/id"));
+    let mut entries: Vec<Entry> = Vec::new();
+    for entry in &base.entries {
+        entries.push(entry.clone());
+        if matches!(entry, Entry::EmitInbound { frame, .. } if frame.get("method").and_then(Value::as_str) == Some("thread/started"))
+        {
+            break;
+        }
+    }
+    let out = |frame| Entry::ExpectOutbound {
+        label: None,
+        frame,
+        wildcards: vec![],
+    };
+    let emit = |frame, after_ms| Entry::EmitInbound {
+        label: None,
+        frame,
+        after_ms,
+    };
+    let goal = json!({"threadId": thread, "objective": "keep going", "status": "paused", "tokenBudget": null, "tokensUsed": 0, "timeUsedSeconds": 0, "createdAt": 1, "updatedAt": 1});
+    entries.extend([
+        out(json!({"id": 3, "method": "thread/goal/get", "params": {"threadId": thread}})),
+        emit(json!({"id": 3, "result": {"goal": goal}}), None),
+    ]);
+    for entry in &base.entries {
+        let (Entry::ExpectOutbound { frame, .. } | Entry::EmitInbound { frame, .. }) = entry else {
+            continue;
+        };
+        if !matches!(frame.get("id").and_then(Value::as_u64), Some(3 | 4)) {
+            continue;
+        }
+        let mut cloned = entry.clone();
+        match &mut cloned {
+            Entry::ExpectOutbound {
+                frame, wildcards, ..
+            } => {
+                frame["id"] = json!(frame["id"].as_u64().unwrap() + 1);
+                if frame["method"] == "turn/start" {
+                    *wildcards = vec!["/params".into()];
+                }
+            }
+            Entry::EmitInbound { frame, .. } => {
+                frame["id"] = json!(frame["id"].as_u64().unwrap() + 1)
+            }
+            _ => {}
+        }
+        entries.push(cloned);
+    }
+    // Terminal goal completion + turn completion arrive BEFORE the delayed reply to
+    // thread/goal/set(active); GoalActivated must check spawn-time goal_rev.
+    entries.extend([
+        out(json!({"id": 6, "method": "thread/goal/set", "params": {"threadId": thread, "status": "active"}})),
+        emit(json!({"method": "thread/goal/updated", "params": {"threadId": thread, "goal": {"threadId": thread, "objective": "keep going", "status": "complete", "tokenBudget": null, "tokensUsed": 0, "timeUsedSeconds": 0, "createdAt": 1, "updatedAt": 2}}}), None),
+        emit(json!({"method": "thread/status/changed", "params": {"threadId": thread, "status": {"type": "idle"}}}), None),
+        emit(json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "items": [], "status": "completed", "error": null}}}), None),
+        emit(json!({"id": 6, "result": {"goal": {"status": "active"}}}), Some(50)),
+    ]);
+    let mut t = Transcript::new("goal-resume-delayed-activation-answer");
+    t.entries = entries;
+    let mut h = start_with(&t, RuntimeMode::ApprovalRequired, None)
+        .await
+        .expect("start");
+    let res = h
+        .session
+        .start_turn(
+            input("goat-input-1", "/goal resume"),
+            &turn_settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert_eq!(res, TurnStartResult::Accepted { turn_id: turn });
+    let _ = collect_until_turn_finished(&mut h.events).await;
+    h.session.shutdown().await;
+    let exited = tokio::time::timeout(Duration::from_secs(5), h.events.recv()).await;
+    assert!(
+        matches!(exited, Ok(Some(EngineEvent::Exited { ref reason })) if reason == "shut down by GOAT"),
+        "got {exited:?}"
+    );
+}

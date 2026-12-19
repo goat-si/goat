@@ -155,6 +155,21 @@ pub fn skills_mcp_refusal(frame: &ClientFrame) -> Option<&'static str> {
     }
 }
 
+/// Why a settings frame may not cross to another machine because it carries a credential: a
+/// sidecar slot's bearer token is entered on the machine that runs the slot and never crosses
+/// Pen 2. Checked before relaying and again when a peer admits the frame.
+pub fn credential_refusal(frame: &ClientFrame) -> Option<&'static str> {
+    match frame {
+        ClientFrame::BotChannel {
+            request: goat2_contracts::BotChannelOp::UpsertSidecarSlot { slot },
+            ..
+        } if slot.bearer_token.is_some() => Some(
+            "A sidecar bearer token never leaves its machine: enter it in Settings on the machine that runs the slot",
+        ),
+        _ => None,
+    }
+}
+
 /// Returns the target `machine` of a settings or provider frame, if present. A skills rescan
 /// with a `threadId` is a thread panel frame (`remoteSkills`), never a settings frame.
 pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
@@ -604,6 +619,7 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
                 goat2_contracts::BotChannelOp::ListConnections { .. }
                     | goat2_contracts::BotChannelOp::GetConnection { .. }
                     | goat2_contracts::BotChannelOp::ListScopes { .. }
+                    | goat2_contracts::BotChannelOp::ListSidecarSlots
             )
     ) || matches!(
         frame,

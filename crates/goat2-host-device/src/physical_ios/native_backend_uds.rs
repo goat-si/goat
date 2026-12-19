@@ -63,6 +63,9 @@ pub(crate) fn uds_error(err: Option<UdsError>) -> PhysicalIosError {
     let Some(err) = err else {
         return PhysicalIosError::UpstreamError("agent-iphone returned an empty error".into());
     };
+    if goat2_phone::is_developer_mode_disabled_error(&err.code, &err.message) {
+        return PhysicalIosError::DeveloperModeDisabled;
+    }
     match err.code.as_str() {
         "device_not_found" => PhysicalIosError::NotFound,
         "invalid_argument" => PhysicalIosError::InvalidInput(err.message),
@@ -80,6 +83,24 @@ pub(crate) fn uds_error(err: Option<UdsError>) -> PhysicalIosError {
         "policy_denied" | "blocked_bundle" => PhysicalIosError::BlockedBundle,
         _ => PhysicalIosError::UpstreamError(format!("{}: {}", err.code, err.message)),
     }
+}
+
+/// Maps the error envelope of a pixel read (`screenshot`, or `observe` asking for the image): a
+/// picture the privacy curtain withholds is `privacy_curtain_active`, not `control_disabled` (#6351).
+/// Input and control calls keep [`uds_error`]'s mapping.
+pub(crate) fn uds_pixel_error(err: Option<UdsError>) -> PhysicalIosError {
+    match err {
+        Some(err) if err.code == "privacy_curtain_active" => PhysicalIosError::PrivacyCurtainActive,
+        other => uds_error(other),
+    }
+}
+
+/// Whether a daemon request reads pixels (see [`uds_pixel_error`]).
+fn reads_pixels(method: &str, params: &Value) -> bool {
+    method == "screenshot"
+        || (method == "observe"
+            && (params.get("includeImage") == Some(&Value::Bool(true))
+                || params.get("includeScreenshot") == Some(&Value::Bool(true))))
 }
 
 /// `{lockState: "locked" | "unlocked" | "unknown"}`; anything else is unknown.
@@ -550,6 +571,7 @@ impl NativeRustIosBackend {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, PhysicalIosError> {
+        let pixels = reads_pixels(method, &params);
         let resp = tokio::time::timeout(
             timeout,
             self.adapter().sidecar_transport().call_raw(method, params),
@@ -559,6 +581,8 @@ impl NativeRustIosBackend {
         .map_err(super::native_backend_map::map_phone_error)?;
         if resp.ok {
             Ok(resp.result.unwrap_or(Value::Null))
+        } else if pixels {
+            Err(uds_pixel_error(resp.error))
         } else {
             Err(uds_error(resp.error))
         }
@@ -572,6 +596,7 @@ impl NativeRustIosBackend {
         params: Value,
         timeout: Duration,
     ) -> Result<Option<Value>, PhysicalIosError> {
+        let pixels = reads_pixels(method, &params);
         let resp = tokio::time::timeout(
             timeout,
             self.adapter().sidecar_transport().call_raw(method, params),
@@ -587,6 +612,8 @@ impl NativeRustIosBackend {
             .is_some_and(|e| matches!(e.code.as_str(), "method_not_found" | "unimplemented"))
         {
             Ok(None)
+        } else if pixels {
+            Err(uds_pixel_error(resp.error))
         } else {
             Err(uds_error(resp.error))
         }

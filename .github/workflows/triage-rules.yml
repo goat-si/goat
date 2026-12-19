@@ -1,7 +1,8 @@
 name: Triage rules
 
-# Unit tests for the issue triage and PR labeler rules, on PRs that change them. The live workflows run the
-# default branch's copy, so a rule change is proven here before it lands.
+# Unit tests for the issue triage, PR labeler and PR evidence rules, on PRs that change them. The live workflows
+# (issue-triage.yml, pr-labeler.yml, pr-evidence.yml) run the default branch's copy, so a rule change is proven here,
+# on the pull request's own files, before it lands.
 
 on:
   pull_request:
@@ -13,6 +14,10 @@ on:
       - '.github/workflows/issue-triage.yml'
       - '.github/workflows/pr-labeler.yml'
       - '.github/workflows/triage-rules.yml'
+      - '.github/scripts/pr-evidence*'
+      - '.github/workflows/pr-evidence.yml'
+      # pr-evidence.test.cjs checks the template carries no screenshot evidence of its own.
+      - '.github/PULL_REQUEST_TEMPLATE.md'
 
 permissions:
   contents: read
@@ -27,4 +32,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Run the rule tests
-        run: node --test .github/scripts/triage-labels.test.cjs .github/scripts/issue-triage.test.cjs .github/scripts/pr-labeler.test.cjs .github/scripts/triage-backfill.test.cjs
+        run: node --test .github/scripts/triage-labels.test.cjs .github/scripts/issue-triage.test.cjs .github/scripts/pr-labeler.test.cjs .github/scripts/triage-backfill.test.cjs .github/scripts/pr-evidence.test.cjs

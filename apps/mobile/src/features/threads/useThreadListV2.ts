@@ -128,6 +128,8 @@ export function useThreadListV2(input: {
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
   readonly selectedThreadKey: string | null;
+  /** Per launcher row key, the quiet launched threads the host counted but has not sent. */
+  readonly launchUnsent?: ReadonlyMap<string, number>;
 }) {
   const { threads, workingShelfEnabled } = input;
   const hiddenBotThreadKeys = useAtomValue(hiddenGoatBotThreadKeysAtom);
@@ -138,7 +140,7 @@ export function useThreadListV2(input: {
   // Other lists' held rows; this list's own Priority rows come from its layout below.
   useSyncExternalStore(subscribeHeldPriorityKeys, () => heldPriorityKeys(priority.listId));
   // Folded and lifted rows sit outside the ordered sections on every reorder path.
-  const reorderExcludedKeys = threadListV2ReorderExcludedKeys({
+  const reorderExcludedKeys = useMemo(() => threadListV2ReorderExcludedKeys({
     threads,
     owners: launchOwners,
     hiddenBotThreadKeys,
@@ -147,7 +149,8 @@ export function useThreadListV2(input: {
     snoozeEnvironmentIds: input.snoozeEnvironmentIds,
     queuedThreadKeys: input.queuedThreadKeys,
     listId: priority.listId,
-  });
+  }), [threads, launchOwners, hiddenBotThreadKeys, input.now, input.settlementEnvironmentIds,
+    input.snoozeEnvironmentIds, input.queuedThreadKeys, priority.listId]);
   // A thread can stop working when the threads change, or when its exit grace expires.
   const inboxVersion = useSyncExternalStore(
     threadListInboxReturns.subscribe,
@@ -199,6 +202,7 @@ export function useThreadListV2(input: {
         hiddenBotThreadKeys,
         launchOwners,
         launchGroups: launchGroups.state,
+        launchUnsent: input.launchUnsent,
         reorderExcludedKeys,
         priorityHolds: priority.holds,
         priorityReleases: priority.releases,
@@ -238,6 +242,7 @@ export function useThreadListV2(input: {
       hiddenBotThreadKeys,
       launchOwners,
       launchGroups.state,
+      input.launchUnsent,
       reorderExcludedKeys,
       priority.holds,
       priority.releases,
@@ -246,7 +251,10 @@ export function useThreadListV2(input: {
       scopes,
     ],
   );
-  priority.observe(layout.priorityThreads);
+  // oxlint-disable-next-line goat/react-effect-budget -- synchronize retained priority rows after rendering
+  useEffect(() => {
+    priority.observe(layout.priorityThreads);
+  }, [layout.priorityThreads, priority.holds]);
   useOlderSettledShelfGrowth(olderSettledShelf, layout.listedSettledThreads);
   // The shared excluded keys miss rows held in Priority; ordering leaves out every Priority row.
   const orderExcludedKeys = useMemo(

@@ -1,0 +1,339 @@
+//! Persistent sensitive form value redaction across `type="password"` -> `"text"` toggles,
+//! whitespace/zero-width normalization, and cross-frame split-fragment matching.
+
+use serde_json::Value;
+use std::collections::HashSet;
+
+/// Snapshot redaction placeholder for persistently tracked sensitive form values.
+pub const SNAPSHOT_REDACTED: &str = "[redacted]";
+
+/// Isolated-world script that weakly tracks `type="password"` and sensitive `autocomplete`
+/// elements per document using native prototype getters and per-element exception isolation.
+pub(crate) const SENSITIVE_TRACKER_SCRIPT: &str = include_str!("js/sensitive_tracker.js");
+
+fn is_zero_width_or_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Normalizes `raw` by stripping zero-width/format characters and collapsing Unicode whitespace
+/// runs into single ASCII spaces, returning `(normalized, char_orig_byte_spans)`.
+fn normalize_with_spans(raw: &str) -> (String, Vec<(usize, usize)>) {
+    let mut norm = String::with_capacity(raw.len());
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(raw.len());
+    let mut in_ws = false;
+
+    for (byte_idx, ch) in raw.char_indices() {
+        let next_idx = byte_idx + ch.len_utf8();
+        if is_zero_width_or_format(ch) {
+            if let Some(last) = spans.last_mut()
+                && in_ws
+            {
+                last.1 = next_idx;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if in_ws {
+                if let Some(last) = spans.last_mut() {
+                    last.1 = next_idx;
+                }
+            } else {
+                norm.push(' ');
+                spans.push((byte_idx, next_idx));
+                in_ws = true;
+            }
+            continue;
+        }
+        in_ws = false;
+        norm.push(ch);
+        spans.push((byte_idx, next_idx));
+    }
+    (norm, spans)
+}
+
+/// Strips zero-width/format obfuscation characters and collapses Unicode whitespace runs.
+pub(crate) fn normalize_for_secret_match(raw: &str) -> String {
+    normalize_with_spans(raw).0
+}
+
+fn normalized_word_boundaries(norm: &str, start_byte: usize, end_byte: usize) -> bool {
+    !norm[..start_byte]
+        .chars()
+        .next_back()
+        .is_some_and(is_word_char)
+        && !norm[end_byte..].chars().next().is_some_and(is_word_char)
+}
+
+fn prepare_normalized_needles(secrets: &[String]) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::new();
+    for raw in secrets {
+        let norm = normalize_for_secret_match(raw).trim().to_owned();
+        if !norm.is_empty() && !unique.contains(&norm) {
+            unique.push(norm);
+        }
+    }
+    unique.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    unique
+}
+
+fn needs_word_boundary(needle: &str) -> bool {
+    let char_len = needle.chars().count();
+    char_len < 4 || ((3..=6).contains(&needle.len()) && needle.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Returns true if `text` contains any secret after zero-width and whitespace normalization.
+pub(crate) fn contains_normalized_secret(text: &str, secrets: &[String]) -> bool {
+    let needles = prepare_normalized_needles(secrets);
+    if needles.is_empty() {
+        return false;
+    }
+    let norm = normalize_for_secret_match(text);
+    needles.iter().any(|needle| {
+        let word_bounded = needs_word_boundary(needle);
+        norm.match_indices(needle).any(|(start, _)| {
+            !word_bounded || normalized_word_boundaries(&norm, start, start + needle.len())
+        })
+    })
+}
+
+/// Redacts all secrets found after zero-width/whitespace normalization, mapping normalized match
+/// positions back to the exact original byte ranges in `text`.
+pub(crate) fn redact_normalized_secrets(
+    text: &str,
+    secrets: &[String],
+    replacement: &str,
+) -> String {
+    let entries: Vec<(String, bool)> = secrets.iter().map(|s| (s.clone(), false)).collect();
+    redact_normalized_secrets_with_flags(text, &entries, replacement)
+}
+
+/// Redacts secrets after zero-width/whitespace normalization while respecting per-secret
+/// `word_bounded` requirements (for example 3-5 char secret-named cookies).
+pub(crate) fn redact_normalized_secrets_with_flags(
+    text: &str,
+    secrets: &[(String, bool)],
+    replacement: &str,
+) -> String {
+    if secrets.is_empty() || text.is_empty() {
+        return text.to_owned();
+    }
+    let mut unique: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for (raw, caller_wb) in secrets {
+        let norm = normalize_for_secret_match(raw).trim().to_owned();
+        if norm.is_empty() {
+            continue;
+        }
+        let wb = *caller_wb || needs_word_boundary(&norm);
+        // If any source requires an unbounded match for the same string, preserve unboundedness.
+        unique
+            .entry(norm)
+            .and_modify(|old| *old &= wb)
+            .or_insert(wb);
+    }
+    if unique.is_empty() {
+        return text.to_owned();
+    }
+    let mut needles: Vec<(String, bool)> = unique.into_iter().collect();
+    needles.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+
+    let (norm, spans) = normalize_with_spans(text);
+    if norm.is_empty() || spans.is_empty() {
+        return text.to_owned();
+    }
+
+    // Build byte-offset -> char-index lookup in `norm`.
+    let mut byte_to_char: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (ci, (bi, _)) in norm.char_indices().enumerate() {
+        byte_to_char.push((bi, ci));
+    }
+    let char_index_at = |byte_pos: usize| -> Option<usize> {
+        byte_to_char
+            .binary_search_by_key(&byte_pos, |(bi, _)| *bi)
+            .ok()
+            .map(|idx| byte_to_char[idx].1)
+    };
+
+    let mut orig_ranges: Vec<(usize, usize)> = Vec::new();
+    for (needle, word_bounded) in &needles {
+        for (start_byte, _) in norm.match_indices(needle) {
+            let end_byte = start_byte + needle.len();
+            if *word_bounded && !normalized_word_boundaries(&norm, start_byte, end_byte) {
+                continue;
+            }
+            let Some(start_ci) = char_index_at(start_byte) else {
+                continue;
+            };
+            let matched_chars = needle.chars().count();
+            let Some(end_ci) = start_ci.checked_add(matched_chars) else {
+                continue;
+            };
+            if end_ci == 0 || end_ci > spans.len() {
+                continue;
+            }
+            orig_ranges.push((spans[start_ci].0, spans[end_ci - 1].1));
+        }
+    }
+
+    if orig_ranges.is_empty() {
+        return text.to_owned();
+    }
+
+    // Merge overlapping original byte ranges.
+    orig_ranges.sort_unstable_by_key(|&(start, end)| (start, end));
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(orig_ranges.len());
+    for (start, end) in orig_ranges {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (start, end) in merged {
+        if start >= cursor
+            && end <= text.len()
+            && text.is_char_boundary(start)
+            && text.is_char_boundary(end)
+        {
+            out.push_str(&text[cursor..start]);
+            out.push_str(replacement);
+            cursor = end;
+        }
+    }
+    if cursor <= text.len() && text.is_char_boundary(cursor) {
+        out.push_str(&text[cursor..]);
+    }
+    out
+}
+
+/// Detects secrets split across multiple frames/elements (both directly concatenated and joined by
+/// spaces, after zero-width/whitespace normalization) and replaces contributing text/name/value
+/// fragments with `replacement`.
+pub(crate) fn redact_cross_frame_fragments(
+    elements: &mut [Value],
+    secrets: &[String],
+    replacement: &str,
+) -> bool {
+    let needles = prepare_normalized_needles(secrets);
+    if needles.is_empty() || elements.is_empty() {
+        return false;
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum FieldSlot {
+        Text,
+        Name,
+        FieldValue,
+    }
+
+    // Collect normalized non-empty textual fragments across all frames/elements.
+    let mut segments: Vec<(usize, FieldSlot, String)> = Vec::new();
+    for (idx, el) in elements.iter().enumerate() {
+        if let Some(s) = el.get("text").and_then(Value::as_str) {
+            let norm = normalize_for_secret_match(s).trim().to_owned();
+            if !norm.is_empty() {
+                segments.push((idx, FieldSlot::Text, norm));
+            }
+        }
+        if let Some(s) = el.get("name").and_then(Value::as_str) {
+            let norm = normalize_for_secret_match(s).trim().to_owned();
+            if !norm.is_empty() {
+                segments.push((idx, FieldSlot::Name, norm));
+            }
+        }
+        if let Some(s) = el.pointer("/field/value").and_then(Value::as_str) {
+            let norm = normalize_for_secret_match(s).trim().to_owned();
+            if !norm.is_empty() {
+                segments.push((idx, FieldSlot::FieldValue, norm));
+            }
+        }
+    }
+    if segments.is_empty() {
+        return false;
+    }
+
+    let mut flagged: HashSet<(usize, FieldSlot)> = HashSet::new();
+    for sep in ["", " "] {
+        let mut joined = String::new();
+        let mut ranges: Vec<(usize, usize, usize, FieldSlot)> = Vec::with_capacity(segments.len());
+        for (seg_i, (elem_idx, slot, text)) in segments.iter().enumerate() {
+            if seg_i > 0 && !sep.is_empty() {
+                joined.push_str(sep);
+            }
+            let start = joined.len();
+            joined.push_str(text);
+            let end = joined.len();
+            ranges.push((start, end, *elem_idx, *slot));
+        }
+
+        for needle in &needles {
+            // Only multi-char needles (>= 4 chars) trigger cross-element split matching to avoid
+            // false positives on short 1-3 char values spanning unrelated words.
+            if needle.chars().count() < 4 {
+                continue;
+            }
+            for (m_start, _) in joined.match_indices(needle) {
+                let m_end = m_start + needle.len();
+                for &(r_start, r_end, elem_idx, slot) in &ranges {
+                    if r_start < m_end && r_end > m_start {
+                        flagged.insert((elem_idx, slot));
+                    }
+                }
+            }
+        }
+    }
+
+    if flagged.is_empty() {
+        return false;
+    }
+
+    for (elem_idx, slot) in flagged {
+        if let Some(el) = elements.get_mut(elem_idx) {
+            match slot {
+                FieldSlot::Text => el["text"] = Value::String(replacement.to_owned()),
+                FieldSlot::Name => el["name"] = Value::String(replacement.to_owned()),
+                FieldSlot::FieldValue => {
+                    if let Some(field) = el.get_mut("field").and_then(Value::as_object_mut) {
+                        field.insert("value".to_owned(), Value::String(replacement.to_owned()));
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Redacts a form element's value for browser snapshots: any element ever tracked as
+/// `type="password"` or sensitive `autocomplete` (even after JS toggles `type` to `"text"`/`"tel"`)
+/// is unconditionally replaced with `[redacted]`.
+pub fn redact_snapshot_form_value(
+    value: &str,
+    was_ever_sensitive: bool,
+    secrets: &[String],
+) -> String {
+    if was_ever_sensitive {
+        return SNAPSHOT_REDACTED.to_owned();
+    }
+    if super::redact::contains_luhn_card_number(value) {
+        return SNAPSHOT_REDACTED.to_owned();
+    }
+    redact_normalized_secrets(value, secrets, SNAPSHOT_REDACTED)
+}

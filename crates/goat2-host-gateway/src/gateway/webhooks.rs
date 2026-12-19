@@ -38,6 +38,9 @@ use crate::secrets::approval_values::ApprovalValues;
 mod signing;
 mod verify;
 
+#[cfg(test)]
+mod tests;
+
 pub use signing::{
     REDACTED_WEBHOOK_CREDENTIAL, compute_github_signature, compute_slack_signature,
     compute_webhook_signature, is_webhook_credential_name, scrub_webhook_headers,
@@ -120,6 +123,8 @@ pub enum WebhookGatewayError {
     InvalidConfig(&'static str),
     #[error("unknown webhook endpoint")]
     UnknownEndpoint,
+    #[error("webhook endpoint has no stored secret")]
+    MissingSecret,
     #[error("failed to persist webhook gateway state ({0})")]
     Storage(&'static str),
 }
@@ -141,6 +146,12 @@ pub enum WebhookAuthScheme {
     /// Slack webhook scheme: `X-Slack-Signature: v0=<hex>` and `X-Slack-Request-Timestamp`
     /// (strict Unix seconds within replay window), HMAC-SHA256 over `"v0:{timestamp}:{raw_body}"`.
     Slack,
+    /// HMAC-SHA256 over the raw body using the configured header, prefix, and encoding.
+    BodyHmac,
+    /// Standard Webhooks (Svix compatible) timestamped HMAC over `"{id}.{timestamp}.{body}"`.
+    StandardWebhooks,
+    /// A shared secret supplied by the internal route, a Bearer header, or `X-Webhook-Secret`.
+    BearerOrPathSecret,
 }
 
 impl WebhookAuthScheme {
@@ -149,8 +160,19 @@ impl WebhookAuthScheme {
             Self::Standard => 0,
             Self::GitHub => 1,
             Self::Slack => 2,
+            Self::BodyHmac => 3,
+            Self::StandardWebhooks => 4,
+            Self::BearerOrPathSecret => 5,
         }
     }
+}
+
+/// Wire-safe endpoint fields accepted by [`WebhookIngressGateway::sync_endpoint`].
+#[derive(Debug, Clone)]
+pub struct WebhookEndpointSpec {
+    pub config: WebhookIngressConfig,
+    pub scheme: WebhookAuthScheme,
+    pub timestamp_in_signed_payload: bool,
 }
 
 /// Registered webhook endpoint pairing wire-safe metadata with its redacted signing secret.
@@ -219,6 +241,73 @@ impl WebhookEndpoint {
         }
     }
 
+    /// Create an endpoint that authenticates an HMAC-SHA256 signature over the raw body.
+    pub fn body_hmac(
+        webhook_id: impl Into<String>,
+        secret: WebhookSecret,
+        header: String,
+        prefix: Option<String>,
+        encoding: WebhookSignatureEncoding,
+    ) -> Self {
+        Self {
+            config: WebhookIngressConfig {
+                webhook_id: webhook_id.into(),
+                signature_header: header,
+                timestamp_header: "x-webhook-timestamp".to_owned(),
+                signature_prefix: prefix,
+                encoding,
+                replay_window_secs: 300,
+                max_payload_bytes: 1_048_576,
+                rate_limit_per_minute: 60,
+                held: false,
+            },
+            secret,
+            timestamp_in_signed_payload: false,
+            scheme: WebhookAuthScheme::BodyHmac,
+        }
+    }
+
+    /// Create a Standard Webhooks endpoint. Use [`decode_standard_webhooks_secret`] for `whsec_`
+    /// encoded secrets.
+    pub fn standard_webhooks(webhook_id: impl Into<String>, secret: WebhookSecret) -> Self {
+        Self {
+            config: WebhookIngressConfig {
+                webhook_id: webhook_id.into(),
+                signature_header: "webhook-signature".to_owned(),
+                timestamp_header: "webhook-timestamp".to_owned(),
+                signature_prefix: None,
+                encoding: WebhookSignatureEncoding::Base64,
+                replay_window_secs: 300,
+                max_payload_bytes: 1_048_576,
+                rate_limit_per_minute: 60,
+                held: false,
+            },
+            secret,
+            timestamp_in_signed_payload: true,
+            scheme: WebhookAuthScheme::StandardWebhooks,
+        }
+    }
+
+    /// Create an endpoint authenticated by a path, Bearer, or `X-Webhook-Secret` shared secret.
+    pub fn bearer_or_path_secret(webhook_id: impl Into<String>, secret: WebhookSecret) -> Self {
+        Self {
+            config: WebhookIngressConfig {
+                webhook_id: webhook_id.into(),
+                signature_header: "authorization".to_owned(),
+                timestamp_header: "x-webhook-timestamp".to_owned(),
+                signature_prefix: None,
+                encoding: WebhookSignatureEncoding::Hex,
+                replay_window_secs: 300,
+                max_payload_bytes: 1_048_576,
+                rate_limit_per_minute: 60,
+                held: false,
+            },
+            secret,
+            timestamp_in_signed_payload: false,
+            scheme: WebhookAuthScheme::BearerOrPathSecret,
+        }
+    }
+
     /// Configure the verification scheme for this endpoint.
     pub fn with_scheme(mut self, scheme: WebhookAuthScheme) -> Self {
         self.scheme = scheme;
@@ -226,6 +315,10 @@ impl WebhookEndpoint {
             WebhookAuthScheme::GitHub => self.timestamp_in_signed_payload = false,
             WebhookAuthScheme::Slack => self.timestamp_in_signed_payload = true,
             WebhookAuthScheme::Standard => {}
+            WebhookAuthScheme::BodyHmac | WebhookAuthScheme::BearerOrPathSecret => {
+                self.timestamp_in_signed_payload = false;
+            }
+            WebhookAuthScheme::StandardWebhooks => self.timestamp_in_signed_payload = true,
         }
         self
     }
@@ -236,6 +329,56 @@ impl WebhookEndpoint {
         self.timestamp_in_signed_payload = enabled;
         self
     }
+}
+
+/// Decode a Standard Webhooks base64 secret, accepting the conventional `whsec_` prefix.
+pub fn decode_standard_webhooks_secret(raw: &str) -> Result<WebhookSecret, WebhookGatewayError> {
+    const INVALID: &str = "standard webhooks secret must be base64, optionally prefixed whsec_";
+    let encoded = raw.trim().strip_prefix("whsec_").unwrap_or(raw.trim());
+    let decoded = BASE64_STANDARD
+        .decode(encoded)
+        .map_err(|_| WebhookGatewayError::InvalidConfig(INVALID))?;
+    if decoded.is_empty() {
+        return Err(WebhookGatewayError::InvalidConfig(INVALID));
+    }
+    WebhookSecret::new(decoded).map_err(|_| WebhookGatewayError::InvalidConfig(INVALID))
+}
+
+/// Compared (constant time) against a path secret sent to an unknown hook, so that answer takes
+/// the same work as a wrong token.
+pub const UNKNOWN_HOOK_TOKEN: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Build the gateway request from an HTTP ingress (`/v1/hooks/{id}` or `/v1/hooks/{id}/{secret}`).
+/// `headers` yields each name with its value (`None`: not visible ASCII). `None` (HTTP 400) when
+/// a value is unreadable, a name repeats, or the sender set an `x-goat-internal-*` header. The
+/// stored path is always `/v1/hooks/{id}` (never the URL token, GOAT 1 parity); the path secret
+/// reaches verification only as `x-goat-internal-path-secret`, which storage drops.
+pub fn inbound_request<'a>(
+    id: String,
+    path_secret: Option<String>,
+    headers: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    query: Option<&str>,
+    body: Vec<u8>,
+) -> Option<InboundWebhookRequest> {
+    let mut values = BTreeMap::new();
+    for (name, value) in headers {
+        if name.starts_with("x-goat-internal-") {
+            return None;
+        }
+        if values.insert(name.to_owned(), value?.to_owned()).is_some() {
+            return None;
+        }
+    }
+    values.insert("x-goat-internal-path".into(), format!("/v1/hooks/{id}"));
+    if let Some(secret) = path_secret {
+        values.insert("x-goat-internal-path-secret".into(), secret);
+    }
+    values.insert(
+        "x-goat-internal-query".into(),
+        query.unwrap_or_default().to_owned(),
+    );
+    Some(InboundWebhookRequest::new(id, values, body))
 }
 
 /// Inbound HTTP webhook delivery to be verified by [WebhookIngressGateway].
@@ -572,9 +715,17 @@ impl WebhookIngressGateway {
     /// preserving its active rate-limit window and replay cache so recent deliveries cannot be
     /// replayed across updates.
     pub fn register_endpoint(&self, endpoint: WebhookEndpoint) -> Result<(), WebhookGatewayError> {
-        validate_endpoint(&endpoint)?;
         let webhook_id = endpoint.config.webhook_id.clone();
         let _endpoint_guard = self.endpoint_guard(&webhook_id);
+        self.register_endpoint_guarded(endpoint)
+    }
+
+    fn register_endpoint_guarded(
+        &self,
+        endpoint: WebhookEndpoint,
+    ) -> Result<(), WebhookGatewayError> {
+        validate_endpoint(&endpoint)?;
+        let webhook_id = endpoint.config.webhook_id.clone();
         if let Some(store) = &self.store {
             store
                 .upsert_webhook_endpoint(&endpoint)
@@ -589,6 +740,41 @@ impl WebhookIngressGateway {
                 .insert(webhook_id, EndpointState::new(endpoint));
         }
         Ok(())
+    }
+
+    /// Register or update an endpoint, optionally retaining its currently registered secret.
+    pub fn sync_endpoint(
+        &self,
+        endpoint: WebhookEndpointSpec,
+        secret: Option<WebhookSecret>,
+    ) -> Result<(), WebhookGatewayError> {
+        let webhook_id = endpoint.config.webhook_id.clone();
+        let _endpoint_guard = self.endpoint_guard(&webhook_id);
+        let secret = match secret {
+            Some(secret) => secret,
+            None => {
+                let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                state
+                    .endpoints
+                    .get(&webhook_id)
+                    .map(|entry| entry.endpoint.secret.clone())
+                    .ok_or(WebhookGatewayError::MissingSecret)?
+            }
+        };
+        self.register_endpoint_guarded(WebhookEndpoint {
+            config: endpoint.config,
+            secret,
+            timestamp_in_signed_payload: endpoint.timestamp_in_signed_payload,
+            scheme: endpoint.scheme,
+        })
+    }
+
+    /// Return the registered endpoint IDs in deterministic order.
+    pub fn endpoint_ids(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut ids: Vec<String> = state.endpoints.keys().cloned().collect();
+        ids.sort();
+        ids
     }
 
     #[cfg(test)]
@@ -740,6 +926,20 @@ fn validate_endpoint(endpoint: &WebhookEndpoint) -> Result<(), WebhookGatewayErr
                 ));
             }
         }
+        WebhookAuthScheme::BodyHmac => {}
+        WebhookAuthScheme::StandardWebhooks => {
+            if cfg.encoding != WebhookSignatureEncoding::Base64 {
+                return Err(WebhookGatewayError::InvalidConfig(
+                    "Standard Webhooks scheme requires base64 signature encoding",
+                ));
+            }
+            if cfg.signature_prefix.is_some() {
+                return Err(WebhookGatewayError::InvalidConfig(
+                    "Standard Webhooks scheme requires no signature prefix",
+                ));
+            }
+        }
+        WebhookAuthScheme::BearerOrPathSecret => {}
     }
     if !(MIN_REPLAY_WINDOW_SECS..=MAX_REPLAY_WINDOW_SECS).contains(&cfg.replay_window_secs) {
         return Err(WebhookGatewayError::InvalidConfig(

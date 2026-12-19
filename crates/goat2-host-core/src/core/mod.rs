@@ -828,7 +828,8 @@ pub struct Inner {
     diagnostics: Option<crate::diagnostics::HostDiagnostics>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
-    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Finished ones are dropped as new ones are tracked ([host_threads::TrackedTasks]).
+    tasks: Mutex<host_threads::TrackedTasks>,
     /// Merge commands must finish their blocking receipt operations before shutdown returns.
     merge_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     shutdown_lock: tokio::sync::Mutex<()>,

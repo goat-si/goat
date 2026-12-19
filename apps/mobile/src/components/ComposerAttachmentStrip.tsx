@@ -19,6 +19,7 @@ import { AppText as Text } from "./ui/AppText";
 import { useSafeGT } from "../i18n/safeGT";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import {
+  composerAttachmentInlineUri,
   isFileBackedComposerAttachment,
   type DraftComposerAttachment,
   type DraftComposerFileAttachment,
@@ -188,7 +189,10 @@ function useComposerImagePreviewUri(attachment: DraftComposerImageAttachment): s
   const { id, fileUri, previewUri } = attachment;
   const [rebased, setRebased] = useState<{ fileUri: string; uri: string } | null>(null);
   const [materialized, setMaterialized] = useState<{ id: string; uri: string | null } | null>(null);
-  const inlinePreview = fileUri === undefined && previewUri.startsWith("data:");
+  // Bytes held in the draft win over a previewUri file, which older builds left in a picker cache
+  // folder that the stale temp sweep empties after a day.
+  const inlineSource = composerAttachmentInlineUri(attachment) ?? previewUri;
+  const inlinePreview = fileUri === undefined && inlineSource.startsWith("data:");
   useEffect(() => {
     if (fileUri === undefined) return;
     let cancelled = false;
@@ -202,7 +206,7 @@ function useComposerImagePreviewUri(attachment: DraftComposerImageAttachment): s
   useEffect(() => {
     if (!inlinePreview) return;
     let cancelled = false;
-    void materializeDataUrlPreview(id, previewUri)
+    void materializeDataUrlPreview(id, inlineSource)
       .then((uri) => {
         if (!cancelled && uri !== null) setMaterialized({ id, uri });
       })
@@ -213,14 +217,14 @@ function useComposerImagePreviewUri(attachment: DraftComposerImageAttachment): s
     return () => {
       cancelled = true;
     };
-  }, [id, inlinePreview, previewUri]);
+  }, [id, inlinePreview, inlineSource]);
   if (fileUri !== undefined && rebased?.fileUri === fileUri) return rebased.uri;
   if (fileUri !== undefined) return previewUri.startsWith("data:") ? fileUri : previewUri;
   if (inlinePreview) {
     if (materialized?.id !== id) return null;
     return (
       materialized.uri ??
-      (previewUri.length <= INLINE_PREVIEW_FALLBACK_MAX_CHARS ? previewUri : null)
+      (inlineSource.length <= INLINE_PREVIEW_FALLBACK_MAX_CHARS ? inlineSource : null)
     );
   }
   return previewUri;

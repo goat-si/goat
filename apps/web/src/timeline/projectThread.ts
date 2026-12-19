@@ -17,11 +17,10 @@ import { workspacePreparationLog } from "@goat2/client-runtime/state/turn-item-p
 import type { ChatAttachment } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../host/firstSeen.ts";
-import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
+import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
 import { botInputNotice, botNoticeText } from "@goat2/client/bot-input-notice";
 import { webT } from "../i18n/index.ts";
-import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../host/wire.ts";
 import { askAnswer } from "../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
@@ -49,6 +48,8 @@ import {
 } from "./childSubagentRows.ts";
 // The timeline draws and finds in the host's folded turns from Goat2ThreadInput.foldedTurns and foldPages (Perf-R6a).
 export { hostFoldedTurnsByRunId, threadFindHistory } from "./messages-timeline/turnFolds.ts";
+import { decodeInto, type DecodeCache } from "./projectThreadDecode.ts";
+export { createDecodeCache, type DecodeCache } from "./projectThreadDecode.ts";
 
 export interface Goat2ThreadInput {
   readonly threadId: string;
@@ -96,6 +97,11 @@ export interface ProjectedThread {
    * item, because the engine item and the host request can use different ids.
    */
   readonly openRequestIds: ReadonlySet<string>;
+  /**
+   * Requests a person answered in the scanned log (`request.resolved` outcome `answered`), keyed like `openRequestIds`.
+   * A question here keeps the message before it out of the work fold (#6296).
+   */
+  readonly answeredRequestIds: ReadonlySet<string>;
   /** Active-branch topology & sibling switcher metadata (EMPTY_BRANCH_PROJECTION on linear threads). */
   readonly branches: ThreadBranchProjection;
 }
@@ -106,39 +112,6 @@ function attachmentMetadata(attachments: readonly ChatAttachment[]) {
 }
 
 type Encoded = EncodedTurnItem;
-
-// v1 wire JSON (ISO date strings) -> v1 types, the same codec v1 uses for JSON payloads.
-const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ProjectedTurnItem));
-
-/**
- * Decoded items of one timeline by item key, reused while the item's encoded form is unchanged. Projecting the lines
- * runs once per new log line and used to decode every item again with v1's schema: with 2,000 items loaded that was
- * most of an appended turn's cost (docs/lanes/goat2_ts_web_perf.md). A reused item also keeps its identity, so v1's
- * incremental timeline entries rebuild only the rows that changed.
- */
-export type DecodeCache = Map<string, { readonly encoded: Encoded; readonly sourceThreadId: string; readonly value: OrchestrationV2ProjectedTurnItem }>;
-export const createDecodeCache = (): DecodeCache => new Map();
-
-/** Structural equality of wire JSON (plain objects, arrays, primitives); anything else compares by identity. */
-function sameWireData(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (!sameWireData(a[i], b[i])) return false;
-    return true;
-  }
-  if (Array.isArray(b)) return false;
-  const pa = Object.getPrototypeOf(a);
-  const pb = Object.getPrototypeOf(b);
-  if ((pa !== Object.prototype && pa !== null) || (pb !== Object.prototype && pb !== null)) return false;
-  const ra = a as Record<string, unknown>;
-  const rb = b as Record<string, unknown>;
-  const keys = Object.keys(ra);
-  if (keys.length !== Object.keys(rb).length) return false;
-  for (const key of keys) if (!Object.hasOwn(rb, key) || !sameWireData(ra[key], rb[key])) return false;
-  return true;
-}
 
 function base(threadId: string, id: string, runId: string | null, at: string, status: string, ordinal: number) {
   return {
@@ -319,11 +292,14 @@ export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput
   addresses: Map<string, HistoryAddress>;
   runs: Map<string, { sourceThreadId: string; originalRunId: string }>;
   decorationKeys: Map<string, string>;
+  /** Every source's answered request ids (#6296). Items keep their own request id, so a question inherited by a fork matches. */
+  answeredRequestIds: Set<string>;
 } {
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
   const addresses = new Map<string, HistoryAddress>();
   const runs = new Map<string, { sourceThreadId: string; originalRunId: string }>();
   const decorationKeys = new Map<string, string>();
+  const answeredRequestIds = new Set<string>();
   for (const source of sources) {
     const bySeq = new Map<number, LogLine>();
     for (const line of source.contextLines ?? []) bySeq.set(line.seq, line);
@@ -331,6 +307,15 @@ export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput
     const lines = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
     const projected = source.projected ?? projectGoat2Lines(source.threadId, lines);
     const qualify = (id: string) => qualifyHistoryId(source.threadId, id);
+    // A request id stays as the item's own; a `runId/itemId` key takes the qualified run and item the composed item has.
+    for (const id of projected.answeredRequestIds) {
+      answeredRequestIds.add(id);
+      const slash = id.indexOf("/");
+      if (slash > 0) {
+        const runId = id.slice(0, slash);
+        answeredRequestIds.add(`${qualify(runId)}/${qualifyHistoryItemId(source.threadId, id.slice(slash + 1), runId)}`);
+      }
+    }
     const owners = new ItemIdOwners();
     const originalItems = new Map<string, { itemId: string; runId: string | null; messageId?: string }>();
     for (const line of lines) {
@@ -356,7 +341,7 @@ export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput
       visibleTurnItems.push({ ...row, position: visibleTurnItems.length, visibility: source.inherited ? "inherited" : row.visibility, sourceItemId: id, item: qualified } as OrchestrationV2ProjectedTurnItem);
     }
   }
-  return { visibleTurnItems, addresses, runs, decorationKeys };
+  return { visibleTurnItems, addresses, runs, decorationKeys, answeredRequestIds };
 }
 
 /**
@@ -487,6 +472,13 @@ export function projectGoat2Lines(
   };
   const noteClosed = (requestId: string) => {
     openByRequestId.delete(requestId);
+  };
+  // A host request item carries no answer, so the answer is known from its request.resolved line alone.
+  const answeredRequestIds = new Set<string>();
+  const noteAnswered = (requestId: string) => {
+    answeredRequestIds.add(requestId);
+    const open = openByRequestId.get(requestId);
+    if (open !== undefined && open.itemId !== null) answeredRequestIds.add(`${open.runId ?? ""}/${open.itemId}`);
   };
   const ask = (r: RequestOpened, at: string) => {
     if (isComputerUseTimelineRequest(r)) return;
@@ -842,6 +834,7 @@ export function projectGoat2Lines(
         ask(line, line.at);
         break;
       case "request.resolved": {
+        if (line.outcome === "answered") noteAnswered(line.requestId);
         noteClosed(line.requestId);
         const cuaEntry = cuaHistory.onResolved(line, activeRunId);
         if (cuaEntry) {
@@ -888,7 +881,7 @@ export function projectGoat2Lines(
     openRequestIds.add(requestId);
     if (open.itemId !== null) openRequestIds.add(`${open.runId ?? ""}/${open.itemId}`);
   }
-  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, openRequestIds, branches, nextOrdinal: ordinal, itemOwners: owners, botThread, postResultRunIds };
+  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, openRequestIds, answeredRequestIds, branches, nextOrdinal: ordinal, itemOwners: owners, botThread, postResultRunIds };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */
@@ -945,32 +938,4 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
   const undecodable = [...projected.undecodable];
   decodeInto(threadId, order, projected.visibleTurnItems.length + projected.undecodable.length, visibleTurnItems, undecodable);
   return { ...projected, visibleTurnItems, undecodable };
-}
-
-function decodeInto(
-  threadId: string,
-  order: ReadonlyArray<Encoded>,
-  firstPosition: number,
-  visibleTurnItems: OrchestrationV2ProjectedTurnItem[],
-  undecodable: { itemId: string; message: string }[],
-  cache?: DecodeCache,
-) {
-  order.forEach((item, i) => {
-    const position = firstPosition + i;
-    const hit = cache?.get(item.id);
-    if (cache && hit && hit.sourceThreadId === threadId && sameWireData(hit.encoded, item)) {
-      const value = hit.value.position === position ? hit.value : { ...hit.value, position } as OrchestrationV2ProjectedTurnItem;
-      if (value !== hit.value) cache.set(item.id, { ...hit, value });
-      visibleTurnItems.push(value);
-      return;
-    }
-    const exit = decode({ position, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item });
-    if (exit._tag === "Success") {
-      visibleTurnItems.push(exit.value);
-      cache?.set(item.id, { encoded: item, sourceThreadId: threadId, value: exit.value });
-    } else {
-      cache?.delete(item.id);
-      undecodable.push({ itemId: item.id, message: String(exit.cause) });
-    }
-  });
 }

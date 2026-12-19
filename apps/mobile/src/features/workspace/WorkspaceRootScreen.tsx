@@ -346,8 +346,23 @@ function WorkspaceRootBody(props: {
     ),
     [width, navigation],
   );
-  const renderAccountHeaderLeft = useCallback(
-    () => <AccountAvatarButton label={demoEnabled ? demo.accountName : "G"} onPress={openAccountMenu} />,
+  // A custom leading item of its own: the avatar is the control, so UIKit's shared glass capsule
+  // stays off (IMG_1048: the legacy headerLeft item kept it and drew a lopsided white oval).
+  const renderAccountHeaderLeftItems = useCallback(
+    () => [
+      {
+        type: "custom" as const,
+        identifier: "workspace-account",
+        hidesSharedBackground: true,
+        element: (
+          <AccountAvatarButton
+            variant="nativeHeader"
+            label={demoEnabled ? demo.accountName : "G"}
+            onPress={openAccountMenu}
+          />
+        ),
+      },
+    ],
     [demo.accountName, demoEnabled, openAccountMenu],
   );
   // Settings is a workspace tab too; its list takes the place of the selected tab's.
@@ -425,6 +440,8 @@ function WorkspaceRootBody(props: {
               enabled.length,
               usesCustomHeader,
               demoEnabled,
+              // The leading item's initial: header factories compare by source, so a rename needs this.
+              demoEnabled ? demo.accountName : "G",
               nativeTitle,
             ]}
             options={{
@@ -438,9 +455,8 @@ function WorkspaceRootBody(props: {
               ...(enabled.length === 0
                 ? { headerSearchBarOptions: undefined, unstable_headerRightItems: () => [] }
                 : {}),
-              headerLeft: !settingsOpen && !usesCustomHeader ? renderAccountHeaderLeft : undefined,
               unstable_headerLeftItems:
-                settingsOpen || usesCustomHeader ? () => [] : undefined,
+                settingsOpen || usesCustomHeader ? () => [] : renderAccountHeaderLeftItems,
               headerTitle:
                 !usesCustomHeader && (sidebarNavigation || !settingsOpen)
                   ? renderHeaderTitle

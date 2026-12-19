@@ -86,163 +86,56 @@ impl WebhookIngressGateway {
             }
         };
 
-        // 3. Signature header presence, prefix, and 32-byte encoding validation (BEFORE `held`,
-        //    BEFORE authenticated rate limit, BEFORE timestamp checks, and BEFORE consulting
-        //    `unauth_ip_windows` so validly signed traffic from a shared IP pool is never DoSed).
-        let (sig_header, sig_prefix, sig_encoding, ts_header, replay_window_secs, ts_in_signed) = {
-            let ep = &state.endpoints[&req.webhook_id].endpoint;
-            (
-                ep.config.signature_header.clone(),
-                ep.config.signature_prefix.clone(),
-                ep.config.encoding,
-                ep.config.timestamp_header.clone(),
-                ep.config.replay_window_secs,
-                ep.timestamp_in_signed_payload,
-            )
-        };
-
-        let sig_raw = match lookup_header_ci(&req.headers, &sig_header) {
-            HeaderLookup::Missing => {
-                return Ok(unauth_rejection(
+        // 3-5. Authenticate before revealing hold state or consuming authenticated rate budget.
+        let endpoint = state.endpoints[&req.webhook_id].endpoint.clone();
+        let signed_key = match scheme {
+            WebhookAuthScheme::StandardWebhooks => {
+                match self.authenticate_standard_webhooks(
                     &mut state,
+                    req,
+                    &endpoint,
                     source_ip,
-                    &req.webhook_id,
-                    delivery_id_raw,
+                    delivery_id_raw.as_deref(),
                     now_ms,
-                    WebhookIngressVerdict::RejectedMissingSignature,
-                    "webhook signature header is missing",
-                ));
-            }
-            HeaderLookup::Duplicate => {
-                return Ok(unauth_rejection(
-                    &mut state,
-                    source_ip,
-                    &req.webhook_id,
-                    delivery_id_raw,
-                    now_ms,
-                    WebhookIngressVerdict::RejectedInvalidSignature,
-                    "webhook signature header is ambiguous",
-                ));
-            }
-            HeaderLookup::Single("") => {
-                return Ok(unauth_rejection(
-                    &mut state,
-                    source_ip,
-                    &req.webhook_id,
-                    delivery_id_raw,
-                    now_ms,
-                    WebhookIngressVerdict::RejectedMissingSignature,
-                    "webhook signature header is empty",
-                ));
-            }
-            HeaderLookup::Single(value) => value,
-        };
-
-        let encoded_sig = match sig_prefix.as_deref() {
-            Some(prefix) => match sig_raw.strip_prefix(prefix) {
-                Some(rest) => rest,
-                None => {
-                    return Ok(unauth_rejection(
-                        &mut state,
-                        source_ip,
-                        &req.webhook_id,
-                        delivery_id_raw,
-                        now_ms,
-                        WebhookIngressVerdict::RejectedInvalidSignature,
-                        "webhook signature prefix mismatch",
-                    ));
+                ) {
+                    Ok(proof) => Some(signed_replay_key(
+                        scheme,
+                        Some(&proof.timestamp),
+                        &proof.tag,
+                        &req.body,
+                    )),
+                    Err(decision) => return Ok(decision),
                 }
-            },
-            None => sig_raw,
-        };
-
-        let Some(decoded_sig) = decode_signature_32(encoded_sig, sig_encoding) else {
-            return Ok(unauth_rejection(
-                &mut state,
-                source_ip,
-                &req.webhook_id,
-                delivery_id_raw,
-                now_ms,
-                WebhookIngressVerdict::RejectedInvalidSignature,
-                "webhook signature encoding or length is invalid",
-            ));
-        };
-
-        // 4. Replay-window timestamp validation for timestamped schemes (`Standard`, `Slack`).
-        //    GitHub does not carry a timestamp header and skips this check.
-        //    Runs BEFORE `held` and BEFORE authenticated rate limit so responses never leak `held`.
-        let timestamp_raw: Option<&str> = match scheme {
-            WebhookAuthScheme::GitHub => None,
-            WebhookAuthScheme::Standard | WebhookAuthScheme::Slack => {
-                let raw = match lookup_header_ci(&req.headers, &ts_header) {
-                    HeaderLookup::Single(value) => value,
-                    HeaderLookup::Missing | HeaderLookup::Duplicate => {
-                        return Ok(unauth_rejection(
-                            &mut state,
-                            source_ip,
-                            &req.webhook_id,
-                            delivery_id_raw,
-                            now_ms,
-                            WebhookIngressVerdict::RejectedTimestampOutOfWindow,
-                            "webhook timestamp header missing or ambiguous",
-                        ));
+            }
+            WebhookAuthScheme::BearerOrPathSecret => {
+                self.hmac_evaluations.fetch_add(1, Ordering::Relaxed);
+                if !verify_bearer_or_path_secret(req, &endpoint.secret) {
+                    if let Some(ip) = source_ip {
+                        let _ = state.record_unauth_ip_failure_and_check_limit(ip, now_ms);
                     }
-                };
-                let Some(ts_secs) = parse_strict_unix_seconds(raw) else {
-                    return Ok(unauth_rejection(
-                        &mut state,
-                        source_ip,
-                        &req.webhook_id,
-                        delivery_id_raw,
-                        now_ms,
-                        WebhookIngressVerdict::RejectedTimestampOutOfWindow,
-                        "webhook timestamp header is malformed",
-                    ));
-                };
-                let now_secs = (now_ms / 1000) as i64;
-                let replay_window = i64::from(replay_window_secs);
-                if ts_secs < now_secs.saturating_sub(replay_window)
-                    || ts_secs > now_secs.saturating_add(MAX_FUTURE_SKEW_SECS)
-                {
-                    return Ok(unauth_rejection(
-                        &mut state,
-                        source_ip,
-                        &req.webhook_id,
-                        delivery_id_raw,
-                        now_ms,
-                        WebhookIngressVerdict::RejectedTimestampOutOfWindow,
-                        "webhook timestamp is outside the accepted replay window",
-                    ));
+                    return Err(WebhookGatewayError::UnknownEndpoint);
                 }
-                Some(raw)
+                None
+            }
+            _ => {
+                match self.authenticate_configured_hmac(
+                    &mut state,
+                    req,
+                    &endpoint,
+                    source_ip,
+                    delivery_id_raw.as_deref(),
+                    now_ms,
+                ) {
+                    Ok(proof) => Some(signed_replay_key(
+                        scheme,
+                        proof.signed_timestamp.as_deref(),
+                        &proof.tag,
+                        &req.body,
+                    )),
+                    Err(decision) => return Ok(decision),
+                }
             }
         };
-
-        // 5. Constant-time HMAC-SHA256 verification (BEFORE `held`, BEFORE endpoint rate limit,
-        //    and BEFORE consulting `unauth_ip_windows`).
-        self.hmac_evaluations.fetch_add(1, Ordering::Relaxed);
-        let hmac_ok = {
-            let secret = &state.endpoints[&req.webhook_id].endpoint.secret;
-            verify_hmac(
-                scheme,
-                ts_in_signed,
-                secret,
-                timestamp_raw,
-                &req.body,
-                &decoded_sig,
-            )
-        };
-        if !hmac_ok {
-            return Ok(unauth_rejection(
-                &mut state,
-                source_ip,
-                &req.webhook_id,
-                delivery_id_raw,
-                now_ms,
-                WebhookIngressVerdict::RejectedInvalidSignature,
-                "webhook signature verification failed",
-            ));
-        }
 
         // === Authenticated caller proven below this line ===
         let Some(entry) = state.endpoints.get_mut(&req.webhook_id) else {
@@ -267,13 +160,10 @@ impl WebhookIngressGateway {
         //    additional key when present) so changing or stripping an unsigned `delivery_id` or
         //    unsigned timestamp header can never bypass replay protection or poison future IDs.
         entry.prune_replay_cache(now_ms);
-        let signed_ts = match scheme {
-            WebhookAuthScheme::Slack => timestamp_raw,
-            WebhookAuthScheme::Standard if ts_in_signed => timestamp_raw,
-            WebhookAuthScheme::Standard | WebhookAuthScheme::GitHub => None,
-        };
-        let signed_key = signed_replay_key(scheme, signed_ts, &decoded_sig, &req.body);
-        if entry.replay_cache.contains_key(&signed_key) {
+        if signed_key
+            .as_ref()
+            .is_some_and(|key| entry.replay_cache.contains_key(key))
+        {
             return Ok(build_decision(
                 WebhookIngressVerdict::RejectedReplay,
                 &req.webhook_id,
@@ -316,7 +206,8 @@ impl WebhookIngressGateway {
         }
 
         // Fail closed rather than silently evicting live unexpired replay entries when full.
-        let needed_entries = if delivery_key.is_some() { 2 } else { 1 };
+        let needed_entries =
+            usize::from(signed_key.is_some()) + usize::from(delivery_key.is_some());
         if !entry.has_replay_capacity(needed_entries) {
             let earliest_exp = entry.earliest_live_replay_expiry_ms().unwrap_or(now_ms);
             let retry_secs = earliest_exp
@@ -341,24 +232,47 @@ impl WebhookIngressGateway {
         let base_retention_secs = u64::from(entry.endpoint.config.replay_window_secs)
             .saturating_add(MAX_FUTURE_SKEW_SECS as u64)
             .saturating_add(1);
-        let retention_secs = match scheme {
-            WebhookAuthScheme::GitHub => GITHUB_REPLAY_RETENTION_SECS.max(base_retention_secs),
-            WebhookAuthScheme::Standard | WebhookAuthScheme::Slack => base_retention_secs,
+        let signed_retention_secs = match scheme {
+            WebhookAuthScheme::GitHub | WebhookAuthScheme::BodyHmac => {
+                GITHUB_REPLAY_RETENTION_SECS.max(base_retention_secs)
+            }
+            WebhookAuthScheme::Standard
+            | WebhookAuthScheme::Slack
+            | WebhookAuthScheme::StandardWebhooks
+            | WebhookAuthScheme::BearerOrPathSecret => base_retention_secs,
         };
-        let expires_at_ms = now_ms.saturating_add(retention_secs.saturating_mul(1000));
+        let delivery_retention_secs = match scheme {
+            WebhookAuthScheme::BodyHmac
+            | WebhookAuthScheme::StandardWebhooks
+            | WebhookAuthScheme::BearerOrPathSecret => base_retention_secs.max(24 * 3600),
+            WebhookAuthScheme::Standard | WebhookAuthScheme::Slack => base_retention_secs,
+            WebhookAuthScheme::GitHub => signed_retention_secs,
+        };
+        let signed_expires_at_ms =
+            now_ms.saturating_add(signed_retention_secs.saturating_mul(1000));
+        let delivery_expires_at_ms =
+            now_ms.saturating_add(delivery_retention_secs.saturating_mul(1000));
 
         let mut keys_to_persist = Vec::with_capacity(needed_entries);
-        keys_to_persist.push(signed_key.clone());
+        if let Some(key) = &signed_key {
+            keys_to_persist.push((key.clone(), signed_expires_at_ms));
+        }
         if let Some(key) = &delivery_key {
-            keys_to_persist.push(key.clone());
+            keys_to_persist.push((key.clone(), delivery_expires_at_ms));
         }
         drop(state);
         if let Some(store) = &self.store {
-            let mut digest = Sha256::new();
-            digest.update((req.webhook_id.len() as u64).to_be_bytes());
-            digest.update(req.webhook_id.as_bytes());
-            digest.update(signed_key.as_bytes());
-            digest.update(expires_at_ms.to_be_bytes());
+            let outbox_delivery_id = match &signed_key {
+                Some(signed_key) => {
+                    let mut digest = Sha256::new();
+                    digest.update((req.webhook_id.len() as u64).to_be_bytes());
+                    digest.update(req.webhook_id.as_bytes());
+                    digest.update(signed_key.as_bytes());
+                    digest.update(signed_expires_at_ms.to_be_bytes());
+                    format!("whdel-{:x}", digest.finalize())
+                }
+                None => format!("whdel-{}", uuid::Uuid::new_v4()),
+            };
             let raw_path = match lookup_header_ci(&req.headers, "x-goat-internal-path") {
                 HeaderLookup::Single(value) => value.to_owned(),
                 HeaderLookup::Missing | HeaderLookup::Duplicate => String::new(),
@@ -367,17 +281,25 @@ impl WebhookIngressGateway {
                 HeaderLookup::Single(value) => value,
                 HeaderLookup::Missing | HeaderLookup::Duplicate => "",
             };
+            let mut headers =
+                scrub_webhook_headers(&req.headers, Some(&endpoint.config.signature_header));
+            headers.remove("x-goat-event-type");
+            if scheme == WebhookAuthScheme::StandardWebhooks
+                && let Some(event_type) = standard_webhooks_event_type(&req.body)
+            {
+                headers.insert("x-goat-event-type".to_owned(), event_type);
+            }
             let delivery = PendingWebhook {
-                delivery_id: format!("whdel-{:x}", digest.finalize()),
+                delivery_id: outbox_delivery_id,
                 webhook_id: req.webhook_id.clone(),
                 body: req.body.clone(),
-                headers: scrub_webhook_headers(&req.headers, Some(&sig_header)),
+                headers,
                 path: raw_path,
                 query: scrub_webhook_query(raw_query),
                 received_at_ms: now_ms,
             };
             if !store
-                .enqueue_webhook(&delivery, &keys_to_persist, expires_at_ms, now_ms)
+                .enqueue_webhook_with_replay_expirations(&delivery, &keys_to_persist, now_ms)
                 .map_err(|err| WebhookGatewayError::Storage(err.kind()))?
             {
                 return Ok(build_decision(
@@ -398,9 +320,11 @@ impl WebhookIngressGateway {
             return Err(WebhookGatewayError::UnknownEndpoint);
         };
         entry.rate_window.push_back(now_ms);
-        entry.record_replay_key(signed_key, expires_at_ms);
+        if let Some(key) = signed_key {
+            entry.record_replay_key(key, signed_expires_at_ms);
+        }
         if let Some(key) = delivery_key {
-            entry.record_replay_key(key, expires_at_ms);
+            entry.record_replay_key(key, delivery_expires_at_ms);
         }
 
         Ok(build_decision(
@@ -412,6 +336,262 @@ impl WebhookIngressGateway {
             "webhook delivery verified",
         ))
     }
+
+    fn authenticate_configured_hmac(
+        &self,
+        state: &mut GatewayState,
+        req: &InboundWebhookRequest,
+        endpoint: &WebhookEndpoint,
+        source_ip: Option<&str>,
+        delivery_id: Option<&str>,
+        now_ms: u64,
+    ) -> Result<ConfiguredHmacProof, WebhookIngressDecision> {
+        let reject =
+            |state: &mut GatewayState, verdict: WebhookIngressVerdict, reason: &'static str| {
+                unauth_rejection(
+                    state,
+                    source_ip,
+                    &req.webhook_id,
+                    delivery_id.map(str::to_owned),
+                    now_ms,
+                    verdict,
+                    reason,
+                )
+            };
+        let cfg = &endpoint.config;
+        let sig_raw = match lookup_header_ci(&req.headers, &cfg.signature_header) {
+            HeaderLookup::Missing => {
+                return Err(reject(
+                    state,
+                    WebhookIngressVerdict::RejectedMissingSignature,
+                    "webhook signature header is missing",
+                ));
+            }
+            HeaderLookup::Duplicate => {
+                return Err(reject(
+                    state,
+                    WebhookIngressVerdict::RejectedInvalidSignature,
+                    "webhook signature header is ambiguous",
+                ));
+            }
+            HeaderLookup::Single("") => {
+                return Err(reject(
+                    state,
+                    WebhookIngressVerdict::RejectedMissingSignature,
+                    "webhook signature header is empty",
+                ));
+            }
+            HeaderLookup::Single(value) => value,
+        };
+        let encoded_sig = match cfg.signature_prefix.as_deref() {
+            Some(prefix) => match sig_raw.strip_prefix(prefix) {
+                Some(rest) => rest,
+                None => {
+                    return Err(reject(
+                        state,
+                        WebhookIngressVerdict::RejectedInvalidSignature,
+                        "webhook signature prefix mismatch",
+                    ));
+                }
+            },
+            None => sig_raw,
+        };
+        let Some(tag) = decode_signature_32(encoded_sig, cfg.encoding) else {
+            return Err(reject(
+                state,
+                WebhookIngressVerdict::RejectedInvalidSignature,
+                "webhook signature encoding or length is invalid",
+            ));
+        };
+
+        let timestamp_raw = match endpoint.scheme {
+            WebhookAuthScheme::Standard | WebhookAuthScheme::Slack => {
+                let raw = match lookup_header_ci(&req.headers, &cfg.timestamp_header) {
+                    HeaderLookup::Single(value) => value,
+                    HeaderLookup::Missing | HeaderLookup::Duplicate => {
+                        return Err(reject(
+                            state,
+                            WebhookIngressVerdict::RejectedTimestampOutOfWindow,
+                            "webhook timestamp header missing or ambiguous",
+                        ));
+                    }
+                };
+                validate_timestamp_window(raw, now_ms, cfg.replay_window_secs).map_err(
+                    |reason| {
+                        reject(
+                            state,
+                            WebhookIngressVerdict::RejectedTimestampOutOfWindow,
+                            reason,
+                        )
+                    },
+                )?;
+                Some(raw)
+            }
+            WebhookAuthScheme::GitHub
+            | WebhookAuthScheme::BodyHmac
+            | WebhookAuthScheme::StandardWebhooks
+            | WebhookAuthScheme::BearerOrPathSecret => None,
+        };
+
+        self.hmac_evaluations.fetch_add(1, Ordering::Relaxed);
+        if !verify_hmac(
+            endpoint.scheme,
+            endpoint.timestamp_in_signed_payload,
+            &endpoint.secret,
+            timestamp_raw,
+            &req.body,
+            &tag,
+        ) {
+            return Err(reject(
+                state,
+                WebhookIngressVerdict::RejectedInvalidSignature,
+                "webhook signature verification failed",
+            ));
+        }
+        let signed_timestamp = match endpoint.scheme {
+            WebhookAuthScheme::Slack => timestamp_raw.map(str::to_owned),
+            WebhookAuthScheme::Standard if endpoint.timestamp_in_signed_payload => {
+                timestamp_raw.map(str::to_owned)
+            }
+            _ => None,
+        };
+        Ok(ConfiguredHmacProof {
+            tag,
+            signed_timestamp,
+        })
+    }
+
+    fn authenticate_standard_webhooks(
+        &self,
+        state: &mut GatewayState,
+        req: &InboundWebhookRequest,
+        endpoint: &WebhookEndpoint,
+        source_ip: Option<&str>,
+        delivery_id: Option<&str>,
+        now_ms: u64,
+    ) -> Result<StandardWebhooksProof, WebhookIngressDecision> {
+        let reject =
+            |state: &mut GatewayState, verdict: WebhookIngressVerdict, reason: &'static str| {
+                unauth_rejection(
+                    state,
+                    source_ip,
+                    &req.webhook_id,
+                    delivery_id.map(str::to_owned),
+                    now_ms,
+                    verdict,
+                    reason,
+                )
+            };
+        let message_id = match lookup_aliased_header(&req.headers, "webhook-id", "svix-id") {
+            HeaderLookup::Single(value) if !value.is_empty() => value,
+            HeaderLookup::Missing | HeaderLookup::Single(_) => {
+                return Err(reject(
+                    state,
+                    WebhookIngressVerdict::RejectedMissingSignature,
+                    "standard webhooks message id is missing",
+                ));
+            }
+            HeaderLookup::Duplicate => {
+                return Err(reject(
+                    state,
+                    WebhookIngressVerdict::RejectedInvalidSignature,
+                    "standard webhooks message id is ambiguous",
+                ));
+            }
+        };
+        let signature =
+            match lookup_aliased_header(&req.headers, "webhook-signature", "svix-signature") {
+                HeaderLookup::Single(value) if !value.is_empty() => value,
+                HeaderLookup::Missing | HeaderLookup::Single(_) => {
+                    return Err(reject(
+                        state,
+                        WebhookIngressVerdict::RejectedMissingSignature,
+                        "standard webhooks signature is missing",
+                    ));
+                }
+                HeaderLookup::Duplicate => {
+                    return Err(reject(
+                        state,
+                        WebhookIngressVerdict::RejectedInvalidSignature,
+                        "standard webhooks signature is ambiguous",
+                    ));
+                }
+            };
+        let timestamp =
+            match lookup_aliased_header(&req.headers, "webhook-timestamp", "svix-timestamp") {
+                HeaderLookup::Single(value) => value,
+                HeaderLookup::Missing => {
+                    return Err(reject(
+                        state,
+                        WebhookIngressVerdict::RejectedTimestampOutOfWindow,
+                        "webhook timestamp header missing or ambiguous",
+                    ));
+                }
+                HeaderLookup::Duplicate => {
+                    return Err(reject(
+                        state,
+                        WebhookIngressVerdict::RejectedInvalidSignature,
+                        "standard webhooks timestamp is ambiguous",
+                    ));
+                }
+            };
+        validate_timestamp_window(timestamp, now_ms, endpoint.config.replay_window_secs).map_err(
+            |reason| {
+                reject(
+                    state,
+                    WebhookIngressVerdict::RejectedTimestampOutOfWindow,
+                    reason,
+                )
+            },
+        )?;
+
+        self.hmac_evaluations.fetch_add(1, Ordering::Relaxed);
+        let mut mac = crate::hmac_key::hmac_sha256(endpoint.secret.as_bytes());
+        mac.update(message_id.as_bytes());
+        mac.update(b".");
+        mac.update(timestamp.as_bytes());
+        mac.update(b".");
+        mac.update(&req.body);
+        let mut matched = None;
+        for entry in signature.split_ascii_whitespace().take(16) {
+            let Some((version, encoded)) = entry.split_once(',') else {
+                continue;
+            };
+            if version != "v1" {
+                continue;
+            }
+            let Ok(decoded) = BASE64_STANDARD.decode(encoded) else {
+                continue;
+            };
+            let Ok(tag) = <[u8; HMAC_SHA256_TAG_LEN]>::try_from(decoded) else {
+                continue;
+            };
+            if mac.clone().verify_slice(&tag).is_ok() {
+                matched = Some(tag);
+            }
+        }
+        let Some(tag) = matched else {
+            return Err(reject(
+                state,
+                WebhookIngressVerdict::RejectedInvalidSignature,
+                "webhook signature verification failed",
+            ));
+        };
+        Ok(StandardWebhooksProof {
+            timestamp: timestamp.to_owned(),
+            tag,
+        })
+    }
+}
+
+struct ConfiguredHmacProof {
+    tag: [u8; HMAC_SHA256_TAG_LEN],
+    signed_timestamp: Option<String>,
+}
+
+struct StandardWebhooksProof {
+    timestamp: String,
+    tag: [u8; HMAC_SHA256_TAG_LEN],
 }
 
 fn unauth_rejection(
@@ -459,7 +639,7 @@ fn verify_hmac(
                 mac.update(body);
             }
         }
-        WebhookAuthScheme::GitHub => {
+        WebhookAuthScheme::GitHub | WebhookAuthScheme::BodyHmac => {
             mac.update(body);
         }
         WebhookAuthScheme::Slack => {
@@ -471,8 +651,95 @@ fn verify_hmac(
             mac.update(b":");
             mac.update(body);
         }
+        WebhookAuthScheme::StandardWebhooks | WebhookAuthScheme::BearerOrPathSecret => {
+            return false;
+        }
     }
     mac.verify_slice(decoded_sig).is_ok()
+}
+
+fn validate_timestamp_window(
+    raw: &str,
+    now_ms: u64,
+    replay_window_secs: u32,
+) -> Result<i64, &'static str> {
+    let Some(ts_secs) = parse_strict_unix_seconds(raw) else {
+        return Err("webhook timestamp header is malformed");
+    };
+    let now_secs = (now_ms / 1000) as i64;
+    let replay_window = i64::from(replay_window_secs);
+    if ts_secs < now_secs.saturating_sub(replay_window)
+        || ts_secs > now_secs.saturating_add(MAX_FUTURE_SKEW_SECS)
+    {
+        return Err("webhook timestamp is outside the accepted replay window");
+    }
+    Ok(ts_secs)
+}
+
+fn verify_bearer_or_path_secret(req: &InboundWebhookRequest, secret: &WebhookSecret) -> bool {
+    let path = lookup_header_ci(&req.headers, "x-goat-internal-path-secret");
+    let authorization = lookup_header_ci(&req.headers, "authorization");
+    let header_secret = lookup_header_ci(&req.headers, "x-webhook-secret");
+    let candidates = [
+        match path {
+            HeaderLookup::Missing => None,
+            HeaderLookup::Single(value) => Some(value.as_bytes()),
+            HeaderLookup::Duplicate => Some(&[] as &[u8]),
+        },
+        match authorization {
+            HeaderLookup::Missing => None,
+            HeaderLookup::Single(value) => {
+                Some(parse_bearer_authorization(value).unwrap_or("").as_bytes())
+            }
+            HeaderLookup::Duplicate => Some(&[] as &[u8]),
+        },
+        match header_secret {
+            HeaderLookup::Missing => None,
+            HeaderLookup::Single(value) => Some(value.as_bytes()),
+            HeaderLookup::Duplicate => Some(&[] as &[u8]),
+        },
+    ];
+    // Keyed digests of equal length: the candidate's tag is checked against the secret's with
+    // the constant-time `verify_slice`, so neither length nor content leaks through timing.
+    let key = Sha256::digest(secret.as_bytes());
+    let expected = {
+        let mut mac = crate::hmac_key::hmac_sha256(&key);
+        mac.update(secret.as_bytes());
+        mac.finalize().into_bytes()
+    };
+    let mut saw_candidate = false;
+    let mut all_match = true;
+    for candidate in candidates.into_iter().flatten() {
+        saw_candidate = true;
+        let mut mac = crate::hmac_key::hmac_sha256(&key);
+        mac.update(candidate);
+        let matches = mac.verify_slice(&expected).is_ok();
+        all_match = matches && all_match;
+    }
+    saw_candidate && all_match
+}
+
+fn parse_bearer_authorization(raw: &str) -> Option<&str> {
+    let (scheme, value) = raw.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer")
+        || value.is_empty()
+        || !value.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return None;
+    }
+    Some(value)
+}
+
+fn standard_webhooks_event_type(body: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let event_type = value.as_object()?.get("type")?.as_str()?;
+    if (1..=128).contains(&event_type.len())
+        && event_type.bytes().all(|b| (0x20..=0x7e).contains(&b))
+    {
+        Some(event_type.to_owned())
+    } else {
+        None
+    }
 }
 
 fn resolve_delivery_id(req: &InboundWebhookRequest, scheme: WebhookAuthScheme) -> DeliveryIdParse {
@@ -485,6 +752,19 @@ fn resolve_delivery_id(req: &InboundWebhookRequest, scheme: WebhookAuthScheme) -
             HeaderLookup::Duplicate => DeliveryIdParse::Invalid,
             HeaderLookup::Single(val) => parse_delivery_id(Some(val)),
         };
+    }
+    if scheme == WebhookAuthScheme::StandardWebhooks {
+        return match lookup_aliased_header(&req.headers, "webhook-id", "svix-id") {
+            HeaderLookup::Single(value) => parse_delivery_id(Some(value)),
+            HeaderLookup::Missing | HeaderLookup::Duplicate => DeliveryIdParse::Valid(None),
+        };
+    }
+    for name in ["Idempotency-Key", "X-Webhook-Id"] {
+        match lookup_header_ci(&req.headers, name) {
+            HeaderLookup::Missing => {}
+            HeaderLookup::Duplicate => return DeliveryIdParse::Invalid,
+            HeaderLookup::Single(value) => return parse_delivery_id(Some(value)),
+        }
     }
     DeliveryIdParse::Valid(None)
 }
@@ -526,6 +806,21 @@ fn lookup_header_ci<'a>(headers: &'a BTreeMap<String, String>, name: &str) -> He
     match found {
         Some(v) => HeaderLookup::Single(v),
         None => HeaderLookup::Missing,
+    }
+}
+
+fn lookup_aliased_header<'a>(
+    headers: &'a BTreeMap<String, String>,
+    primary: &str,
+    alias: &str,
+) -> HeaderLookup<'a> {
+    let primary = lookup_header_ci(headers, primary);
+    let alias = lookup_header_ci(headers, alias);
+    match (primary, alias) {
+        (HeaderLookup::Duplicate, _) | (_, HeaderLookup::Duplicate) => HeaderLookup::Duplicate,
+        (HeaderLookup::Missing, value) | (value, HeaderLookup::Missing) => value,
+        (HeaderLookup::Single(a), HeaderLookup::Single(b)) if a == b => HeaderLookup::Single(a),
+        (HeaderLookup::Single(_), HeaderLookup::Single(_)) => HeaderLookup::Duplicate,
     }
 }
 

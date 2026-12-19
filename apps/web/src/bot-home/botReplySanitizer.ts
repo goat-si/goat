@@ -1,4 +1,8 @@
-import { couldBeBotNoReplyPlaceholderPrefix, isBotNoReplyPlaceholder } from "../host/botNotifyDedup.ts";
+import {
+  couldBeBotNoReplyPlaceholderPrefix,
+  isBotNoReplyPlaceholder,
+  stripLeadingNoReplyEcho,
+} from "../host/botNotifyDedup.ts";
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
 const LEAKED_CLOSE_BY_OPEN: Readonly<Record<string, string>> = {
@@ -58,7 +62,9 @@ function structuralLeakedOpenTag(
       return openTag;
     }
     if (strongContext && trimmedLine.startsWith(openTag)) return openTag;
-    if (trimmedLine.startsWith(`${openTag}[GOAT `)) return openTag;
+    if (trimmedLine.startsWith(openTag) && trimmedLine.slice(openTag.length).trimStart().startsWith("[GOAT ")) {
+      return openTag;
+    }
   }
   return null;
 }
@@ -79,8 +85,18 @@ function isPartialEnvelopeTail(trimmedLine: string): boolean {
  *   `</USER_REQUEST>\n<ADDITIONAL_METADATA>now` or `</USER_REQUEST>\nuser\n<USER_REQ`) never
  *   re-expose the previously stripped block.
  * - Prose mentioning `<USER_REQUEST>` or fenced code examples stay untouched.
+ * - A reply that opens with a placeholder (`NO_REPLY`, a fenced or quoted marker) and a leaked echo before its answer
+ *   (`<USER_REQUEST>`, `<ADDITIONAL_METADATA>`, `<remote_reports>`, GOAT wakes) keeps only the answer, also one on
+ *   the line of the closing tag: the host's live stream cuts the same way (`stripLeadingNoReplyEcho`, verifier findings
+ *   on #6384).
  */
 export function sanitizeBotAssistantText(text: string): string {
+  const answer = stripLeadingNoReplyEcho(text);
+  return answer === text ? stripTrailingLeakedEnvelopes(text) : stripTrailingLeakedEnvelopes(answer.trimStart());
+}
+
+/** {@link sanitizeBotAssistantText} for leaked envelopes after the reply's text (and before an answer that follows them). */
+function stripTrailingLeakedEnvelopes(text: string): string {
   if (!hasLeakedEnvelopeMarker(text)) return text;
   const lines = text.split(/\r?\n/);
   let fence: string | null = null;
@@ -242,7 +258,7 @@ function isStructuralInternalTag(
     const closeTag = INTERNAL_TAG_CLOSERS[openTag];
     if (closeTag !== undefined && trimmed.startsWith(openTag) && trimmed.endsWith(closeTag)) return openTag;
     if (strongContext && trimmed.startsWith(openTag)) return openTag;
-    if (trimmed.startsWith(`${openTag}[GOAT `)) return openTag;
+    if (trimmed.startsWith(openTag) && trimmed.slice(openTag.length).trimStart().startsWith("[GOAT ")) return openTag;
   }
   return null;
 }

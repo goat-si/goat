@@ -249,6 +249,20 @@ impl Utf16Text {
             self.start = 0;
         }
     }
+
+    /// Memory pressure: drops the bytes already cut from the front (normally kept until they are at least
+    /// `COMPACT_MIN_BYTES` and half the buffer) and releases spare capacity. The text and its offsets do not change.
+    pub(crate) fn shrink_to_fit(&mut self) {
+        if self.start > 0 {
+            self.buf.drain(..self.start);
+            for mark in &mut self.marks {
+                mark.byte -= self.start;
+            }
+            self.start = 0;
+        }
+        self.buf.shrink_to_fit();
+        self.marks.shrink_to_fit();
+    }
 }
 
 impl PartialEq for Utf16Text {
@@ -270,6 +284,36 @@ pub struct ThreadCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrink_to_fit_drops_cut_bytes_and_keeps_every_offset() {
+        let mut text = Utf16Text::new(0, &"ab😀c".repeat(2_000));
+        for _ in 0..50 {
+            text.push_str("tail😀");
+        }
+        // A small cut stays below the compaction threshold, so its bytes are still held.
+        assert!(text.keep_tail(text.len_utf16() - 300));
+        assert!(text.start > 0);
+        let (base, units, as_str) = (text.base(), text.len_utf16(), text.as_str().to_owned());
+        let probes: Vec<Option<Located>> = (base..base + units)
+            .step_by(7)
+            .map(|u| text.locate(u))
+            .collect();
+        text.shrink_to_fit();
+        assert_eq!(text.start, 0);
+        assert_eq!(text.buf.len(), text.buf.capacity());
+        assert_eq!(
+            (text.base(), text.len_utf16(), text.as_str()),
+            (base, units, as_str.as_str())
+        );
+        let after: Vec<Option<Located>> = (base..base + units)
+            .step_by(7)
+            .map(|u| text.locate(u))
+            .collect();
+        assert_eq!(after, probes);
+        text.push_str("more");
+        assert!(text.as_str().ends_with("tail😀more"));
+    }
 
     #[test]
     fn byte_at_unit_refuses_mid_pair_and_past_end() {

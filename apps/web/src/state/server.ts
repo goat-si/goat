@@ -42,7 +42,7 @@ import {
 } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import { applyServerSettingsPatch } from "@goat2/shared/serverSettings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat2/contracts";
 
@@ -71,6 +71,8 @@ import {
   goat2ProvidersAtom,
   goat2SettingsAtom,
   onProviderPortChange,
+  reuseUnchanged,
+  reuseUnchangedProviders,
   toServerProvider,
   type Goat2ProviderEntry,
   type Goat2ProviderMethod,
@@ -334,9 +336,52 @@ function query<I, A>(label: string, method: Goat2ProviderMethod, decode: (value:
   return (target: Target<I>) => family(JSON.stringify(target));
 }
 
+const EMPTY_PROVIDERS_ATOM = Atom.make<ReadonlyArray<ServerProvider> | null>(null).pipe(
+  Atom.withLabel("environment-data:server:providers-ignoring-checked-at:empty"),
+);
+const EMPTY_AVAILABLE_EDITORS_ATOM = Atom.make<ReadonlyArray<EditorId> | null>(null).pipe(
+  Atom.withLabel("environment-data:server:available-editors:empty"),
+);
+const EMPTY_KEYBINDINGS_ATOM = Atom.make<ResolvedKeybindingsConfig | null>(null).pipe(
+  Atom.withLabel("environment-data:server:keybindings:empty"),
+);
+const FALSE_REVEAL_IN_FILE_MANAGER_ATOM = Atom.make(false).pipe(
+  Atom.withLabel("environment-data:server:shell-reveal-in-file-manager:empty"),
+);
+
 const providersValueAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => (environmentId === GOAT2_ENVIRONMENT_ID ? get(goat2ProvidersAtom) : null)),
 );
+
+const localProvidersIgnoringCheckedAtAtom = (() => {
+  const previousByRegistry = new WeakMap<
+    AtomRegistry.AtomRegistry,
+    ReadonlyArray<ServerProvider> | null
+  >();
+  return Atom.make((get): ReadonlyArray<ServerProvider> | null => {
+    const next = get(goat2ProvidersAtom);
+    if (next === null) {
+      previousByRegistry.set(get.registry, null);
+      return null;
+    }
+    const previous = previousByRegistry.get(get.registry);
+    const reused =
+      previous !== undefined && previous !== null
+        ? reuseUnchangedProviders(previous, next)
+        : next;
+    previousByRegistry.set(get.registry, reused);
+    return reused;
+  }).pipe(
+    Atom.withLabel(
+      `environment-data:server:providers-ignoring-checked-at:${GOAT2_ENVIRONMENT_ID}`,
+    ),
+  );
+})();
+
+const providersIgnoringCheckedAtAtom = (environmentId: EnvironmentId | null) =>
+  environmentId === GOAT2_ENVIRONMENT_ID
+    ? localProvidersIgnoringCheckedAtAtom
+    : EMPTY_PROVIDERS_ATOM;
 
 const settingsValueAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => (environmentId === GOAT2_ENVIRONMENT_ID ? get(goat2SettingsAtom) : null)),
@@ -473,17 +518,61 @@ const removeKeybindingCommand: EnvironmentAtomCommand<
   },
 };
 
-const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
-  Atom.make((get): Goat2ServerConfig | null => {
-    if (environmentId !== GOAT2_ENVIRONMENT_ID) return null;
-    const providers = get(goat2ProvidersAtom);
-    if (providers === null) return null;
+const localAvailableEditorsAtom = Atom.make(
+  (get): ReadonlyArray<EditorId> | null => get(desktopEditorsSnapshotAtom).editors,
+).pipe(
+  Atom.withEquality(
+    (a: ReadonlyArray<EditorId> | null, b: ReadonlyArray<EditorId> | null) =>
+      a === b ||
+      (a !== null &&
+        b !== null &&
+        a.length === b.length &&
+        a.every((editor, index) => editor === b[index])),
+  ),
+  Atom.withLabel(`environment-data:server:available-editors:${GOAT2_ENVIRONMENT_ID}`),
+);
+
+const availableEditorsAtom = (environmentId: EnvironmentId | null) =>
+  environmentId === GOAT2_ENVIRONMENT_ID ? localAvailableEditorsAtom : EMPTY_AVAILABLE_EDITORS_ATOM;
+
+const localKeybindingsAtom = Atom.make(
+  (get): ResolvedKeybindingsConfig | null => get(primaryServerKeybindingsAtom),
+).pipe(Atom.withLabel(`environment-data:server:keybindings:${GOAT2_ENVIRONMENT_ID}`));
+
+const keybindingsAtom = (environmentId: EnvironmentId | null) =>
+  environmentId === GOAT2_ENVIRONMENT_ID ? localKeybindingsAtom : EMPTY_KEYBINDINGS_ATOM;
+
+const localShellRevealInFileManagerAtom = Atom.make((get): boolean => {
+  // Re-evaluate alongside desktop editor bridge initialization without depending on providers/settings.
+  void get(desktopEditorsSnapshotAtom);
+  return hasDesktopRevealInFinder();
+}).pipe(
+  Atom.withLabel(`environment-data:server:shell-reveal-in-file-manager:${GOAT2_ENVIRONMENT_ID}`),
+);
+
+const shellRevealInFileManagerAtom = (environmentId: EnvironmentId | null) =>
+  environmentId === GOAT2_ENVIRONMENT_ID
+    ? localShellRevealInFileManagerAtom
+    : FALSE_REVEAL_IN_FILE_MANAGER_ATOM;
+
+const EMPTY_CONFIG_ATOM = Atom.make<Goat2ServerConfig | null>(null).pipe(
+  Atom.withLabel("environment-data:server:config:empty"),
+);
+
+const configValueAtom = (() => {
+  const previousByRegistry = new WeakMap<AtomRegistry.AtomRegistry, Goat2ServerConfig | null>();
+  const localConfigAtom = Atom.make((get): Goat2ServerConfig | null => {
+    const providers = get(providersIgnoringCheckedAtAtom(GOAT2_ENVIRONMENT_ID));
+    if (providers === null) {
+      previousByRegistry.set(get.registry, null);
+      return null;
+    }
     const desktopEditors = get(desktopEditorsSnapshotAtom);
     const revealInFileManager = hasDesktopRevealInFinder();
-    return {
+    const next: Goat2ServerConfig = {
       availableEditors: desktopEditors.editors,
       environment: {
-        environmentId,
+        environmentId: GOAT2_ENVIRONMENT_ID,
         label: localMachineLabel(),
         platform: goat2Platform(),
         capabilities: {
@@ -506,8 +595,14 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
         ? { shellRevealInFileManagerKind: desktopEditors.revealKind }
         : {}),
     };
-  }),
-);
+    const previous = previousByRegistry.get(get.registry);
+    const reused = previous !== undefined && previous !== null ? reuseUnchanged(previous, next) : next;
+    previousByRegistry.set(get.registry, reused);
+    return reused;
+  });
+  return (environmentId: EnvironmentId | null) =>
+    environmentId === GOAT2_ENVIRONMENT_ID ? localConfigAtom : EMPTY_CONFIG_ATOM;
+})();
 
 // wp7 (TimelineUserMessageRow): automation prompts look up their scheduled task; GOAT 2 has no scheduled tasks, so the
 // query stays empty (v1 shows the prompt text then).
@@ -579,6 +674,10 @@ export const serverEnvironment = {
   scheduledTasksLive: (_input: { readonly environmentId: EnvironmentId; readonly input: object }) => NO_SCHEDULED_TASKS,
   configValueAtom,
   providersValueAtom,
+  providersIgnoringCheckedAtAtom,
+  availableEditorsAtom,
+  keybindingsAtom,
+  shellRevealInFileManagerAtom,
   settingsValueAtom,
   refreshProviders: command<RefreshProvidersInput, ServerProviderUpdatedPayload>(
     "environment-data:server:refresh-providers",
@@ -683,7 +782,7 @@ export const serverEnvironment = {
   ),
 };
 
-/** G20 (lifted CommandPaletteThreadItems): primary environment's provider list. */
+/** G20 (lifted CommandPaletteThreadItems): primary environment's provider list, ignoring check-stamp-only ticks. */
 export const primaryServerProvidersAtom: Atom.Atom<ReadonlyArray<ServerProvider>> = Atom.make(
-  (get) => get(providersValueAtom(GOAT2_ENVIRONMENT_ID)) ?? EMPTY_SERVER_PROVIDERS,
+  (get) => get(providersIgnoringCheckedAtAtom(GOAT2_ENVIRONMENT_ID)) ?? EMPTY_SERVER_PROVIDERS,
 );

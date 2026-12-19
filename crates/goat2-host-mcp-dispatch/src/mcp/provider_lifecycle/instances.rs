@@ -289,7 +289,11 @@ pub(super) async fn handle_remove(host: &Host, caller: &Caller, args: Value) -> 
         };
 
     if let Some(remote) = target {
-        let gate_target = crate::control::remote_settings::gate_target(&remote);
+        let gate_target = format!(
+            "instance:{}|{}",
+            decoded.instance_id,
+            crate::control::remote_settings::gate_target(&remote)
+        );
         let _fenced = match crate::control::gate::fence_and_authorize_write(
             host,
             caller,
@@ -348,11 +352,18 @@ pub(super) async fn handle_remove(host: &Host, caller: &Caller, args: Value) -> 
     let _ = host
         .providers_ready(crate::providers::FIRST_LIST_WAIT)
         .await;
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(g) => g,
-            Err(res) => return res,
-        };
+    let gate_target = format!("instance:{}", decoded.instance_id);
+    let _fenced = match crate::control::gate::fence_and_authorize_write(
+        host,
+        caller,
+        PATH,
+        Some(&gate_target),
+    )
+    .await
+    {
+        Ok(g) => g,
+        Err(res) => return res,
+    };
     let frame = ClientFrame::DeleteProviderInstance {
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &decoded.client_request_id),

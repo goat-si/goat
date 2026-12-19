@@ -5,6 +5,11 @@ use crate::error::CacheError;
 pub const MAX_DELTAS_PER_APPEND: usize = 256;
 pub const MAX_OPS_PER_BATCH: usize = 1024;
 pub const MAX_PAYLOAD_BYTES_PER_WRITE: usize = 8 * 1024 * 1024;
+pub const MAX_KV_KEY_BYTES: usize = 512;
+pub const MAX_KV_VALUE_BYTES: usize = 1024 * 1024;
+pub const MAX_KV_LIST_LIMIT: u32 = 1024;
+pub const MAX_SHELL_CARDS_PER_WRITE: usize = 512;
+pub const MAX_SHELL_CARDS_PAGE: u32 = 256;
 
 /// Whether a write may still be admitted while the app resigns active (`Quiescing`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +34,89 @@ pub struct Delta {
     pub payload: Vec<u8>,
 }
 
+/// One bounded KV metadata entry (`kv_entries`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KvEntry {
+    pub key: String,
+    pub value: Vec<u8>,
+    pub version: u64,
+    pub updated_at_ms: i64,
+    pub expires_at_ms: Option<i64>,
+}
+
+/// Primary key of one persisted mobile shell card (`shell_cards`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ShellCardKey {
+    pub machine_id: String,
+    pub thread_id: String,
+}
+
+/// One indexed mobile shell card persisted in `shell_cards`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellCardRecord {
+    pub machine_id: String,
+    pub thread_id: String,
+    pub project_id: String,
+    pub parent_thread_id: Option<String>,
+    pub title: String,
+    pub status: String,
+    pub running: bool,
+    pub needs_you: bool,
+    pub archived: bool,
+    pub updated_at_ms: i64,
+    pub card_seq: u64,
+    pub payload: Vec<u8>,
+}
+
+/// Filter predicates for indexed `query_cards`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CardQueryFilter {
+    pub machine_id: Option<String>,
+    pub project_id: Option<String>,
+    pub parent_thread_id: Option<String>,
+    pub needs_you: Option<bool>,
+    pub running: Option<bool>,
+    pub search_query: Option<String>,
+    pub archived: Option<bool>,
+}
+
+/// Deterministic keyset cursor for `query_cards` (`updated_at_ms DESC, thread_id ASC, machine_id ASC`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardQueryCursor {
+    pub updated_at_ms: i64,
+    pub thread_id: String,
+    pub machine_id: String,
+}
+
+/// One cursor-paged slice of indexed shell cards.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellCardsPage {
+    pub cards: Vec<ShellCardRecord>,
+    pub next_cursor: Option<CardQueryCursor>,
+    pub has_more: bool,
+}
+
+/// Per-machine counts served in O(1) per machine from `shell_machine_counts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineCardSummary {
+    pub machine_id: String,
+    pub total_cards: u64,
+    pub archived_cards: u64,
+    pub running_cards: u64,
+    pub needs_you_cards: u64,
+    pub latest_updated_at_ms: i64,
+}
+
+/// Global and per-machine shell card counts (`shell_summary`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellSummary {
+    pub total_cards: u64,
+    pub archived_cards: u64,
+    pub total_running: u64,
+    pub total_needs_you: u64,
+    pub machines: Vec<MachineCardSummary>,
+}
+
 /// One cache write. Each runs in one `BEGIN IMMEDIATE` transaction: it commits whole or not at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CacheWrite {
@@ -47,6 +135,42 @@ pub enum CacheWrite {
     RemoveScope {
         scope: String,
     },
+    /// Upsert one bounded KV entry; identical writes are skipped (0 WAL frames).
+    PutKv {
+        key: String,
+        value: Vec<u8>,
+        version: u64,
+        updated_at_ms: i64,
+        expires_at_ms: Option<i64>,
+    },
+    /// Delete one KV entry by key.
+    DeleteKv {
+        key: String,
+    },
+    /// Prune all KV entries whose `expires_at_ms <= now_ms`.
+    PruneExpiredKv {
+        now_ms: i64,
+    },
+    /// Delete all KV entries whose keys start with `prefix`.
+    ClearKvPrefix {
+        prefix: String,
+    },
+    /// Delete all KV entries.
+    ClearAllKv,
+    /// Atomic delta upsert of shell cards; identical rows are skipped (0 WAL frames).
+    UpsertShellCards {
+        cards: Vec<ShellCardRecord>,
+    },
+    /// Atomic delta delete of shell cards by `(machine_id, thread_id)`.
+    DeleteShellCards {
+        keys: Vec<ShellCardKey>,
+    },
+    /// Remove all shell cards belonging to `machine_id`.
+    ClearShellMachine {
+        machine_id: String,
+    },
+    /// Remove all shell cards across all machines.
+    ClearAllShellCards,
     /// Several writes in one transaction.
     Batch(Vec<CacheWrite>),
 }
@@ -55,7 +179,8 @@ impl CacheWrite {
     pub(crate) fn validate(&self) -> Result<(), CacheError> {
         let mut bytes = 0usize;
         let mut ops = 0usize;
-        self.measure(&mut bytes, &mut ops, 0)?;
+        let mut card_ops = 0usize;
+        self.measure(&mut bytes, &mut ops, &mut card_ops, 0)?;
         if bytes > MAX_PAYLOAD_BYTES_PER_WRITE {
             return Err(CacheError::InvalidInput(format!(
                 "{bytes} payload bytes in one write (max {MAX_PAYLOAD_BYTES_PER_WRITE})"
@@ -66,10 +191,21 @@ impl CacheWrite {
                 "{ops} ops in one write (max {MAX_OPS_PER_BATCH})"
             )));
         }
+        if card_ops > MAX_SHELL_CARDS_PER_WRITE {
+            return Err(CacheError::InvalidInput(format!(
+                "{card_ops} shell card ops in one write (max {MAX_SHELL_CARDS_PER_WRITE})"
+            )));
+        }
         Ok(())
     }
 
-    fn measure(&self, bytes: &mut usize, ops: &mut usize, depth: usize) -> Result<(), CacheError> {
+    fn measure(
+        &self,
+        bytes: &mut usize,
+        ops: &mut usize,
+        card_ops: &mut usize,
+        depth: usize,
+    ) -> Result<(), CacheError> {
         *ops += 1;
         match self {
             CacheWrite::ReplaceBaseline {
@@ -100,12 +236,81 @@ impl CacheWrite {
                 }
             }
             CacheWrite::RemoveScope { scope } => check_scope(scope)?,
+            CacheWrite::PutKv {
+                key,
+                value,
+                version,
+                ..
+            } => {
+                check_kv_key(key)?;
+                check_seq(*version)?;
+                if value.len() > MAX_KV_VALUE_BYTES {
+                    return Err(CacheError::InvalidInput(format!(
+                        "kv value {} bytes exceeds max {MAX_KV_VALUE_BYTES}",
+                        value.len()
+                    )));
+                }
+                *bytes = bytes.saturating_add(key.len()).saturating_add(value.len());
+            }
+            CacheWrite::DeleteKv { key } => check_kv_key(key)?,
+            CacheWrite::ClearKvPrefix { prefix } => {
+                if prefix.len() > MAX_KV_KEY_BYTES {
+                    return Err(CacheError::InvalidInput(format!(
+                        "kv prefix {} bytes exceeds max {MAX_KV_KEY_BYTES}",
+                        prefix.len()
+                    )));
+                }
+            }
+            CacheWrite::PruneExpiredKv { .. }
+            | CacheWrite::ClearAllKv
+            | CacheWrite::ClearAllShellCards => {}
+            CacheWrite::UpsertShellCards { cards } => {
+                *card_ops = card_ops.saturating_add(cards.len());
+                if cards.len() > MAX_SHELL_CARDS_PER_WRITE {
+                    return Err(CacheError::InvalidInput(format!(
+                        "{} shell cards in one upsert (max {MAX_SHELL_CARDS_PER_WRITE})",
+                        cards.len()
+                    )));
+                }
+                for card in cards {
+                    check_non_empty("machine_id", &card.machine_id)?;
+                    check_non_empty("thread_id", &card.thread_id)?;
+                    check_seq(card.card_seq)?;
+                    *bytes = bytes
+                        .saturating_add(card.machine_id.len())
+                        .saturating_add(card.thread_id.len())
+                        .saturating_add(card.project_id.len())
+                        .saturating_add(card.parent_thread_id.as_ref().map_or(0, String::len))
+                        .saturating_add(card.title.len())
+                        .saturating_add(card.status.len())
+                        .saturating_add(card.payload.len());
+                }
+            }
+            CacheWrite::DeleteShellCards { keys } => {
+                *card_ops = card_ops.saturating_add(keys.len());
+                if keys.len() > MAX_SHELL_CARDS_PER_WRITE {
+                    return Err(CacheError::InvalidInput(format!(
+                        "{} shell card keys in one delete (max {MAX_SHELL_CARDS_PER_WRITE})",
+                        keys.len()
+                    )));
+                }
+                for key in keys {
+                    check_non_empty("machine_id", &key.machine_id)?;
+                    check_non_empty("thread_id", &key.thread_id)?;
+                    *bytes = bytes
+                        .saturating_add(key.machine_id.len())
+                        .saturating_add(key.thread_id.len());
+                }
+            }
+            CacheWrite::ClearShellMachine { machine_id } => {
+                check_non_empty("machine_id", machine_id)?;
+            }
             CacheWrite::Batch(items) => {
                 if depth > 0 {
                     return Err(CacheError::InvalidInput("nested batch".into()));
                 }
                 for item in items {
-                    item.measure(bytes, ops, depth + 1)?;
+                    item.measure(bytes, ops, card_ops, depth + 1)?;
                 }
             }
         }
@@ -116,6 +321,26 @@ impl CacheWrite {
 fn check_scope(scope: &str) -> Result<(), CacheError> {
     if scope.is_empty() {
         return Err(CacheError::InvalidInput("empty scope".into()));
+    }
+    Ok(())
+}
+
+fn check_non_empty(field: &str, value: &str) -> Result<(), CacheError> {
+    if value.is_empty() {
+        return Err(CacheError::InvalidInput(format!("empty {field}")));
+    }
+    Ok(())
+}
+
+fn check_kv_key(key: &str) -> Result<(), CacheError> {
+    if key.is_empty() {
+        return Err(CacheError::InvalidInput("empty kv key".into()));
+    }
+    if key.len() > MAX_KV_KEY_BYTES {
+        return Err(CacheError::InvalidInput(format!(
+            "kv key {} bytes exceeds max {MAX_KV_KEY_BYTES}",
+            key.len()
+        )));
     }
     Ok(())
 }

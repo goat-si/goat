@@ -9,8 +9,9 @@ import { refusal, type AutomationReceipt, type AutomationRefusal, type CdpLease 
 import type { createDeliverySessions } from "./DeliverySession.ts";
 import type { Cookies } from "./pageSecrets.ts";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import { resolveDialogFrameLocation } from "../dialogLocation.ts";
 import { scrubPopupObservationDraft } from "./AutomationPopupBridge.ts";
-import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, observationSlots, type Observation, type ObservationDraft, type ObservationLimits, type ObservationMasking } from "./Observation.ts";
+import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, observationSlots, type Observation, type ObservationDraft, type ObservationLimits, type ObservationMasking, type Slot } from "./Observation.ts";
 import type { Delivery } from "./DeliverySession.ts";
 
 export interface SanitizedDragData {
@@ -72,26 +73,56 @@ export async function raceCdpSendWithDialog(
   }
 }
 
+type DialogPayload = {
+  readonly seq?: number;
+  readonly type: "alert" | "confirm" | "prompt" | "beforeunload";
+  readonly message: string;
+  readonly origin?: string;
+  readonly url?: string;
+};
+
+function sanitizeDialogOriginAndUrl(
+  rawUrl: string | undefined,
+  rawOrigin: string | undefined,
+): { readonly origin?: string; readonly url?: string } {
+  return resolveDialogFrameLocation({
+    ...(rawUrl !== undefined ? { url: rawUrl } : {}),
+    ...(rawOrigin !== undefined ? { origin: rawOrigin } : {}),
+  });
+}
+
 export function maskPendingDialogForThread(
   sessions: ReturnType<typeof createDeliverySessions>,
   threadKey: string,
-  raw: { readonly seq?: number; readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string },
-): { readonly seq?: number; readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } {
+  raw: DialogPayload,
+): DialogPayload {
   const seqField = typeof raw.seq === "number" ? { seq: raw.seq } : {};
   const masking = sessions.masking(threadKey);
   if ("kind" in masking) return { ...seqField, type: raw.type, message: REDACTION_REPLACEMENT };
   const obsMasking = masking as ObservationMasking;
-  let value = obsMasking.redactText(obsMasking.maskDynamic(raw.message)).slice(0, DEFAULT_OBSERVATION_LIMITS.maxRunChars);
-  const slot = {
-    get: () => value,
-    set: (next: string) => {
-      value = next;
-    },
-    max: DEFAULT_OBSERVATION_LIMITS.maxRunChars,
-  };
-  const admitted = sessions.admit(threadKey, [slot]);
+  const maskStr = (text: string, max: number): string => obsMasking.redactText(obsMasking.maskDynamic(text)).slice(0, max);
+  let value = maskStr(raw.message, DEFAULT_OBSERVATION_LIMITS.maxRunChars);
+  const location = sanitizeDialogOriginAndUrl(raw.url, raw.origin);
+  let maskedOrigin = location.origin !== undefined ? maskStr(location.origin, DEFAULT_OBSERVATION_LIMITS.maxUrlChars) : undefined;
+  let maskedUrl = location.url !== undefined ? maskStr(location.url, DEFAULT_OBSERVATION_LIMITS.maxUrlChars) : undefined;
+  const slots: Slot[] = [
+    { get: () => value, set: (next: string) => { value = next; }, max: DEFAULT_OBSERVATION_LIMITS.maxRunChars },
+  ];
+  if (maskedOrigin !== undefined) {
+    slots.push({ get: () => maskedOrigin ?? "", set: (next: string) => { maskedOrigin = next; }, max: DEFAULT_OBSERVATION_LIMITS.maxUrlChars });
+  }
+  if (maskedUrl !== undefined) {
+    slots.push({ get: () => maskedUrl ?? "", set: (next: string) => { maskedUrl = next; }, max: DEFAULT_OBSERVATION_LIMITS.maxUrlChars });
+  }
+  const admitted = sessions.admit(threadKey, slots);
   if ("kind" in admitted) return { ...seqField, type: raw.type, message: REDACTION_REPLACEMENT };
-  return { ...seqField, type: raw.type, message: value };
+  return {
+    ...seqField,
+    type: raw.type,
+    message: value,
+    ...(maskedOrigin ? { origin: maskedOrigin } : {}),
+    ...(maskedUrl ? { url: maskedUrl } : {}),
+  };
 }
 
 /** B1b: Fast-path observe() while a JS dialog is open so renderer-blocking CDP snapshots never hang. */
@@ -102,7 +133,7 @@ export async function observeOpenDialogFastPath(input: {
   readonly isPopup: boolean;
   readonly fallbackUrl: string | null;
   readonly state: DesktopPreviewTabState;
-  readonly dialog: { readonly seq?: number; readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null;
+  readonly dialog: DialogPayload | null;
   readonly recentAlerts?: ReadonlyArray<string>;
   readonly readCookies?: () => Promise<Cookies | null>;
   readonly requestedLimits?: Partial<ObservationLimits>;
@@ -126,6 +157,7 @@ export async function observeOpenDialogFastPath(input: {
   const nav = input.state.navStatus;
   const url = "url" in nav && typeof nav.url === "string" ? nav.url : (input.fallbackUrl ?? "");
   const title = "title" in nav && typeof nav.title === "string" ? nav.title : "";
+  const dialogLocation = input.dialog !== null ? sanitizeDialogOriginAndUrl(input.dialog.url, input.dialog.origin) : {};
   let draft: ObservationDraft = {
     ref: input.ref,
     surfaceGeneration: input.surfaceGeneration,
@@ -139,8 +171,31 @@ export async function observeOpenDialogFastPath(input: {
   if (input.isPopup) {
     draft = scrubPopupObservationDraft(draft);
   }
-  const observation = finalizeObservation(draft, masking, limits);
-  const delivery = input.sessions.admit(input.threadKey, observationSlots(observation));
+  const baseObservation = finalizeObservation(draft, masking, limits);
+  let observation: Observation = baseObservation;
+  const extraSlots: Slot[] = [];
+  const locCap = Math.min(limits.maxUrlChars, limits.maxTextChars);
+  if (baseObservation.dialog && locCap > 0 && (dialogLocation.origin !== undefined || dialogLocation.url !== undefined)) {
+    const obsMasking = masking as ObservationMasking;
+    const maskLoc = (text: string): string => obsMasking.redactText(obsMasking.maskDynamic(text)).slice(0, locCap);
+    const maskedOrigin = dialogLocation.origin !== undefined ? maskLoc(dialogLocation.origin) : "";
+    const maskedUrl = dialogLocation.url !== undefined ? maskLoc(dialogLocation.url) : "";
+    if (maskedOrigin.length > 0 || maskedUrl.length > 0) {
+      const enrichedDialog: { seq?: number; type: DialogPayload["type"]; message: string; origin?: string; url?: string } = {
+        ...baseObservation.dialog,
+        ...(maskedOrigin.length > 0 ? { origin: maskedOrigin } : {}),
+        ...(maskedUrl.length > 0 ? { url: maskedUrl } : {}),
+      };
+      if (enrichedDialog.origin !== undefined) {
+        extraSlots.push({ get: () => enrichedDialog.origin ?? "", set: (next: string) => { enrichedDialog.origin = next; }, max: locCap });
+      }
+      if (enrichedDialog.url !== undefined) {
+        extraSlots.push({ get: () => enrichedDialog.url ?? "", set: (next: string) => { enrichedDialog.url = next; }, max: locCap });
+      }
+      observation = { ...baseObservation, dialog: enrichedDialog };
+    }
+  }
+  const delivery = input.sessions.admit(input.threadKey, [...observationSlots(observation), ...extraSlots]);
   if ("kind" in delivery) return delivery;
   return { ...observation, delivery };
 }

@@ -1,0 +1,375 @@
+//! Native GOAT 2 Host WS (`ClientFrame`/`HostFrame`) wire encoder and ingress decoder (`M1-B`).
+
+use crate::contracts::{RpcErrorPayload, RpcResponseEnvelope};
+use crate::rpc::codec::{
+    DecodedIngressFrame, HOST_WS_GIT_ACTION_PROGRESS_TYPE, HOST_WS_UNSUBSCRIBE_TYPE, check_size,
+    safe_json_error_reason, validate_cursor, validate_identifier,
+};
+use crate::rpc::types::RpcError;
+use serde_json::{Map, Value};
+
+/// Build a native GOAT 2 `ClientFrame` command/read object (`type`, `reqId`, optional `clientRequestId`).
+pub(crate) fn build_request_value(
+    request_id: &str,
+    client_request_id: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    let mut obj = match params {
+        Value::Object(map) => map,
+        _ => {
+            return Err(RpcError::InvalidRequest {
+                field: "params_json".into(),
+                reason: "HostWs request params must be a JSON object".into(),
+            });
+        }
+    };
+    for reserved in ["type", "reqId", "clientRequestId", "subId"] {
+        if obj.contains_key(reserved) {
+            return Err(RpcError::InvalidRequest {
+                field: "params_json".into(),
+                reason: "params must not override reserved wire envelope fields".into(),
+            });
+        }
+    }
+    obj.insert("type".into(), Value::String(method.to_owned()));
+    obj.insert("reqId".into(), Value::String(request_id.to_owned()));
+    if let Some(cid) = client_request_id {
+        obj.insert("clientRequestId".into(), Value::String(cid.to_owned()));
+    }
+    Ok(Value::Object(obj))
+}
+
+/// Build a native GOAT 2 `ClientFrame::Subscribe*` object with typed `after` cursors for
+/// `subscribe_cards`, `subscribe_thread`, and `subscribe_terminal`.
+pub(crate) fn build_subscribe_value(
+    subscription_id: &str,
+    topic: &str,
+    cursor: Option<&str>,
+    params_json: Option<&str>,
+    max_bytes: usize,
+) -> Result<Value, RpcError> {
+    let mut obj = match params_json {
+        Some(raw) => {
+            check_size(raw.len(), max_bytes)?;
+            match serde_json::from_str::<Value>(raw).map_err(|err| RpcError::InvalidRequest {
+                field: "params_json".into(),
+                reason: safe_json_error_reason(&err).into(),
+            })? {
+                Value::Object(map) => map,
+                _ => {
+                    return Err(RpcError::InvalidRequest {
+                        field: "params_json".into(),
+                        reason: "HostWs subscribe params must be a JSON object".into(),
+                    });
+                }
+            }
+        }
+        None => Map::with_capacity(4),
+    };
+    for reserved in ["type", "subId", "reqId"] {
+        if obj.contains_key(reserved) {
+            return Err(RpcError::InvalidRequest {
+                field: "params_json".into(),
+                reason: "subscribe params must not override reserved wire fields".into(),
+            });
+        }
+    }
+    obj.insert("type".into(), Value::String(topic.to_owned()));
+    obj.insert("subId".into(), Value::String(subscription_id.to_owned()));
+
+    match topic {
+        "subscribe_cards" | "subscribe_thread" => {
+            if !obj.contains_key("after") {
+                let after_val = match cursor {
+                    Some(raw) => parse_structured_cursor_object(raw)?,
+                    None => Value::Null,
+                };
+                obj.insert("after".into(), after_val);
+            }
+        }
+        "subscribe_terminal" => {
+            if !obj.contains_key("after")
+                && let Some(raw) = cursor
+            {
+                obj.insert("after".into(), parse_structured_cursor_object(raw)?);
+            }
+        }
+        _ => {
+            if let Some(raw) = cursor {
+                obj.entry("cursor".to_owned())
+                    .or_insert_with(|| Value::String(raw.to_owned()));
+            }
+        }
+    }
+    Ok(Value::Object(obj))
+}
+
+fn parse_structured_cursor_object(raw: &str) -> Result<Value, RpcError> {
+    let parsed: Value = serde_json::from_str(raw).map_err(|_| RpcError::InvalidRequest {
+        field: "cursor".into(),
+        reason: "HostWs `after` cursor must be a valid JSON object".into(),
+    })?;
+    if !parsed.is_object() {
+        return Err(RpcError::InvalidRequest {
+            field: "cursor".into(),
+            reason: "HostWs `after` cursor must be a JSON object".into(),
+        });
+    }
+    Ok(parsed)
+}
+
+/// Build a native GOAT 2 `ClientFrame::Unsubscribe` object.
+pub(crate) fn build_unsubscribe_value(subscription_id: &str) -> Value {
+    let mut obj = Map::with_capacity(2);
+    obj.insert(
+        "type".into(),
+        Value::String(HOST_WS_UNSUBSCRIBE_TYPE.into()),
+    );
+    obj.insert("subId".into(), Value::String(subscription_id.to_owned()));
+    Value::Object(obj)
+}
+
+/// Strictly decode one native GOAT 2 `HostFrame` object, preserving full payloads and structured cursors.
+pub(crate) fn decode_frame(
+    raw_json: &str,
+    obj: &Map<String, Value>,
+) -> Result<DecodedIngressFrame, RpcError> {
+    let frame_type =
+        obj.get("type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::MalformedFrame {
+                reason: "HostWs frame requires a string `type` tag".into(),
+            })?;
+    validate_identifier("type", frame_type).map_err(|_| RpcError::MalformedFrame {
+        reason: "invalid HostWs `type` tag".into(),
+    })?;
+
+    match frame_type {
+        "command_result" => decode_command_result(obj),
+        "error" => decode_error_frame(raw_json, obj),
+        HOST_WS_GIT_ACTION_PROGRESS_TYPE => {
+            let req_id = obj.get("reqId").and_then(Value::as_str).ok_or_else(|| {
+                RpcError::MalformedFrame {
+                    reason: "`git_action_progress` requires string `reqId`".into(),
+                }
+            })?;
+            validate_identifier("reqId", req_id).map_err(|_| RpcError::MalformedFrame {
+                reason: "invalid `git_action_progress.reqId`".into(),
+            })?;
+            Ok(DecodedIngressFrame::Progress {
+                request_id: req_id.to_owned(),
+                frame_type: frame_type.to_owned(),
+                payload_json: raw_json.to_owned(),
+            })
+        }
+        _ => {
+            if let Some(req_val) = obj.get("reqId") {
+                let req_id = req_val.as_str().ok_or_else(|| RpcError::MalformedFrame {
+                    reason: "HostWs `reqId` must be a string".into(),
+                })?;
+                validate_identifier("reqId", req_id).map_err(|_| RpcError::MalformedFrame {
+                    reason: "invalid HostWs `reqId`".into(),
+                })?;
+                return Ok(DecodedIngressFrame::Response {
+                    frame_type: Some(frame_type.to_owned()),
+                    envelope: RpcResponseEnvelope {
+                        request_id: req_id.to_owned(),
+                        result_json: Some(raw_json.to_owned()),
+                        error: None,
+                    },
+                });
+            }
+            if let Some(sub_val) = obj.get("subId") {
+                let sub_id = sub_val.as_str().ok_or_else(|| RpcError::MalformedFrame {
+                    reason: "HostWs `subId` must be a string".into(),
+                })?;
+                validate_identifier("subId", sub_id).map_err(|_| RpcError::MalformedFrame {
+                    reason: "invalid HostWs `subId`".into(),
+                })?;
+                let cursor = extract_host_ws_cursor(obj.get("cursor"))?;
+                return Ok(DecodedIngressFrame::StreamEvent {
+                    subscription_id: sub_id.to_owned(),
+                    frame_type: frame_type.to_owned(),
+                    cursor,
+                    payload_json: raw_json.to_owned(),
+                });
+            }
+            Ok(DecodedIngressFrame::Notification {
+                method: frame_type.to_owned(),
+                params_json: raw_json.to_owned(),
+            })
+        }
+    }
+}
+
+fn decode_command_result(obj: &Map<String, Value>) -> Result<DecodedIngressFrame, RpcError> {
+    let req_id =
+        obj.get("reqId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::MalformedFrame {
+                reason: "`command_result` requires string `reqId`".into(),
+            })?;
+    validate_identifier("reqId", req_id).map_err(|_| RpcError::MalformedFrame {
+        reason: "invalid `command_result.reqId`".into(),
+    })?;
+    let ok = obj
+        .get("ok")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| RpcError::MalformedFrame {
+            reason: "`command_result` requires boolean `ok`".into(),
+        })?;
+
+    if ok {
+        if obj.get("error").is_some_and(|v| !v.is_null()) {
+            return Err(RpcError::MalformedFrame {
+                reason: "`command_result` with `ok: true` must not carry `error`".into(),
+            });
+        }
+        let result_json = match obj.get("value") {
+            None | Some(Value::Null) => "{}".to_owned(),
+            Some(val) => serde_json::to_string(val).map_err(|_| RpcError::MalformedFrame {
+                reason: "failed to serialize `command_result.value`".into(),
+            })?,
+        };
+        Ok(DecodedIngressFrame::Response {
+            frame_type: Some("command_result".into()),
+            envelope: RpcResponseEnvelope {
+                request_id: req_id.to_owned(),
+                result_json: Some(result_json),
+                error: None,
+            },
+        })
+    } else {
+        if obj.get("value").is_some_and(|v| !v.is_null()) {
+            return Err(RpcError::MalformedFrame {
+                reason: "`command_result` with `ok: false` must not carry `value`".into(),
+            });
+        }
+        let err_val = obj.get("error").and_then(Value::as_object).ok_or_else(|| {
+            RpcError::MalformedFrame {
+                reason: "`command_result` with `ok: false` requires object `error`".into(),
+            }
+        })?;
+        let code_str = err_val.get("code").and_then(Value::as_str).ok_or_else(|| {
+            RpcError::MalformedFrame {
+                reason: "`command_result.error.code` must be a string".into(),
+            }
+        })?;
+        let message = err_val
+            .get("message")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::MalformedFrame {
+                reason: "`command_result.error.message` must be a string".into(),
+            })?;
+        let data_json = serde_json::to_string(err_val).map_err(|_| RpcError::MalformedFrame {
+            reason: "failed to serialize `command_result.error`".into(),
+        })?;
+        Ok(DecodedIngressFrame::Response {
+            frame_type: Some("command_result".into()),
+            envelope: RpcResponseEnvelope {
+                request_id: req_id.to_owned(),
+                result_json: None,
+                error: Some(RpcErrorPayload {
+                    code: map_host_error_code(code_str),
+                    message: message.to_owned(),
+                    data_json: Some(data_json),
+                }),
+            },
+        })
+    }
+}
+
+fn decode_error_frame(
+    raw_json: &str,
+    obj: &Map<String, Value>,
+) -> Result<DecodedIngressFrame, RpcError> {
+    let code_str =
+        obj.get("code")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::MalformedFrame {
+                reason: "HostWs `error` frame requires string `code`".into(),
+            })?;
+    let message =
+        obj.get("message")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::MalformedFrame {
+                reason: "HostWs `error` frame requires string `message`".into(),
+            })?;
+
+    if let Some(req_val) = obj.get("reqId").filter(|v| !v.is_null()) {
+        let req_id = req_val.as_str().ok_or_else(|| RpcError::MalformedFrame {
+            reason: "HostWs `error.reqId` must be a string".into(),
+        })?;
+        validate_identifier("reqId", req_id).map_err(|_| RpcError::MalformedFrame {
+            reason: "invalid HostWs `error.reqId`".into(),
+        })?;
+        return Ok(DecodedIngressFrame::Response {
+            frame_type: Some("error".into()),
+            envelope: RpcResponseEnvelope {
+                request_id: req_id.to_owned(),
+                result_json: None,
+                error: Some(RpcErrorPayload {
+                    code: map_host_error_code(code_str),
+                    message: message.to_owned(),
+                    data_json: Some(raw_json.to_owned()),
+                }),
+            },
+        });
+    }
+
+    if let Some(sub_val) = obj.get("subId").filter(|v| !v.is_null()) {
+        let sub_id = sub_val.as_str().ok_or_else(|| RpcError::MalformedFrame {
+            reason: "HostWs `error.subId` must be a string".into(),
+        })?;
+        validate_identifier("subId", sub_id).map_err(|_| RpcError::MalformedFrame {
+            reason: "invalid HostWs `error.subId`".into(),
+        })?;
+        return Ok(DecodedIngressFrame::StreamEvent {
+            subscription_id: sub_id.to_owned(),
+            frame_type: "error".into(),
+            cursor: None,
+            payload_json: raw_json.to_owned(),
+        });
+    }
+
+    Ok(DecodedIngressFrame::Notification {
+        method: "error".into(),
+        params_json: raw_json.to_owned(),
+    })
+}
+
+fn map_host_error_code(code: &str) -> i64 {
+    match code {
+        "invalid_request" | "invalid_params" | "bad_frame" => -32602,
+        "not_found" => -32004,
+        "permission_denied" | "unauthorized" | "forbidden" => -32001,
+        "conflict" | "idempotency_conflict" => -32009,
+        "unavailable" | "not_available" | "payload_too_large" => -32003,
+        _ => -32000,
+    }
+}
+
+fn extract_host_ws_cursor(value: Option<&Value>) -> Result<Option<String>, RpcError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            validate_cursor(Some(s.as_str())).map_err(|_| RpcError::MalformedFrame {
+                reason: "invalid stream `cursor`".into(),
+            })?;
+            Ok(Some(s.clone()))
+        }
+        Some(obj @ Value::Object(_)) => {
+            let encoded = serde_json::to_string(obj).map_err(|_| RpcError::MalformedFrame {
+                reason: "failed to encode structured stream `cursor`".into(),
+            })?;
+            validate_cursor(Some(encoded.as_str())).map_err(|_| RpcError::MalformedFrame {
+                reason: "structured stream `cursor` exceeds bounds".into(),
+            })?;
+            Ok(Some(encoded))
+        }
+        Some(_) => Err(RpcError::MalformedFrame {
+            reason: "HostWs stream `cursor` must be an object, string, or null".into(),
+        }),
+    }
+}

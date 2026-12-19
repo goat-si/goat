@@ -620,6 +620,11 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
       case "pull_request_diff_file_contents":
       case "pull_request_linked_threads":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+      case "list_webhook_deliveries":
+      case "test_webhook_task":
+      case "replay_webhook_delivery":
+      case "rotate_webhook_token":
+        return this.fail("not_available", "Scheduled tasks are not available on the demo host.");
       case "board_action":
         throw new Error("Board actions must be handled by the connection dispatcher");
       case "orchestration_change":

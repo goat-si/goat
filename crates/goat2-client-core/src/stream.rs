@@ -347,6 +347,13 @@ impl<V> JsOrderedMap<V> {
     fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    fn shrink_to_fit(&mut self, mut value: impl FnMut(&mut V)) {
+        for (_, held) in self.entries.values_mut() {
+            value(held);
+        }
+        self.entries.shrink_to_fit();
+    }
 }
 
 /// Everything held for one source thread: a seq-ordered window of the log lines the reducer reads
@@ -374,6 +381,15 @@ impl ThreadStreams {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.lines.is_empty() && self.streaming.is_empty() && self.outputs.is_empty()
+    }
+
+    /// Memory pressure: compacts every held text and releases spare map capacity. What the thread holds and every
+    /// snapshot of it stay the same.
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.streaming
+            .shrink_to_fit(|live| live.text.shrink_to_fit());
+        self.outputs
+            .shrink_to_fit(|output| output.text.shrink_to_fit());
     }
 
     /// True while `item_id` streams live text or an unfinished tool output here.

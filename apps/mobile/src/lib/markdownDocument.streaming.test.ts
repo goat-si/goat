@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
+import { runMemoryWarningEvictions } from "./memoryWarningHooks";
 import {
   clearMarkdownCachesForTesting,
   getMarkdownParseStatsForTesting,
@@ -431,5 +432,30 @@ describe("markdownDocument incremental streaming cache", () => {
     clearMarkdownCachesForTesting();
     expect(actualMixed).toEqual(markdownImageSources(mixedVideoImg));
     expect(actualMixed).toEqual(["https://example.com/a.mp4", "https://example.com/b.png"]);
+  });
+
+  it("retains at least 16 active documents without thrashing and evicts caches on memory warning", () => {
+    clearMarkdownCachesForTesting();
+    resetMarkdownParseStatsForTesting();
+    const docs = Array.from(
+      { length: 16 },
+      (_, index) => `Paragraph ${index} references \`src/file-${index}.ts\` and <a href="https://example.com/${index}">link</a>.`,
+    );
+    for (const doc of docs) {
+      markdownForNativeRendering(doc, ENRICHED_INLINE_FILE_LINK_REGEX, false);
+    }
+    const callsAfterWarm = getMarkdownParseStatsForTesting().totalParseCalls;
+    expect(callsAfterWarm).toBeGreaterThan(0);
+
+    // Re-visiting all 16 documents must hit the LRU cache with zero fresh remark parses.
+    for (const doc of docs) {
+      markdownForNativeRendering(doc, ENRICHED_INLINE_FILE_LINK_REGEX, false);
+    }
+    expect(getMarkdownParseStatsForTesting().totalParseCalls).toBe(callsAfterWarm);
+
+    // Memory warning eviction releases all cached markdown entries.
+    runMemoryWarningEvictions();
+    markdownForNativeRendering(docs[0]!, ENRICHED_INLINE_FILE_LINK_REGEX, false);
+    expect(getMarkdownParseStatsForTesting().totalParseCalls).toBeGreaterThan(callsAfterWarm);
   });
 });

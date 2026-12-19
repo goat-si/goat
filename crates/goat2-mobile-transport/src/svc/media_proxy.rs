@@ -1,4 +1,4 @@
-//! The loopback media proxy (Go `apps/mobile/modules/goat-pen/go/media_proxy.go`).
+//! The loopback media proxy (ported from the deleted Go bridge's `media_proxy.go`).
 //!
 //! A loopback-only HTTP/1.1 Range proxy that streams Pen asset routes (`GET`/`HEAD` with `Range`) to native players
 //! (AVPlayer, ExoPlayer), so playback starts with the first bytes instead of after a whole download.

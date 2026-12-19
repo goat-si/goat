@@ -1,4 +1,4 @@
-//! Offline trust outbox v3, the phone side of `pen/mobile/offline_outbox.go` (host side:
+//! Offline trust outbox v3, the phone side of `pen/internal/phoneoracle/offline.go` (host side:
 //! `goat2-host-mesh` `offline_trust::envelope`), as a pure core.
 //!
 //! Header (big endian): `3 | kind | seq u64 | issued_ms u64 | expires_ms u64 | key_epoch u32 |`

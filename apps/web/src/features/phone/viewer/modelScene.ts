@@ -2,7 +2,7 @@
 import { Box3, Group, Mesh, MeshBasicMaterial, Texture, type Material, type Object3D } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { DeviceAssetSource } from "./model.ts";
-import { createDisplayProjection, updateDisplayUv, type PhoneDisplayLayout } from "./phoneScene.ts";
+import { createDisplayProjection, createDisplayScreenRect, updateDisplayUv, type PhoneDisplayLayout } from "./phoneScene.ts";
 
 type ModelRequest = { promise: Promise<ArrayBuffer>; controller: AbortController; waiters: number; settled: boolean };
 const inFlightModels = new Map<string, ModelRequest>();
@@ -157,6 +157,7 @@ export function createImportedPhoneScene(
     screenHeight,
     () => layout,
   );
+  const screenRect = createDisplayScreenRect(display, orientation, screenWidth, screenHeight);
   return {
     root,
     orientation,
@@ -168,6 +169,7 @@ export function createImportedPhoneScene(
       updateDisplayUv(display.geometry, screenWidth, screenHeight, layout);
     },
     screenPoint: projection,
+    screenRect,
     dispose() {
       // The model slot owns imported resources. This scene owns only its replacement screen material.
       display.material = originalMaterial;

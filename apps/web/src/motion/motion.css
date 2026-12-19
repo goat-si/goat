@@ -97,14 +97,29 @@
   transition: opacity var(--goat-motion-media-ms) var(--goat-motion-ease-out);
 }
 
-/* 20s idle freeze: pause all infinite ambient animations and release compositor layers (0% idle GPU). */
+/* 20s idle freeze & hidden page pause: pause all infinite ambient/Tailwind animations and release
+   compositor layers (0% idle GPU). */
 html[data-motion-rest="true"] [data-goat-ambient-motion],
 html[data-motion-rest="true"] [data-goat-media-shimmer],
 html[data-motion-rest="true"] .live-activity-focus,
 html[data-motion-rest="true"] .live-activity-focus-counter,
 html[data-motion-rest="true"] .visible-animate-spin,
 html[data-motion-rest="true"] .visible-animate-status-pulse,
+html[data-motion-rest="true"] .goat2-visible-animate-spin,
+html[data-motion-rest="true"] .animate-pulse,
+html[data-motion-rest="true"] .animate-spin,
+html[data-motion-rest="true"] .animate-ping,
+html[data-motion-rest="true"] .animate-skeleton,
+html[data-motion-rest="true"] .animate-status-ping,
+html[data-motion-rest="true"] [class*="animate-pulse"],
+html[data-motion-rest="true"] [class*="animate-spin"],
+html[data-motion-rest="true"] [class*="animate-ping"],
+html[data-motion-rest="true"] [class*="animate-skeleton"],
 html[data-motion-rest="true"] [class*="animate-status-pulse"],
+html[data-motion-rest="true"] [class*="animate-status-ping"],
+html[data-motion-rest="true"] [class*="animate-sidebar-spin"],
+html[data-motion-rest="true"] [class*="animate-typing-wave"],
+html[data-motion-rest="true"] [class*="animate-stash-pulse"],
 html[data-motion-rest="true"] [data-spin],
 html[data-motion-rest="true"] .fleet-graph * {
   animation-play-state: paused !important;

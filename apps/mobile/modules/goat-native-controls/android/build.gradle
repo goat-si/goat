@@ -16,6 +16,12 @@ android {
   namespace 'expo.modules.goatnativecontrols'
   compileSdk rootProject.ext.compileSdkVersion
 
+  sourceSets {
+    main {
+      java.srcDirs += ['../../../../../native/android/libs/goat-platform-core/src/main/java']
+    }
+  }
+
   testOptions {
     unitTests.includeAndroidResources = true
   }

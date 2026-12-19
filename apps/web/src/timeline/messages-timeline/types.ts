@@ -261,8 +261,10 @@ export type MessagesTimelineRowsInput = {
   expandedRunIds?: ReadonlySet<RunId>;
   /** Settled turns the host's replay folded (Perf-R6a), by run: their fold rows show and load the work on open. */
   hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn> | undefined;
-  /** Request ids still open in the log, plus `runId/itemId` for each. A question keeps its preceding message only while its id is here. */
+  /** Request ids still open in the log, plus `runId/itemId` for each. A question keeps its preceding message while its id is here or it is answered. */
   openRequestIds?: ReadonlySet<string> | undefined;
+  /** Request ids a person answered in the log, keyed like `openRequestIds`. Such a question keeps its preceding message too (#6296). */
+  answeredRequestIds?: ReadonlySet<string> | undefined;
   expandedAttemptIds?: ReadonlySet<RunAttemptId>;
   expandedWorkGroupIds?: ReadonlySet<string>;
   isWorking: boolean;
@@ -299,4 +301,5 @@ export type TimelineFoldInput = Pick<
   | "toolCallVisibility"
   | "revealedMessageId"
   | "openRequestIds"
+  | "answeredRequestIds"
 >;

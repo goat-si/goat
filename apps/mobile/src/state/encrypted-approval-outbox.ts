@@ -2,7 +2,7 @@
  * The phone's offline approval outbox for one machine (Part 9 P9-2).
  *
  * Approvals answered while the machine is unreachable are sealed end to end by the native outbox
- * (`pen/mobile/offline_outbox.go`, through the goat-pen bridge) and saved sealed before the answer
+ * (goat2-mobile-transport `svc/outbox.rs`, through goat-pen-rs) and saved sealed before the answer
  * counts as queued. Delivery is `lease -> send -> ack`; a send that fails leaves the lease to run out
  * and the approvals go again. A request is answered once on the phone (first reply wins) and once on
  * the machine (its arbiter refuses a second answer). A revoked machine or a lost data key fails

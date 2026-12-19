@@ -11,6 +11,9 @@ pub const SCREEN_CONSOLE_BYTES: u32 = 16 * 1024;
 pub const SCREEN_HEAP_BYTES: u32 = 16 * 1024 * 1024;
 pub const SCREEN_STACK_BYTES: u32 = 1024 * 1024;
 pub const SCREEN_CELL_WALL_MS: u32 = 30_000;
+/// The longest wall clock a screen cell may ask for with `limits.cellWallMs` (the default stays
+/// [`SCREEN_CELL_WALL_MS`]): one input on a physical phone with a busy app takes 5-20 s (#6352).
+pub const SCREEN_CELL_WALL_MAX_MS: u32 = 120_000;
 pub const SCREEN_CALLS_PER_CELL: u32 = 16;
 pub const SCREEN_PENDING_CALLS: u32 = 4;
 pub const SCREEN_TREE_BYTES: u32 = 128 * 1024;
@@ -165,6 +168,7 @@ limit!(console_bytes, SCREEN_CONSOLE_BYTES);
 limit!(heap_bytes, SCREEN_HEAP_BYTES);
 limit!(stack_bytes, SCREEN_STACK_BYTES);
 limit!(cell_wall_ms, SCREEN_CELL_WALL_MS);
+limit!(screen_cell_wall_ms, SCREEN_CELL_WALL_MAX_MS);
 limit!(calls_per_cell, SCREEN_CALLS_PER_CELL);
 limit!(pending_calls, SCREEN_PENDING_CALLS);
 limit!(tree_bytes, SCREEN_TREE_BYTES);
@@ -199,7 +203,9 @@ mod lineage_id {
     }
 }
 
-/// Lower one or more runtime ceilings. All present values must be positive and at most the ceiling.
+// The doc line below is listed to every agent (prompt budget); `cellWallMs` alone may rise above
+// its 30 s default, to [`SCREEN_CELL_WALL_MAX_MS`] (#6352).
+/// Lower runtime ceilings (cellWallMs may rise to 120000). Values must be positive and at most the ceiling.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenRunLimitsInput {
@@ -242,10 +248,10 @@ pub struct ScreenRunLimitsInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "cell_wall_ms"
+        with = "screen_cell_wall_ms"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 30000))]
+    #[schemars(with = "u32", range(min = 1, max = 120000))]
     pub cell_wall_ms: Option<u32>,
     #[serde(
         default,

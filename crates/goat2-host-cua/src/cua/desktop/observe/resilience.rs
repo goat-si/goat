@@ -7,6 +7,7 @@ struct Script {
     sent: Mutex<Vec<Value>>,
     metadata: Value,
     refusals: Vec<&'static str>,
+    gone: Option<bool>,
 }
 
 #[async_trait]
@@ -52,6 +53,10 @@ impl ObserveDriver for Script {
         1000
     }
     async fn sleep_ms(&self, _: i64) {}
+    fn window_gone(&self, window_id: u64) -> Option<bool> {
+        assert_eq!(window_id, 7);
+        self.gone
+    }
 }
 
 async fn read(
@@ -307,5 +312,124 @@ async fn background_tree_refusal_keeps_automation_guidance() {
             crate::cua::refusal_routing::RecoveryAction::AskUser
         );
         assert_eq!(script.sent.lock().unwrap().len(), 1);
+    }
+}
+
+/// #5973. The pinned Windows driver answers a tree read of a closed window with a manifest
+/// denial (the window's process exited) or an untyped tool failure (the window closed while its
+/// process stayed). Once the OS proves the window gone, observe reports a closed window and drops
+/// the binding instead of asking for admission or another control.
+#[tokio::test]
+async fn closed_window_read_reports_the_window_gone() {
+    for (refusal, metadata) in [
+        (
+            "bounded_resource_outside_manifest",
+            json!({"effect":"refused"}),
+        ),
+        (
+            "tool_invocation_failed",
+            json!({"disposition":{"delivery":"not_delivered","retry":"safe"}}),
+        ),
+    ] {
+        for capture in [false, true] {
+            let script = Script {
+                refusals: vec![refusal],
+                metadata: metadata.clone(),
+                gone: Some(true),
+                ..Default::default()
+            };
+            let mut bound = electron();
+            bound.observation_id = Some("old".into());
+            let err = read(&script, &mut bound, capture, false).await.unwrap_err();
+            assert_eq!(err.error.code, "target_missing", "{refusal} {capture}");
+            assert_eq!(err.error.detail.as_deref(), Some("window_gone"));
+            assert!(err.evict_target, "{refusal} {capture}");
+            assert!(bound.observation_id.is_none());
+            let public = crate::cua::engine::app_error(&err.error);
+            assert_eq!(public.code(), "target_missing");
+            assert!(public.next_step().unwrap().contains("screen.discover()"));
+            assert_eq!(script.sent.lock().unwrap().len(), 1);
+        }
+    }
+}
+
+/// #5973. A window the OS still shows (or a host that cannot tell) keeps the driver's own answer:
+/// a manifest denial still asks for admission and nothing reads as closed.
+#[tokio::test]
+async fn open_window_read_keeps_the_driver_refusal() {
+    for gone in [Some(false), None] {
+        let script = Script {
+            refusals: vec!["bounded_resource_outside_manifest"],
+            metadata: json!({"effect":"refused"}),
+            gone,
+            ..Default::default()
+        };
+        let err = read(&script, &mut electron(), false, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.error.code, "unsupported", "{gone:?}");
+        assert!(!err.evict_target);
+        let script = Script {
+            refusals: vec!["tool_invocation_failed"],
+            gone,
+            ..Default::default()
+        };
+        let err = read(&script, &mut electron(), false, false)
+            .await
+            .unwrap_err();
+        assert_ne!(err.error.code, "target_missing", "{gone:?}");
+        assert!(!err.evict_target);
+    }
+}
+
+/// #5973. A locked screen outranks a closed-window answer.
+#[tokio::test]
+async fn closed_window_never_hides_a_locked_screen() {
+    let script = Script {
+        refusals: vec!["background_unavailable"],
+        metadata: json!({"effect":"refused","session_locked":true}),
+        gone: Some(true),
+        ..Default::default()
+    };
+    let err = read(&script, &mut electron(), false, false)
+        .await
+        .unwrap_err();
+    assert_eq!(err.error.code, "screen_locked");
+}
+
+/// #5973 review. A capture refusal that echoes the bound IDs still reports the closed window.
+#[tokio::test]
+async fn closed_window_capture_refusal_with_matching_ids_reports_the_window_gone() {
+    let script = Script {
+        refusals: vec!["tool_invocation_failed"],
+        metadata: json!({"pid":42,"window_id":7}),
+        gone: Some(true),
+        ..Default::default()
+    };
+    let mut bound = electron();
+    bound.observation_id = Some("old".into());
+    let err = read(&script, &mut bound, true, false).await.unwrap_err();
+    assert_eq!(err.error.code, "target_missing");
+    assert_eq!(err.error.detail.as_deref(), Some("window_gone"));
+    assert!(err.evict_target);
+    assert!(bound.observation_id.is_none());
+    assert_eq!(script.sent.lock().unwrap().len(), 1);
+}
+
+/// #5973 review. A reply that marks a possible commit never reads as a closed window.
+#[tokio::test]
+async fn closed_window_never_hides_a_possible_commit() {
+    for capture in [false, true] {
+        let script = Script {
+            refusals: vec!["bounded_resource_outside_manifest"],
+            metadata: json!({"effect":"refused","safety":{"possibleCommit":true}}),
+            gone: Some(true),
+            ..Default::default()
+        };
+        let err = read(&script, &mut electron(), capture, false)
+            .await
+            .unwrap_err();
+        assert_ne!(err.error.code, "target_missing", "{capture}");
+        assert!(!err.evict_target, "{capture}");
     }
 }

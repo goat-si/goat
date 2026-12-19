@@ -14,7 +14,7 @@ import {
   buildLiveVisualShellHtml,
   buildLiveVisualShellUrl,
   canLoadLiveVisualShellRoute,
-} from "./liveVisualShell";
+} from "~/lib/liveVisual/liveVisualShell";
 import { MinusIcon, PlusIcon, XIcon } from "~/components/solar";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";

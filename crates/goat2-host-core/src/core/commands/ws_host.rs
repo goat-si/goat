@@ -441,10 +441,13 @@ impl WsHost for Host {
         } else {
             authorize_phone_workspace_change(self, &command).await
         };
-        let result = match authorization {
+        let mut result = match authorization {
             Ok(()) => handle_for_connection(self, conn_id, Some(conn_alive), command, true).await,
             Err(error) => Err(error),
         };
+        if let Ok(value) = result.as_mut() {
+            goat2_host_ports::scheduled_tasks::edit::strip_nonlocal_scheduled_task_fields(value);
+        }
         crate::send_trace::finish_command(self.inner.diagnostics.as_ref(), &result);
         result
     }
@@ -748,6 +751,14 @@ impl WsHost for Host {
         Host::live_heads_digest(self)
     }
 
+    fn live_heads_deltas_since(
+        &self,
+        store_epoch: u64,
+        digest_seq: u64,
+    ) -> Option<Vec<goat2_mesh::live_heads::LiveHeadDelta>> {
+        Host::live_heads_deltas_since(self, store_epoch, digest_seq)
+    }
+
     async fn handle_peer_rpc(
         &self,
         peer: &crate::ws::peer::Peer,
@@ -805,21 +816,11 @@ impl WsHost for Host {
     }
 
     fn lan_connections_status(&self) -> Option<goat2_contracts::LanConnectionsStatus> {
-        // Shown once the host drives Pen's switch (the split-feature switch, with the web half).
-        if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH {
-            return None;
-        }
-        let setting = self.inner.settings.get().direct_mode_setting();
-        Some(
-            self.inner
-                .mesh
-                .lan()
-                .status(setting, std::time::Instant::now()),
-        )
+        goat2_host_mesh::pen_lan::host_status(self.inner.mesh.lan(), &self.inner.settings.get())
     }
 
     fn watch_lan_connections(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH.then(|| self.inner.mesh.lan().subscribe())
+        goat2_host_mesh::pen_lan::host_watch(self.inner.mesh.lan())
     }
 
     fn current_providers(&self) -> crate::providers::ProviderList {

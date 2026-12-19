@@ -15,6 +15,7 @@ import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContain
 
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
@@ -110,6 +111,38 @@ export function GoatBotMessageActions(props: {
       </Menu>
       {actions.sheet}
     </>
+  );
+}
+
+/**
+ * Compact neutral Copy button for wide bot chat bubbles whose embedded WebView/visual captures
+ * long-press gestures so Copy stays reachable with a 44pt+ target.
+ */
+export function GoatBotMessageCopyButton(props: { readonly text: string }) {
+  const gt = useSafeGT();
+  const label = useScaledTextRole("label");
+  const { copied, copy } = useGoatBotCopyFeedback(SPOKEN);
+  return (
+    <Pressable
+      testID="goat-bot-wide-copy-button"
+      accessibilityRole="button"
+      accessibilityLabel={copied ? gt("Copied") : gt("Copy")}
+      onPress={() => {
+        void copy(props.text).then((done) => {
+          if (!done) Dialog.alert("Could not copy", "Try again.");
+        });
+      }}
+      className="mt-1 min-h-[44px] min-w-[44px] android:min-h-12 android:min-w-12 flex-row items-center gap-1.5 self-start active:opacity-70"
+    >
+      <SymbolView
+        name={copied ? "checkmark" : "doc.on.doc"}
+        size={13}
+        tintColorClassName="accent-icon-muted"
+      />
+      <Text className="text-foreground-muted" style={label}>
+        {copied ? gt("Copied") : gt("Copy")}
+      </Text>
+    </Pressable>
   );
 }
 

@@ -926,18 +926,14 @@ pub async fn forget(host: &Host, caller: &Caller, args: MachineForgetArgs) -> Su
         );
     }
 
+    let target = Some(args.node_id.as_str());
     let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
+        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, target).await {
             Ok(guard) => guard,
             Err(res) => return res,
         };
-
-    forget_authorized(
-        host,
-        &args.node_id,
-        crate::control::command_key(caller, PATH, &args.client_request_id),
-    )
-    .await
+    let key = crate::control::command_key(caller, PATH, &args.client_request_id);
+    forget_authorized(host, &args.node_id, key).await
 }
 
 pub(super) async fn forget_authorized(

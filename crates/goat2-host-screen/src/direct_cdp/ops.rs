@@ -5,12 +5,15 @@
 //! the collection runs again afterwards. If the layout or the decision moved in between, or
 //! anything could not be verified, the capture is refused (`redaction_refused`).
 
+#[path = "ops_screenshot.rs"]
+mod ops_screenshot;
+
+pub(crate) use ops_screenshot::{WATCH_START_FN, WATCH_STOP_FN, freeze};
+
 use super::outcome::{fits_value_budget, ok_value, refused};
-use super::png_mask::{self, MaskRect};
 use super::redact;
 use super::scripts;
-use super::tab::{OpError, TabHandle};
-use base64::Engine as _;
+use super::tab::{OpError, TabHandle, attach_dialog_location};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
@@ -44,7 +47,7 @@ async fn dispatch_core(
         "keep" => super::ops_nav::keep(handle, request),
         "observe" => observe(handle, request).await,
         "read_page" => read_page(handle, request).await,
-        "screenshot" => screenshot(handle, request).await,
+        "screenshot" => ops_screenshot::screenshot(handle, request).await,
         "click" | "hover" | "type_text" | "press_key" | "scroll" | "set_value" | "drag"
         | "select" | "select_text" => {
             super::ops_input::run(handle, op, request, upload_roots).await
@@ -214,12 +217,25 @@ async fn observe_value_filtered(
                 return Err(OpError::Failed);
             };
             raw = dialog_only_raw(&d);
+            dialog = Some(d);
         }
+    }
+    if dialog.is_some()
+        && let Some(seen) = seen_secrets(handle)
+    {
+        secrets.extend(seen);
     }
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
     if let Value::Object(map) = &mut observation {
         map.insert("ref".into(), tab_ref);
         map.insert("surfaceGeneration".into(), json!(surface));
+        if let Some(d) = &dialog {
+            // While a modal JS dialog pauses the renderer, field_secrets cannot sweep DOM passwords
+            // that the page may have copied into the URL path (Review Round 9). Emit only the
+            // SOP-enforced normalized origin here; full sanitized URL is emitted only after dialog
+            // settlement once a complete field_secrets sweep can verify it.
+            attach_dialog_location(map, d, &secrets, false, limits.max_url_chars);
+        }
     }
     Ok((observation, truncated))
 }
@@ -566,295 +582,4 @@ pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<Vec<String>> {
     }
     values.extend(fields);
     Some(values)
-}
-
-/// One collection: the parsed boxes and the decision over them.
-struct Collected {
-    collection: scripts::RedactionCollection,
-    decision: redact::FrameDecision,
-}
-
-async fn collect(handle: &TabHandle, secrets: &[String]) -> Option<Collected> {
-    let raw = handle
-        .call_world(scripts::COLLECT_REDACTION_FN, &[])
-        .await
-        .ok()?;
-    let mut collection = scripts::parse_redaction_collection(&raw)?;
-    // Closed shadow roots are invisible to the collector: their hosts' whole boxes are masked.
-    collection
-        .opaque
-        .extend(super::pierce::closed_root_masks(handle).await?);
-    let decision =
-        redact::decide_screenshot_frame(&scripts::to_collected_frame(&collection), secrets);
-    Some(Collected {
-        collection,
-        decision,
-    })
-}
-
-/// The CSS boxes to mask: hidden fields, flagged text runs and every opaque frame.
-fn mask_rects(collected: &Collected) -> Vec<MaskRect> {
-    let c = &collected.collection;
-    let d = &collected.decision;
-    let to_mask = |r: &scripts::RedactionRect| MaskRect {
-        x: r.x,
-        y: r.y,
-        width: r.width,
-        height: r.height,
-    };
-    let mut rects = Vec::new();
-    for field in &c.fields {
-        if !d.show.contains(&field.index) {
-            rects.extend(field.rects.iter().map(to_mask));
-        }
-    }
-    for text in &c.texts {
-        if d.mask.contains(&text.index) {
-            rects.extend(text.rects.iter().map(to_mask));
-        }
-    }
-    rects.extend(c.opaque.iter().map(|o| to_mask(&o.rect)));
-    rects
-}
-
-/// Starts counting DOM mutations in the isolated world (subtree, attributes, text).
-pub(crate) const WATCH_START_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__ || (globalThis.__goat2_capture_watch__ = {}); if (r.obs) r.obs.disconnect(); r.count = 0; r.obs = new MutationObserver(function (list) { r.count += list.length; }); r.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true}); return true; })";
-/// Stops counting and answers the number of mutations seen (-1 when the watch is gone).
-pub(crate) const WATCH_STOP_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__; if (!r || !r.obs) return -1; var n = r.count + r.obs.takeRecords().length; r.obs.disconnect(); r.obs = null; return n; })";
-
-/// Turns page scripts and animations off (or back on). Restoring uses its own short budget so an
-/// expired request still leaves the page running.
-pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
-    let deadline = if on {
-        handle.deadline
-    } else {
-        tokio::time::Instant::now() + std::time::Duration::from_secs(5)
-    };
-    let call = |method: &'static str, params: Value| {
-        let target = handle.target();
-        async move {
-            handle
-                .browser
-                .call_target(&target, method, params, deadline)
-                .await
-        }
-    };
-    if on {
-        call("Animation.enable", json!({})).await.map_err(|_| ())?;
-        call("Animation.setPlaybackRate", json!({"playbackRate": 0}))
-            .await
-            .map_err(|_| ())?;
-        call(
-            "Emulation.setScriptExecutionDisabled",
-            json!({"value": true}),
-        )
-        .await
-        .map_err(|_| ())?;
-    } else {
-        let scripts = call(
-            "Emulation.setScriptExecutionDisabled",
-            json!({"value": false}),
-        )
-        .await;
-        let rate = call("Animation.setPlaybackRate", json!({"playbackRate": 1})).await;
-        let _ = call("Animation.disable", json!({})).await;
-        scripts.and(rate).map_err(|_| ())?;
-    }
-    Ok(())
-}
-
-/// Collects, captures and collects again while page scripts are off; refuses unless nothing moved.
-async fn capture_frozen(handle: &TabHandle) -> Result<(Collected, Value), Value> {
-    // Every cookie and sensitive field value the page holds: text echoing one of them is masked too.
-    let secrets = known_secrets(handle)
-        .await
-        .ok_or_else(|| refused("redaction_refused"))?;
-    let before = collect(handle, &secrets)
-        .await
-        .ok_or_else(|| refused("redaction_refused"))?;
-    if handle.call_world(WATCH_START_FN, &[]).await != Ok(Value::Bool(true)) {
-        return Err(refused("redaction_refused"));
-    }
-    let shot = match handle
-        .cdp(
-            "Page.captureScreenshot",
-            json!({"format": "png", "captureBeyondViewport": false, "fromSurface": true}),
-        )
-        .await
-    {
-        Ok(shot) => shot,
-        Err(OpError::Expired) => return Err(refused("expired")),
-        Err(_) => return Err(refused("unavailable")),
-    };
-    let mutations = handle.call_world(WATCH_STOP_FN, &[]).await;
-    let after = collect(handle, &secrets)
-        .await
-        .ok_or_else(|| refused("redaction_refused"))?;
-    // The page changed, moved or changed what must be hidden while it was captured: refuse.
-    if mutations != Ok(json!(0))
-        || !scripts::same_layout(&before.collection, &after.collection)
-        || before.decision != after.decision
-    {
-        return Err(refused("transient_frame_navigation"));
-    }
-    Ok((before, shot))
-}
-
-fn round_metric(value: f64) -> f64 {
-    (value * 10_000.0).round() / 10_000.0
-}
-
-async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
-    if request.get("region").is_some_and(|r| !r.is_null()) {
-        // Region capture needs region-relative masking; Phase 2B. Refused, nothing captured.
-        return refused("unsupported_op");
-    }
-    match request.get("format").and_then(Value::as_str) {
-        None | Some("png") => {}
-        Some(_) => return refused("unsupported_op"),
-    }
-    let (masked, dom_dpr) = match masked_viewport_png_with_dpr(handle).await {
-        Ok(res) => res,
-        Err(refusal) => return refusal,
-    };
-    let Ok(image) = image::load_from_memory_with_format(&masked, image::ImageFormat::Png) else {
-        return refused("redaction_refused");
-    };
-    let pixel_w = image.width();
-    let pixel_h = image.height();
-    let metrics = handle.cdp("Page.getLayoutMetrics", json!({})).await.ok();
-    let num = |ptr: &str| {
-        metrics
-            .as_ref()
-            .and_then(|m| m.pointer(ptr))
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-    };
-    let layout_w =
-        num("/cssLayoutViewport/clientWidth").or_else(|| num("/layoutViewport/clientWidth"));
-    let layout_h =
-        num("/cssLayoutViewport/clientHeight").or_else(|| num("/layoutViewport/clientHeight"));
-    let visual_w =
-        num("/cssVisualViewport/clientWidth").or_else(|| num("/visualViewport/clientWidth"));
-    let visual_h =
-        num("/cssVisualViewport/clientHeight").or_else(|| num("/visualViewport/clientHeight"));
-    let visual_ox = num("/cssVisualViewport/offsetX")
-        .or_else(|| num("/visualViewport/offsetX"))
-        .unwrap_or(0.0);
-    let visual_oy = num("/cssVisualViewport/offsetY")
-        .or_else(|| num("/visualViewport/offsetY"))
-        .unwrap_or(0.0);
-    let page_scale = num("/cssVisualViewport/scale")
-        .or_else(|| num("/visualViewport/scale"))
-        .filter(|&v| v > 0.0)
-        .unwrap_or(1.0);
-    let zoomed = (page_scale - 1.0).abs() > 1e-4;
-    let fallback_dpr = if dom_dpr.is_finite() && dom_dpr > 0.0 {
-        dom_dpr
-    } else {
-        1.0
-    };
-    let (css_w, css_h) = if zoomed
-        && let (Some(vw), Some(vh)) = (visual_w.filter(|&v| v > 0.0), visual_h.filter(|&v| v > 0.0))
-    {
-        (vw, vh)
-    } else if let (Some(lw), Some(lh)) =
-        (layout_w.filter(|&v| v > 0.0), layout_h.filter(|&v| v > 0.0))
-    {
-        (lw, lh)
-    } else {
-        (
-            f64::from(pixel_w) / fallback_dpr,
-            f64::from(pixel_h) / fallback_dpr,
-        )
-    };
-    let dpr = if !zoomed && let Some(lw) = layout_w.filter(|&v| v > 0.0) {
-        round_metric(f64::from(pixel_w) / lw)
-    } else {
-        round_metric(fallback_dpr)
-    };
-    let scale_x = if pixel_w > 0 && css_w > 0.0 {
-        css_w / f64::from(pixel_w)
-    } else {
-        1.0
-    };
-    let scale_y = if pixel_h > 0 && css_h > 0.0 {
-        css_h / f64::from(pixel_h)
-    } else {
-        1.0
-    };
-    // Wire `scale` matches Desktop & host images.rs: pixelWidth / effectiveCssWidth (e.g. 2.0 on 2x Retina).
-    let wire_scale = if css_w > 0.0 && pixel_w > 0 {
-        f64::from(pixel_w) / css_w
-    } else {
-        1.0
-    };
-    let offset_x = if zoomed { visual_ox } else { 0.0 };
-    let offset_y = if zoomed { visual_oy } else { 0.0 };
-    handle.with_tab(|t| {
-        t.unknown_effect = false;
-        t.screenshot_scale = Some((scale_x, scale_y, offset_x, offset_y));
-    });
-    let mut obj = Map::new();
-    obj.insert("mimeType".into(), json!("image/png"));
-    obj.insert(
-        "base64".into(),
-        json!(base64::engine::general_purpose::STANDARD.encode(&masked)),
-    );
-    obj.insert("width".into(), json!(pixel_w));
-    obj.insert("height".into(), json!(pixel_h));
-    obj.insert("pixelWidth".into(), json!(pixel_w));
-    obj.insert("pixelHeight".into(), json!(pixel_h));
-    obj.insert("cssWidth".into(), json!(round_metric(css_w)));
-    obj.insert("cssHeight".into(), json!(round_metric(css_h)));
-    obj.insert("scale".into(), json!(round_metric(wire_scale)));
-    obj.insert("dpr".into(), json!(dpr));
-    obj.insert("pageScaleFactor".into(), json!(round_metric(page_scale)));
-    if let (Some(vw), Some(vh)) = (visual_w.filter(|&v| v > 0.0), visual_h.filter(|&v| v > 0.0)) {
-        obj.insert(
-            "visualViewport".into(),
-            json!({
-                "offsetX": round_metric(visual_ox),
-                "offsetY": round_metric(visual_oy),
-                "scale": round_metric(page_scale),
-                "width": round_metric(vw),
-                "height": round_metric(vh),
-            }),
-        );
-    }
-    let value = Value::Object(obj);
-    if !fits_value_budget(&value) {
-        return refused("unavailable");
-    }
-    ok_value(value, false)
-}
-
-/// The viewport as a PNG with every field, flagged text run and opaque frame masked, or the refusal.
-/// Pixels never leave this function unmasked (the agent screenshot encodes from its result; the
-/// paired person's live frame is captured plainly in [super::ops_live]).
-async fn masked_viewport_png_with_dpr(handle: &TabHandle) -> Result<(Vec<u8>, f64), Value> {
-    // The page's own scripts and every CSS/Web animation and transition are stopped for the capture:
-    // timers, rAF, handlers and animations cannot reveal or move anything between the collection and
-    // the pixels, and a DOM mutation during it refuses the shot (screenshotRedaction.ts freeze +
-    // mutation check). Cross-origin frames need no freeze: the collector masks their whole box, whose
-    // position the frozen parent document decides. Both are always turned back on.
-    let frozen = match freeze(handle, true).await {
-        Ok(()) => capture_frozen(handle).await,
-        Err(()) => Err(refused("redaction_refused")),
-    };
-    let _ = freeze(handle, false).await;
-    let (before, shot) = frozen?;
-    let png = shot
-        .get("data")
-        .and_then(Value::as_str)
-        .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
-        .ok_or_else(|| refused("unavailable"))?;
-    let masked = if before.decision.mask_all_text || before.collection.overflow {
-        png_mask::mask_all(&png)
-    } else {
-        png_mask::mask_png(&png, &mask_rects(&before), before.collection.dpr)
-    };
-    masked
-        .map(|bytes| (bytes, before.collection.dpr))
-        .map_err(|_| refused("redaction_refused"))
 }

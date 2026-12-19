@@ -2,8 +2,9 @@
 // person types on the phone, and the list a dial passes on. Pure TypeScript, shared by phone and web.
 //
 // A candidate is canonical text: `a.b.c.d:port`, `[v6]:port` (RFC 5952) or `<node>.<tailnet>.ts.net:port`. The phone's
-// Pen dialer (pen/mobile isDialableDirectIP, parseDirectCandidate) dials only private, Tailscale and MagicDNS candidates;
-// these rules match it so a route the form accepts is one the dialer keeps.
+// Pen dialer dials only private, Tailscale and MagicDNS candidates (IP literals: pen/internal/phoneoracle
+// DialableDirectIP and DirectCandidate, which the Rust transport matches; names: goat2-mobile-transport
+// pen/magicnames.rs); these rules match it so a route the form accepts is one the dialer keeps.
 
 /** tailnet: 100.64.0.0/10 or fd7a:115c:a1e0::/48; magicdns: a `*.ts.net` name (resolved on the tailnet only); lan: RFC 1918 or other fc00::/7. */
 export type DirectCandidateClass = "tailnet" | "magicdns" | "lan";
