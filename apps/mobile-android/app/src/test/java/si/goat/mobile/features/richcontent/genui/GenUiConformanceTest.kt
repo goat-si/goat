@@ -169,6 +169,12 @@ class GenUiConformanceTest {
         assertEquals(true, spec.dismissible)
         val nodeTypes = collectNodeTypes(spec.root)
         assertEquals(GENUI_NODE_TYPE_COUNT, nodeTypes.size)
+
+        // Roundtrip the all-features card through the serde-matching test writer
+        val encoded = GenUiTestJsonWriter.writeCard(spec)
+        val reparsed = parseGenUiCard(encoded)
+        assertEquals(parsed, reparsed)
+        assertJsonStructurallyEqual("fullCardJson", parseStrictGenUiJson(fullCardJson()), parseStrictGenUiJson(encoded))
     }
 
     // RN genui.test.ts: "evaluates all 5 bindings and resolves all 8 typed intents deterministically"
@@ -305,9 +311,8 @@ class GenUiConformanceTest {
         assertTrue("Expected Ok, got $parsed", parsed is GenUiParseResult.Ok)
     }
 
-    // Rust mod.rs GenUiCardSpec: initial_state, bindings and intents are BTreeMap/Vec with
-    // #[serde(default)], so an absent field is empty but an explicit null fails to deserialize. RN
-    // accepts null; the card is a trust boundary, so Kotlin rejects what either side rejects.
+    // Contract rule (N16-203, Rust mod.rs:64-69): initial_state, bindings, and intents are non-Option
+    // BTreeMap/Vec with #[serde(default)], so an absent field is empty and an explicit null fails.
     @Test
     fun rejectsExplicitNullCollectionsTheRustContractRejects() {
         val root = """"root":{"id":"r","type":"divider"}"""

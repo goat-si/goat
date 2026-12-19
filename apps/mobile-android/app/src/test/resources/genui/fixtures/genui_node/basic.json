@@ -1,0 +1,8 @@
+{
+  "type": "metric",
+  "id": "latency_p95",
+  "label": "p95 Latency",
+  "value": "42ms",
+  "delta": "-8%",
+  "unit": "ms"
+}

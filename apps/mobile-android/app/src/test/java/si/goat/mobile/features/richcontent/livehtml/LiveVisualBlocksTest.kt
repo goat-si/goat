@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.livehtml
 
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -361,5 +362,66 @@ class LiveVisualBlocksTest {
         val body = "a".repeat(MAX_GENUI_SOURCE_BYTES_PER_MESSAGE + 1)
         val segments = splitLiveVisualBlocks("```genui\n$body\n```\n")
         assertTrue(segments.none { it is LiveVisualBlockSegment.GenUi })
+    }
+
+    // N16-202: fence language lowercasing uses Locale.ROOT so Turkish locale still matches I -> i,
+    // and info splitting/trimming/meta regexes use ECMAScript WhiteSpace + LineTerminator (e.g. U+00A0).
+    @Test
+    fun recognisesUppercaseFenceLanguagesUnderTurkishLocaleAndSplitsAtEcmaScriptWhitespace() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale("tr", "TR"))
+
+            val genui = splitLiveVisualBlocks("```GENUI\n{\"version\":1}\n```")
+            assertEquals(1, genui.size)
+            assertTrue("Expected GenUi for GENUI under tr_TR, got $genui", genui[0] is LiveVisualBlockSegment.GenUi)
+            assertEquals("genui", (genui[0] as LiveVisualBlockSegment.GenUi).language)
+
+            val interactive = splitLiveVisualBlocks("```INTERACTIVE-CARD\n{\"version\":1}\n```")
+            assertEquals(1, interactive.size)
+            assertTrue(
+                "Expected GenUi for INTERACTIVE-CARD under tr_TR, got $interactive",
+                interactive[0] is LiveVisualBlockSegment.GenUi,
+            )
+            assertEquals("interactive-card", (interactive[0] as LiveVisualBlockSegment.GenUi).language)
+
+            val liveHtml = splitLiveVisualBlocks("```LIVE-HTML\n<div>ok</div>\n```")
+            assertEquals(1, liveHtml.size)
+            assertTrue(
+                "Expected LiveHtml for LIVE-HTML under tr_TR, got $liveHtml",
+                liveHtml[0] is LiveVisualBlockSegment.LiveHtml,
+            )
+
+            val chartJson = splitLiveVisualBlocks("```CHART-JSON\n{\"type\":\"bar\"}\n```")
+            assertEquals(1, chartJson.size)
+            assertTrue(
+                "Expected ChartJson for CHART-JSON under tr_TR, got $chartJson",
+                chartJson[0] is LiveVisualBlockSegment.ChartJson,
+            )
+        } finally {
+            Locale.setDefault(previous)
+        }
+
+        // U+00A0 between language and meta splits the language like JS /\s/
+        val nbspSplit = splitLiveVisualBlocks("```genui\u00A0title=x\n{\"version\":1}\n```")
+        assertEquals(
+            listOf(
+                LiveVisualBlockSegment.GenUi(
+                    code = "{\"version\":1}",
+                    language = "genui",
+                    title = "x",
+                    closed = true,
+                    isFinal = true,
+                    sourceOffset = 0,
+                ),
+            ),
+            nbspSplit,
+        )
+
+        // Meta regexes and trimming handle ECMAScript whitespace (U+00A0, U+FEFF, U+3000)
+        assertEquals(
+            LiveVisualFenceMeta(mode = LiveVisualMode.WIDE, compact = true, title = "Report"),
+            parseLiveVisualFenceMeta("\uFEFFwide\u00A0compact\u3000title=Report\u00A0"),
+        )
     }
 }
