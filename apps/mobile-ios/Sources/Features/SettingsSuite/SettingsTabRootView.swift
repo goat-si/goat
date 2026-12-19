@@ -10,6 +10,7 @@ public struct SettingsTabRootView: View {
     @State private var model: SettingsHubViewModel
     @State private var router: SettingsRouter
     private let isOpen: Bool
+    private let scopeStore: SettingsScopeStore
     private let embedsNavigationStack: Bool
 
     public init(
@@ -22,9 +23,11 @@ public struct SettingsTabRootView: View {
         embedsNavigationStack: Bool = true,
         canOpenRoute: (@MainActor (SettingsRouteName) -> Bool)? = nil,
         fleetSheet: SettingsFleetSheetBuilder? = nil,
+        scopeStore: SettingsScopeStore = .app,
         onRoute: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
         self.isOpen = isOpen
+        self.scopeStore = scopeStore
         self.embedsNavigationStack = embedsNavigationStack
         let box = SettingsHubModelBox()
         let resolved = destinations ?? .live(SettingsPageContext(
@@ -32,7 +35,8 @@ public struct SettingsTabRootView: View {
             preferences: preferences,
             identity: identity,
             machines: { box.model?.machines.map(SettingsMachineRecord.init(hubMachine:)) ?? [] },
-            fleetSheet: fleetSheet
+            fleetSheet: fleetSheet,
+            scope: scopeStore
         ))
         let router = SettingsRouter(destinations: resolved, ownsStack: embedsNavigationStack, onRoute: onRoute)
         let model = SettingsHubViewModel(
@@ -42,6 +46,7 @@ public struct SettingsTabRootView: View {
             permissionReader: SettingsTabRootView.permissionReader,
             probeBotHome: { try await client.loadBotSettingsHome().supported },
             canOpen: canOpenRoute ?? { resolved.canOpen($0) },
+            scopeStore: scopeStore,
             onOpen: { router.open($0) }
         )
         box.model = model
@@ -76,6 +81,7 @@ public struct SettingsTabRootView: View {
                 SettingsHubView(model: model)
             }
         }
+        .settingsScopeSession(scopeStore)
         // The workspace keeps this tab mounted while hidden, so closing is a change of isOpen, not a disappear.
         .onChange(of: isOpen) { _, open in
             if !open { settingsClosed() }
