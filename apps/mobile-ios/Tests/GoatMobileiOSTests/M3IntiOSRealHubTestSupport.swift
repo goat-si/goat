@@ -42,6 +42,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         var activityItems: [NativeActivityItemRecord] = []
         var markdownOverride: String?
         var outboxEntries: [NativeOutboxEntryRecord] = []
+        var outboxReadError: GoatCoreError?
         var activeSurfaces: [NativeClientSurface] = []
         var pairOpenRequests: [PenPairingDialRequest] = []
         var newIdentityCount = 0
@@ -167,6 +168,10 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     var outboxEntries: [NativeOutboxEntryRecord] {
         get { lock.withLock { state.outboxEntries } }
         set { lock.withLock { state.outboxEntries = newValue } }
+    }
+    var outboxReadError: GoatCoreError? {
+        get { lock.withLock { state.outboxReadError } }
+        set { lock.withLock { state.outboxReadError = newValue } }
     }
     var activeSurfaces: [NativeClientSurface] {
         get { lock.withLock { state.activeSurfaces } }
@@ -429,8 +434,9 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
-        lock.withLock {
-            state.outboxEntries.filter {
+        try lock.withLock {
+            if let error = state.outboxReadError { throw error }
+            return state.outboxEntries.filter {
                 $0.environmentID == environmentID && (scopeID.isEmpty || $0.scopeID == scopeID)
             }
         }
@@ -489,11 +495,26 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func cancelOutbox(entryID: String) throws -> Bool {
-        lock.withLock { state.outboxEntries.removeAll { $0.entryID == entryID } }
-        return true
+        lock.withLock {
+            guard let index = state.outboxEntries.firstIndex(where: { $0.entryID == entryID }) else { return false }
+            state.outboxEntries.remove(at: index)
+            return true
+        }
     }
 
-    func retryOutbox(entryID: String) throws -> Bool { true }
+    func retryOutbox(entryID: String) throws -> Bool {
+        lock.withLock {
+            guard let index = state.outboxEntries.firstIndex(where: { $0.entryID == entryID && $0.status == "failed" })
+            else { return false }
+            let old = state.outboxEntries[index]
+            state.outboxEntries[index] = NativeOutboxEntryRecord(
+                entryID: old.entryID, clientRequestID: old.clientRequestID, environmentID: old.environmentID,
+                scopeID: old.scopeID, kind: old.kind, payloadJSON: old.payloadJSON, status: "queued",
+                createdAtMs: old.createdAtMs
+            )
+            return true
+        }
+    }
     func pauseWrites() -> NativeLifecycleReport { NativeLifecycleReport(lifecycleGeneration: 1, openConnections: 1) }
 
     func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport {
