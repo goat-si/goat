@@ -28,7 +28,7 @@ final class PreviewMcpAppTests: XCTestCase {
     }
 
     @MainActor
-    func testMachineScopedMessageKeepsComposerDraft() async throws {
+    func testAnAppMessageQueuesWithoutTouchingTheComposerDraft() async throws {
         let client = PreviewGoatCoreClient()
         let detail = try await client.loadThreadDetail(threadID: "thr-ios-scaffold", machineID: nil)
         let model = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: detail.summary.machineID, client: client)

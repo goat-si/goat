@@ -272,4 +272,21 @@ final class ThreadMcpAppHostTests: XCTestCase {
         XCTAssertEqual(harness.sizes.first?.1, 240)
         XCTAssertEqual(harness.teardownRequests, 1)
     }
+
+    /// C4 review P2: a finished request leaves nothing behind in the host (RN keeps no completed requests, host.ts:204-220).
+    func testAFinishedRequestIsNotRetained() async {
+        let harness = Harness()
+        let host = makeHost(harness)
+        initialize(host)
+        for index in 0..<5 {
+            send(host, ["jsonrpc": "2.0", "id": "p\(index)", "method": "resources/read", "params": ["uri": "ui://x"]])
+        }
+        var spins = 0
+        while harness.sent.filter({ (($0["id"] as? String) ?? "").hasPrefix("p") }).count < 5, spins < 10_000 {
+            await Task.yield()
+            spins += 1
+        }
+        await Task.yield()
+        XCTAssertEqual(host.retainedRequestCount, 0)
+    }
 }
