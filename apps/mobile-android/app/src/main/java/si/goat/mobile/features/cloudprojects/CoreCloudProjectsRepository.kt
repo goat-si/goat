@@ -2,7 +2,6 @@ package si.goat.mobile.features.cloudprojects
 
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.ProjectMetadataUpdate
 import si.goat.mobile.core.Wave12GCloudCoreCalls
 
 /**
@@ -76,8 +75,6 @@ class CoreCloudProjectsRepository(
 
     override suspend fun consumeShare(id: String): Result<Unit> =
         coreClient.consumeIncomingShare(id).toResult()
-
-
 }
 
 private fun <T> CoreValueResult<T>.toResult(): Result<T> = when (this) {

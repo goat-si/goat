@@ -6,7 +6,6 @@ import si.goat.mobile.features.cloudprojects.BindApprovalKeyRequest
 import si.goat.mobile.features.cloudprojects.CheckoutKey
 import si.goat.mobile.features.cloudprojects.CloudAccountSnapshot
 import si.goat.mobile.features.cloudprojects.CloudRunCard
-import si.goat.mobile.features.cloudprojects.IncomingShareDestination
 import si.goat.mobile.features.cloudprojects.IncomingShareDraft
 import si.goat.mobile.features.cloudprojects.MeshApprovalRequest
 import si.goat.mobile.features.cloudprojects.MeshInspect
@@ -91,8 +90,6 @@ internal class PreviewWave12GCloud(
 
     override suspend fun consumeIncomingShare(id: String): CoreActionResult =
         previewRepository.consumeShare(id).toCoreAction()
-
-
 }
 
 private fun <T> Result<T>.toCoreValue(): CoreValueResult<T> = fold(
