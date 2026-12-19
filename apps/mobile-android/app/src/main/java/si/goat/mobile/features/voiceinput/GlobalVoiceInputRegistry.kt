@@ -4,6 +4,9 @@ import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -138,26 +141,143 @@ fun edgeDictationPillPresentation(snapshot: GlobalVoiceInputSnapshot): EdgeDicta
 }
 
 /**
- * Process-wide dictation session registry backing [VoiceInputViewModel]'s single-session lock
- * and exposing observable state and controls for [GlobalVoiceInputControl] / [EdgeDictationPill].
+ * Process-wide (or app-root) dictation owner and session registry driving [GlobalVoiceInputControl]
+ * and [EdgeDictationPill], aligned with RN `VoiceInputProvider.tsx:64-90,178-207` and
+ * `voiceInputSession.ts:52-98`.
+ *
+ * Active dictation sessions belong here rather than to per-thread view models so navigating away
+ * from a thread keeps recording alive and lets [EdgeDictationPill] finish, cancel, or retry it.
  */
-class GlobalVoiceInputRegistry {
+class GlobalVoiceInputRegistry(
+    private val teardownScope: CoroutineScope = applicationScope,
+) {
     private val lock = Any()
-    private var activeOwner: VoiceInputViewModel? = null
-    private var displayedOwner: VoiceInputViewModel? = null
+    private var activeOwner: VoiceSessionHandle? = null
+    private var displayedOwner: VoiceSessionHandle? = null
+    private var hostedSessionRef: HostedVoiceInputSession? = null
+    private val draftBindings = mutableMapOf<String, VoiceDraftBinding>()
+    private val deferredUnregisterDrafts = mutableMapOf<String, VoiceDraftBinding>()
     private val _snapshot = MutableStateFlow(GlobalVoiceInputSnapshot())
     val snapshot: StateFlow<GlobalVoiceInputSnapshot> = _snapshot.asStateFlow()
 
+    fun registerDraft(ownerKey: String, draft: VoiceDraftBinding): () -> Unit {
+        synchronized(lock) {
+            draftBindings[ownerKey] = draft
+            deferredUnregisterDrafts.remove(ownerKey)
+        }
+        return { unregisterDraft(ownerKey, draft) }
+    }
+
+    fun unregisterDraft(ownerKey: String, draft: VoiceDraftBinding? = null) {
+        synchronized(lock) {
+            if (draft == null || draftBindings[ownerKey] === draft) {
+                draftBindings.remove(ownerKey)
+            }
+            if (draft == null || deferredUnregisterDrafts[ownerKey] === draft) {
+                deferredUnregisterDrafts.remove(ownerKey)
+            }
+        }
+    }
+
+    fun isDraftRegistered(ownerKey: String): Boolean = synchronized(lock) {
+        ownerKey in draftBindings
+    }
+
+    internal fun resolveDraft(ownerKey: String): VoiceDraftBinding? = synchronized(lock) {
+        draftBindings[ownerKey]
+    }
+
+    internal fun deferUnregisterDraftUntilIdle(ownerKey: String, draft: VoiceDraftBinding) {
+        synchronized(lock) {
+            if (draftBindings[ownerKey] !== draft) return
+            val current = _snapshot.value
+            val isCurrentOwner = current.ownerKey == ownerKey && current.state.phase != VoicePhase.IDLE
+            if (isCurrentOwner) {
+                deferredUnregisterDrafts[ownerKey] = draft
+            } else {
+                draftBindings.remove(ownerKey)
+                deferredUnregisterDrafts.remove(ownerKey)
+            }
+        }
+    }
+
+    internal fun onOwnerReturnedIdle(ownerKey: String) {
+        synchronized(lock) {
+            cleanupDeferredDraftLocked(ownerKey)
+        }
+    }
+
+    fun startSession(
+        ownerKey: String,
+        transcriber: VoiceTranscriber?,
+        locale: String = "auto",
+        location: VoiceLocation = VoiceLocation.ThisDevice,
+        label: String? = null,
+    ) {
+        val session = getOrCreateHostedSession()
+        session.start(
+            VoiceSessionTarget(
+                ownerKey = ownerKey,
+                transcriber = transcriber,
+                locale = locale,
+                location = location,
+                label = label,
+            ),
+        )
+    }
+
+    fun stopForOwner(ownerKey: String) {
+        val session = synchronized(lock) { hostedSessionRef }
+        session?.stopForOwner(ownerKey)
+    }
+
+    fun stopAndSendForOwner(ownerKey: String, onSend: () -> Unit) {
+        val session = synchronized(lock) { hostedSessionRef }
+        session?.stopAndSendForOwner(ownerKey, onSend)
+    }
+
+    fun cancelForOwner(ownerKey: String) {
+        val session = synchronized(lock) { hostedSessionRef }
+        session?.cancelForOwner(ownerKey)
+    }
+
+    fun onElapsedForOwner(ownerKey: String, seconds: Double) {
+        val session = synchronized(lock) { hostedSessionRef }
+        session?.onElapsedForOwner(ownerKey, seconds)
+    }
+
+    fun onMeterForOwner(ownerKey: String, db: Double?) {
+        val session = synchronized(lock) { hostedSessionRef }
+        session?.onMeterForOwner(ownerKey, db)
+    }
+
+    fun stateForOwner(ownerKey: String): VoiceInputState {
+        val current = _snapshot.value
+        return if (current.ownerKey == ownerKey) current.state else VoiceInputState()
+    }
+
+    fun isAvailableForOwner(ownerKey: String, hasTranscriber: Boolean): Boolean = synchronized(lock) {
+        val otherBusy = activeOwner != null && _snapshot.value.ownerKey != ownerKey
+        resolveVoiceInputAvailability(
+            hasTranscriber = hasTranscriber,
+            otherSessionActive = otherBusy,
+        )
+    }
+
     internal fun acquire(
-        vm: VoiceInputViewModel,
+        handle: VoiceSessionHandle,
         state: VoiceInputState,
         ownerKey: String?,
         label: String?,
         isAvailable: Boolean,
     ): Boolean = synchronized(lock) {
         if (activeOwner != null) return false
-        activeOwner = vm
-        displayedOwner = vm
+        val previousOwnerKey = _snapshot.value.ownerKey
+        if (previousOwnerKey != null && previousOwnerKey != ownerKey) {
+            cleanupDeferredDraftLocked(previousOwnerKey)
+        }
+        activeOwner = handle
+        displayedOwner = handle
         val focused = _snapshot.value.focusedOwners
         _snapshot.value = GlobalVoiceInputSnapshot(
             state = state,
@@ -165,28 +285,28 @@ class GlobalVoiceInputRegistry {
             label = label,
             isAvailable = isAvailable,
             focusedOwners = focused,
-            activeOwnerId = System.identityHashCode(vm),
+            activeOwnerId = System.identityHashCode(handle),
         )
         true
     }
 
-    internal fun isAnotherSessionActive(vm: VoiceInputViewModel): Boolean = synchronized(lock) {
+    internal fun isAnotherSessionActive(handle: VoiceSessionHandle): Boolean = synchronized(lock) {
         val current = activeOwner
-        current != null && current !== vm
+        current != null && current !== handle
     }
 
     internal fun publish(
-        vm: VoiceInputViewModel,
+        handle: VoiceSessionHandle,
         state: VoiceInputState,
         ownerKey: String?,
         label: String?,
         isAvailable: Boolean,
     ) {
         synchronized(lock) {
-            if (displayedOwner !== vm) return
+            if (displayedOwner !== handle) return
             val focused = _snapshot.value.focusedOwners
             if (state.phase == VoicePhase.IDLE) {
-                if (activeOwner !== vm) {
+                if (activeOwner !== handle) {
                     displayedOwner = null
                 }
                 _snapshot.value = GlobalVoiceInputSnapshot(
@@ -206,11 +326,36 @@ class GlobalVoiceInputRegistry {
         }
     }
 
-    internal fun releaseActive(vm: VoiceInputViewModel) {
+    internal fun publishErrorIfIdle(
+        handle: VoiceSessionHandle,
+        state: VoiceInputState,
+        ownerKey: String?,
+        label: String?,
+        isAvailable: Boolean,
+    ) {
         synchronized(lock) {
-            if (activeOwner !== vm) return
+            if (activeOwner != null && activeOwner !== handle) return
+            val previousOwnerKey = _snapshot.value.ownerKey
+            if (previousOwnerKey != null && previousOwnerKey != ownerKey) {
+                cleanupDeferredDraftLocked(previousOwnerKey)
+            }
+            displayedOwner = handle
+            _snapshot.value = GlobalVoiceInputSnapshot(
+                state = state,
+                ownerKey = ownerKey,
+                label = label,
+                isAvailable = isAvailable,
+                focusedOwners = _snapshot.value.focusedOwners,
+                activeOwnerId = activeOwner?.let { System.identityHashCode(it) },
+            )
+        }
+    }
+
+    internal fun releaseActive(handle: VoiceSessionHandle) {
+        synchronized(lock) {
+            if (activeOwner !== handle) return
             activeOwner = null
-            if (displayedOwner === vm && vm.state.value.phase == VoicePhase.IDLE) {
+            if (displayedOwner === handle && handle.currentPhase == VoicePhase.IDLE) {
                 displayedOwner = null
                 _snapshot.value = GlobalVoiceInputSnapshot(focusedOwners = _snapshot.value.focusedOwners)
             } else {
@@ -220,13 +365,15 @@ class GlobalVoiceInputRegistry {
     }
 
     fun setOwnerFocused(ownerKey: String, focused: Boolean) {
-        synchronized(lock) {
+        val session = synchronized(lock) {
             val current = _snapshot.value.focusedOwners
             val next = if (focused) current + ownerKey else current - ownerKey
             if (next != current) {
                 _snapshot.value = _snapshot.value.copy(focusedOwners = next)
             }
+            hostedSessionRef
         }
+        session?.onOwnerFocusChanged(ownerKey, focused)
     }
 
     fun stopActive() {
@@ -241,7 +388,7 @@ class GlobalVoiceInputRegistry {
 
     fun retryActive() {
         val target = synchronized(lock) { displayedOwner }
-        target?.start()
+        target?.retry()
     }
 
     fun onAppBackground() {
@@ -249,7 +396,40 @@ class GlobalVoiceInputRegistry {
         target?.onAppBackground()
     }
 
+    /**
+     * Tears down the active dictation session on app-root disposal, aligned with RN
+     * `VoiceInputProvider.tsx:198-207`.
+     */
+    fun dispose() {
+        val targets = synchronized(lock) {
+            buildSet {
+                activeOwner?.let(::add)
+                displayedOwner?.let(::add)
+                hostedSessionRef?.let(::add)
+            }
+        }
+        targets.forEach { it.dispose() }
+        synchronized(lock) {
+            draftBindings.clear()
+            deferredUnregisterDrafts.clear()
+        }
+    }
+
+    private fun getOrCreateHostedSession(): HostedVoiceInputSession = synchronized(lock) {
+        hostedSessionRef ?: HostedVoiceInputSession(this, teardownScope).also {
+            hostedSessionRef = it
+        }
+    }
+
+    private fun cleanupDeferredDraftLocked(ownerKey: String) {
+        val deferred = deferredUnregisterDrafts.remove(ownerKey) ?: return
+        if (draftBindings[ownerKey] === deferred) {
+            draftBindings.remove(ownerKey)
+        }
+    }
+
     companion object {
+        private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val Default = GlobalVoiceInputRegistry()
     }
 }
