@@ -30,6 +30,9 @@ import androidx.lifecycle.Lifecycle
 import si.goat.mobile.core.BotRosterSnapshot
 import si.goat.mobile.core.GoatBotRosterClient
 import si.goat.mobile.core.FleetPreferences
+import si.goat.mobile.core.FleetSelectionStore
+import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
+import androidx.compose.runtime.CompositionLocalProvider
 import si.goat.mobile.core.fleetMachines
 import si.goat.mobile.ui.features.bots.BotsTabState
 import si.goat.mobile.ui.features.bots.BotsTabHeaderTitle
@@ -215,13 +218,17 @@ fun GoatWorkspaceApp(
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
     // Hook for Wave 11F (N5-201): app-root dictation owner with the edge pill (RN App.tsx:447-482).
+    val fleetStorage = remember(context) { FleetPreferences(context.getSharedPreferences("goat.fleet.ui", 0)) }
+    val fleetStore = remember(fleetStorage) { FleetSelectionStore(fleetStorage) }
+    CompositionLocalProvider(LocalFleetSelectionStore provides fleetStore) {
     GlobalVoiceInputControl {
     // RN draws the artifact notice over the whole stack (Stack.tsx:587).
     Box(modifier) {
     GoatNavigationHost(navigator = navigator, modifier = Modifier) {
         val botsNavigator = si.goat.mobile.navigation.LocalGoatNavigator.current
-        val botsState = remember(coreClient, botsNavigator) { BotsTabState(coreClient,
-            FleetPreferences(context.getSharedPreferences("goat.fleet.ui", 0)), scope,
+        val sharedFleet = requireNotNull(LocalFleetSelectionStore.current)
+        val botsState = remember(coreClient, botsNavigator, sharedFleet) { BotsTabState(coreClient,
+            fleetStorage, scope,
             onOpenPairing = { botsNavigator.openSettings(requireNotNull(si.goat.mobile.navigation.GoatRoute.settingsPageRoute(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew))) },
             onOpenBot = { id, environment -> botsNavigator.selectDetail(si.goat.mobile.navigation.GoatRoute.GoatBot(id, environment)) },
             appIsActive = { lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
@@ -229,7 +236,7 @@ fun GoatWorkspaceApp(
             canPair = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.Settings) && botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew) },
             onOpenThread = { machine, thread -> botsNavigator.selectDetail(si.goat.mobile.navigation.GoatRoute.Thread(
                 si.goat.mobile.navigation.GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef(machine, thread)))) },
-            canOpenThread = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.Thread) }) }
+            canOpenThread = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.Thread) }, fleet = sharedFleet) }
         LaunchedEffect(botsState) { botsState.observeFleet() }
         SideEffect { botsState.updateVisibility(selectedTab == WorkspaceTab.BOTS && navigation.stack.isEmpty()) }
 
@@ -348,6 +355,7 @@ fun GoatWorkspaceApp(
     ArtifactNoticeOverlay(Modifier.align(Alignment.BottomCenter))
     }
     } // Hook for Wave 11F (N5-201): end GlobalVoiceInputControl
+    }
 }
 
 /** RN thread routes name the machine; the native list rows pass only the thread id. */
