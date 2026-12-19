@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, GoatLibraryClient, GoatMemoryClient, GoatArtifactsClient by PreviewArtifactsStore() {
+) : GoatCoreClient, GoatLibraryClient, GoatMemoryClient, FleetHubClient, GoatArtifactsClient by PreviewArtifactsStore() {
 
     override val libraryProjects: StateFlow<List<LibraryProject>> = MutableStateFlow(listOf(
         LibraryProject("host-mac-lan", "goat2", "goat2", "/work/goat2", 4),
@@ -37,6 +37,15 @@ class PreviewGoatCoreClient(
         return MemoryDocument(path, "# ${file.title ?: path}\n\n- Saved memory for this machine.", file.bytes)
     }
     override suspend fun listBotNotes(environmentId: String) = BotNotes(listOf(BotNote(0, "Remember the project context.")))
+
+    private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
+    override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
+
+    override suspend fun setFleetHub(id: String): CoreActionResult {
+        if (_workspace.value.hosts.none { it.id == id }) return CoreActionResult.Rejected("Host not found.")
+        _fleetHubId.value = id
+        return CoreActionResult.Accepted
+    }
 
     private val sequence = AtomicInteger(100)
     private var loadedExtraPage = false

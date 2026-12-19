@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RN apps/mobile/src/features/fleet/FleetSwitcherSheet.tsx and MachinePill.tsx. -->
+    <string name="fleet_pair">マシンをペアリング</string>
+    <string name="fleet_all_machines">すべてのマシン</string>
+    <string name="fleet_pill_a11y">%1$s、%3$s台中%2$s台がオンライン</string>
+    <string name="fleet_machines">マシン</string>
+    <string name="fleet_close">閉じる</string>
+    <string name="fleet_search">マシンを検索</string>
+    <string name="fleet_clear">検索をクリア</string>
+    <string name="fleet_all">すべて</string>
+    <string name="fleet_needs">対応が必要</string>
+    <string name="fleet_online">オンライン</string>
+    <string name="fleet_offline">オフライン</string>
+    <string name="fleet_connecting">接続中</string>
+    <string name="fleet_sleeping">スリープ中</string>
+    <string name="fleet_switched_off">オフにしています</string>
+    <string name="fleet_error">エラー</string>
+    <string name="fleet_pinned">固定</string>
+    <string name="fleet_recent">最近の履歴</string>
+    <string name="fleet_online_count">%2$s 台中 %1$s 台がオンライン</string>
+    <string name="fleet_needs_count">要対応 · %1$s</string>
+    <string name="fleet_working_count">%1$s · %2$s件実行中</string>
+    <string name="fleet_hub">ハブ</string>
+    <string name="fleet_no_paired">まだペアリングされたマシンがありません</string>
+    <string name="fleet_no_matching">一致するマシンがありません</string>
+    <string name="fleet_pair_explanation">QRコードでデスクトップをペアリングすると、ここからボットやスレッドを操作できます。</string>
+    <string name="fleet_search_explanation">別の検索語または状態フィルターをお試しください。</string>
+    <string name="fleet_unpin">%1$s のピン留めを解除</string>
+    <string name="fleet_pin">%1$s をピン留め</string>
+    <string name="fleet_hub_offline">ハブ（%1$s）がオフラインです</string>
+    <string name="fleet_hub_switch">今すぐ%1$sへ切り替えるか、プライマリハブに昇格できます。</string>
+    <string name="fleet_hub_set">%1$sをハブに設定</string>
+    <string name="fleet_hub_question">%1$sをハブに設定しますか？</string>
+    <string name="fleet_hub_explanation">%1$sをプライマリハブにしますか？%2$sはこの端末に保存されたままで、復帰時に自動で再接続します。</string>
+    <string name="fleet_hub_laptop">ノートPCは閉じるとスリープします。ハブにはMac Studio、Mac mini、Linuxサーバーなど常時稼働マシンが最適です。</string>
+    <string name="fleet_hub_confirm">ハブに設定</string>
+    <string name="fleet_cancel">キャンセル</string>
+</resources>

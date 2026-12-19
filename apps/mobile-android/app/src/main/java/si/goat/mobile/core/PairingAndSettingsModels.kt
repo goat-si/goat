@@ -21,6 +21,8 @@ data class HostConnectionSummary(
     val latencyMs: Int? = null,
     val activeBotCount: Int = 0,
     val activeThreadCount: Int = 0,
+    val waitingCount: Int = 0,
+    val runningCount: Int = 0,
 )
 
 enum class PairingInputMode(val label: String) {
