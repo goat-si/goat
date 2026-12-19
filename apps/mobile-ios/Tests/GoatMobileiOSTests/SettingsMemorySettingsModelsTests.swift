@@ -23,4 +23,30 @@ struct SettingsMemorySettingsModelsTests {
         #expect(object["memoryEnabled"] as? Bool == false)
         #expect((object["memoryDreamAuthorizedProviders"] as? [String]) == [])
     }
+
+    @Test func unknownSettingsAccessStateIsRejected() throws {
+        let json = #"{"state":"unknown","settings":{"memoryEnabled":true,"episodicRetention":"90d","dreamEnabled":false,"dreamRequireL1Approval":true,"dreamAuthorizedProviders":[]}}"#
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreMemorySettingsState.self, from: Data(json.utf8)) }
+        let valid = try JSONDecoder().decode(GoatCoreMemorySettingsState.self, from: Data(json.replacingOccurrences(of: "unknown", with: "writable").utf8))
+        let invalid = GoatCoreMemorySettingsState(state: "unknown", settings: valid.settings)
+        #expect(throws: EncodingError.self) { try JSONEncoder().encode(invalid) }
+    }
+
+    @Test func unknownRetentionIsRejectedOnTheWire() throws {
+        let json = #"{"memoryEnabled":true,"episodicRetention":"unknown","dreamEnabled":false,"dreamRequireL1Approval":true,"dreamAuthorizedProviders":[]}"#
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreMemorySettings.self, from: Data(json.utf8)) }
+        let invalid = GoatCoreMemorySettings(memoryEnabled: true, episodicRetention: "unknown", dreamEnabled: false,
+            dreamRequireL1Approval: true, dreamAuthorizedProviders: [])
+        #expect(throws: EncodingError.self) { try JSONEncoder().encode(invalid) }
+    }
+
+    @Test func invalidRetentionPatchIsRejectedOnTheWire() {
+        let invalid = GoatCoreMemorySettingsPatch(memoryEpisodicRetention: "unknown")
+        #expect(throws: EncodingError.self) { try JSONEncoder().encode(invalid) }
+    }
+
+    @Test func nullSettingsPatchIsRejectedOnTheWire() {
+        let json = #"{"memoryEnabled":null}"#
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreMemorySettingsPatch.self, from: Data(json.utf8)) }
+    }
 }
