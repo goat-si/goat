@@ -29,14 +29,20 @@ mod budget;
 mod collab;
 #[path = "phone_engine_curtain.rs"]
 mod curtain;
+#[path = "phone_engine_fill.rs"]
+mod fill;
 #[path = "phone_engine_gestures.rs"]
 mod gestures;
 #[path = "phone_engine_handlers.rs"]
 mod handlers;
 #[path = "phone_engine_recovery.rs"]
 mod recovery;
+#[path = "phone_engine_refusals.rs"]
+mod refusals;
 #[path = "phone_engine_support.rs"]
 mod support;
+#[path = "phone_engine_surface.rs"]
+mod surface;
 #[path = "phone_engine_unplugged.rs"]
 mod unplugged;
 #[path = "phone_engine_wait_auth.rs"]
@@ -44,6 +50,7 @@ mod wait_auth;
 #[path = "phone_engine_waits.rs"]
 mod waits;
 pub use self::recovery::LastPhoneAction;
+use self::refusals::*;
 use self::support::*;
 
 /// Production Tier-1 [`PhoneEngine`] backed by [`Goat2PhoneAdapter`].
@@ -61,6 +68,9 @@ pub struct Goat2PhoneEngine {
     wait_auths: super::PhoneWaitAuthBoard,
     /// Per-device coordinate calibration, candidate hints, and bounded secret-free action ring.
     diagnostics: recovery::PhoneEngineDiagnostics,
+    /// Per-caller isolated screenshot cache with immediate eviction on pause, lock, curtain,
+    /// or transition into any protected/sensitive app.
+    screenshot_cache: Arc<super::observe_image::CallerScreenshotCache>,
 }
 
 impl std::fmt::Debug for Goat2PhoneEngine {
@@ -113,7 +123,23 @@ impl Goat2PhoneEngine {
             collab: crate::screen::collab::LiveCollabBoard::default(),
             wait_auths: super::PhoneWaitAuthBoard::default(),
             diagnostics: recovery::PhoneEngineDiagnostics::default(),
+            screenshot_cache: Arc::new(super::observe_image::CallerScreenshotCache::new()),
         }
+    }
+
+    /// Returns the per-caller isolated screenshot cache owned by this engine.
+    pub fn screenshot_cache(&self) -> &Arc<super::observe_image::CallerScreenshotCache> {
+        &self.screenshot_cache
+    }
+
+    /// Configures host clipboard capability scoping (`None` by default, fail-closed).
+    pub fn set_clipboard_scope(&self, scope: goat2_phone::ClipboardCapabilityScope) {
+        self.adapter.set_clipboard_scope(scope);
+    }
+
+    /// Replaces the URL scheme validation policy for `phone.openUrl`.
+    pub fn set_url_policy(&self, policy: goat2_phone::UrlOpenPolicy) {
+        self.adapter.set_url_policy(policy);
     }
 
     /// Returns the bounded secret-free `lastActions` ring (last 10 actions) for `device_id`.
@@ -135,63 +161,8 @@ impl Goat2PhoneEngine {
             .unwrap_or_else(|p| p.into_inner()) = policy;
     }
 
-    fn access_policy(&self) -> Arc<dyn PhoneAccessPolicy> {
+    pub(super) fn access_policy(&self) -> Arc<dyn PhoneAccessPolicy> {
         Arc::clone(&self.access_policy.read().unwrap_or_else(|p| p.into_inner()))
-    }
-
-    /// Propagates a host-side device pause by revoking control and pausing `device_id`.
-    ///
-    /// Never triggers unsolicited sidecar provisioning or spawning when no sidecar is active.
-    pub async fn sync_device_paused(&self, device_id: &str) {
-        if !self.adapter.has_local_device(device_id).await
-            && !self.adapter.has_active_sidecar().await
-        {
-            return;
-        }
-        let _ = self.adapter.revoke_control(device_id).await;
-        let _ = self.adapter.pause(device_id).await;
-    }
-
-    /// Propagates a host-side read-only / control-disabled toggle by revoking control.
-    ///
-    /// Never triggers unsolicited sidecar provisioning or spawning when no sidecar is active.
-    pub async fn sync_device_control_disabled(&self, device_id: &str) {
-        if !self.adapter.has_local_device(device_id).await
-            && !self.adapter.has_active_sidecar().await
-        {
-            return;
-        }
-        let _ = self.adapter.revoke_control(device_id).await;
-    }
-
-    /// Propagates host device-support disable or shutdown by emergency-stopping all devices.
-    pub async fn sync_host_disabled_or_shutdown(&self) {
-        let _ = self.adapter.emergency_stop_all().await;
-    }
-
-    /// Propagates a host-side device resume by clearing pause/curtain state for `device_id`
-    /// without starting an unsolicited sidecar when none is active.
-    pub async fn sync_device_resumed(&self, device_id: &str) {
-        let _ = self.adapter.resume_device_best_effort(device_id).await;
-    }
-
-    /// Propagates a host-side global emergency-stop resume across all managed phone devices.
-    pub async fn sync_resume_all(&self) -> Value {
-        match self.adapter.resume_all().await {
-            Ok(resumed_devices) => json!({
-                "resumed": true,
-                "resumedDevices": resumed_devices,
-            }),
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    "phone resume_all completed with partial failure"
-                );
-                json!({
-                    "resumed": false,
-                })
-            }
-        }
     }
 
     /// Returns true while global emergency stop or global privacy curtain is active.
@@ -247,6 +218,7 @@ impl Goat2PhoneEngine {
         if let Some(trigger) =
             curtain::CurtainTrigger::of(&self.adapter.privacy_curtain(), device_id)
         {
+            self.screenshot_cache.evict_device(device_id);
             return Err(curtain::privacy_curtain_error(trigger));
         }
         Ok(())
@@ -259,7 +231,10 @@ impl Goat2PhoneEngine {
             Some(
                 trigger @ (curtain::CurtainTrigger::EmergencyStop
                 | curtain::CurtainTrigger::ProtectedStep),
-            ) => Err(curtain::privacy_curtain_error(trigger)),
+            ) => {
+                self.screenshot_cache.evict_device(device_id);
+                Err(curtain::privacy_curtain_error(trigger))
+            }
             _ => Ok(()),
         }
     }
@@ -277,7 +252,7 @@ impl Goat2PhoneEngine {
         }
     }
 
-    async fn call_inner(
+    pub(super) async fn call_inner(
         &self,
         ctx: PhoneCallCtx,
         method: PhoneMethod,
@@ -405,6 +380,7 @@ impl Goat2PhoneEngine {
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
+                self.screenshot_cache.evict_device(&binding.device_id);
                 self.require_input_budget(&ctx, &binding.device_id)?;
                 self.with_input_budget(
                     &ctx,
@@ -413,8 +389,33 @@ impl Goat2PhoneEngine {
                 )
                 .await
             }
+            PhoneMethod::PhoneOpenUrl => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.require_collab(&binding.device_id)?;
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(
+                    &ctx,
+                    &binding.device_id,
+                    self.handle_open_url(binding, &args),
+                )
+                .await
+            }
+            PhoneMethod::PhoneClipboard => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                self.with_input_budget(
+                    &ctx,
+                    &binding.device_id,
+                    self.handle_clipboard(&ctx, binding, &args),
+                )
+                .await
+            }
             PhoneMethod::PhoneFillSecret => {
                 let binding = self.require_binding(&ctx)?;
+                self.screenshot_cache.evict_device(&binding.device_id);
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
@@ -428,6 +429,7 @@ impl Goat2PhoneEngine {
             }
             PhoneMethod::PhoneFillLogin => {
                 let binding = self.require_binding(&ctx)?;
+                self.screenshot_cache.evict_device(&binding.device_id);
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
@@ -480,6 +482,7 @@ impl Goat2PhoneEngine {
             PhoneMethod::PhoneWaitAuth => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
+                self.screenshot_cache.evict_device(&binding.device_id);
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.handle_wait_auth(&ctx, binding, &args).await
@@ -506,6 +509,7 @@ impl Goat2PhoneEngine {
                     }
                     report
                 } else if let Some(binding) = ctx.binding.as_ref() {
+                    self.screenshot_cache.evict_device(&binding.device_id);
                     let mut report = serde_json::to_value(
                         self.adapter.emergency_stop_device(&binding.device_id).await,
                     )
@@ -529,107 +533,5 @@ impl Goat2PhoneEngine {
                 })
             }
         }
-    }
-}
-
-#[async_trait]
-impl PhoneEngine for Goat2PhoneEngine {
-    async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
-        self.access_policy().check_readiness(thread).await
-    }
-
-    async fn call(
-        &self,
-        ctx: PhoneCallCtx,
-        method: PhoneMethod,
-        args: Value,
-    ) -> Result<PhoneReply, PhoneError> {
-        let device_id_hint = ctx.binding.as_ref().map(|b| b.device_id.clone());
-        let res = self.call_inner(ctx, method, args).await;
-        match res {
-            Ok(reply) => {
-                if let Some(dev_id) = device_id_hint
-                    .as_deref()
-                    .or_else(|| reply.value.get("deviceId").and_then(Value::as_str))
-                    && !matches!(method, PhoneMethod::PhoneBind | PhoneMethod::PhoneDescribe)
-                {
-                    self.diagnostics
-                        .record_action(dev_id, method, "ok", reply.effect, None);
-                }
-                Ok(reply)
-            }
-            Err(err) => {
-                let enriched = match device_id_hint.as_deref() {
-                    Some(dev_id) => {
-                        let e = self.diagnostics.enrich_error_candidates(dev_id, err);
-                        self.diagnostics.record_action(
-                            dev_id,
-                            method,
-                            "refused",
-                            e.effect(),
-                            Some(e.code()),
-                        );
-                        e
-                    }
-                    None => err,
-                };
-                Err(enriched)
-            }
-        }
-    }
-
-    async fn emergency_stop_all(&self) -> Value {
-        let report = self.adapter.emergency_stop_all().await;
-        serde_json::to_value(report).unwrap_or_else(|_| json!({ "privacyCurtainActive": true }))
-    }
-
-    fn attach_access_policy(&self, policy: Arc<dyn PhoneAccessPolicy>) {
-        Goat2PhoneEngine::attach_access_policy(self, policy);
-    }
-
-    async fn pause_device(&self, device_id: &str) {
-        self.sync_device_paused(device_id).await;
-    }
-
-    async fn resume_device(&self, device_id: &str) {
-        self.sync_device_resumed(device_id).await;
-    }
-
-    async fn resume_all(&self) -> Value {
-        self.sync_resume_all().await
-    }
-
-    fn is_emergency_stopped(&self) -> bool {
-        Goat2PhoneEngine::is_emergency_stopped(self)
-    }
-
-    fn is_device_stopped(&self, device_id: &str) -> bool {
-        Goat2PhoneEngine::is_device_stopped(self, device_id)
-    }
-
-    fn note_human_input(
-        &self,
-        device_id: &str,
-        kind: crate::screen::collab::HumanInputKind,
-    ) -> bool {
-        self.collab_note_human_input(device_id, kind)
-    }
-
-    fn wait_auths(&self) -> Option<tokio::sync::watch::Receiver<Vec<super::ActivePhoneWaitAuth>>> {
-        Some(self.wait_auths.subscribe())
-    }
-
-    async fn revoke_device_control(&self, device_id: &str) {
-        self.sync_device_control_disabled(device_id).await;
-    }
-
-    async fn control_lease(&self, device_id: &str) -> Option<super::PhoneControlLease> {
-        self.adapter
-            .lock_state(device_id)
-            .await
-            .map(|lock| super::PhoneControlLease {
-                owner: lock.owner,
-                control_epoch: lock.control_epoch,
-            })
     }
 }

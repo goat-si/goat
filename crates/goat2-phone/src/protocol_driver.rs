@@ -63,6 +63,13 @@ pub enum DriverCommand {
     OpenApp {
         bundle_id: String,
     },
+    OpenUrl {
+        url: String,
+    },
+    ClipboardRead,
+    ClipboardWrite {
+        text: String,
+    },
     PressButton {
         button: String,
     },
@@ -75,7 +82,7 @@ pub enum DriverCommand {
 impl DriverCommand {
     /// Returns `true` if this command mutates device state.
     pub const fn is_mutating(&self) -> bool {
-        !matches!(self, Self::WaitStable { .. })
+        !matches!(self, Self::WaitStable { .. } | Self::ClipboardRead)
     }
 
     /// Returns the short canonical method name for journals and policies.
@@ -90,6 +97,8 @@ impl DriverCommand {
             Self::FillSecret { .. } => "phone.fillSecret",
             Self::PressKey { .. } => "phone.pressKey",
             Self::OpenApp { .. } => "phone.openApp",
+            Self::OpenUrl { .. } => "phone.openUrl",
+            Self::ClipboardRead | Self::ClipboardWrite { .. } => "phone.clipboard",
             Self::PressButton { .. } => "phone.button",
             Self::WaitStable { .. } => "phone.waitStable",
         }
@@ -466,5 +475,36 @@ pub trait PhoneDriver: Send + Sync {
         let hid_res = self.release_hid(device_id).await;
         let stream_res = self.stop_streams(device_id).await;
         hid_res.and(stream_res)
+    }
+
+    /// Resolves the mobile app bundle/package identifier that would handle `url`, if known.
+    /// Returning `Err` fails closed so unverified handlers never bypass protected-app policy.
+    async fn resolve_url_handler(
+        &self,
+        _device_id: &str,
+        _url: &str,
+    ) -> Result<Option<String>, PhoneError> {
+        Ok(None)
+    }
+
+    /// Reads the device clipboard (invoked only after explicit capability scope, lock, curtain,
+    /// secure-screen, and protected-app checks pass).
+    async fn read_clipboard(&self, _device_id: &str) -> Result<String, PhoneError> {
+        Err(PhoneError::Unimplemented(
+            "clipboard_unsupported".to_owned(),
+        ))
+    }
+
+    /// Writes `text` to the device clipboard (invoked only after explicit capability scope,
+    /// control-epoch, lock, curtain, secure-screen, and protected-app checks pass).
+    async fn write_clipboard(
+        &self,
+        _device_id: &str,
+        _text: &str,
+        _control_epoch: u64,
+    ) -> Result<ActionEffect, PhoneError> {
+        Err(PhoneError::Unimplemented(
+            "clipboard_unsupported".to_owned(),
+        ))
     }
 }

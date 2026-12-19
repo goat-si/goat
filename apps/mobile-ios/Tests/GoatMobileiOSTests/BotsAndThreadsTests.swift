@@ -4,99 +4,60 @@ import XCTest
 
 final class BotsAndThreadsTests: XCTestCase {
     @MainActor
-    func testBotsSearchOwnedAgentsOnlyFilterAndQuickPromptLaunch() async {
-        let client = PreviewGoatCoreClient()
-        let botsVM = BotsViewModel()
+    func testBotsRosterUsesRNSectionsAndStatusInsteadOfSearchOrQuickPrompt() {
+        let suite = "bots.and.threads." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
         let bots = PreviewGoatCoreFixtures.sampleBots
-
-        XCTAssertEqual(botsVM.filteredBots(from: bots).count, 3)
-        XCTAssertEqual(botsVM.activeWorkingCount(in: bots), 1)
-        XCTAssertEqual(botsVM.scheduledCount(in: bots), 2)
-
-        // OwnedAgentsOnly filters out shared Release Watcher bot
-        botsVM.ownedAgentsOnly = true
-        let owned = botsVM.filteredBots(from: bots)
-        XCTAssertEqual(owned.count, 2)
-        XCTAssertTrue(owned.allSatisfy(\.isOwnedAgent))
-
-        // Search matches schedule cadence too
-        botsVM.ownedAgentsOnly = false
-        botsVM.searchQuery = "Every 30m"
-        XCTAssertEqual(botsVM.filteredBots(from: bots).map(\.id), ["bot-main"])
-
-        // Quick-prompt empty guard + valid launch creating new thread
-        botsVM.beginQuickLaunch(for: bots[0])
-        botsVM.quickPromptText = "   "
-        let failedLaunch = await botsVM.submitQuickLaunch(using: client)
-        XCTAssertNil(failedLaunch)
-        if case .failed(let msg) = botsVM.quickLaunchState {
-            XCTAssertTrue(msg.contains("prompt"))
-        } else {
-            XCTFail("Expected failed launch for empty prompt")
-        }
-
-        botsVM.quickPromptText = "Run full iOS simulator verification"
-        let created = await botsVM.submitQuickLaunch(using: client)
-        XCTAssertNotNil(created)
-        XCTAssertEqual(created?.runState, .running)
-        XCTAssertNil(botsVM.launchingBot)
+        let botsVM = BotsViewModel(
+            pinStore: UserDefaultsBotPinStore(defaults: defaults),
+            computerID: "mac-studio"
+        )
+        XCTAssertEqual(
+            botsVM.sections(for: bots).pinned.map(\.id),
+            ["bot-main", "bot-review", "bot-ci-shared"]
+        )
+        XCTAssertTrue(botsVM.sections(for: bots).unpinned.isEmpty)
+        XCTAssertEqual(BotStatusLine.resolve(bots[0], isMain: true).subtitle, "Needs you · \(bots[0].machineName)")
+        XCTAssertEqual(BotStatusLine.resolve(bots[2], isMain: false).subtitle, "Needs you · cc-linux-01")
+        botsVM.unpin(botID: "bot-review", in: bots)
+        XCTAssertEqual(botsVM.sections(for: bots).pinned.map(\.id), ["bot-main", "bot-ci-shared"])
+        XCTAssertEqual(botsVM.sections(for: bots).unpinned.map(\.id), ["bot-review"])
     }
 
     @MainActor
-    func testThreadsSearchGroupingFiltersPinArchiveReverseStatesAndKeysetPagination() async {
+    func testThreadsPagingMachineFilterPinAndArchiveThroughTheNewList() async {
         let client = PreviewGoatCoreClient()
-        let threadsVM = ThreadsViewModel()
+        let threadsVM = ThreadListFixtures.viewModel()
+        let first = try? await client.loadWorkspaceSnapshot()
+        guard let snapshot = first else { return XCTFail("Missing preview snapshot") }
 
-        // Initial FTS-ready search returns page 1 with cursor-page-2
-        await threadsVM.executeSearch(using: client)
-        XCTAssertTrue(threadsVM.hasMore)
-        XCTAssertEqual(threadsVM.nextCursor, "cursor-page-2")
-        let initialCount = threadsVM.pagedItems.count
-        XCTAssertEqual(initialCount, 4) // 5 total sample threads, 1 is archived and excluded by default
+        // Older threads page in after the snapshot's first page without duplicates.
+        XCTAssertTrue(threadsVM.hasOlderThreads(snapshot: snapshot))
+        await threadsVM.loadOlderThreads(snapshot: snapshot, client: client)
+        XCTAssertFalse(threadsVM.hasOlderThreads(snapshot: snapshot))
+        let all = threadsVM.allThreads(snapshot: snapshot)
+        XCTAssertEqual(Set(all.map(\.id)).count, all.count)
 
-        // Keyset pagination loads page 2 without duplicates and clears cursor
-        await threadsVM.loadMore(using: client)
-        XCTAssertFalse(threadsVM.hasMore)
-        XCTAssertNil(threadsVM.nextCursor)
-        XCTAssertEqual(threadsVM.pagedItems.count, 6)
+        // The machine filter narrows the list to one machine.
+        threadsVM.selectMachine("macbookpro2")
+        let machineRows = threadsVM.layout(threads: all, selectedThreadID: nil).rows
+        XCTAssertFalse(machineRows.isEmpty)
+        XCTAssertTrue(machineRows.allSatisfy { $0.thread.machineID == "macbookpro2" })
+        threadsVM.resetFilters()
 
-        // Project grouping vs flat mode
-        let groups = threadsVM.groupedByProject(from: threadsVM.pagedItems)
-        XCTAssertEqual(groups.map(\.project), ["goat", "pen-node"])
-
-        // OwnedAgentsOnly filter excludes shared nightly CI thread
-        threadsVM.ownedAgentsOnly = true
-        let ownedThreads = threadsVM.filteredThreads(from: threadsVM.pagedItems)
-        XCTAssertFalse(ownedThreads.contains(where: { $0.id == "thr-ci-nightly" }))
-        threadsVM.ownedAgentsOnly = false
-
-        // Machine filter narrows to macbookpro2
-        threadsVM.selectedMachineID = "macbookpro2"
-        let machineThreads = threadsVM.filteredThreads(from: threadsVM.pagedItems)
-        XCTAssertTrue(machineThreads.allSatisfy { $0.machineID == "macbookpro2" })
-        threadsVM.selectedMachineID = nil
-
-        // Pin -> Unpin reverse state
-        guard let target = threadsVM.pagedItems.first(where: { $0.id == "thr-keychain" }) else {
+        // Pin and archive run through the base client and leave the archived row out of the list.
+        guard let row = threadsVM.layout(threads: all, selectedThreadID: nil).rows.first(where: { $0.id == "thr-keychain" }) else {
             return XCTFail("Missing thr-keychain")
         }
-        XCTAssertFalse(target.isPinned)
-        let pinned = await threadsVM.togglePin(thread: target, using: client)
-        XCTAssertEqual(pinned?.isPinned, true)
-        let unpinned = await threadsVM.togglePin(thread: pinned!, using: client)
-        XCTAssertEqual(unpinned?.isPinned, false)
-
-        // Archive -> Unarchive reverse state
-        let archived = await threadsVM.toggleArchive(thread: unpinned!, using: client)
-        XCTAssertEqual(archived?.isArchived, true)
-        threadsVM.filterScope = .archived
-        await threadsVM.executeSearch(using: client)
-        XCTAssertTrue(threadsVM.filteredThreads(from: threadsVM.pagedItems).contains(where: { $0.id == "thr-keychain" }))
-
-        let restored = await threadsVM.toggleArchive(thread: archived!, using: client)
-        XCTAssertEqual(restored?.isArchived, false)
-        threadsVM.filterScope = .all
-        await threadsVM.executeSearch(using: client)
-        XCTAssertTrue(threadsVM.filteredThreads(from: threadsVM.pagedItems).contains(where: { $0.id == "thr-keychain" }))
+        let destinations = ThreadsTabDestinations(openMachines: {}, addConnection: {})
+        await threadsVM.perform(.pin, on: row, client: client, destinations: destinations, refresh: {})
+        let pinned = try? await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(pinned?.threads.first { $0.id == "thr-keychain" }?.isPinned, true)
+        await threadsVM.perform(.archive, on: row, client: client, destinations: destinations, refresh: {})
+        let archived = (try? await client.loadWorkspaceSnapshot())?.threads ?? []
+        XCTAssertFalse(threadsVM.layout(threads: archived, selectedThreadID: nil).rows.contains { $0.id == "thr-keychain" })
+        XCTAssertNil(threadsVM.alert)
     }
 }

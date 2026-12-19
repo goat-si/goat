@@ -1,0 +1,282 @@
+import Foundation
+
+/// Pen pairing: dialling, 6-digit verification, identity and resume (RN ConnectionsNewRouteScreen.tsx:372-541).
+extension PairingViewModel {
+    enum PenInput: Equatable {
+        case payload(String)
+        case resume(nodeId: String)
+    }
+
+    /// Starts one Pen attempt. A newer attempt, Scan again, Cancel or leaving the screen makes this one stale,
+    /// and a stale attempt never changes what the screen shows.
+    func startPenPairing(_ input: PenInput, confirmedMachine machine: String? = nil) {
+        let invite: String
+        var input = input
+        switch input {
+        case .payload(let payload):
+            guard !payload.pairingTrimmed.isEmpty else { return }
+            // Every path that dials classifies again here, as RN startPenPairing does (ConnectionsNewRouteScreen.tsx:372-384).
+            switch PairingInputClassifier.classify(payload, currentChannel: currentChannel) {
+            case .penLink(_, _, let mismatch?):
+                showPenError(PairingCopy.channelMismatch(mismatch))
+                return
+            case .penLink(let normalized, _, nil):
+                input = .payload(normalized)
+                invite = normalized
+            default:
+                return
+            }
+        case .resume(let nodeId):
+            invite = nodeId
+        }
+        if penHeldInvite == invite { return }
+        penHeldInvite = invite
+        penAttempt &+= 1
+        let current = penAttempt
+
+        clearAttempt()
+        scanComplete = true
+        scannerLocked = false
+        penError = nil
+        codeVerificationInput = ""
+        lastPairingCode = nil
+        identityState = .idle
+        confirmedMachine = machine
+        penView = .dialling(replacing: false)
+
+        activePenTask = Task { [weak self] in
+            await self?.runPenAttempt(input, attempt: current)
+        }
+    }
+
+    private func isCurrentPen(_ attempt: UInt64) -> Bool { penAttempt == attempt }
+
+    private func releaseInvite(_ attempt: UInt64) {
+        if penAttempt == attempt { penHeldInvite = nil }
+    }
+
+    private func runPenAttempt(_ input: PenInput, attempt: UInt64) async {
+        let pen = services.pen
+        if penRunning {
+            penRunning = false
+            await pen.cancelActivePairing(discardPending: !resumingPen)
+        }
+        guard isCurrentPen(attempt) else { return }
+
+        let onView: @MainActor (PenPairingView) -> Void = { [weak self] view in
+            guard let self, self.isCurrentPen(attempt), view != .superseded else { return }
+            self.penView = view
+            if case .code(let code) = view {
+                self.lastPairingCode = code
+                self.codeVerificationInput = ""
+            } else if view != .checking {
+                self.lastPairingCode = nil
+            }
+        }
+
+        penRunning = true
+        let resumeNode: String?
+        if case .resume(let node) = input { resumeNode = node } else { resumeNode = nil }
+        resumingPen = resumeNode != nil
+
+        let finalView: PenPairingView?
+        do {
+            switch input {
+            case .payload(let payload): finalView = try await pen.pair(payload: payload, onView: onView)
+            case .resume(let node): finalView = try await pen.resume(nodeId: node, onView: onView)
+            }
+        } catch {
+            if isCurrentPen(attempt) { penRunning = false }
+            releaseInvite(attempt)
+            guard isCurrentPen(attempt) else { return }
+            penView = nil
+            lastPairingCode = nil
+            penError = PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? "Failed to pair with this machine."))
+            signal(.error)
+            return
+        }
+        if isCurrentPen(attempt) { penRunning = false }
+
+        guard let finalView else {
+            releaseInvite(attempt)
+            guard isCurrentPen(attempt) else { return }
+            penView = nil
+            await refreshPairedMachines()
+            return
+        }
+        if case .paired = finalView {} else { releaseInvite(attempt) }
+        guard isCurrentPen(attempt) else { return }
+        if finalView != .superseded {
+            // An inconclusive resume shows the saved attempt's actions again (connectionsNewRouteHelpers.ts:9-13).
+            if let resumeNode, finalView == .notConfirmed {
+                penView = .pendingUnresolved(nodeId: resumeNode)
+            } else {
+                penView = finalView
+            }
+        }
+
+        switch finalView {
+        case .paired(let machineNodeId):
+            lastPairingCode = nil
+            signal(.success)
+            identityState = .identifying
+            await refreshPairedMachines()
+            guard isCurrentPen(attempt) else { return }
+            var outcome: PenIdentityOutcome = .completed
+            do {
+                if let identified = try await pen.identified() { outcome = identified }
+            } catch {
+                outcome = .pending
+            }
+            guard isCurrentPen(attempt) else { return }
+            await refreshPairedMachines()
+            if selectingHub {
+                await selectPairedPenHub(outcome: outcome, machineNodeId: machineNodeId, attempt: attempt)
+            }
+            if isCurrentPen(attempt) { identityState = .init(rawValue: outcome.rawValue) ?? .pending }
+        case .refused, .notPaired:
+            if resumeNode != nil { await refreshPairedMachines() }
+            lastPairingCode = nil
+            signal(.error)
+        default:
+            if resumeNode != nil { await refreshPairedMachines() }
+        }
+    }
+
+    /// Makes a newly paired machine the hub once its identity completed (penHubPairing.ts:70-92).
+    private func selectPairedPenHub(outcome: PenIdentityOutcome, machineNodeId: String?, attempt: UInt64) async {
+        guard outcome == .completed, let machineNodeId else { return }
+        guard let paired = pairedMachines.first(where: { $0.nodeId == machineNodeId }),
+              let environmentId = paired.environmentId, !paired.refused else { return }
+        do {
+            if try await completeHubPairing(pairedEnvironmentId: environmentId, isCurrent: { [weak self] in self?.penAttempt == attempt }) {
+                await refreshPairedMachines()
+            }
+        } catch {
+            guard isCurrentPen(attempt) else { return }
+            completionError = (error as? any LocalizedError)?.errorDescription ?? PairingCopy.hubSaveFailed
+        }
+    }
+
+    // MARK: Card actions
+
+    /// Digits only, at most six (PairingViewCard.tsx:255).
+    public func setCodeVerification(_ text: String) {
+        codeVerificationInput = String(text.filter { $0.isASCII && $0.isNumber }.prefix(6))
+    }
+
+    public func penScanAgain() {
+        resetPenPairingAndScanAgain(discardStuck: false)
+    }
+
+    public func penCancel() {
+        resetPenPairingAndScanAgain(discardStuck: true)
+    }
+
+    public func discardPendingAndScanAgain() {
+        resetPenPairingAndScanAgain(discardStuck: true)
+    }
+
+    public func resumePending() {
+        guard case .pendingUnresolved(let nodeId) = displayedPenView else { return }
+        startPenPairing(.resume(nodeId: nodeId))
+    }
+
+    /// RN resetPenPairingAndScanAgain (ConnectionsNewRouteScreen.tsx:500-521).
+    private func resetPenPairingAndScanAgain(discardStuck: Bool) {
+        let pendingNode: String? = {
+            if case .pendingUnresolved(let node) = displayedPenView { return node }
+            return nil
+        }()
+        approvalParked = false
+        penAttempt &+= 1
+        penHeldInvite = nil
+        penView = nil
+        penError = nil
+        identityState = .idle
+        codeVerificationInput = ""
+        lastPairingCode = nil
+        scanComplete = false
+        scannerLocked = false
+        let pen = services.pen
+        let wasRunning = penRunning
+        penRunning = false
+        Task { [weak self] in
+            if wasRunning { await pen.cancelActivePairing(discardPending: discardStuck) }
+            if discardStuck {
+                await pen.discardPending(nodeId: pendingNode)
+                await self?.refreshPairedMachines()
+            }
+        }
+    }
+
+    /// "Cancel pairing?" when leaving during an attempt (usePairingLifecycleGuards.ts:257-300).
+    public var leaveConfirmation: (title: String, message: String)? {
+        guard penPairingActive else { return nil }
+        let inCode: Bool = {
+            switch penView {
+            case .code, .checking: return true
+            default: return false
+            }
+        }()
+        return (
+            "Cancel pairing?",
+            inCode
+                ? "Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair."
+                : "Leaving now will cancel this pairing attempt."
+        )
+    }
+
+    // MARK: Paired machines and the incoming link
+
+    func refreshPairedMachines(showLoading: Bool = false) async {
+        if showLoading { pairedMachinesLoading = true }
+        defer { pairedMachinesLoading = false }
+        do {
+            pairedMachines = try await services.pen.pairedMachines()
+            pendingNodeIds = await services.pen.pendingNodeIds()
+            pairedMachinesError = nil
+        } catch {
+            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? "Could not load paired machines."
+        }
+    }
+
+    public func retryIdentity() async {
+        guard !retryingIdentity else { return }
+        retryingIdentity = true
+        pairedMachinesError = nil
+        defer { retryingIdentity = false }
+        do {
+            try await services.pen.recoverMachineIdentities()
+            await refreshPairedMachines()
+        } catch {
+            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? "Could not finish machine setup."
+        }
+    }
+
+    /// Inspects an OS-camera invite before anything dials (IncomingPenLinkCard.tsx:16-31).
+    func inspectIncomingLink() async {
+        guard let link = route.penDeepLink else { return }
+        guard case .penLink(let payload, _, nil) = PairingInputClassifier.classify(link, currentChannel: currentChannel) else {
+            incomingLink = .invalid
+            return
+        }
+        incomingLink = .loading
+        do {
+            incomingLink = .ready(machine: try await services.pen.inspectInvite(payload: payload))
+        } catch {
+            incomingLink = .invalid
+        }
+    }
+
+    public func confirmIncomingLink() {
+        guard case .ready(let machine) = incomingLink, let link = route.penDeepLink,
+              case .penLink(let payload, _, nil) = PairingInputClassifier.classify(link, currentChannel: currentChannel) else { return }
+        incomingLink = nil
+        startPenPairing(.payload(payload), confirmedMachine: machine)
+    }
+
+    public func cancelIncomingLink() {
+        incomingLink = nil
+    }
+}

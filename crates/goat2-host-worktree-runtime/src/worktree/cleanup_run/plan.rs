@@ -225,7 +225,8 @@ pub(crate) async fn plan_facts(
             Slot::Done(_) => None,
         })
         .collect();
-    let repos = RepoFacts::read_all(git, &pending).await;
+    let repos =
+        RepoFacts::read_all_for_repos_root(git, ctx.managed_repos_root.as_deref(), &pending).await;
     let concurrency = if matches!(host.pressure().level, crate::pressure::Level::Ok) {
         2
     } else {
@@ -238,8 +239,13 @@ pub(crate) async fn plan_facts(
         .map(|p| {
             let repo = repos.get(&p.facts.entry.repository);
             let keep_when = &rules.worktree_keep_when;
+            let repo_git = goat2_host_worktree::managed_repo::git_for_verified_repos_root(
+                git,
+                ctx.managed_repos_root.as_deref(),
+                &p.facts.entry.repository,
+            );
             Box::pin(async move {
-                let decision = p.check(git, repo, keep_when, snapshot_covers).await;
+                let decision = p.check(&repo_git, repo, keep_when, snapshot_covers).await;
                 if let Some(progress) = progress
                     && decision.remove.is_none()
                 {

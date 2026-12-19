@@ -6,7 +6,10 @@ use std::time::Duration;
 use goat2_contracts::{ChatAttachment, ThreadId};
 use goat2_host_ports::mcp::remote_attachments as transfer;
 pub use transfer::Grant;
-pub(crate) use transfer::{forward, forward_agent_files};
+pub(crate) use transfer::{
+    forward, forward_agent_files, forward_ui_start_attachments, map_ui_start_remote_error,
+    prepare_ui_start_command, ui_start_attachments_denied, verify_ui_start_peer_attachments,
+};
 
 use super::remote_dispatch::{
     PeerRpcBody, PeerRpcClient, PeerRpcResponse, UiAttachmentMeta, rpc_round_trip,
@@ -92,7 +95,7 @@ impl transfer::AttachmentOwner for Owner {
 pub(crate) async fn offer(
     host: &Host,
     peer: &Peer,
-    thread_id: ThreadId,
+    thread_id: Option<ThreadId>,
     source_id: String,
     meta: UiAttachmentMeta,
     sha256: String,
@@ -153,7 +156,7 @@ pub(crate) async fn agent_chunk(
 pub(crate) async fn chunk(
     host: &Host,
     peer: &Peer,
-    thread_id: ThreadId,
+    thread_id: Option<ThreadId>,
     attachment_id: String,
     offset: u64,
     data: String,

@@ -152,11 +152,6 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
         try await inner.answerDecision(decisionID: decisionID, answer: answer)
     }
 
-    func snoozeInboxItem(itemID: String, durationLabel: String) async throws { try await inner.snoozeInboxItem(itemID: itemID, durationLabel: durationLabel) }
-    func unsnoozeInboxItem(itemID: String) async throws { try await inner.unsnoozeInboxItem(itemID: itemID) }
-    func markInboxItemRead(itemID: String) async throws { try await inner.markInboxItemRead(itemID: itemID) }
-    func markAllInboxRead() async throws { try await inner.markAllInboxRead() }
-
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         let (shouldPause, shouldFail) = lock.withLock { () -> (Bool, Bool) in
             loadThreadDetailCallCount += 1
@@ -463,8 +458,8 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
         // Pause resolveDecision to test concurrent double-submit guard
         client.armPauseOnNextResolve()
-        // Allow initial load (1) + post-biometric revalidation load (2), fail post-mutation refresh (3)
-        client.failLoadThreadDetailAfterCount = 2
+        // Allow the initial load (1), fail the post-mutation refresh (2); thread approvals take no biometric step.
+        client.failLoadThreadDetailAfterCount = 1
 
         let first = Task { @MainActor in
             await vm.resolveInlineApproval(decisionID: "dec-1", action: .approve)

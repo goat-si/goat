@@ -1,0 +1,232 @@
+import Foundation
+import Observation
+
+/// Builds the feed source a thread renders: the core's turn items when it sends them, otherwise the
+/// message list the snapshot carries today, read as runless turns (RN `runless:<prompt id>` keys).
+public enum ThreadFeedSourceResolver {
+    public struct Resolved: Sendable, Equatable {
+        public let source: ThreadFeedSource
+        /// False when entries carry no real times; folds then read "Worked" and "Working" without a duration.
+        public let timingKnown: Bool
+    }
+
+    public static func resolve(
+        feed: ThreadFeedSource?,
+        messages: [ThreadMessageItem],
+        isStreamingActive: Bool
+    ) -> Resolved {
+        if let feed { return Resolved(source: merge(feed, messages: messages), timingKnown: true) }
+        return Resolved(source: legacySource(messages, isStreamingActive: isStreamingActive), timingKnown: false)
+    }
+
+    /// The feed's messages take the view model's latest copy (streaming flags, committed text); messages the
+    /// feed does not have yet (optimistic sends) follow it.
+    static func merge(_ feed: ThreadFeedSource, messages: [ThreadMessageItem]) -> ThreadFeedSource {
+        let latestByID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        var seen = Set<String>()
+        var entries: [ThreadFeedSourceEntry] = feed.entries.map { entry in
+            guard case .message(let message) = entry else { return entry }
+            seen.insert(message.id)
+            guard let latest = latestByID[message.id], latest != message.item else { return entry }
+            return .message(ThreadFeedMessage(
+                item: latest,
+                runID: message.runID,
+                intent: message.intent,
+                phase: message.phase,
+                createdAt: message.createdAt,
+                updatedAt: message.updatedAt,
+                checkpoint: message.checkpoint,
+                artifacts: message.artifacts
+            ))
+        }
+        let tailDate = feed.entries.last.map(entryDate) ?? Date(timeIntervalSinceReferenceDate: 0)
+        for message in messages where !seen.contains(message.id) {
+            entries.append(.message(ThreadFeedMessage(item: message, runID: nil, createdAt: tailDate)))
+        }
+        return ThreadFeedSource(
+            entries: entries,
+            latestRun: feed.latestRun,
+            activeWorkStartedAt: feed.activeWorkStartedAt,
+            runlessWorkActive: feed.runlessWorkActive
+        )
+    }
+
+    /// Today's snapshot: tool calls and the diff preview sit inside the assistant message; RN shows them as
+    /// work items before the reply.
+    static func legacySource(_ messages: [ThreadMessageItem], isStreamingActive: Bool) -> ThreadFeedSource {
+        var entries: [ThreadFeedSourceEntry] = []
+        var tick = 0.0
+        func nextDate() -> Date {
+            tick += 1
+            return Date(timeIntervalSinceReferenceDate: tick)
+        }
+        var lastPromptDate: Date?
+        for message in messages {
+            if message.role != .user {
+                for call in message.toolCalls {
+                    entries.append(.activity(activity(for: call, messageID: message.id, at: nextDate())))
+                }
+                if let diff = message.diffPreview {
+                    entries.append(.activity(activity(for: diff, at: nextDate())))
+                }
+            }
+            let date = nextDate()
+            if message.role == .user { lastPromptDate = date }
+            entries.append(.message(ThreadFeedMessage(item: message, runID: nil, createdAt: date)))
+        }
+        return ThreadFeedSource(
+            entries: entries,
+            latestRun: nil,
+            activeWorkStartedAt: isStreamingActive ? lastPromptDate : nil,
+            runlessWorkActive: isStreamingActive
+        )
+    }
+
+    static func activity(for call: ThreadToolCallCard, messageID: String, at date: Date) -> ThreadFeedActivity {
+        let lifecycle: ThreadFeedLifecycle
+        switch call.status {
+        case .running: lifecycle = .inProgress
+        case .succeeded: lifecycle = .completed
+        case .failed: lifecycle = .failed
+        }
+        return ThreadFeedActivity(
+            id: "\(messageID):tool:\(call.id)",
+            createdAt: date,
+            runID: nil,
+            kind: .dynamicTool,
+            lifecycle: lifecycle,
+            action: .other,
+            label: ThreadWorkLogText.compact(call.toolName),
+            callText: call.argumentsPreview.isEmpty ? nil : call.argumentsPreview,
+            detail: call.outputPreview.isEmpty ? nil : call.outputPreview,
+            indicatesFailure: call.status == .failed,
+            // RN reads the saved artifact from the completed call's input and output (turnArtifactCards.logic.ts:34-55).
+            savedArtifact: call.status == .succeeded
+                ? ThreadTurnArtifactProjection.savedArtifact(
+                    toolName: call.toolName, inputJSON: call.argumentsPreview, outputJSON: call.outputPreview,
+                    sourceItemID: "\(messageID):tool:\(call.id)"
+                )
+                : nil
+        )
+    }
+
+    static func activity(for diff: ThreadDiffPreview, at date: Date) -> ThreadFeedActivity {
+        ThreadFeedActivity(
+            id: "diff:\(diff.id)",
+            createdAt: date,
+            runID: nil,
+            kind: .fileChange,
+            lifecycle: .completed,
+            action: .edit,
+            label: ThreadWorkLogText.compact(diff.filePath),
+            changedFiles: [diff.filePath],
+            lineCounts: ThreadFeedLineCounts(additions: diff.additions, deletions: diff.deletions),
+            inlineDiff: diff.unifiedDiff.isEmpty ? nil : diff.unifiedDiff
+        )
+    }
+
+    private static func entryDate(_ entry: ThreadFeedSourceEntry) -> Date {
+        switch entry {
+        case .message(let message): return message.updatedAt
+        case .activity(let activity): return activity.createdAt
+        case .item(let item): return item.createdAt
+        }
+    }
+}
+
+/// What the reader opened in one thread screen (RN `ThreadFeedInteractionState`, `ThreadFeed.tsx:226-232`).
+/// It lives as long as the thread screen; leaving the thread resets it.
+@Observable
+@MainActor
+public final class ThreadFeedState {
+    public private(set) var disclosure = ThreadFeedDisclosure()
+    public private(set) var copiedRowID: String?
+    /// Inner scroll offset of each opened group, so an opened group comes back where the reader left it.
+    public var groupScrollOffsets: [String: CGFloat] = [:]
+
+    @ObservationIgnored private var cachedInput: (ThreadFeedSourceResolver.Resolved, ThreadFeedDisclosure)?
+    @ObservationIgnored private var cachedRows: [ThreadFeedRow] = []
+    @ObservationIgnored private var copyResetTask: Task<Void, Never>?
+    @ObservationIgnored private var lastLatestRun: ThreadFeedRun?
+
+    public init() {}
+
+    /// Rows for the feed, recomputed only when the source or the disclosure changes (never per streamed token:
+    /// streaming text lives in `ThreadStreamingTailStore`).
+    public func rows(for resolved: ThreadFeedSourceResolver.Resolved) -> [ThreadFeedRow] {
+        if let cachedInput, cachedInput.0 == resolved, cachedInput.1 == disclosure { return cachedRows }
+        let rows = ThreadFeedPresenter.rows(for: resolved.source, disclosure: disclosure, timingKnown: resolved.timingKnown)
+        cachedInput = (resolved, disclosure)
+        cachedRows = rows
+        return rows
+    }
+
+    /// RN `onToggleTurnFold` (`useThreadFeedRowActions.ts:61-74`).
+    public func toggleRunFold(_ runID: String) {
+        if disclosure.expandedRunIDs.contains(runID) {
+            disclosure.expandedRunIDs.remove(runID)
+        } else {
+            disclosure.expandedRunIDs.insert(runID)
+        }
+    }
+
+    /// RN `onToggleWorkGroup` (`useThreadFeedRowActions.ts:31-42`).
+    public func toggleWorkGroup(_ groupID: String) {
+        if disclosure.expandedWorkGroupIDs.contains(groupID) {
+            disclosure.expandedWorkGroupIDs.remove(groupID)
+        } else {
+            disclosure.expandedWorkGroupIDs.insert(groupID)
+        }
+    }
+
+    /// RN `onToggleWorkRow` (`useThreadFeedRowActions.ts:44-59`): a lone row shares its group's state so its open
+    /// details survive a second call joining.
+    public func toggleWorkRow(_ rowID: String, standInGroupID: String?) {
+        let expanded = !disclosure.expandedWorkRowIDs.contains(rowID)
+        if expanded {
+            disclosure.expandedWorkRowIDs.insert(rowID)
+        } else {
+            disclosure.expandedWorkRowIDs.remove(rowID)
+        }
+        if let standInGroupID {
+            if expanded {
+                disclosure.expandedWorkGroupIDs.insert(standInGroupID)
+            } else {
+                disclosure.expandedWorkGroupIDs.remove(standInGroupID)
+            }
+        }
+    }
+
+    public func isRowExpanded(_ rowID: String) -> Bool {
+        disclosure.expandedWorkRowIDs.contains(rowID)
+    }
+
+    /// RN `onCopyWorkRow` (`useThreadFeedRowActions.ts:14-29`): "Copied" shows for 1.2 s.
+    public func markCopied(_ rowID: String) {
+        copiedRowID = rowID
+        copyResetTask?.cancel()
+        copyResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1_200))
+            guard !Task.isCancelled, let self, self.copiedRowID == rowID else { return }
+            self.copiedRowID = nil
+        }
+    }
+
+    /// RN `useThreadFeedSettleAnchor` (`thread-feed/useThreadFeedSettleAnchor.ts:30-53`): when the latest run
+    /// changes the previous run's opened fold closes; a run that goes from running to interrupted opens.
+    public func observeLatestRun(_ latest: ThreadFeedRun?) {
+        defer { lastLatestRun = latest }
+        guard let latest, let previous = lastLatestRun, latest != previous else { return }
+        if latest.runID != previous.runID {
+            disclosure.expandedRunIDs.remove(previous.runID)
+        } else if previous.status == .running, latest.status == .interrupted {
+            disclosure.expandedRunIDs.insert(latest.runID)
+        }
+    }
+
+    /// RN opens the fold that hides a message the reader jumps to (`ThreadFeed.tsx:364-374`).
+    public func expandRun(_ runID: String) {
+        disclosure.expandedRunIDs.insert(runID)
+    }
+}
+

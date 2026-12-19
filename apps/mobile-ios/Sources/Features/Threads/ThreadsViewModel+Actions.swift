@@ -1,0 +1,212 @@
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+extension ThreadsPlatformEffects {
+    public static let system = ThreadsPlatformEffects(
+        copy: { value in
+            #if canImport(UIKit)
+            UIPasteboard.general.string = value
+            #endif
+        },
+        lightImpact: {
+            #if canImport(UIKit)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
+        }
+    )
+}
+
+/// Row actions with RN's failure titles (`useThreadListActions.ts:94-120,443-741`).
+extension ThreadsViewModel {
+    /// RN `threadChipCopyTarget` text: `[title](goat-context://v1/thread/thread_<id>)`, label sanitized to 200 characters.
+    public static func threadReference(for thread: ThreadSummary) -> String {
+        let collapsed = thread.title
+            .replacingOccurrences(of: #"[\[\]\\\r\n]"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        let label = String(collapsed.prefix(200))
+        return "[\(label.isEmpty ? "thread" : label)](goat-context://v1/thread/thread_\(thread.id))"
+    }
+
+    /// RN `threadDeletionMessage` (`useThreadListActions.ts:255-287`).
+    public func deletionMessage(for thread: ThreadSummary) -> String {
+        let title = thread.title
+        let life = lifecycle.lifecycle(for: thread.id)
+        if let machine = life.remoteMachineName {
+            let name = machine.trimmingCharacters(in: .whitespaces).isEmpty ? "its machine" : machine
+            return "“\(title)” is deleted on \(name). Only \(name) can restore it, from its Recently deleted list if it keeps one."
+        }
+        switch lifecycle.softDeleteReceipts[thread.machineID] {
+        case false?:
+            return "“\(title)” and its conversation history are deleted permanently."
+        case true?:
+            return "“\(title)” moves to Recently deleted. You can restore it for 7 days from Settings › Memory & Storage › Archived threads on your computer."
+        case nil:
+            return "“\(title)” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days."
+        }
+    }
+
+    public func perform(
+        _ action: ThreadRowAction,
+        on row: ThreadListRowModel,
+        client: any GoatCoreClientProtocol,
+        destinations: ThreadsTabDestinations,
+        refresh: @escaping @MainActor () async -> Void
+    ) async {
+        let thread = row.thread
+        let list = ThreadListClientResolver.resolve(client)
+        let generation = beginAction(on: thread.id, action)
+        let sequence = lastActionSequence
+        switch action {
+        case .copyThread:
+            effects.copy(Self.threadReference(for: thread))
+            effects.lightImpact()
+        case .copyThreadID:
+            effects.copy(thread.id)
+            effects.lightImpact()
+        case .rename:
+            renameText = thread.title
+            renameTarget = thread
+        case .delete:
+            deleteTarget = thread
+        case .customSnooze:
+            customSnoozeTarget = thread
+        case .arrange:
+            destinations.arrangeThreads?()
+        case .newThreadOnBranch:
+            destinations.newThreadOnBranch?(thread)
+        case .archive:
+            await run("Could not archive thread", refresh) { _ = try await client.setThreadArchived(threadID: thread.id, isArchived: true) }
+        case .pin:
+            await run("Could not pin thread", refresh) { _ = try await client.setThreadPinned(threadID: thread.id, isPinned: true) }
+        case .unpin:
+            if await run("Could not unpin thread", refresh, { _ = try await client.setThreadPinned(threadID: thread.id, isPinned: false) }) {
+                showUndo(ThreadsUndoNotice(kind: .unpinned, threadID: thread.id, restorePin: true, restoreSnooze: nil),
+                         generation: generation, sequence: sequence)
+            }
+        case .stop:
+            await run("Stop thread", refresh) { _ = try await client.stopThreadRun(threadID: thread.id) }
+        case .settle:
+            guard let list else { return }
+            let snoozedUntil = row.lifecycle.snoozedUntil.flatMap { $0 > now() ? $0 : nil }
+            if await run("Could not settle thread", refresh, { try await list.settleThread(threadID: thread.id) }) {
+                showUndo(ThreadsUndoNotice(kind: .settled, threadID: thread.id, restorePin: thread.isPinned,
+                                           restoreSnooze: snoozedUntil), generation: generation, sequence: sequence)
+            }
+        case .unsettle:
+            guard let list else { return }
+            await run("Could not un-settle thread", refresh) { try await list.unsettleThread(threadID: thread.id) }
+        case .snooze(let until):
+            await snooze(thread, until: until, client: client, refresh: refresh, claim: (generation, sequence))
+        case .unsnooze:
+            guard let list else { return }
+            await run("Could not wake thread", refresh) { try await list.unsnoozeThread(threadID: thread.id) }
+        case .markRead:
+            guard let list else { return }
+            await run("Mark thread as read", refresh) { try await list.markThreadRead(threadID: thread.id) }
+        case .markUnread:
+            guard let list else { return }
+            await run("Could not mark thread unread", refresh) { try await list.markThreadUnread(threadID: thread.id) }
+        case .moveUp, .moveDown:
+            guard let list else { return }
+            let direction: ThreadListMoveDirection = action == .moveUp ? .up : .down
+            await run("Could not move thread", refresh) { try await list.moveThread(threadID: thread.id, direction: direction) }
+        case .regenerateTitle:
+            guard let list else { return }
+            await run("Could not regenerate title", refresh) { try await list.regenerateThreadTitle(threadID: thread.id) }
+        case .turnIntoProject:
+            guard let list else { return }
+            await run("Could not turn thread into a project", refresh) { try await list.turnThreadIntoProject(threadID: thread.id) }
+        case .autoSettle(let enabled):
+            guard let list else { return }
+            await run("Could not update auto-settle", refresh) { try await list.setThreadAutoSettle(threadID: thread.id, enabled: enabled) }
+        }
+    }
+
+    public func snooze(_ thread: ThreadSummary, until: Date, client: any GoatCoreClientProtocol,
+                       refresh: @escaping @MainActor () async -> Void, claim: (UInt64, UInt64)? = nil) async {
+        guard let list = ThreadListClientResolver.resolve(client) else { return }
+        let generation = claim?.0 ?? beginAction(on: thread.id, .snooze(until: until))
+        let sequence = claim?.1 ?? lastActionSequence
+        // Not `until <= now()`: the macOS 27.2 / iOS 27 Foundation runtime lacks the weakly linked `Date.<=` that
+        // the 27.2 SDK declares, so that call jumps to address 0 (seen as a SIGSEGV in swift test on this host).
+        if !(until > now()) {
+            alert = ThreadsAlert(title: "Could not snooze thread", message: "That snooze time has passed. Choose another time.")
+            return
+        }
+        if await run("Could not snooze thread", refresh, { try await list.snoozeThread(threadID: thread.id, until: until) }) {
+            showUndo(ThreadsUndoNotice(kind: .snoozed, threadID: thread.id, restorePin: false, restoreSnooze: nil),
+                     generation: generation, sequence: sequence)
+        }
+    }
+
+    /// RN `renameThread`: empty is rejected, an unchanged title does nothing.
+    public func commitRename(client: any GoatCoreClientProtocol, refresh: @escaping @MainActor () async -> Void) async {
+        guard let thread = renameTarget else { return }
+        renameTarget = nil
+        let title = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            alert = ThreadsAlert(title: "Could not rename thread", message: "Thread title cannot be empty.")
+            return
+        }
+        guard title != thread.title, let list = ThreadListClientResolver.resolve(client) else { return }
+        await run("Could not rename thread", refresh) { try await list.renameThread(threadID: thread.id, title: title) }
+    }
+
+    public func confirmDelete(client: any GoatCoreClientProtocol, refresh: @escaping @MainActor () async -> Void) async {
+        guard let thread = deleteTarget, let list = ThreadListClientResolver.resolve(client) else { return }
+        deleteTarget = nil
+        _ = beginAction(on: thread.id, .archive)
+        await run("Could not delete thread", refresh) { try await list.deleteThread(threadID: thread.id) }
+    }
+
+    /// Undo restores what the action changed (RN `planThreadUndo`): un-settle, then pin and snooze again.
+    public func undo(client: any GoatCoreClientProtocol, refresh: @escaping @MainActor () async -> Void) async {
+        guard let notice = undoNotice else { return }
+        undoNotice = nil
+        let list = ThreadListClientResolver.resolve(client)
+        await run("Could not undo thread action", refresh) {
+            switch notice.kind {
+            case .settled:
+                try await list?.unsettleThread(threadID: notice.threadID)
+                if notice.restorePin { _ = try await client.setThreadPinned(threadID: notice.threadID, isPinned: true) }
+                if let until = notice.restoreSnooze { try await list?.snoozeThread(threadID: notice.threadID, until: until) }
+            case .snoozed:
+                try await list?.unsnoozeThread(threadID: notice.threadID)
+            case .unpinned:
+                _ = try await client.setThreadPinned(threadID: notice.threadID, isPinned: true)
+            }
+        }
+    }
+
+    /// A thread-changing action retires that thread's undo notice and outdates slower earlier actions.
+    func beginAction(on threadID: String, _ action: ThreadRowAction) -> UInt64 {
+        switch action {
+        case .copyThread, .copyThreadID, .rename, .delete, .customSnooze, .arrange, .newThreadOnBranch:
+            return actionGenerations[threadID, default: 0]
+        default:
+            let next = actionGenerations[threadID, default: 0] &+ 1
+            actionGenerations[threadID] = next
+            lastActionSequence &+= 1
+            if undoNotice?.threadID == threadID { undoNotice = nil }
+            return next
+        }
+    }
+
+    @discardableResult
+    func run(_ failureTitle: String, _ refresh: @escaping @MainActor () async -> Void,
+             _ body: () async throws -> Void) async -> Bool {
+        do {
+            try await body()
+            effects.lightImpact()
+            await refresh()
+            return true
+        } catch {
+            let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            alert = ThreadsAlert(title: failureTitle, message: message.isEmpty ? "Try again." : message)
+            return false
+        }
+    }
+}

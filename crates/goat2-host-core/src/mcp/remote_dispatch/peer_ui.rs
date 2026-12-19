@@ -113,12 +113,8 @@ pub(super) async fn handle_ui_start(
     peer: &Peer,
     request: UiStartRequest,
 ) -> SurfaceResult {
-    if host
-        .inner
-        .mesh
-        .remote_dispatch()
-        .ui_receipt_store_unreadable
-    {
+    let svc = host.inner.mesh.remote_dispatch();
+    if svc.ui_receipt_store_unreadable {
         return SurfaceResult::err(
             ErrorCode::Unavailable,
             "not_available",
@@ -139,56 +135,48 @@ pub(super) async fn handle_ui_start(
             false,
         );
     }
-    let key = format!("{}:ui:{}", peer.node_id, request.client_request_id);
-    let fingerprint = match serde_json::to_vec(&request) {
-        Ok(value) => {
-            use sha2::Digest;
-            format!("{:x}", sha2::Sha256::digest(value))
+    let client_request_id = request.client_request_id.clone();
+    let (key, fingerprint, command, attachments) =
+        match crate::mcp::remote_attachments::prepare_ui_start_command(peer, request) {
+            Ok(prepared) => prepared,
+            Err(refused) => return refused,
+        };
+    let mut attachments_verified = true;
+    if let Some(attachments) = attachments {
+        // Only skip ownership verification for a settled, fingerprint-matching receipt (never removed).
+        let settled_replay = svc
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .persisted
+            .ui_launch_receipts
+            .get(&key)
+            .is_some_and(|r| r.fingerprint == fingerprint && r.reply.is_some());
+        if settled_replay {
+            attachments_verified = false;
+        } else if !crate::mcp::remote_attachments::verify_ui_start_peer_attachments(
+            host.inner.files.uploads().clone(),
+            peer.node_id.clone(),
+            attachments,
+        )
+        .await
+        {
+            return crate::mcp::remote_attachments::ui_start_attachments_denied();
         }
-        Err(_) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_request",
-                "invalid UI launch request",
-                false,
-            );
-        }
-    };
-    let command = goat2_contracts::ClientFrame::StartThread {
-        interaction_mode: request.interaction_mode,
-        req_id: key.clone(),
-        client_request_id: key.clone(),
-        kind: ThreadKind::User,
-        title: request.title,
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        machine: None,
-        model_selection: Some(request.model_selection),
-        runtime_mode: request.runtime_mode,
-        cwd: request.cwd,
-        text: request.text,
-        attachments: None,
-        context_records: None,
-        mode: None,
-        workspace_strategy: request.workspace_strategy,
-        project_id: request.project_id,
-    };
+    }
     Box::pin(run_ui_start(
         host,
         &peer.node_id,
         key,
         fingerprint,
-        &request.client_request_id,
+        &client_request_id,
         command,
+        attachments_verified,
     ))
     .await
 }
 
-/// The owner's durable start for a person on another machine (`key` is peer-scoped): the first
-/// arrival reserves a persisted receipt and runs `command`; a repeat with the same key and
-/// arguments waits for or replays that outcome (across restarts too), different arguments
-/// conflict, and a reservation without an outcome after a restart answers unknown_outcome.
+/// The owner's durable start for a person on another machine (`key` is peer-scoped).
 pub(super) async fn run_ui_start(
     host: &Host,
     placer: &str,
@@ -196,6 +184,7 @@ pub(super) async fn run_ui_start(
     fingerprint: String,
     correlation_id: &str,
     command: goat2_contracts::ClientFrame,
+    attachments_verified: bool,
 ) -> SurfaceResult {
     if host
         .inner
@@ -262,6 +251,9 @@ pub(super) async fn run_ui_start(
                 );
             }
         } else {
+            if !attachments_verified {
+                return crate::mcp::remote_attachments::ui_start_attachments_denied();
+            }
             if admission.is_some() {
                 return SurfaceResult::err(
                     ErrorCode::Unavailable,
@@ -426,6 +418,7 @@ pub(super) async fn ui_side_chat_start(
         fingerprint,
         &client_request_id,
         command,
+        true,
     ))
     .await
     {

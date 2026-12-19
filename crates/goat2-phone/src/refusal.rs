@@ -68,6 +68,12 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "window_offscreen_transition" => "window_offscreen_transition",
         "uiautomation_connect_failed" => "uiautomation_connect_failed",
         "deadline_exceeded" => "deadline_exceeded",
+        "blocked_url_scheme" => "blocked_url_scheme",
+        "invalid_url" => "invalid_url",
+        "url_handler_blocked" => "url_handler_blocked",
+        "clipboard_scope_denied" => "clipboard_scope_denied",
+        "clipboard_unsupported" => "clipboard_unsupported",
+        "screen_context_mismatch" => "screen_context_mismatch",
         "input_injector_unavailable" => "input_injector_unavailable",
         "developer_mode_disabled" => "developer_mode_disabled",
         "developer_mode_required" => "developer_mode_required",
@@ -160,6 +166,24 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         ),
         "uiautomation_connect_failed" => Some(
             "Android UiAutomation could not connect; nothing was sent. Verify the emulator or device is unlocked and ADB shell accessibility is available, then retry phone.observe().",
+        ),
+        "blocked_url_scheme" => Some(
+            "This URL scheme is blocked by Phone Use security policy; nothing was sent. Use an allowed https:// or http:// URL.",
+        ),
+        "invalid_url" => Some(
+            "The URL is malformed or contains disallowed characters; nothing was sent. Provide a valid https:// or http:// URL.",
+        ),
+        "url_handler_blocked" => Some(
+            "The URL handler resolves to a protected app or could not be verified; nothing was sent. Ask the person to open it on the phone.",
+        ),
+        "clipboard_scope_denied" => Some(
+            "Phone clipboard access is not granted for this action; nothing was sent. Use phone.type() or request explicit clipboard capability scope.",
+        ),
+        "clipboard_unsupported" => {
+            Some("This phone driver does not support clipboard operations; nothing was sent.")
+        }
+        "screen_context_mismatch" => Some(
+            "The screen context changed during capture (dimensions, rotation, foreground app, or active window); call phone.observe() again.",
         ),
         _ => None,
     }

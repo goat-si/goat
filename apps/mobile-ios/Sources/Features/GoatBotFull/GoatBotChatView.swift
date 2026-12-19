@@ -74,6 +74,23 @@ public struct GoatBotChatView: View {
     @ViewBuilder
     private var feedArea: some View {
         switch viewModel.loadPhase {
+        case .failed where viewModel.showsRosterRetry:
+            // RN GoatBotRouteScreen.tsx:267-286: the syncing line and a Try again pill.
+            VStack(spacing: 12) {
+                Text(GoatBotChatCopy.rosterSyncing)
+                    .font(.callout)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
+                Button(GoatBotChatCopy.tryAgain) { viewModel.retry() }
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.rowSelected.color, in: Capsule())
+            }
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message) where viewModel.rows.isEmpty:
             Button(message) { viewModel.retry() }
                 .font(.callout)

@@ -1,0 +1,245 @@
+import SwiftUI
+
+// RN route Decisions (Stack.tsx:708-712, features/decisions/DecisionsRouteScreen.tsx): pending requests one at a time,
+// built from the Inbox port (InboxViewModel focus queue and the kind bodies in InboxRowBodies.swift).
+// Omitted because native carries no such data: the targeted handoff and origin-task routes (:75-86, :116-130), overflow
+// and remote_outdated thread rows (:165-170), per-thread load errors with Retry (:172-189), unlisted approvals (:190-194).
+
+/// RN count line (DecisionsRouteScreen.tsx:200-205).
+func decisionsCountLine(isPartial: Bool, queueCount: Int) -> String {
+    if isPartial { return "\(queueCount) loaded" }
+    return queueCount == 1 ? "1 decision waiting" : "\(queueCount) decisions waiting"
+}
+
+/// RN "{environment} · {status}" (DecisionsRouteScreen.tsx:212-222).
+func decisionsStatusLine(environment: String, position: Int, total: Int) -> String {
+    "\(environment) · \(position > 0 ? "\(position) of \(total)" : "Checking decision")"
+}
+
+/// RN DecisionInboxRow label (DecisionInboxRow.tsx:9-15): nil hides the row.
+func decisionInboxRowLabel(waiting: Int, total: Int) -> String? {
+    guard total > 0 else { return nil }
+    if waiting > 0 { return "\(waiting) decision\(waiting == 1 ? "" : "s") waiting" }
+    return "\(total) with agents"
+}
+
+enum DecisionsRouteContent: Equatable, Sendable {
+    case loading
+    case unattached
+    case failed(String)
+    case empty
+    case queue
+}
+
+public struct DecisionsRouteScreen: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var workspace: WorkspaceViewModel
+    @State private var viewModel = InboxViewModel()
+    private let routes: InboxRoutes
+
+    public init(workspace: WorkspaceViewModel) {
+        self.workspace = workspace
+        routes = InboxRoutes.workspaceDefault(workspace)
+    }
+
+    /// What the screen draws for the workspace state. A bridge that is not attached cannot be retried, so it gets the
+    /// not-attached notice; any other failed load is RN's load error with Retry.
+    static func content(for loadState: WorkspaceLoadState, items: [InboxDecisionItem]) -> DecisionsRouteContent {
+        switch loadState {
+        case .idle, .loading:
+            return .loading
+        case .failed(let message):
+            let unattached = GoatCoreError.coreBindingNotAttached(operation: "loadWorkspaceSnapshot").localizedDescription
+            return message == unattached ? .unattached : .failed(message)
+        case .loaded:
+            return items.isEmpty ? .empty : .queue
+        }
+    }
+
+    static func showsHistoryButton(_ navigator: GoatNavigator) -> Bool {
+        navigator.canOpen(.settingsDecisionInbox)
+    }
+
+    public var body: some View {
+        let items = workspace.snapshot?.inboxItems ?? []
+        Group {
+            switch Self.content(for: workspace.loadState, items: items) {
+            case .unattached:
+                GoatUnattachedStateView(state: .decisionInbox)
+            default:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        intro
+                        stateContent(items: items)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .background(palette.screen.color.ignoresSafeArea())
+        .navigationTitle("Decisions")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .onDisappear { Task { await viewModel.inboxHidden() } }
+    }
+
+    @ViewBuilder
+    private var intro: some View {
+        muted("Pending questions, approvals and decisions from threads.", size: 14)
+        if Self.showsHistoryButton(workspace.navigator) {
+            GoatCardActionButton("Decision inbox and history", isFullWidth: true) { routes.openDecisionInbox?() }
+        }
+    }
+
+    @ViewBuilder
+    private func stateContent(items: [InboxDecisionItem]) -> some View {
+        switch Self.content(for: workspace.loadState, items: items) {
+        case .loading:
+            VStack(alignment: .leading, spacing: 8) {
+                muted("Loading decisions…", size: 14)
+                GoatLoadingSkeletonView(label: "Loading decisions…", rowCount: 3)
+            }
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Some decisions could not be loaded.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.danger.color)
+                    .accessibilityAddTraits(.isStaticText)
+                muted(message, size: 14)
+                GoatCardActionButton("Retry") { Task { await workspace.refresh() } }
+            }
+        case .empty:
+            GoatEmptyStateView(
+                symbolName: "checkmark.circle",
+                title: "No pending thread requests",
+                subtitle: "Pending questions and approvals from connected environments will appear here.",
+                actionTitle: nil,
+                onAction: nil
+            )
+        case .queue:
+            if let focus = viewModel.focusedItem(in: items) {
+                current(focus.item, position: focus.position, total: focus.total, items: items)
+            }
+        case .unattached:
+            EmptyView()
+        }
+    }
+
+    private func current(_ item: InboxDecisionItem, position: Int, total: Int, items: [InboxDecisionItem]) -> some View {
+        let machines = workspace.snapshot?.machines ?? []
+        let responding = viewModel.inFlightItemIDs.contains(item.id)
+        return VStack(alignment: .leading, spacing: 16) {
+            if item.isPaused {
+                muted("Checking this decision before you answer.", size: 14)
+            }
+            muted(decisionsCountLine(isPartial: false, queueCount: items.count), size: 14)
+            Text(item.threadTitle ?? item.threadID)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(palette.foreground.color)
+            if let parent = item.parentTitle, !parent.isEmpty {
+                muted("Asked by an agent in \(parent)", size: 12)
+            }
+            muted(decisionsStatusLine(environment: inboxMachineKey(for: item, machines: machines).label, position: position, total: total), size: 12)
+            if item.routedToParent {
+                muted(
+                    item.parentTitle.map { "\($0) is handling this first. You can still answer." }
+                        ?? "Its parent agent is handling this first. You can still answer.",
+                    size: 14
+                )
+            }
+            if let escalation = item.escalation {
+                muted("Handed to you by \(escalation.by): \(escalation.reason)", size: 14)
+            }
+            InboxExpandedBody(
+                viewModel: viewModel,
+                item: item,
+                queue: items,
+                routes: routes,
+                client: workspace.client,
+                onRefresh: { await workspace.refresh() },
+                onOpenThread: { openThread(item) },
+                presentation: .focus
+            )
+            if let error = viewModel.itemErrors[item.id] {
+                Text(error)
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.danger.color)
+            }
+            HStack(spacing: 12) {
+                GoatCardActionButton("Skip", isDisabled: responding) { viewModel.advanceFocus(in: items) }
+                GoatCardActionButton("Go to thread") { openThread(item) }
+            }
+            // Go to thread can stop on an ambiguous machine; say why, as the Inbox tab does.
+            if let error = viewModel.actionErrorMessage {
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.danger.color)
+            }
+            muted("To answer with attachments, open the thread.", size: 12)
+        }
+        .id(item.id)
+    }
+
+    private func muted(_ text: String, size: CGFloat) -> some View {
+        Text(text)
+            .font(.system(size: size))
+            .foregroundStyle(palette.foregroundMuted.color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func openThread(_ item: InboxDecisionItem) {
+        switch viewModel.resolveThreadOpen(for: item, in: workspace.snapshot) {
+        case .resolved(let threadID, let machineID):
+            routes.openThread(threadID, machineID)
+        case .ambiguous(let message):
+            viewModel.reportActionError(message)
+        }
+    }
+}
+
+/// RN DecisionInboxRow (DecisionInboxRow.tsx): the waiting count with a chevron at the top of the split-view thread
+/// list; hidden with nothing pending or while Decisions is not registered.
+public struct DecisionInboxRow: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var workspace: WorkspaceViewModel
+
+    public init(workspace: WorkspaceViewModel) {
+        self.workspace = workspace
+    }
+
+    static func open(_ navigator: GoatNavigator) {
+        guard navigator.canOpen(.decisions) else { return }
+        navigator.navigate(.decisions)
+    }
+
+    public var body: some View {
+        let items = workspace.snapshot?.inboxItems ?? []
+        let waiting = items.filter { !$0.routedToParent }.count
+        if workspace.navigator.canOpen(.decisions), let label = decisionInboxRowLabel(waiting: waiting, total: items.count) {
+            Button {
+                Self.open(workspace.navigator)
+            } label: {
+                HStack(spacing: 12) {
+                    Text(label)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(palette.foreground.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+        }
+    }
+}

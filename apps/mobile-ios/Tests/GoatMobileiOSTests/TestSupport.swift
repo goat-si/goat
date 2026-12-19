@@ -22,11 +22,11 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         set { inner.simulateOfflineForThreadIDs = newValue }
     }
 
-    init(snapshot: WorkspaceSnapshot = TestGoatCoreClient.sampleSnapshot) {
+    init(snapshot: WorkspaceSnapshot = TestGoatCoreClient.sampleSnapshot, messagesByThreadID: [String: [ThreadMessageItem]]? = nil) {
         self.inner = PreviewGoatCoreClient(
             snapshot: snapshot,
             page2Threads: [],
-            messagesByThreadID: [
+            messagesByThreadID: messagesByThreadID ?? [
                 "thr-ios-scaffold": [
                     ThreadMessageItem(
                         id: "msg-1",
@@ -191,6 +191,7 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     }
 
     func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
+        lock.withLock { _resolvedDecisions.append(RecordedDecision(decisionID: decisionID, action: action)) }
         try await inner.resolveDecision(decisionID: decisionID, action: action)
     }
 
@@ -198,24 +199,46 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         try await inner.answerDecision(decisionID: decisionID, answer: answer)
     }
 
-    func snoozeInboxItem(itemID: String, durationLabel: String) async throws {
-        try await inner.snoozeInboxItem(itemID: itemID, durationLabel: durationLabel)
+    func answerDecision(decisionID: String, answers: [String: ThreadUserInputAnswer]) async throws {
+        lock.withLock { _answeredDecisions.append(RecordedAnswers(decisionID: decisionID, answers: answers)) }
+        try await inner.answerDecision(decisionID: decisionID, answers: answers)
     }
 
-    func unsnoozeInboxItem(itemID: String) async throws {
-        try await inner.unsnoozeInboxItem(itemID: itemID)
+    func dismissDecisionQuestion(decisionID: String) async throws {
+        lock.withLock { _dismissedDecisionIDs.append(decisionID) }
+        try await inner.dismissDecisionQuestion(decisionID: decisionID)
     }
 
-    func markInboxItemRead(itemID: String) async throws {
-        try await inner.markInboxItemRead(itemID: itemID)
+    func loadKeptItemOutput(threadID: String, itemID: String) async throws -> String {
+        try await inner.loadKeptItemOutput(threadID: threadID, itemID: itemID)
     }
 
-    func markAllInboxRead() async throws {
-        try await inner.markAllInboxRead()
+    func loadWorkspaceMedia(threadID: String, path: String) async throws -> URL {
+        try await inner.loadWorkspaceMedia(threadID: threadID, path: path)
     }
+
+    var canLoadWorkspaceMedia: Bool { inner.canLoadWorkspaceMedia }
+
+    struct RecordedDecision: Equatable { let decisionID: String; let action: InboxDecisionAction }
+    struct RecordedAnswers: Equatable { let decisionID: String; let answers: [String: ThreadUserInputAnswer] }
+    private var _resolvedDecisions: [RecordedDecision] = []
+    private var _answeredDecisions: [RecordedAnswers] = []
+    private var _dismissedDecisionIDs: [String] = []
+    /// Every decision call the client received, in order.
+    var resolvedDecisions: [RecordedDecision] { lock.withLock { _resolvedDecisions } }
+    var answeredDecisions: [RecordedAnswers] { lock.withLock { _answeredDecisions } }
+    var dismissedDecisionIDs: [String] { lock.withLock { _dismissedDecisionIDs } }
 
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
-        try await inner.loadThreadDetail(threadID: threadID, machineID: machineID)
+        if let frozen = frozenThreadDetail { return frozen }
+        return try await inner.loadThreadDetail(threadID: threadID, machineID: machineID)
+    }
+
+    private var _frozenThreadDetail: ThreadDetailSnapshot?
+    /// When set, every thread load returns this snapshot, as a host whose update lags behind an accepted answer would.
+    var frozenThreadDetail: ThreadDetailSnapshot? {
+        get { lock.withLock { _frozenThreadDetail } }
+        set { lock.withLock { _frozenThreadDetail = newValue } }
     }
 
     func sendMessage(

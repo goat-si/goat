@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { Project, ProjectScript } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -180,6 +180,7 @@ function framesOfType<T extends ClientFrame["type"]>(
   return fake.received.filter((frame): frame is Extract<ClientFrame, { type: T }> => frame.type === type);
 }
 
+beforeAll(() => import("../providers/deferredModelPicker.ts").then((m) => m.ModelPicker.preload())); // The picker panel is its own chunk, loaded first.
 describe("Settings > Projects", () => {
   it("toggles repository actions for the selected project without changing its scripts", async () => {
     const script: ProjectScript = { id: "setup", name: "Setup", command: "make setup", icon: "play", runOnWorktreeCreate: true, runOnSettle: false };

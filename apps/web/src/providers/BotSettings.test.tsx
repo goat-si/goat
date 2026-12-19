@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { BotChat } from "../app/BotChat.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
@@ -156,6 +157,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("BotModelCard multi-provider selection", () => {
   it("allows picking across Codex, Claude, Antigravity, Grok, Cursor, OpenCode, and Pi without any provider lock", () => {
     const entries = allSevenProviders();

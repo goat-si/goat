@@ -56,6 +56,7 @@ export const PREVIEW_SET_ANNOTATION_SEND_ENABLED_CHANNEL = "desktop:preview-set-
 export const PREVIEW_ANNOTATION_CAPTURED_CHANNEL = "desktop:preview-annotation-captured";
 export const PREVIEW_PICK_STATE_CHANNEL = "desktop:preview-pick-state";
 export const PREVIEW_CLEAR_COOKIES_CHANNEL = "desktop:preview-clear-cookies";
+export const PREVIEW_SET_COOKIES_CHANNEL = "desktop:preview-set-cookies";
 export const PREVIEW_CLEAR_CACHE_CHANNEL = "desktop:preview-clear-cache";
 export const PREVIEW_CERT_TRUST_LIST_CHANNEL = "desktop:preview-cert-trust-list";
 export const PREVIEW_CERT_TRUST_REVOKE_CHANNEL = "desktop:preview-cert-trust-revoke";

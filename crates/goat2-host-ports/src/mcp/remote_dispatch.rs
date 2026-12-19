@@ -110,7 +110,283 @@ pub fn precheck_thread_launch(
     if args.report_delivery == Some(ReportDeliveryMode::Inbox) {
         return Err(Unshipped::InboxReportDelivery.surface());
     }
+    validate_worktree_repo_source_args(
+        args.project_id.as_ref(),
+        args.cwd.as_deref(),
+        args.scratch,
+        args.workspace_strategy.as_ref(),
+    )?;
     Ok(())
+}
+
+/// Validates `repoUrl`/`githubRepo` usage on `WorkspaceStrategy::Worktree`:
+/// - Rejects setting both `repoUrl` and `githubRepo`.
+/// - Rejects combining `repoUrl`/`githubRepo` with `projectId`, `cwd`, or `scratch: true`.
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+pub fn validate_worktree_repo_source_args(
+    project_id: Option<&ProjectId>,
+    cwd: Option<&str>,
+    scratch: Option<bool>,
+    workspace_strategy: Option<&WorkspaceStrategy>,
+) -> Result<(), SurfaceResult> {
+    let Some(strategy) = workspace_strategy else {
+        return Ok(());
+    };
+    let repo_url = match strategy.repo_source_url() {
+        Ok(url) => url,
+        Err(msg) => {
+            return Err(SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                msg,
+                false,
+            ));
+        }
+    };
+    if repo_url.is_some()
+        && (project_id.is_some()
+            || cwd.is_some_and(|c| !c.trim().is_empty())
+            || scratch == Some(true))
+    {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "repoUrl/githubRepo cannot be combined with projectId, cwd, or scratch: true; omit them to bootstrap a managed repository.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves the deterministic managed bare-repo root when `workspace_strategy` carries
+/// `repoUrl` or `githubRepo`; returns `Ok(None)` for ordinary launches.
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+pub fn resolve_managed_repo_root(
+    data_dir: &std::path::Path,
+    workspace_strategy: Option<&WorkspaceStrategy>,
+) -> Result<Option<std::path::PathBuf>, SurfaceResult> {
+    let url = match workspace_strategy.map(WorkspaceStrategy::repo_source_url) {
+        Some(Ok(Some(url))) => url,
+        Some(Ok(None)) | None => return Ok(None),
+        Some(Err(msg)) => {
+            return Err(SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                msg,
+                false,
+            ));
+        }
+    };
+    goat2_host_worktree::managed_repo::managed_repo_path(data_dir, &url)
+        .map(Some)
+        .map_err(|err| {
+            SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                err.to_string(),
+                false,
+            )
+        })
+}
+
+/// Enforces session-caps, repo-bootstrap, and Plan-mode peer capability checks before sending
+/// a remote `LaunchThread` RPC frame.
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+pub fn check_remote_launch_peer_capabilities(
+    peer_host: &str,
+    requires_session_caps: bool,
+    supports_session_caps: bool,
+    workspace_strategy: Option<&WorkspaceStrategy>,
+    supports_remote_repo_bootstrap: bool,
+    requests_plan: bool,
+    supports_interaction_mode: bool,
+) -> Result<(), SurfaceResult> {
+    if requires_session_caps && !supports_session_caps {
+        return Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "The peer cannot enforce a restricted session capability surface.",
+            false,
+        ));
+    }
+    check_remote_repo_bootstrap_capability(
+        peer_host,
+        workspace_strategy,
+        supports_remote_repo_bootstrap,
+    )?;
+    if requests_plan && !supports_interaction_mode {
+        return Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            format!("Peer '{peer_host}' does not support enforcing Plan mode."),
+            false,
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses sending a repo-bootstrapped worktree launch to a peer lacking
+/// [`goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP`].
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+pub fn check_remote_repo_bootstrap_capability(
+    peer_host: &str,
+    workspace_strategy: Option<&WorkspaceStrategy>,
+    supports_remote_repo_bootstrap: bool,
+) -> Result<(), SurfaceResult> {
+    if workspace_strategy.is_some_and(WorkspaceStrategy::has_repo_source)
+        && !supports_remote_repo_bootstrap
+    {
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!(
+                "Peer '{peer_host}' does not support remote repository bootstrap ({}); update GOAT 2 on that peer or pass cwd/projectId.",
+                goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP
+            ),
+            false,
+        ));
+    }
+    Ok(())
+}
+
+/// Validates and resolves the managed bare repo root for `peer_launch` in one call.
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+pub fn validate_and_resolve_peer_launch_repo_root(
+    data_dir: &std::path::Path,
+    project_id: Option<&ProjectId>,
+    cwd: Option<&str>,
+    scratch: Option<bool>,
+    workspace_strategy: Option<&WorkspaceStrategy>,
+) -> Result<Option<std::path::PathBuf>, SurfaceResult> {
+    validate_worktree_repo_source_args(project_id, cwd, scratch, workspace_strategy)?;
+    resolve_managed_repo_root(data_dir, workspace_strategy)
+}
+
+/// The refusal of a worktree launch without cwd or projectId, unless this host's default folder
+/// is inside a Git repository.
+pub async fn default_folder_refusal(default_cwd: &std::path::Path) -> Option<SurfaceResult> {
+    crate::core::worktree_folder::worktree_folder_refusal(
+        default_cwd,
+        "A worktree launch without cwd or projectId uses this host's default folder.",
+        "target_required",
+        || format!(
+            "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
+            default_cwd.display()
+        ),
+    )
+    .await
+}
+
+/// Validates and normalizes `workspace_strategy` for a remote `UiStartThread` RPC before sending.
+pub fn prepare_ui_remote_repo_strategy(
+    workspace_strategy: Option<WorkspaceStrategy>,
+    project_id: Option<&ProjectId>,
+    cwd: Option<&str>,
+    supports_remote_repo_bootstrap: bool,
+    peer_name: &str,
+) -> Result<Option<WorkspaceStrategy>, (crate::api::Reason, String)> {
+    if !workspace_strategy
+        .as_ref()
+        .is_some_and(WorkspaceStrategy::has_repo_source)
+    {
+        return Ok(workspace_strategy);
+    }
+    if let Err(SurfaceResult::Error { error }) =
+        validate_worktree_repo_source_args(project_id, cwd, None, workspace_strategy.as_ref())
+    {
+        return Err((crate::api::Reason::InvalidRequest, error.message));
+    }
+    if !supports_remote_repo_bootstrap {
+        return Err((
+            crate::api::Reason::NotAvailable,
+            format!(
+                "{peer_name} runs an older GOAT 2 that cannot bootstrap repositories for remote worktrees; update it from Fleet"
+            ),
+        ));
+    }
+    Ok(normalize_outbound_workspace_strategy(workspace_strategy))
+}
+
+/// Validates and resolves `workspace_strategy` for a local `StartThread` command.
+/// Returns `(normalized_strategy, optional_managed_repo_cwd)` or an `InvalidRequest` message.
+pub fn resolve_start_thread_repo_strategy(
+    data_dir: &std::path::Path,
+    workspace_strategy: Option<WorkspaceStrategy>,
+    project_id: Option<&ProjectId>,
+    cwd: Option<&str>,
+    has_side_chat: bool,
+) -> Result<(Option<WorkspaceStrategy>, Option<String>), String> {
+    if !workspace_strategy
+        .as_ref()
+        .is_some_and(WorkspaceStrategy::has_repo_source)
+    {
+        return Ok((workspace_strategy, None));
+    }
+    if has_side_chat {
+        return Err("repoUrl/githubRepo cannot be used with a side chat".into());
+    }
+    if let Err(SurfaceResult::Error { error }) =
+        validate_worktree_repo_source_args(project_id, cwd, None, workspace_strategy.as_ref())
+    {
+        return Err(error.message);
+    }
+    let normalized = normalize_outbound_workspace_strategy(workspace_strategy);
+    let root = resolve_managed_repo_root(data_dir, normalized.as_ref())
+        .map_err(|e| match e {
+            SurfaceResult::Error { error } => error.message,
+            _ => "invalid repository source".into(),
+        })?
+        .map(|p| p.to_string_lossy().into_owned());
+    Ok((normalized, root))
+}
+
+/// Rejects `repoUrl`/`githubRepo` on `send_input` (must be supplied on `start_thread`).
+pub fn reject_send_input_repo_source(strategy: &WorkspaceStrategy) -> Result<(), &'static str> {
+    if strategy.has_repo_source() {
+        return Err(
+            "repoUrl/githubRepo must be provided when starting the thread, not on send_input.",
+        );
+    }
+    Ok(())
+}
+
+/// Returns the durable managed bare repo root if `strategy` has a valid repo source OR `fallback`
+/// lies inside a verified managed bare repository or linked checkout (P1-5), else `fallback`.
+pub fn managed_or_fallback_root(
+    data_dir: &std::path::Path,
+    strategy: &WorkspaceStrategy,
+    fallback: &std::path::Path,
+) -> std::path::PathBuf {
+    resolve_managed_repo_root(data_dir, Some(strategy))
+        .ok()
+        .flatten()
+        .or_else(|| goat2_host_worktree::managed_repo::managed_common_bare_root(data_dir, fallback))
+        .unwrap_or_else(|| fallback.to_path_buf())
+}
+
+/// Normalizes an outbound `WorkspaceStrategy` for older Pen 2 peers that require `baseRef` on
+/// non-bootstrapped worktree launches when `startFromOrigin` is not explicitly `true`.
+pub fn normalize_outbound_workspace_strategy(
+    workspace_strategy: Option<WorkspaceStrategy>,
+) -> Option<WorkspaceStrategy> {
+    workspace_strategy.map(|strategy| match strategy {
+        WorkspaceStrategy::Worktree {
+            base_ref: None,
+            branch,
+            start_from_origin,
+            submodules,
+            repo_url: None,
+            github_repo: None,
+        } if start_from_origin != Some(true) => WorkspaceStrategy::Worktree {
+            base_ref: goat2_contracts::GitRefName::parse("HEAD"),
+            branch,
+            start_from_origin,
+            submodules,
+            repo_url: None,
+            github_repo: None,
+        },
+        other => other,
+    })
 }
 
 /// A `thread.launch` on another host must say where its thread works: `cwd`, `projectId`, an
@@ -126,6 +402,10 @@ pub fn require_remote_launch_folder(
     scratch: Option<bool>,
     workspace_strategy: Option<&WorkspaceStrategy>,
 ) -> Result<(), SurfaceResult> {
+    validate_worktree_repo_source_args(project_id, cwd, scratch, workspace_strategy)?;
+    if workspace_strategy.is_some_and(WorkspaceStrategy::has_repo_source) {
+        return Ok(());
+    }
     let scratch = scratch == Some(true);
     let existing = matches!(
         workspace_strategy,
@@ -140,7 +420,7 @@ pub fn require_remote_launch_folder(
         return Ok(());
     }
     let lead = if worktree {
-        "A worktree launch on another host needs cwd or projectId naming a Git repository there."
+        "A worktree launch on another host needs cwd or projectId naming a Git repository there, or repoUrl/githubRepo on workspaceStrategy."
     } else {
         "thread.launch on another host needs cwd or projectId (a folder or project on that host), or scratch: true for a thread outside any project in that host's default folder."
     };
@@ -148,7 +428,7 @@ pub fn require_remote_launch_folder(
         ErrorCode::InvalidRequest,
         "remote_target_folder_required",
         format!(
-            "{lead} It never falls back to that host's home folder. For coding work pass cwd or projectId with workspaceStrategy: {{type: \"worktree\"}} (optionally with baseRef: \"<ref>\")."
+            "{lead} It never falls back to that host's home folder. For coding work pass cwd or projectId with workspaceStrategy: {{type: \"worktree\"}} (or repoUrl/githubRepo to auto-bootstrap a managed repo)."
         ),
         false,
     ))
@@ -544,6 +824,47 @@ mod tests {
             branch: None,
         };
         assert!(check(None, None, None, Some(&blank)).is_some());
+
+        // Repo-bootstrapped worktree launches satisfy remote_launch_folder without cwd/projectId,
+        // and refuse being combined with cwd, projectId, or scratch: true.
+        let gh_wt: WorkspaceStrategy =
+            serde_json::from_str(r#"{"type":"worktree","githubRepo":"goat-si/goat"}"#).unwrap();
+        let https_wt: WorkspaceStrategy = serde_json::from_str(
+            r#"{"type":"worktree","repoUrl":"https://github.com/goat-si/goat.git"}"#,
+        )
+        .unwrap();
+        assert_eq!(check(None, None, None, Some(&gh_wt)), None);
+        assert_eq!(check(None, None, None, Some(&https_wt)), None);
+        assert_eq!(check(None, None, Some(false), Some(&gh_wt)), None);
+        for (p, c, s) in [
+            (Some(&project), None, None),
+            (None, Some("/srv/app"), None),
+            (None, None, Some(true)),
+        ] {
+            let (reason, msg) = check(p, c, s, Some(&gh_wt)).unwrap();
+            assert_eq!(reason, "invalid_params");
+            assert!(msg.contains("cannot be combined"), "{msg}");
+        }
+
+        // Capability mismatch produces clear remote_outdated refusal.
+        let cap_err = check_remote_repo_bootstrap_capability("cc-01", Some(&gh_wt), false)
+            .expect_err("peer without capability must be refused");
+        match cap_err {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::FailedPrecondition);
+                assert_eq!(error.reason, "remote_outdated");
+                assert!(
+                    error
+                        .message
+                        .contains(goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP),
+                    "{}",
+                    error.message
+                );
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+        assert!(check_remote_repo_bootstrap_capability("cc-01", Some(&gh_wt), true).is_ok());
+        assert!(check_remote_repo_bootstrap_capability("cc-01", Some(&worktree), false).is_ok());
     }
 
     #[test]

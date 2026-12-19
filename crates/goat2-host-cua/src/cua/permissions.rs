@@ -13,7 +13,7 @@
 use serde_json::Value;
 
 #[cfg(target_os = "linux")]
-mod linux_display;
+pub(crate) mod linux_display;
 #[cfg(target_os = "linux")]
 pub(crate) use linux_display::LinuxDisplay;
 mod linux_preflight;
@@ -28,10 +28,14 @@ pub use self::signature::*;
 pub use self::status::*;
 pub use self::windows_preflight::*;
 
+pub(crate) use self::linux_preflight::linux_preflight_task_failed;
 #[cfg(all(unix, test))]
 pub(crate) use self::linux_preflight::probe_linux_preflight_from_env;
 #[cfg(target_os = "linux")]
-pub(crate) use self::linux_preflight::{probe_gnome_shell_major_for_env, probe_linux_session_gate};
+pub(crate) use self::linux_preflight::{
+    is_linux_blocking_code, linux_gate_join_error, merge_linux_gate_preflight,
+    probe_gnome_shell_major_for_env, probe_linux_session_gate,
+};
 
 #[cfg(test)]
 use self::signature::parse_plist_xml_string;

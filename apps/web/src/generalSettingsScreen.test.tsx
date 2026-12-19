@@ -3,7 +3,8 @@
 // text generation model picker (helpers and snooze persistence are in generalSettings.test.tsx).
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "./providers/deferredModelPicker.ts";
 import { RegistryContext } from "@effect/atom-react";
 import { DEFAULT_SNOOZE_PRESETS } from "@goat2/contracts";
 import type { HostSettings } from "@goat2/contracts-rs";
@@ -31,6 +32,7 @@ import { installGeneralSettingsTestHooks, setMountedCleanup, unmountMounted, flu
 
 installGeneralSettingsTestHooks();
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("GeneralSettingsScreen component integration", () => {
   it("renders Korean snooze previews in General settings", async () => {
     setWebLocaleForTest("ko");

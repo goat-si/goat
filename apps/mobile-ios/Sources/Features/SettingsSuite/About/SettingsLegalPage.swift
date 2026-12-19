@@ -51,9 +51,12 @@ public struct SettingsLegalPage: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
                 .textSelection(.enabled)
-            Button(model.tryAgainTitle) { model.tryAgain() }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.foreground.color)
+            Button { model.tryAgain() } label: {
+                // Ink on the inverted fill, so the label reads in Light and Dark.
+                Text(model.tryAgainTitle).foregroundStyle(palette.screen.color)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(palette.foreground.color)
             Button(model.openInBrowserTitle) { model.openInBrowser() }
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -85,6 +88,8 @@ struct LegalDocumentWebView: UIViewRepresentable {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
+        // RN allowsBackForwardNavigationGestures (SettingsLegalDocumentRouteScreen.tsx:130).
+        webView.allowsBackForwardNavigationGestures = true
         webView.isOpaque = false
         webView.backgroundColor = .clear
         return webView
@@ -103,9 +108,9 @@ struct LegalDocumentWebView: UIViewRepresentable {
 
         init(model: SettingsLegalViewModel) { self.model = model }
 
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
             let url = navigationAction.request.url ?? model.documentURL
-            if navigationAction.navigationType == .other || model.shouldStartLoad(url) {
+            if model.allowsNavigation(to: url) {
                 decisionHandler(.allow)
             } else {
                 decisionHandler(.cancel)
@@ -116,21 +121,19 @@ struct LegalDocumentWebView: UIViewRepresentable {
             model.loadFinished(url: webView.url ?? model.documentURL)
         }
 
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
             model.loadFailed(description: error.localizedDescription)
         }
 
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
             model.loadFailed(description: error.localizedDescription)
         }
 
-        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-            if let http = navigationResponse.response as? HTTPURLResponse, let url = navigationResponse.response.url {
-                model.loadHTTPError(status: http.statusCode, url: url)
-                if http.statusCode >= 400 && LegalDocumentURL.isAllowed(url) {
-                    decisionHandler(.cancel)
-                    return
-                }
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
+            if let http = navigationResponse.response as? HTTPURLResponse, let url = navigationResponse.response.url,
+               !model.allowsResponse(status: http.statusCode, url: url) {
+                decisionHandler(.cancel)
+                return
             }
             decisionHandler(.allow)
         }

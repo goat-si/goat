@@ -97,7 +97,9 @@ final class S1ShellAccessibilityTests: XCTestCase {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
         controller.view.layoutIfNeeded()
         var labels: [String] = []
-        collect(controller.view, into: &labels, depth: 0)
+        if let root = controller.view {
+            collect(root, into: &labels, depth: 0)
+        }
         return labels
     }
 

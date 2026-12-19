@@ -154,6 +154,45 @@ pub struct WebhookFilterInput {
     pub value: Option<Value>,
 }
 
+/// Natural-language semantic filter of a webhook trigger (B-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SemanticFilterInput {
+    pub instruction: String,
+    /// 0..=1; default [crate::scheduled_tasks::webhook_routing::DEFAULT_MIN_CONFIDENCE].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_confidence: Option<f64>,
+}
+
+impl SemanticFilterInput {
+    pub fn to_stored(&self) -> crate::scheduled_tasks::StoredSemanticFilter {
+        crate::scheduled_tasks::StoredSemanticFilter {
+            instruction: self.instruction.clone(),
+            min_confidence: self
+                .min_confidence
+                .unwrap_or(crate::scheduled_tasks::webhook_routing::DEFAULT_MIN_CONFIDENCE),
+        }
+    }
+}
+
+/// Delivery mode of a webhook trigger (B-06): `run` starts a turn, `post` posts the rendered
+/// template without one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookDeliveryModeInput {
+    Run,
+    Post,
+}
+
+impl WebhookDeliveryModeInput {
+    pub fn to_stored(self) -> crate::scheduled_tasks::StoredWebhookDeliveryMode {
+        match self {
+            Self::Run => crate::scheduled_tasks::StoredWebhookDeliveryMode::Run,
+            Self::Post => crate::scheduled_tasks::StoredWebhookDeliveryMode::Post,
+        }
+    }
+}
+
 /// Trigger configuration accepted by `schedule.create` and `schedule.update`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -207,6 +246,60 @@ pub struct ScheduleTriggerInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub capture_mode: Option<Option<bool>>,
+    /// Natural-language LLM event classifier run after `filters` (B-06).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub semantic_filter: Option<Option<SemanticFilterInput>>,
+    /// `run` (default) or `post` (0-LLM post of the rendered template) (B-06).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delivery_mode: Option<Option<WebhookDeliveryModeInput>>,
+}
+
+impl ScheduleTriggerInput {
+    /// Whether any B-06 routing field is present (`null` counts: it clears).
+    pub fn has_routing_fields(&self) -> bool {
+        self.semantic_filter.is_some() || self.delivery_mode.is_some()
+    }
+
+    /// A webhook trigger that only changes the routing: on `schedule.update` it leaves the stored
+    /// trigger (signature, age, dedupe, filters) as it is instead of replacing it, so an omitted
+    /// `signature` is never read as "clear the signature".
+    pub fn is_routing_only(&self) -> bool {
+        self.kind == ScheduleTriggerKind::Webhook
+            && self.has_routing_fields()
+            && self.every_ms.is_none()
+            && self.time_of_day.is_none()
+            && self.weekdays.is_none()
+            && self.signature.is_none()
+            && self.max_delivery_age_minutes.is_none()
+            && self.dedupe.is_none()
+            && self.filters.is_none()
+            && self.allow_checks_without_pull_request.is_none()
+            && self.capture_mode.is_none()
+    }
+
+    fn sets_webhook_options(&self) -> bool {
+        self.signature.as_ref().is_some_and(Option::is_some)
+            || self
+                .max_delivery_age_minutes
+                .as_ref()
+                .is_some_and(Option::is_some)
+            || self.dedupe.as_ref().is_some_and(Option::is_some)
+            || self.filters.as_ref().is_some_and(Option::is_some)
+            || self
+                .allow_checks_without_pull_request
+                .as_ref()
+                .is_some_and(Option::is_some)
+            || self.semantic_filter.as_ref().is_some_and(Option::is_some)
+            || self.delivery_mode.as_ref().is_some_and(Option::is_some)
+    }
 }
 
 /// `schedule.create` (`goat_schedule_create`) MCP arguments.
@@ -386,6 +479,134 @@ pub struct SchedulerStatusArgs {
     pub host: Option<String>,
 }
 
+/// A sample webhook request for `schedule.test_filter` (B-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebhookSampleInput {
+    /// A JSON string is sent as the raw body; any other JSON value is sent serialized.
+    #[serde(default)]
+    pub body: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+/// `schedule.test_filter` (`goat_schedule_test_filter`) MCP arguments (B-06): dry-run a webhook
+/// task's filters, semantic classifier and template against a sample. Fields given here override
+/// the saved task's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleTestFilterArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Vec<WebhookFilterInput>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_filter: Option<SemanticFilterInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_mode: Option<WebhookDeliveryModeInput>,
+    pub sample: WebhookSampleInput,
+    /// The signature header the gateway scrubs from the sample, as for a live delivery; default:
+    /// the saved task's `signature.header`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_header: Option<String>,
+    /// Call the semantic classifier (one model call). Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluate_semantic_filter: Option<bool>,
+}
+
+/// Maximum UTF-16 length of a sample header value or query string.
+pub const MAX_SAMPLE_TEXT_UTF16: usize = 8_192;
+
+fn validate_semantic_filter(field: &str, filter: &SemanticFilterInput) -> Result<(), String> {
+    let instruction = filter.instruction.trim();
+    if instruction.is_empty() {
+        return Err(format!("{field}.instruction must not be empty"));
+    }
+    let max = crate::scheduled_tasks::webhook_routing::MAX_SEMANTIC_INSTRUCTION_CHARS;
+    if instruction.chars().count() > max {
+        return Err(format!(
+            "{field}.instruction must be at most {max} characters"
+        ));
+    }
+    if let Some(min) = filter.min_confidence
+        && (!min.is_finite() || !(0.0..=1.0).contains(&min))
+    {
+        return Err(format!(
+            "{field}.minConfidence must be a number from 0 to 1"
+        ));
+    }
+    Ok(())
+}
+
+/// Pure pre-reservation validation for `schedule.test_filter`.
+pub fn validate_test_filter(args: &ScheduleTestFilterArgs) -> Result<(), String> {
+    match args.scheduled_task_id.as_deref() {
+        Some(id) => validate_nonblank_bounded("scheduledTaskId", id, MAX_ID_UTF16)?,
+        None if args.prompt.is_none() => {
+            return Err("scheduledTaskId or prompt is required".into());
+        }
+        None => {}
+    }
+    if let Some(prompt) = args.prompt.as_deref() {
+        validate_prompt(prompt)?;
+    }
+    if let Some(filters) = args.filters.as_ref() {
+        if filters.len() > MAX_WEBHOOK_FILTERS {
+            return Err(format!(
+                "filters must contain at most {MAX_WEBHOOK_FILTERS} filters"
+            ));
+        }
+        for (index, filter) in filters.iter().enumerate() {
+            validate_webhook_filter(index, filter)?;
+        }
+    }
+    if let Some(filter) = args.semantic_filter.as_ref() {
+        validate_semantic_filter("semanticFilter", filter)?;
+    }
+    if let Some(header) = args.signature_header.as_deref() {
+        validate_nonblank_bounded("signatureHeader", header, MAX_ID_UTF16)?;
+    }
+    let body_bytes = match &args.sample.body {
+        Value::String(raw) => raw.len(),
+        other => other.to_string().len(),
+    };
+    let max_body = crate::scheduled_tasks::webhook_dry_run::MAX_SAMPLE_BODY_BYTES;
+    if body_bytes > max_body {
+        return Err(format!("sample.body must be at most {max_body} bytes"));
+    }
+    if let Some(headers) = args.sample.headers.as_ref() {
+        let max_headers = crate::scheduled_tasks::webhook_dry_run::MAX_SAMPLE_HEADERS;
+        if headers.len() > max_headers {
+            return Err(format!(
+                "sample.headers must have at most {max_headers} entries"
+            ));
+        }
+        for (name, value) in headers {
+            validate_nonblank_bounded("sample.headers name", name, MAX_ID_UTF16)?;
+            if value.encode_utf16().count() > MAX_SAMPLE_TEXT_UTF16
+                || value.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "sample.headers[{name}] must be at most {MAX_SAMPLE_TEXT_UTF16} UTF-16 code units without control characters"
+                ));
+            }
+        }
+    }
+    if let Some(query) = args.sample.query.as_deref()
+        && (query.encode_utf16().count() > MAX_SAMPLE_TEXT_UTF16
+            || query.chars().any(char::is_control))
+    {
+        return Err(format!(
+            "sample.query must be at most {MAX_SAMPLE_TEXT_UTF16} UTF-16 code units without control characters"
+        ));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- validation
 
 pub fn validate_nonblank_bounded(field: &str, raw: &str, max_utf16: usize) -> Result<(), String> {
@@ -527,18 +748,7 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
                         .into(),
                 );
             }
-            if trigger.signature.as_ref().is_some_and(Option::is_some)
-                || trigger
-                    .max_delivery_age_minutes
-                    .as_ref()
-                    .is_some_and(Option::is_some)
-                || trigger.dedupe.as_ref().is_some_and(Option::is_some)
-                || trigger.filters.as_ref().is_some_and(Option::is_some)
-                || trigger
-                    .allow_checks_without_pull_request
-                    .as_ref()
-                    .is_some_and(Option::is_some)
-            {
+            if trigger.sets_webhook_options() {
                 return Err("webhook options are only valid for webhook schedules".into());
             }
             Ok(())
@@ -547,18 +757,7 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
             if trigger.every_ms.is_some() {
                 return Err("schedule.everyMs is only valid for interval schedules".into());
             }
-            if trigger.signature.as_ref().is_some_and(Option::is_some)
-                || trigger
-                    .max_delivery_age_minutes
-                    .as_ref()
-                    .is_some_and(Option::is_some)
-                || trigger.dedupe.as_ref().is_some_and(Option::is_some)
-                || trigger.filters.as_ref().is_some_and(Option::is_some)
-                || trigger
-                    .allow_checks_without_pull_request
-                    .as_ref()
-                    .is_some_and(Option::is_some)
-            {
+            if trigger.sets_webhook_options() {
                 return Err("webhook options are only valid for webhook schedules".into());
             }
             let Some(time_of_day) = trigger.time_of_day.as_deref() else {
@@ -686,6 +885,9 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
                 for (index, filter) in filters.iter().enumerate() {
                     validate_webhook_filter(index, filter)?;
                 }
+            }
+            if let Some(Some(filter)) = trigger.semantic_filter.as_ref() {
+                validate_semantic_filter("schedule.semanticFilter", filter)?;
             }
             Ok(())
         }

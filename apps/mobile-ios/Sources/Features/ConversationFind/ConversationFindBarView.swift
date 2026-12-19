@@ -4,8 +4,8 @@ import SwiftUI
 ///
 /// Design invariants (`DESIGN.md` §1.3 `PHIL-01..06`, §10.2):
 /// - Flat opaque `16pt` raised card (`palette.card`, `1pt` `palette.border` rim), zero nested boxes.
-/// - Plain `.textFieldStyle(.plain)` query field, `3 of 12` tabular match counter,
-///   previous/next/clear/close controls all meeting the `>= 44x44pt` touch floor.
+/// - Plain `.textFieldStyle(.plain)` query field, `3/12` tabular match counter,
+///   previous/next/close controls all meeting the `>= 44x44pt` touch floor (RN has no clear button).
 /// - Refocuses on `openGeneration` changes and auto-reveals once per settled query.
 public struct ConversationFindBarView: View {
     @Environment(\.goatPalette) private var palette
@@ -40,7 +40,8 @@ public struct ConversationFindBarView: View {
     public var body: some View {
         let hasMatches = !viewModel.matches.isEmpty
         let hasOlder = olderHistory?.hasMore == true
-        let showsSecondaryRow = viewModel.hasQuery || hasOlder || onSearchHistory != nil
+        // RN shows the second row only for a query or Search history (`ConversationFindBar.tsx:196`).
+        let showsSecondaryRow = viewModel.hasQuery || onSearchHistory != nil
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 2) {
@@ -68,19 +69,8 @@ public struct ConversationFindBarView: View {
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .accessibilityLabel(placeholder)
 
-                if !viewModel.query.isEmpty {
-                    barIconButton(
-                        symbol: "xmark.circle.fill",
-                        symbolSize: 15,
-                        color: palette.iconMuted.color,
-                        accessibilityLabel: "Clear search query"
-                    ) {
-                        viewModel.clearQuery()
-                    }
-                }
-
-                if !viewModel.counterLabel.isEmpty {
-                    Text(viewModel.counterLabel)
+                if !viewModel.compactCounterLabel.isEmpty {
+                    Text(viewModel.compactCounterLabel)
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
@@ -165,7 +155,7 @@ public struct ConversationFindBarView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "clock.arrow.circlepath")
                                     .font(.system(size: 13, weight: .medium))
-                                Text("History")
+                                Text("Search history")
                                     .font(GoatTokens.Typography.caption)
                                     .fontWeight(.semibold)
                                     .lineLimit(1)

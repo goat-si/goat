@@ -37,8 +37,12 @@ impl CuaAppEngine {
 const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(8);
 
 impl CuaAppEngine {
-    /// Stops any active driver and human-input monitor when Computer Use is disabled.
+    /// Stops any active driver, leases, approvals, overlays, live targets, and helper services
+    /// immediately when Computer Use is disabled (`G2-DSK-5` 3a).
     pub(super) async fn stop_for_disabled(&self) {
+        self.hard_stop_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.remote_proxy_guard.revoke_all();
         self.abort_active_recordings("computer_use_disabled").await;
         self.live_control_state.revoke_all();
         self.overlay_bridge
@@ -46,6 +50,14 @@ impl CuaAppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .reset_for_new_driver();
         self.hide_all_cursors(CursorHideReason::Ended);
+        self.live_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.live_target_bounds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.invalidate_readiness();
         self.activity_handle().clear_all();
         if let Some(mut kill) = self
@@ -56,25 +68,67 @@ impl CuaAppEngine {
         {
             kill.kill_now();
         }
-        let mut inner = self.inner.lock().await;
-        if let Some(driver) = inner.driver.as_ref()
-            && driver.transport() == DriverTransport::EmbeddedDaemon
         {
-            let mut emitter = self.cursor_emitter.lock().await;
-            let _ = forget_all_host_cursors(driver, &mut emitter).await;
+            let mut inner = self.inner.lock().await;
+            let released = inner.leases.release_all();
+            inner.foreground_window_leases.clear();
+            inner.pending_approvals.clear();
+            self.pending_approval_count
+                .store(0, std::sync::atomic::Ordering::Release);
+            let resume_threads: Vec<ThreadId> = inner
+                .resume_cards
+                .drain(..)
+                .map(|(_, thread, _)| thread)
+                .collect();
+            self.clear_remote_bindings_locked(&mut inner);
+            *self
+                .embedded_callbacks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+            self.live_targets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.live_target_bounds
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            let _ = self.set_cursor_badge_fields(1, false);
+            let now = now_ms();
+            {
+                let mut pause = self.pause();
+                for thread in &released {
+                    pause.owner_ended(thread.as_str(), now);
+                }
+                for thread in &resume_threads {
+                    pause.owner_ended(thread.as_str(), now);
+                }
+            }
+            if let Some(driver) = inner.driver.as_ref()
+                && driver.transport() == DriverTransport::EmbeddedDaemon
+            {
+                let mut emitter = self.cursor_emitter.lock().await;
+                let _ = forget_all_host_cursors(driver, &mut emitter).await;
+            }
+            let confirmed = Self::stop_driver_and_monitor(
+                &self.active_kill,
+                &self.capture_cancel_dirty,
+                &self.unconfirmed_stop_fenced,
+                self.stop_shutdown_timeout(),
+                &mut inner,
+            )
+            .await;
+            if !confirmed {
+                self.mark_unconfirmed_stop_locked(&mut inner);
+            }
         }
-        let confirmed = Self::stop_driver_and_monitor(
-            &self.active_kill,
-            &self.capture_cancel_dirty,
-            &self.unconfirmed_stop_fenced,
-            self.stop_shutdown_timeout(),
-            &mut inner,
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            crate::cua::helper::HelperServiceManager::global().shutdown_all(),
         )
         .await;
-        if !confirmed {
-            self.mark_unconfirmed_stop_locked(&mut inner);
-        }
         self.activity_handle().clear_all();
+        self.live_frames_signal.bump();
     }
 
     pub(super) fn stop_shutdown_timeout(&self) -> Duration {
@@ -166,6 +220,7 @@ impl CuaAppEngine {
     /// without waiting for `inner`, enters an explicit emergency-stopped state requiring human
     /// resume (never auto-resuming), and notifies live control-state observers.
     pub async fn emergency_stop_all(&self, reason: &str) -> EmergencyStopReport {
+        self.remote_proxy_guard.revoke_all();
         let handle = self.stop_handle();
         let (now, normalized, newly_stopped, inflight_threads) =
             handle.trigger_emergency_stop_now(reason);
@@ -174,6 +229,7 @@ impl CuaAppEngine {
             let mut inner = self.inner.lock().await;
             inner.snapshot_deltas.clear();
             inner.ephemeral_frames.purge_all();
+            self.clear_remote_bindings_locked(&mut inner);
             handle
                 .finish_cleanup_locked(&mut inner, inflight_threads)
                 .await
@@ -390,6 +446,7 @@ impl CuaAppEngine {
         }
         self.enabled_default
             .store(enabled, std::sync::atomic::Ordering::SeqCst);
+        self.publish_activity();
         self.live_frames_signal.bump();
     }
 

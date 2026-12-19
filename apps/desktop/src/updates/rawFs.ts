@@ -10,10 +10,12 @@
 // nothing flips the process-wide process.noAsar. Plain Node has no ASAR hook and no original-fs; node:fs/promises is
 // the raw API there.
 import { createRequire } from "node:module";
+import * as nodeFs from "node:fs";
 import * as nodeFsPromises from "node:fs/promises";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 
 export type RawFsPromises = typeof nodeFsPromises;
+export type RawFsSync = typeof nodeFs;
 
 /** Picks the unpatched promises API: original-fs inside Electron, node:fs/promises in plain Node. */
 export function loadRawFsPromises(
@@ -29,4 +31,18 @@ export function loadRawFsPromises(
   return promises;
 }
 
+/** Picks the unpatched sync fs API: original-fs inside Electron, node:fs in plain Node. */
+export function loadRawFsSync(
+  electronVersion: string | undefined = process.versions.electron,
+  load: (id: string) => unknown = createRequire(import.meta.url),
+): RawFsSync {
+  if (typeof electronVersion !== "string" || electronVersion.length === 0) return nodeFs;
+  const raw = load("original-fs") as RawFsSync | undefined;
+  if (raw === undefined || typeof raw.lstatSync !== "function") {
+    throw new UpdateDiagnostic("updateDiagnostic77", { v1: "Electron's original-fs module has no sync API" });
+  }
+  return raw;
+}
+
 export const rawFs: RawFsPromises = loadRawFsPromises();
+export const rawFsSync: RawFsSync = loadRawFsSync();

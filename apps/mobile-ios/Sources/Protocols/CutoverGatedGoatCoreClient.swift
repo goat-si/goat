@@ -12,6 +12,16 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         self.cutoverGate = cutoverGate
     }
 
+    /// Runs `body` on the wrapped client once the cutover gate allows `operation`, so a feature's own
+    /// client protocol (for example the Threads tab's `ThreadListActionsClient`) forwards through the gate.
+    public func gated<T: Sendable>(
+        _ operation: String,
+        _ body: @Sendable (any GoatCoreClientProtocol) async throws -> T
+    ) async throws -> T {
+        try await ensureCutoverAllowed(operation: operation)
+        return try await body(underlying)
+    }
+
     private func ensureCutoverAllowed(operation: String) async throws {
         let (bootstrapState, uiState) = await cutoverGate.awaitMigration(waitForUnlock: false)
         guard bootstrapState.allowsClientStartup else {
@@ -87,25 +97,27 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await underlying.answerDecision(decisionID: decisionID, answer: answer)
     }
 
-    public func snoozeInboxItem(itemID: String, durationLabel: String) async throws {
-        try await ensureCutoverAllowed(operation: "snoozing inbox item")
-        try await underlying.snoozeInboxItem(itemID: itemID, durationLabel: durationLabel)
+    public func answerDecision(decisionID: String, answers: [String: ThreadUserInputAnswer]) async throws {
+        try await ensureCutoverAllowed(operation: "answering decision")
+        try await underlying.answerDecision(decisionID: decisionID, answers: answers)
     }
 
-    public func unsnoozeInboxItem(itemID: String) async throws {
-        try await ensureCutoverAllowed(operation: "unsnoozing inbox item")
-        try await underlying.unsnoozeInboxItem(itemID: itemID)
+    public func dismissDecisionQuestion(decisionID: String) async throws {
+        try await ensureCutoverAllowed(operation: "dismissing question")
+        try await underlying.dismissDecisionQuestion(decisionID: decisionID)
     }
 
-    public func markInboxItemRead(itemID: String) async throws {
-        try await ensureCutoverAllowed(operation: "marking inbox item read")
-        try await underlying.markInboxItemRead(itemID: itemID)
+    public func loadKeptItemOutput(threadID: String, itemID: String) async throws -> String {
+        try await ensureCutoverAllowed(operation: "loading kept item")
+        return try await underlying.loadKeptItemOutput(threadID: threadID, itemID: itemID)
     }
 
-    public func markAllInboxRead() async throws {
-        try await ensureCutoverAllowed(operation: "marking all inbox items read")
-        try await underlying.markAllInboxRead()
+    public func loadWorkspaceMedia(threadID: String, path: String) async throws -> URL {
+        try await ensureCutoverAllowed(operation: "loading workspace media")
+        return try await underlying.loadWorkspaceMedia(threadID: threadID, path: path)
     }
+
+    public var canLoadWorkspaceMedia: Bool { underlying.canLoadWorkspaceMedia }
 
     public func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         try await ensureCutoverAllowed(operation: "loading thread detail")
@@ -229,6 +241,51 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         return try await underlying.invalidateFilePath(threadID: threadID, path: path)
     }
 
+    public func createDirectory(scope: FilesScope, path: String) async throws {
+        try await ensureCutoverAllowed(operation: "creating a directory")
+        try await underlying.createDirectory(scope: scope, path: path)
+    }
+
+    public func loadFileContent(scope: FilesScope, path: String) async throws -> GoatFileContent {
+        try await ensureCutoverAllowed(operation: "reading a file")
+        return try await underlying.loadFileContent(scope: scope, path: path)
+    }
+
+    public func fileAssetURL(scope: FilesScope, path: String) async throws -> URL {
+        try await ensureCutoverAllowed(operation: "loading a file asset")
+        return try await underlying.fileAssetURL(scope: scope, path: path)
+    }
+
+    public func fileKind(scope: FilesScope, path: String) async throws -> FileEntryKind {
+        try await ensureCutoverAllowed(operation: "checking a file")
+        return try await underlying.fileKind(scope: scope, path: path)
+    }
+
+    public func canWriteFiles(scope: FilesScope) async throws -> Bool {
+        try await ensureCutoverAllowed(operation: "checking file permissions")
+        return try await underlying.canWriteFiles(scope: scope)
+    }
+
+    public func loadFilesSnapshot(scope: FilesScope, dirPath: String) async throws -> FilesSnapshot {
+        try await ensureCutoverAllowed(operation: "loading files")
+        return try await underlying.loadFilesSnapshot(scope: scope, dirPath: dirPath)
+    }
+
+    public func setDirectoryExpanded(scope: FilesScope, dirPath: String, expanded: Bool) async throws -> FilesSnapshot {
+        try await ensureCutoverAllowed(operation: "expanding a folder")
+        return try await underlying.setDirectoryExpanded(scope: scope, dirPath: dirPath, expanded: expanded)
+    }
+
+    public func searchFiles(scope: FilesScope, query: String, limit: Int) async throws -> [FileSearchMatchItem] {
+        try await ensureCutoverAllowed(operation: "searching files")
+        return try await underlying.searchFiles(scope: scope, query: query, limit: limit)
+    }
+
+    public func invalidateFilePath(scope: FilesScope, path: String) async throws -> FilesSnapshot {
+        try await ensureCutoverAllowed(operation: "refreshing files")
+        return try await underlying.invalidateFilePath(scope: scope, path: path)
+    }
+
     public func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot {
         try await ensureCutoverAllowed(operation: "loading terminal sessions")
         return try await underlying.loadTerminalSnapshot(threadID: threadID)
@@ -268,6 +325,27 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         return try await underlying.closeTerminalSession(sessionID: sessionID)
     }
 
+    public func terminalAccess(environmentID: String) async throws -> TerminalAccess {
+        try await ensureCutoverAllowed(operation: "checking terminal access")
+        return try await underlying.terminalAccess(environmentID: environmentID)
+    }
+    public func subscribeTerminalOutput(sessionID: String) async throws -> AsyncThrowingStream<Data, any Error> {
+        try await ensureCutoverAllowed(operation: "subscribing to terminal output")
+        return try await underlying.subscribeTerminalOutput(sessionID: sessionID)
+    }
+    public func openTerminal(threadID: String?, terminalID: String) async throws -> TerminalSnapshot {
+        try await ensureCutoverAllowed(operation: "opening terminal")
+        return try await underlying.openTerminal(threadID: threadID, terminalID: terminalID)
+    }
+    public func resizeTerminal(sessionID: String, cols: Int, rows: Int) async throws -> TerminalSessionItem {
+        try await ensureCutoverAllowed(operation: "resizing terminal")
+        return try await underlying.resizeTerminal(sessionID: sessionID, cols: cols, rows: rows)
+    }
+    public func runTerminalProjectScript(threadID: String?, scriptID: String) async throws -> TerminalSnapshot {
+        try await ensureCutoverAllowed(operation: "running terminal project script")
+        return try await underlying.runTerminalProjectScript(threadID: threadID, scriptID: scriptID)
+    }
+
     public func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot {
         try await ensureCutoverAllowed(operation: "loading pull requests")
         return try await underlying.loadPullRequests(filter: filter)
@@ -286,5 +364,122 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
     public func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem {
         try await ensureCutoverAllowed(operation: "performing pull request action")
         return try await underlying.performPullRequestAction(prID: prID, action: action)
+    }
+
+    public func loadThreadReview(thread: GoatThreadRef) async throws -> ThreadReviewSnapshot {
+        try await ensureCutoverAllowed(operation: "loading thread review")
+        return try await underlying.loadThreadReview(thread: thread)
+    }
+
+    public func appendReviewCommentDraft(thread: GoatThreadRef, formattedComment: String) async throws {
+        try await ensureCutoverAllowed(operation: "saving review comment")
+        try await underlying.appendReviewCommentDraft(thread: thread, formattedComment: formattedComment)
+    }
+
+    public func loadThreadGitStatus(thread: GoatThreadRef) async throws -> ThreadGitStatusSnapshot {
+        try await ensureCutoverAllowed(operation: "loading git status")
+        return try await underlying.loadThreadGitStatus(thread: thread)
+    }
+
+    public func loadThreadGitBranches(thread: GoatThreadRef, cursor: String?) async throws -> ThreadGitBranchPage {
+        try await ensureCutoverAllowed(operation: "loading git branches")
+        return try await underlying.loadThreadGitBranches(thread: thread, cursor: cursor)
+    }
+
+    public func runThreadGitAction(thread: GoatThreadRef, input: ThreadGitActionRequest) async throws -> ThreadGitActionOutcome {
+        try await ensureCutoverAllowed(operation: "running git action")
+        return try await underlying.runThreadGitAction(thread: thread, input: input)
+    }
+
+    public func pullThreadGitBranch(thread: GoatThreadRef) async throws -> ThreadGitActionOutcome {
+        try await ensureCutoverAllowed(operation: "pulling latest branch")
+        return try await underlying.pullThreadGitBranch(thread: thread)
+    }
+
+    public func createThreadGitBranch(thread: GoatThreadRef, branchName: String) async throws -> ThreadGitStatusSnapshot {
+        try await ensureCutoverAllowed(operation: "creating branch")
+        return try await underlying.createThreadGitBranch(thread: thread, branchName: branchName)
+    }
+
+    public func checkoutThreadGitBranch(thread: GoatThreadRef, branchName: String) async throws -> ThreadGitStatusSnapshot {
+        try await ensureCutoverAllowed(operation: "checking out branch")
+        return try await underlying.checkoutThreadGitBranch(thread: thread, branchName: branchName)
+    }
+
+    public func createThreadGitWorktree(thread: GoatThreadRef, input: ThreadGitCreateWorktreeInput) async throws -> ThreadGitStatusSnapshot {
+        try await ensureCutoverAllowed(operation: "creating worktree")
+        return try await underlying.createThreadGitWorktree(thread: thread, input: input)
+    }
+
+    public func loadThreadChrome(threadID: String) async throws -> ThreadChromeSnapshot {
+        try await ensureCutoverAllowed(operation: "loading thread header")
+        return try await underlying.loadThreadChrome(threadID: threadID)
+    }
+
+    // MARK: - Media Studio
+
+    public func fetchMediaCapabilities(environmentId: String) async throws -> MediaCapabilitiesResponse {
+        try await ensureCutoverAllowed(operation: "loading media capabilities")
+        return try await underlying.fetchMediaCapabilities(environmentId: environmentId)
+    }
+
+    public func fetchMediaLibrary(environmentId: String, query: MediaLibraryQuery) async throws -> MediaLibraryPage {
+        try await ensureCutoverAllowed(operation: "loading media library")
+        return try await underlying.fetchMediaLibrary(environmentId: environmentId, query: query)
+    }
+
+    public func updateMediaLibraryItem(environmentId: String, itemId: String, saved: Bool) async throws -> MediaLibraryItem {
+        try await ensureCutoverAllowed(operation: "updating media item")
+        return try await underlying.updateMediaLibraryItem(environmentId: environmentId, itemId: itemId, saved: saved)
+    }
+
+    public func deleteMediaLibraryItem(environmentId: String, itemId: String) async throws {
+        try await ensureCutoverAllowed(operation: "deleting media item")
+        try await underlying.deleteMediaLibraryItem(environmentId: environmentId, itemId: itemId)
+    }
+
+    public func generateMedia(environmentId: String, request: MediaGenerateRequest) async throws -> MediaGenerationResult {
+        try await ensureCutoverAllowed(operation: "generating media")
+        return try await underlying.generateMedia(environmentId: environmentId, request: request)
+    }
+
+    public func uploadMediaInput(environmentId: String, data: Data, mimeType: String) async throws -> MediaInputUploadResult {
+        try await ensureCutoverAllowed(operation: "uploading media reference")
+        return try await underlying.uploadMediaInput(environmentId: environmentId, data: data, mimeType: mimeType)
+    }
+
+    public func setMediaProviderEnabled(environmentId: String, provider: String, enabled: Bool) async throws -> MediaCapabilitiesResponse {
+        try await ensureCutoverAllowed(operation: "updating media provider")
+        return try await underlying.setMediaProviderEnabled(environmentId: environmentId, provider: provider, enabled: enabled)
+    }
+
+    public func saveMediaProviderKey(environmentId: String, provider: String, apiKey: String) async throws -> MediaCapabilitiesResponse {
+        try await ensureCutoverAllowed(operation: "saving media provider key")
+        return try await underlying.saveMediaProviderKey(environmentId: environmentId, provider: provider, apiKey: apiKey)
+    }
+
+    public func deleteMediaProviderKey(environmentId: String, provider: String) async throws -> MediaCapabilitiesResponse {
+        try await ensureCutoverAllowed(operation: "removing media provider key")
+        return try await underlying.deleteMediaProviderKey(environmentId: environmentId, provider: provider)
+    }
+
+    public func resolveMediaFileURL(environmentId: String, path: String) async throws -> URL {
+        try await ensureCutoverAllowed(operation: "loading media file")
+        return try await underlying.resolveMediaFileURL(environmentId: environmentId, path: path)
+    }
+
+    public func downloadMediaFile(
+        environmentId: String,
+        path: String,
+        fileName: String?,
+        mimeType: String?
+    ) async throws -> MediaDownloadedFile {
+        try await ensureCutoverAllowed(operation: "downloading media file")
+        return try await underlying.downloadMediaFile(
+            environmentId: environmentId,
+            path: path,
+            fileName: fileName,
+            mimeType: mimeType
+        )
     }
 }

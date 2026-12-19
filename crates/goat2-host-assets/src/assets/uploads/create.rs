@@ -3,17 +3,14 @@
 use super::*;
 
 impl AttachmentUploads {
-    /// `create_attachment_upload_url`: a new upload, or the same answer again for a
-    /// `clientRequestId` this thread already made one for (also after the URL expired).
-    /// Without a thread, a draft upload in the host's draft area, bound later by the first input
-    /// that names it.
+    /// `create_attachment_upload_url`: a new upload (or replay for the same key); without a thread, a draft upload.
     pub fn create(
         &self,
         thread_id: Option<&ThreadId>,
         client_request_id: &str,
         request: AttachmentUploadRequest,
     ) -> Result<AttachmentUploadUrl, CreateError> {
-        self.create_inner(thread_id, None, client_request_id, request)
+        self.create_inner(thread_id, None, None, client_request_id, request)
     }
 
     pub fn create_for_caller(
@@ -23,16 +20,20 @@ impl AttachmentUploads {
         client_request_id: &str,
         request: AttachmentUploadRequest,
     ) -> Result<AttachmentUploadUrl, CreateError> {
-        self.create_inner(Some(thread_id), Some(caller), client_request_id, request)
+        self.create_inner(
+            Some(thread_id),
+            Some(caller),
+            None,
+            client_request_id,
+            request,
+        )
     }
 
-    /// Every write into a thread's folder below runs under the store's write gate
-    /// ([AssetService::gated]), taken first, before the uploads' own locks and the asset index
-    /// lock, so the lock order stays fixed. The draft area is not a thread folder: no gate.
-    fn create_inner(
+    pub(super) fn create_inner(
         &self,
         thread_id: Option<&ThreadId>,
         caller: Option<&ThreadId>,
+        peer_owner: Option<&str>,
         client_request_id: &str,
         request: AttachmentUploadRequest,
     ) -> Result<AttachmentUploadUrl, CreateError> {
@@ -40,25 +41,24 @@ impl AttachmentUploads {
             return self
                 .assets
                 .gated(id, || {
-                    self.create_unlocked(thread_id, caller, client_request_id, request)
+                    self.create_unlocked(thread_id, caller, peer_owner, client_request_id, request)
                 })
                 .map_err(|refusal| match refusal {
                     GateRefusal::Missing => CreateError::ThreadNotFound,
                     GateRefusal::Refused => CreateError::Storage,
                 })?;
         }
-        // The draft area, by `None` or by the explicit sentinel id: the data folder's refusal
-        // (review R2 delta P2).
         if self.assets.write_refusal().is_some() {
             return Err(CreateError::Storage);
         }
-        self.create_unlocked(thread_id, caller, client_request_id, request)
+        self.create_unlocked(thread_id, caller, peer_owner, client_request_id, request)
     }
 
     fn create_unlocked(
         &self,
         thread_id: Option<&ThreadId>,
         caller: Option<&ThreadId>,
+        peer_owner: Option<&str>,
         client_request_id: &str,
         request: AttachmentUploadRequest,
     ) -> Result<AttachmentUploadUrl, CreateError> {
@@ -66,11 +66,6 @@ impl AttachmentUploads {
         let thread_id = match thread_id {
             Some(id) => id,
             None => {
-                // The draft area is in the data folder: nothing is made there when the thread
-                // store refuses writes (review R2 P1-1).
-                if self.assets.write_refusal().is_some() {
-                    return Err(CreateError::Storage);
-                }
                 crate::assets::create_owner_only_dir(&self.drafts_dir)
                     .map_err(|_| CreateError::Storage)?;
                 &draft
@@ -89,7 +84,10 @@ impl AttachmentUploads {
             .iter()
             .find(|(_, u)| u.client_request_id == client_request_id)
         {
-            return if upload.request == request && upload.made_by.as_ref() == caller {
+            return if upload.request == request
+                && upload.made_by.as_ref() == caller
+                && upload.peer_owner.as_deref() == peer_owner
+            {
                 Ok(upload.answer(thread_id, id))
             } else {
                 Err(CreateError::Conflict)
@@ -121,6 +119,7 @@ impl AttachmentUploads {
         let upload = Upload {
             client_request_id: client_request_id.to_string(),
             made_by: caller.cloned(),
+            peer_owner: peer_owner.map(str::to_owned),
             discarded_at: None,
             request: request.clone(),
             kind: kind.to_string(),

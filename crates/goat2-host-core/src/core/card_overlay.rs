@@ -81,6 +81,7 @@ impl Inner {
                     card.context_usage.as_deref(),
                     None,
                 );
+            card.cache_keep_warm = self.bot.runtime().cache_keepwarm_status(&card.id);
             card.can_promote_to_steer = can_promote_to_steer;
             card.active_background_processes =
                 Some(self.mcp.bg_processes().active_summaries(&card.id)).filter(|v| !v.is_empty());

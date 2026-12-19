@@ -7,9 +7,10 @@ use std::time::Duration;
 use base64::Engine as _;
 use goat2_contracts::attachment_upload::AttachmentUploadRequest;
 use goat2_contracts::{ChatAttachment, CommandError, MachineRef, ThreadId};
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
-use super::AttachmentSender;
+use super::{AttachmentSender, hex};
 use crate::api::ErrorCode;
 use crate::assets::uploads::ResolveError;
 use crate::mcp::remote_dispatch::{
@@ -20,7 +21,7 @@ use crate::mcp::remote_dispatch::{
 /// Times the sender starts one attachment again after the owner lost the transfer or was busy.
 const SEND_ATTEMPTS: u32 = 5;
 
-fn command_error(
+pub(super) fn command_error(
     code: ErrorCode,
     reason: &str,
     message: impl Into<String>,
@@ -61,13 +62,44 @@ fn draft_refusal(error: ResolveError) -> CommandError {
 
 /// The person's attachments (this host's draft uploads) carried to `machine` for its thread
 /// `thread_id` on the open peer stream `client`; answers the owner's attachments in the same
-/// order, for the `send_input` that follows on the same stream. Any failure refuses the whole send
-/// (nothing was sent); the owner may keep unsent uploads, which its sweep removes.
+/// order, for the `send_input` that follows on the same stream.
 pub async fn forward<H: AttachmentSender>(
     host: &H,
     client: &mut H::Client,
     machine: &MachineRef,
     thread_id: &ThreadId,
+    attachments: Vec<ChatAttachment>,
+) -> Result<Vec<ChatAttachment>, CommandError> {
+    forward_into(host, client, machine, Some(thread_id), None, attachments).await
+}
+
+/// The person's draft attachments carried to `machine`'s draft area for a new remote thread start
+/// (`UiStartThread`), scoped by `client_request_id` so retries reuse the same remote draft ids
+/// while distinct starts allocate fresh unbound drafts.
+pub async fn forward_start<H: AttachmentSender>(
+    host: &H,
+    client: &mut H::Client,
+    machine: &MachineRef,
+    client_request_id: &str,
+    attachments: Vec<ChatAttachment>,
+) -> Result<Vec<ChatAttachment>, CommandError> {
+    forward_into(
+        host,
+        client,
+        machine,
+        None,
+        Some(client_request_id),
+        attachments,
+    )
+    .await
+}
+
+async fn forward_into<H: AttachmentSender>(
+    host: &H,
+    client: &mut H::Client,
+    machine: &MachineRef,
+    thread_id: Option<&ThreadId>,
+    start_key: Option<&str>,
     attachments: Vec<ChatAttachment>,
 ) -> Result<Vec<ChatAttachment>, CommandError> {
     let uploads = host.attachment_uploads().clone();
@@ -91,7 +123,7 @@ pub async fn forward<H: AttachmentSender>(
     for source in sources {
         let mut attempt = 0;
         let stored = loop {
-            match send_one(host, client, &name, thread_id, &source).await {
+            match send_one(host, client, &name, thread_id, start_key, &source).await {
                 Ok(stored) => break stored,
                 Err(Retry::Again(error)) if attempt + 1 < SEND_ATTEMPTS => {
                     attempt += 1;
@@ -198,18 +230,28 @@ async fn send_one<H: AttachmentSender>(
     host: &H,
     client: &mut H::Client,
     name: &str,
-    thread_id: &ThreadId,
+    thread_id: Option<&ThreadId>,
+    start_key: Option<&str>,
     source: &crate::assets::uploads::ForwardSource,
 ) -> Result<ChatAttachment, Retry> {
     let meta = offer_meta(&source.request);
     let size = meta.size_bytes;
+    let source_id = match start_key {
+        Some(key) => format!(
+            "s-{}",
+            &hex(&Sha256::digest(
+                format!("{key}\n{}", source.attachment.id).as_bytes()
+            ))[..38]
+        ),
+        None => source.attachment.id.clone(),
+    };
     let offered = call(
         host,
         client,
         name,
         PeerRpcBody::UiAttachmentOffer {
-            thread_id: thread_id.clone(),
-            source_id: source.attachment.id.clone(),
+            thread_id: thread_id.cloned(),
+            source_id,
             attachment: meta,
             sha256: source.sha256.clone(),
         },
@@ -226,7 +268,7 @@ async fn send_one<H: AttachmentSender>(
     let attachment_id = offered.attachment_id;
     stream_chunks(host, client, name, size, file, |offset, data, last| {
         PeerRpcBody::UiAttachmentChunk {
-            thread_id: thread_id.clone(),
+            thread_id: thread_id.cloned(),
             attachment_id: attachment_id.clone(),
             offset,
             data,

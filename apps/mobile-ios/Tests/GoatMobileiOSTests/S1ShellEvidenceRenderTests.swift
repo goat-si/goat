@@ -101,6 +101,26 @@ final class S1ShellEvidenceRenderTests: XCTestCase {
                 palette: palette, scheme: scheme, size: pad,
                 to: directory.appendingPathComponent("s1_pad_threads_thread_open_\(slug).png")
             )
+
+            // The preview fleet: two online hosts and a relay on a degraded route, counted as online like RN.
+            let relay = MachineSummary(id: "cc-linux-01", name: "cc-linux-01", transportLabel: "Pen Relay", status: .degraded,
+                                       activeThreadCount: 1, routeKind: .penRelay, hostAddress: "relay.pen.goat.si", latencyMillis: 88)
+            let degradedFleet = WorkspaceSnapshot(
+                accountInitials: sample.accountInitials, activeMachine: relay, machines: sample.machines + [relay],
+                bots: sample.bots, threads: sample.threads, inboxItems: sample.inboxItems,
+                librarySections: sample.librarySections
+            )
+            for tab in [WorkspaceTab.bots, .threads] {
+                let model = await workspace(snapshot: degradedFleet)
+                model.selectedTab = tab
+                try render(WorkspaceShellView(viewModel: model), palette: palette, scheme: scheme, size: phone,
+                           to: directory.appendingPathComponent("s1_phone_\(tab.rawValue)_degraded_relay_\(slug).png"))
+            }
+            let degradedMenu = await workspace(snapshot: degradedFleet)
+            degradedMenu.selectedTab = .threads
+            degradedMenu.presentAccountMenu()
+            try render(WorkspaceShellView(viewModel: degradedMenu), palette: palette, scheme: scheme, size: phone,
+                       to: directory.appendingPathComponent("s1_phone_account_menu_degraded_relay_\(slug).png"))
         }
         XCTAssertEqual(written.count, 8)
     }

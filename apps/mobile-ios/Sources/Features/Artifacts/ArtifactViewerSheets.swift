@@ -1,0 +1,277 @@
+import SwiftUI
+import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+/// The viewer's content card body (`ArtifactsBrowser.tsx:689-736`): opening, waiting, unavailable, source,
+/// sandboxed web view (HTML and SVG), native chart, markdown, or source for the other kinds.
+struct ArtifactContentView: View {
+    @Environment(\.goatPalette) private var palette
+    let model: ArtifactViewerModel
+    let connected: Bool
+    let connecting: Bool
+
+    var body: some View {
+        switch model.text {
+        case .loading:
+            spinnerLine("Opening artifact...")
+        case .unavailable(let message) where message == nil && !connected && connecting:
+            spinnerLine("Waiting for connection…")
+                .accessibilityIdentifier("artifact-text-waiting")
+        case .unavailable(let message):
+            VStack(alignment: .leading, spacing: 8) {
+                ArtifactSourceBadge(source: .unavailable)
+                Text(message ?? "This version was never opened on this phone. Connect to \(model.route.machineLabel) to read it.")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+            .padding(.vertical, 8)
+            .accessibilityIdentifier("artifact-unavailable")
+        case .ready(let text, _):
+            rendered(text)
+        }
+    }
+
+    private func spinnerLine(_ label: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(label).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+        }
+        .padding(.vertical, 24)
+    }
+
+    @ViewBuilder
+    private func rendered(_ text: String) -> some View {
+        let kind = model.artifact?.kind ?? ""
+        let title = model.artifact?.title ?? ""
+        if model.showSource {
+            ArtifactSourceTextView(text: text, kind: kind, title: title)
+        } else {
+            switch model.mode {
+            case .sandboxedHTML:
+                LiveHtmlWebView(
+                    fragment: ArtifactsModel.sandboxDocument(kind: kind, text: text),
+                    mode: kind == "svg" ? .svg : .liveHtml,
+                    isFinal: true,
+                    chromeStyle: .embedded,
+                    title: title,
+                    slotID: "artifact:" + (model.currentVersion?.versionId ?? model.route.artifactID)
+                )
+            case .chart:
+                NativeChartCardView(rawJSON: text, title: title, isFinal: true)
+            case .markdown:
+                ThreadMarkdownRendererView(markdown: text)
+            case .source:
+                ArtifactSourceTextView(text: text, kind: kind, title: title)
+            }
+        }
+    }
+}
+
+/// RN `ArtifactSourceText` (`ArtifactsBrowser.tsx:158-173`): language capsule, line numbers, selectable mono text.
+struct ArtifactSourceTextView: View {
+    @Environment(\.goatPalette) private var palette
+    let text: String
+    let kind: String
+    let title: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(ArtifactsModel.sourceLabel(kind: kind, title: title))
+                .font(.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(palette.groupedCard.color)
+                .clipShape(Capsule())
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 16) {
+                    Text(ArtifactsModel.lineNumbers(text))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityHidden(true)
+                    Text(text)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(palette.foreground.color)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("artifact-source-text")
+                }
+            }
+        }
+    }
+}
+
+/// A file for "Save file" (RN `saveArtifactFile`, `ArtifactsBrowser.tsx:109-118`).
+struct ArtifactExportFile: Transferable {
+    let name: String
+    let text: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .plainText) { file in Data(file.text.utf8) }
+            .suggestedFileName { $0.name }
+    }
+}
+
+/// The Share, More and Versions sheets (`ArtifactsBrowser.tsx:755-810`) as native sheets with detents.
+struct ArtifactViewerSheet: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var model: ArtifactViewerModel
+    let sheet: ArtifactViewerModel.Sheet
+    let onDeleted: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                switch sheet {
+                case .share: shareRows
+                case .more: moreRows
+                case .versions: versionRows
+                }
+                if let error = model.actionError {
+                    Text(error).foregroundStyle(palette.foreground.color)
+                }
+                if sheet == .versions, model.actionError != nil, model.connected {
+                    Button("Refresh") { Task { await model.refreshAfterError() } }
+                }
+            }
+            .navigationTitle(sheetTitle)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                // RN `Sheet` header: title plus an xmark labelled "Close {title}" (components/ui/Sheet.tsx:51-62).
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { close() } label: { Image(systemName: "xmark").foregroundStyle(palette.icon.color) }
+                        .accessibilityLabel("Close \(sheetTitle)")
+                }
+            }
+        }
+        // Monochrome rows like RN's `text-foreground` actions; destructive Delete keeps its role color.
+        .tint(palette.foreground.color)
+        .presentationDetents([.fraction(0.5), .fraction(0.9)])
+        .onDisappear {
+            model.renameOpen = false
+            model.confirmDelete = false
+        }
+    }
+
+    private var sheetTitle: String {
+        switch sheet {
+        case .share: return "Share"
+        case .more: return "More"
+        case .versions: return "Versions"
+        }
+    }
+
+    private func close() {
+        model.sheet = nil
+        dismiss()
+    }
+
+    private var readyText: String? {
+        if case .ready(let text, _) = model.text { return text }
+        return nil
+    }
+
+    // MARK: Share (U5-42)
+
+    @ViewBuilder
+    private var shareRows: some View {
+        if let text = readyText {
+            ShareLink(item: text) { Text("Share text") }
+                .accessibilityIdentifier("artifact-share-text")
+            Button("Copy") { copy(text) }
+                .accessibilityIdentifier("artifact-copy")
+            ShareLink(
+                item: ArtifactExportFile(
+                    name: ArtifactsModel.exportFileName(title: model.artifact?.title ?? "", kind: model.artifact?.kind ?? ""),
+                    text: text
+                ),
+                preview: SharePreview(model.artifact?.title ?? "Artifact")
+            ) { Text("Save file") }
+                .accessibilityIdentifier("artifact-save-file")
+        }
+    }
+
+    private func copy(_ text: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+    }
+
+    // MARK: More (U5-43)
+
+    @ViewBuilder
+    private var moreRows: some View {
+        let busy = model.actionBusy
+        if model.renameOpen {
+            TextField("", text: Binding(get: { model.renameValue }, set: { model.editRename($0) }))
+                .accessibilityIdentifier("artifact-rename-input")
+            if model.renameError {
+                Text("Enter a title of 1 to 200 characters without control characters.")
+                    .foregroundStyle(palette.foreground.color)
+            }
+            Button("Save") { Task { await model.performRename() } }
+                .disabled(!model.writable || busy)
+            Button("Cancel") { model.renameOpen = false }
+        } else if model.confirmDelete {
+            let count = model.artifact?.versionCount ?? model.versions.count
+            Text("Delete \(model.artifact?.title ?? "") and its \(count) versions?")
+            Button("Delete", role: .destructive) {
+                Task {
+                    if await model.performDelete() {
+                        dismiss()
+                        onDeleted()
+                    }
+                }
+            }
+            .disabled(!model.writable || busy)
+            Button("Cancel") { model.confirmDelete = false }
+        } else {
+            Button("Rename") { model.beginRename() }
+                .disabled(!model.writable || busy)
+            Button(model.artifact?.starred == true ? "Unstar" : "Star") { Task { await model.performStar() } }
+                .disabled(!model.writable || busy)
+            Button("Delete") { model.confirmDelete = true }
+                .disabled(!model.writable || busy || model.detailSource != .live)
+        }
+    }
+
+    // MARK: Versions (U5-43)
+
+    @ViewBuilder
+    private var versionRows: some View {
+        ForEach(model.versions) { version in
+            HStack(spacing: 12) {
+                Button("v\(version.version)") { Task { await model.selectVersion(version.version) } }
+                    .buttonStyle(.borderless)
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+                Button(version.pinned ? "Unpin" : "Pin") {
+                    Task { await model.togglePin(version: version.version, pinned: !version.pinned) }
+                }
+                .buttonStyle(.borderless)
+                .disabled(
+                    ArtifactsModel.pinToggle(model.versions, version: version.version, connected: model.writable).disabled
+                        || model.actionBusy || model.pinBusy
+                )
+                Button("Restore") { Task { await model.performRestore(version: version.version) } }
+                    .buttonStyle(.borderless)
+                    .disabled(!model.writable || model.actionBusy)
+                    .accessibilityIdentifier("artifact-restore-\(version.version)")
+            }
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        }
+        if let message = model.pinMessage {
+            Text(message).foregroundStyle(palette.foreground.color)
+        }
+    }
+}

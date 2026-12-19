@@ -9,7 +9,10 @@ extension WorkspaceViewModel {
             guard let self, case .thread(.existing(let ref)) = route else { return nil }
             let machineID = ref.environmentId.isEmpty ? nil : ref.environmentId
             return AnyView(
-                ThreadDetailView(viewModel: self.detailViewModel(for: ref.threadId, machineID: machineID))
+                ThreadDetailView(
+                    viewModel: self.detailViewModel(for: ref.threadId, machineID: machineID),
+                    destinations: .routed(through: self.navigator, thread: ref)
+                )
             )
         }
     }

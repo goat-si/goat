@@ -23,6 +23,12 @@ pub struct MockPhoneDriver {
     orientation: StdMutex<Orientation>,
     echo_secret_in_fill_error: AtomicBool,
     scale_factor_estimated: AtomicBool,
+    secure_screen_detected: AtomicBool,
+    url_handlers: StdMutex<BTreeMap<String, String>>,
+    fail_url_handler_resolution: AtomicBool,
+    opened_urls: StdMutex<Vec<String>>,
+    clipboard_text: StdMutex<String>,
+    clipboard_writes: StdMutex<Vec<String>>,
 }
 
 impl Default for MockPhoneDriver {
@@ -52,6 +58,12 @@ impl MockPhoneDriver {
             orientation: StdMutex::new(Orientation::Portrait),
             echo_secret_in_fill_error: AtomicBool::new(false),
             scale_factor_estimated: AtomicBool::new(false),
+            secure_screen_detected: AtomicBool::new(false),
+            url_handlers: StdMutex::new(BTreeMap::new()),
+            fail_url_handler_resolution: AtomicBool::new(false),
+            opened_urls: StdMutex::new(Vec::new()),
+            clipboard_text: StdMutex::new(String::new()),
+            clipboard_writes: StdMutex::new(Vec::new()),
         }
     }
 
@@ -93,6 +105,51 @@ impl MockPhoneDriver {
         if let Ok(mut guard) = self.orientation.lock() {
             *guard = orientation;
         }
+    }
+
+    /// Toggles `secure_screen_detected` on subsequent observations.
+    pub fn set_secure_screen_detected(&self, secure: bool) {
+        self.secure_screen_detected.store(secure, Ordering::SeqCst);
+    }
+
+    /// Registers a simulated URL handler bundle ID for a URL prefix or exact URL.
+    pub fn register_url_handler(
+        &self,
+        url_prefix: impl Into<String>,
+        bundle_id: impl Into<String>,
+    ) {
+        if let Ok(mut guard) = self.url_handlers.lock() {
+            guard.insert(url_prefix.into(), bundle_id.into());
+        }
+    }
+
+    /// Forces `resolve_url_handler` to fail so tests can verify fail-closed behavior.
+    pub fn set_fail_url_handler_resolution(&self, fail: bool) {
+        self.fail_url_handler_resolution
+            .store(fail, Ordering::SeqCst);
+    }
+
+    /// Returns every URL dispatched to `DriverCommand::OpenUrl`.
+    pub fn opened_urls(&self) -> Vec<String> {
+        self.opened_urls
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Seeds the mock device clipboard contents.
+    pub fn set_clipboard_text(&self, text: impl Into<String>) {
+        if let Ok(mut guard) = self.clipboard_text.lock() {
+            *guard = text.into();
+        }
+    }
+
+    /// Returns every clipboard write delivered to the mock device.
+    pub fn clipboard_writes(&self) -> Vec<String> {
+        self.clipboard_writes
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     /// Makes the next secret fills fail with an error whose text holds the secret, like a careless
@@ -298,7 +355,7 @@ impl PhoneDriver for MockPhoneDriver {
                 }
             })),
             locked: Some(locked),
-            secure_screen_detected: false,
+            secure_screen_detected: self.secure_screen_detected.load(Ordering::SeqCst),
             has_password_field: false,
             masked_regions: Vec::new(),
             viewport_width,
@@ -324,6 +381,11 @@ impl PhoneDriver for MockPhoneDriver {
             && let Ok(mut guard) = self.tapped_refs.lock()
         {
             guard.push(target.ref_id.clone());
+        }
+        if let DriverCommand::OpenUrl { url } = &command
+            && let Ok(mut guard) = self.opened_urls.lock()
+        {
+            guard.push(url.clone());
         }
         if matches!(command, DriverCommand::FillSecret { .. }) {
             self.locked.store(false, Ordering::SeqCst);
@@ -436,5 +498,63 @@ impl PhoneDriver for MockPhoneDriver {
             return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
         }
         Ok(None)
+    }
+
+    async fn resolve_url_handler(
+        &self,
+        device_id: &str,
+        url: &str,
+    ) -> Result<Option<String>, PhoneError> {
+        if device_id != self.device_id {
+            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
+        }
+        if self.fail_url_handler_resolution.load(Ordering::SeqCst) {
+            return Err(PhoneError::PolicyDenied {
+                code: "url_handler_blocked".to_owned(),
+                reason: "handler resolution unavailable".to_owned(),
+            });
+        }
+        let guard = self.url_handlers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(exact) = guard.get(url) {
+            return Ok(Some(exact.clone()));
+        }
+        Ok(guard
+            .iter()
+            .find(|(prefix, _)| url.starts_with(prefix.as_str()))
+            .map(|(_, bundle)| bundle.clone()))
+    }
+
+    async fn read_clipboard(&self, device_id: &str) -> Result<String, PhoneError> {
+        if device_id != self.device_id {
+            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
+        }
+        Ok(self
+            .clipboard_text
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
+    }
+
+    async fn write_clipboard(
+        &self,
+        device_id: &str,
+        text: &str,
+        _control_epoch: u64,
+    ) -> Result<ActionEffect, PhoneError> {
+        if device_id != self.device_id {
+            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
+        }
+        if self.inject_unknown_next.swap(false, Ordering::SeqCst) {
+            return Ok(ActionEffect::Unknown);
+        }
+        *self
+            .clipboard_text
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = text.to_owned();
+        self.clipboard_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(text.to_owned());
+        Ok(ActionEffect::Done)
     }
 }
