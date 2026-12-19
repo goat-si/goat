@@ -182,6 +182,26 @@ internal fun libraryText(english: String): String {
         "{count} memory files" -> R.string.library_rn_04b4bb600ed315d4
         "{max} versions are pinned, the most an artifact keeps. Unpin one to pin this one." -> R.string.library_rn_bf6c4cb6373f7ab2
         "“{text}” changed while you wrote. Your new wording:" -> R.string.library_rn_40e550b2e0295749
+        "Search {botName}'s files" -> R.string.library_bot_856d81a3f9f6c0b3
+        "Files are unavailable while {botName} is offline." -> R.string.library_bot_93330cfae2214487
+        "Files {botName} saves will appear here." -> R.string.library_bot_caa31a94426870eb
+        "Files every bot saved on this computer. They aren't kept apart per bot." -> R.string.library_bot_2ace85ed1f3c5564
+        "Loading files…" -> R.string.library_bot_3603184704a873fc
+        "No files yet" -> R.string.library_bot_65e18832d84eaf2e
+        "Search files" -> R.string.library_bot_67e51fb7f3d0c0c0
+        "No files of this kind yet." -> R.string.library_bot_d63a41f641d4916c
+        "No files match “{query}”." -> R.string.library_bot_36ad9d62111a41c8
+        "Showing the newest {count} files only. Older files aren't listed." -> R.string.library_bot_c56079978820c7bc
+        "Show more ({count})" -> R.string.library_bot_30dd0bc6543823e5
+        "Opening…" -> R.string.library_bot_33816562fde5450a
+        "Could not open the share sheet. Try again." -> R.string.library_bot_0617dbb685a5e2ed
+        "Today" -> R.string.library_bot_5717fb8ba7e64068
+        "This week" -> R.string.library_bot_8a6702269eab1eef
+        "Older" -> R.string.library_bot_610ae494b3c2c90d
+        "Media" -> R.string.library_bot_613f8257a433cec4
+        "Open {name}" -> R.string.library_bot_b1687c7b2b91e569
+        "Close" -> R.string.library_bot_86d287aa1993a091
+        "Image unavailable" -> R.string.library_bot_db6b3b2fddbb9c08
         else -> null
     }
     return if (resource == null) english else stringResource(resource)

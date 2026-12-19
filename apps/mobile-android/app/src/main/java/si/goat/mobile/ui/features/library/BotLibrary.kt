@@ -51,17 +51,17 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when {
-            !connected -> Text(libraryText("Files are unavailable while GOAT Bot is offline."))
+            !connected -> Text(libraryFormat("Files are unavailable while {botName} is offline.", "botName" to "GOAT Bot"))
             failed -> { Text(libraryText("Couldn't load GOAT Bot's files.")); TextButton(onClick = { attempt++ }) { Text(libraryText("Try again")) } }
             listing == null -> Text(libraryText("Loading files…"))
             listing!!.files.isEmpty() -> {
                 Text(libraryText("No files yet"), style = MaterialTheme.typography.titleMedium)
-                Text(libraryText("Files GOAT Bot saves will appear here."))
+                Text(libraryFormat("Files {botName} saves will appear here.", "botName" to "GOAT Bot"))
                 Text(libraryText("Files every bot saved on this computer. They aren't kept apart per bot."))
             }
             else -> {
                 OutlinedTextField(value = query, onValueChange = { query = it.take(256); limit = 20 }, singleLine = true,
-                    label = { Text(libraryText("Search GOAT Bot's files")) }, placeholder = { Text(libraryText("Search files")) }, modifier = Modifier.fillMaxWidth())
+                    label = { Text(libraryFormat("Search {botName}'s files", "botName" to "GOAT Bot")) }, placeholder = { Text(libraryText("Search files")) }, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BotLibraryFilter.entries.forEach { value ->
                         GoatFilterPill(label = libraryText(when (value) { BotLibraryFilter.ALL -> "All"; BotLibraryFilter.MEDIA -> "Media"; BotLibraryFilter.FILES -> "Files" }),
@@ -116,7 +116,7 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
                 Row { TextButton(onClick = { preview = null }) { Text(libraryText("Close")) }
                     TextButton(onClick = { try { shareBotLibraryFile(context, file.relativePath, content) } catch (_: Exception) { message = "Could not open the share sheet. Try again." } }) { Text(libraryText("Share")) } }
                 val bitmap = remember(content) { BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size) }
-                if (bitmap == null) Text(libraryText("Could not load image")) else Image(bitmap.asImageBitmap(), contentDescription = file.relativePath.substringAfterLast('/'), modifier = Modifier.fillMaxWidth())
+                if (bitmap == null) Text(libraryText("Image unavailable")) else Image(bitmap.asImageBitmap(), contentDescription = file.relativePath.substringAfterLast('/'), modifier = Modifier.fillMaxWidth())
             }
         }
     }

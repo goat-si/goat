@@ -70,6 +70,14 @@ class LibraryNavigationGateTest {
         }
     }
 
+    @Test @Config(qualifiers = "ko-w411dp-h891dp-xhdpi")
+    fun botLibraryUsesRnKoreanCopy() {
+        render(PreviewGoatCoreClient(), false) { ui, _ ->
+            ui.assertShows("GOAT Bot의 파일 검색")
+            ui.assertShows("이 컴퓨터에서 모든 봇이 저장한 파일이에요.")
+        }
+    }
+
     @Test fun botLibraryRequiresCapability() {
         val preview = PreviewGoatCoreClient()
         val unsupported = object : GoatCoreClient by preview, GoatLibraryClient, GoatBotLibraryClient by preview {
