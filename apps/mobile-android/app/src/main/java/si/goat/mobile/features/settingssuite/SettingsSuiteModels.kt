@@ -182,7 +182,11 @@ data class SettingsHubRow(
     val searchTerms: List<String> = emptyList(),
     val disabled: Boolean = false,
     val externalUrl: String? = null,
+    val valuePosition: SettingsHubValuePosition = SettingsHubValuePosition.TRAILING,
 )
+
+/** Where a hub row draws its value: after the label, or under it (RN SettingsRow valuePosition). */
+enum class SettingsHubValuePosition { TRAILING, BELOW }
 
 data class SettingsHubSectionRows(
     val section: SettingsHubSection,
@@ -227,6 +231,7 @@ object SettingsHub {
                         route = null,
                         value = "Connect with Tailscale for now.",
                         externalUrl = "https://tailscale.com/kb/1017/install",
+                        valuePosition = SettingsHubValuePosition.BELOW, // SettingsRouteScreen.tsx:185-198
                     ),
                 )
             }

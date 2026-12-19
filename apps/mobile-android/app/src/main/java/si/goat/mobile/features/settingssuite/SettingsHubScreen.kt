@@ -167,8 +167,16 @@ private fun SettingsHubRowItem(row: SettingsHubRow, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget).alpha(if (row.disabled) 0.45f else 1f).clickable(enabled = !row.disabled, onClick = onClick).semantics(mergeDescendants = true) { contentDescription = description }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(settingsIcon(row.route), contentDescription = null, tint = colors.foregroundMuted)
         Spacer(Modifier.width(12.dp))
-        Text(row.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-        row.value?.let { Text(it, Modifier.widthIn(max = 140.dp), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (row.valuePosition == SettingsHubValuePosition.BELOW && row.value != null) {
+            // The value reads as a sentence under the label (N8-208), not a clipped trailing value.
+            Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                Text(row.label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                Text(row.value, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            }
+        } else {
+            Text(row.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            row.value?.let { Text(it, Modifier.widthIn(max = 140.dp), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundMuted)
     }
 }

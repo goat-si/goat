@@ -6,15 +6,20 @@ import org.junit.Assert.assertTrue
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.goatbotfull.goatBotArtifactRoute
 import si.goat.mobile.features.settingssuite.SettingsEnvironment
+import si.goat.mobile.features.settingssuite.SettingsEnvironmentKind
 import si.goat.mobile.features.settingssuite.SettingsHub
+import si.goat.mobile.features.settingssuite.SettingsHubInputs
 import si.goat.mobile.features.settingssuite.SettingsHubRow
 import si.goat.mobile.features.settingssuite.SettingsHubSection
 import si.goat.mobile.features.settingssuite.SettingsHubSectionRows
+import si.goat.mobile.features.settingssuite.SettingsHubValuePosition
 import si.goat.mobile.features.settingssuite.SettingsRoute
+import si.goat.mobile.features.settingssuite.SettingsScope
 import si.goat.mobile.features.settingssuite.SettingsSubScreenBody
 import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
 import si.goat.mobile.features.settingssuite.SettingsSuiteLoadState
 import si.goat.mobile.features.settingssuite.SettingsSuiteUiState
+import si.goat.mobile.features.settingssuite.SettingsSurface
 import si.goat.mobile.features.settingssuite.registerSettingsSuite
 import si.goat.mobile.features.settingssuite.settingsActions
 import si.goat.mobile.features.settingssuite.settingsSubScreenBody
@@ -100,5 +105,15 @@ class Wave12F3Pass7Test {
         assertEquals(null, unversioned.params["version"])
         // RN does nothing without the bot's machine (GoatBotNativeFeed.tsx:690-691).
         assertEquals(null, goatBotArtifactRoute(null, "Studio Mac", "art_1", 2))
+    }
+
+    @Test
+    fun n8208GoatConnectUnavailableShowsItsValueBelowTheLabel() {
+        // A GOAT 1 machine with no cloud config shows the row (Wave12FSettingsSuiteTest S2).
+        val v1 = SettingsEnvironment("v1", "Legacy Box", SettingsEnvironmentKind.V1, connected = true)
+        val connect = SettingsSurface.resolve(listOf(v1), SettingsScope())
+        val row = SettingsHub.build(connect, SettingsHubInputs()).flatMap { it.rows }.single { it.id == "goat-connect" }
+        assertEquals(SettingsHubValuePosition.BELOW, row.valuePosition)
+        assertEquals(SettingsHubValuePosition.TRAILING, SettingsHubRow("x", "X", SettingsRoute.ABOUT).valuePosition)
     }
 }
