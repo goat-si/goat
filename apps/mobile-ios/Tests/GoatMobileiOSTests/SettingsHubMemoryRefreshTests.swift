@@ -63,3 +63,110 @@ struct SettingsHubMemoryRefreshTests {
         #expect(source.opened.isEmpty)
     }
 }
+
+extension SettingsHubMemoryRefreshTests {
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        let limit = ContinuousClock.now.advanced(by: .seconds(3))
+        while !condition() && ContinuousClock.now < limit { await Task.yield() }
+        return condition()
+    }
+
+    @Test func notificationReprobesUnchangedHostAndRejectsLateAnswers() async throws {
+        let source = Source()
+        source.reachable = false
+        let center = NotificationCenter()
+        let model = source.makeModel()
+        model.observeHostChanges(center: center)
+        defer { model.stopObservingHostChanges() }
+        await model.load()
+        #expect(rows(model).isEmpty)
+        source.reachable = true
+        center.post(name: .goatLiveMemoryAccessDidChange, object: "studio")
+        #expect(await eventually { self.rows(model).count == 1 })
+        let visible = try #require(rows(model).first)
+        source.suspend = true
+        center.post(name: .goatLiveMemoryAccessDidChange, object: "studio")
+        #expect(rows(model).isEmpty)
+        #expect(await eventually { source.held != nil })
+        let held = try #require(source.held)
+        source.suspend = false
+        source.reachable = false
+        center.post(name: .goatLiveMemoryAccessDidChange, object: "studio")
+        #expect(await eventually { source.probes == 4 })
+        held.resume()
+        model.open(visible)
+        #expect(source.opened.isEmpty)
+        source.reachable = true
+        center.post(name: .goatLiveMemoryAccessDidChange, object: "studio")
+        #expect(await eventually { self.rows(model) == [visible] })
+        source.fail = true
+        center.post(name: .goatLiveMemoryAccessDidChange, object: "studio")
+        #expect(await eventually { source.probes == 6 })
+        #expect(rows(model).isEmpty)
+    }
+
+    @Test func hostListAndConnectionsChangeWhileSettingsStaysOpen() async {
+        let center = NotificationCenter()
+        let source = Source()
+        let model = source.makeModel()
+        model.observeHostChanges(center: center)
+        await model.load()
+        #expect(rows(model).count == 1)
+        source.online = false
+        center.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        #expect(await eventually { model.connectedMachines.isEmpty && self.rows(model).isEmpty })
+        source.hosts = ["new"]
+        source.online = true
+        center.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        #expect(await eventually { self.rows(model).first?.params["environmentId"] == "new" })
+        model.stopObservingHostChanges()
+        #expect(rows(model).isEmpty)
+        center.post(name: .goatLiveMemoryAccessDidChange, object: "new")
+        #expect(rows(model).isEmpty)
+    }
+}
+
+extension SettingsHubMemoryRefreshTests {
+    @Test func actualHelloRevocationAndDisconnectChangeTheMountedHub() async throws {
+        let bridge = FakeNativeClientBridge()
+        let live = LiveGoatCoreClient(bridge: bridge,
+            machineStore: NativePairedMachineStore(backend: InMemoryKeychainForRealHub()),
+            enableNetworkMonitor: false)
+        let id = UUID().uuidString
+        let socket = "socket-" + id
+        live.lock.withLock {
+            live.connectionStatusByEnv[id] = .online
+            live.socketIDByEnv[id] = socket
+        }
+        let model = SettingsHubViewModel(
+            loadMachines: { [.init(id: id, label: "Studio", hostAddress: "", isOnline: true, hasConnectionError: false)] },
+            preferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
+            permissionReader: HubRefreshPermission(),
+            probeMemoryReachability: { try await live.loadMemoryReachability() },
+            onOpen: { _ in Issue.record("Stale route opened") }
+        )
+        func hello(scopes: [String]) {
+            bridge.emitInboundFrame(environmentID: id, socketID: socket, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "phone_hello", "hello": ["capabilities": ["host_memory"]],
+                "scopes": scopes, "environmentId": id
+            ]))
+        }
+        model.observeHostChanges()
+        defer { model.stopObservingHostChanges() }
+        await model.load()
+        #expect(rows(model).isEmpty)
+        hello(scopes: ["memory:read"])
+        #expect(await eventually { self.rows(model).first?.params["environmentId"] == id })
+        let visible = try #require(rows(model).first)
+        hello(scopes: [])
+        #expect(await eventually { self.rows(model).isEmpty })
+        model.open(visible)
+        hello(scopes: ["memory:read"])
+        #expect(await eventually { self.rows(model) == [visible] })
+        bridge.triggerWake(with: .init(changes: [
+            .socketStateChanged(environmentID: id, socketID: socket, state: "closed", detail: nil)
+        ], hasMore: false))
+        #expect(await eventually { self.rows(model).isEmpty })
+        model.open(visible)
+    }
+}
