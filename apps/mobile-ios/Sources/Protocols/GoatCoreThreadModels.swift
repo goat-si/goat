@@ -223,6 +223,7 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public let askRequest: ThreadAskRequestCard?
     /// Sent attachments on the message (RN `ChatAttachment[]`, `packages/contracts/src/chatAttachment.ts:148-206`).
     public let attachments: [ThreadMessageAttachment]
+    public let inlineAttachmentIDs: Set<String>
     /// When the host created the message (live client: the item's `created_at_ms`). RN's user footer shows it.
     public let createdAt: Date?
     /// When the host last updated the message (live client: `updated_at_ms`). RN's assistant footer shows it.
@@ -244,7 +245,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         diffPreview: ThreadDiffPreview? = nil,
         inlineApproval: ThreadInlineApprovalCard? = nil,
         askRequest: ThreadAskRequestCard? = nil,
-        attachments: [ThreadMessageAttachment] = []
+        attachments: [ThreadMessageAttachment] = [],
+        inlineAttachmentIDs: Set<String> = []
     ) {
         self.id = id
         self.role = role
@@ -257,6 +259,7 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         self.inlineApproval = inlineApproval
         self.askRequest = askRequest
         self.attachments = attachments
+        self.inlineAttachmentIDs = inlineAttachmentIDs
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.localTime = localTime
