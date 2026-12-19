@@ -65,7 +65,7 @@ pub(super) async fn start_codex_session(
     // B-14: a narrowed skill scope starts its own app-server with the other skills off (a warm
     // one was started without them).
     let mut warm = warm;
-    if strict_mcp_only_tools.is_none() && !spec.skills.skill_scope.is_all() {
+    if !matches!(mode, CodexOpenMode::StrictMcp(_)) && !spec.skills.skill_scope.is_all() {
         let off = super::skill_scope::disallowed_paths(&options, &spec, &launch)
             .await
             .map_err(|e| redact_error(&redact, e))?;
