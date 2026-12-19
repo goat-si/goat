@@ -55,4 +55,10 @@ struct SettingsMemoryLegacyOwnerValidationTests {
         }
     }
 
+    @Test func validOwnerPolicyRoundTrips() throws {
+        let json = #"{"version":1,"revocationPropagation":"acknowledged","policy":{"allowedRequesterEnvironmentIds":["requester"],"ownerPolicyEpoch":1,"removals":[],"enrollments":[{"memorySpaceId":"00000000-0000-4000-8000-000000000001","ownerEnvironmentId":"owner","requesterEnvironmentId":"requester","ownerPolicyEpoch":1,"state":"active"}]}}"#
+        let policy = try JSONDecoder().decode(GoatCoreLegacyMemoryOwnerPolicyView.self, from: Data(json.utf8))
+        #expect(try JSONDecoder().decode(GoatCoreLegacyMemoryOwnerPolicyView.self, from: JSONEncoder().encode(policy)) == policy)
+    }
+
 }
