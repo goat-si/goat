@@ -87,3 +87,24 @@ cutover contracts first, then use #6708's single overlay host and the shared ren
   The live bridge exposes numeric errors only. Closed-request reason mapping, live history paging, fork,
   and rich asset/session host reads still need transport support.
 - NOT RUN: Full suites, contact sheets, emulator, device and host QA. Shared QA owns those checks.
+
+## 2026-12-20 B1 A06 header recovery
+
+- Stacked #6763 on #6749 at `9143bceb80` with a normal merge. The prior duplicate board experiment was put
+  aside. Replaced the preview-only chrome lookup with a projection of the selected route, summary, thread
+  detail and the #6708 board binding. Project and machine replace the model label. The split pane retains the
+  environment selected with the thread. Header buttons require the corresponding route and workspace data.
+- N17-102. `ThreadRouteHeader.kt` dispatches to the same #6708 Find and Board used by the overlays,
+  history search and board host. The compact and split shell call sites supply the route identity.
+- N17-103. Removed the second action bar. The split PR test opens the registered scoped sheet through the
+  shell link entry. The list's PR control is A03's delivery at `c4e58e8c6d`.
+- N18. The duplicate slug test failed when selecting another provider account. The picker now carries
+  providerInstanceId from the actual option through selection, marking, keys and commit. Matches the client
+  fields at `11c0366488`. The sample selection is limited to Preview.
+- Observed at `0d0a3c008a` with filtered `:app:testPreviewDebugUnitTest` under the shared lock.
+  91 tests across 14 classes, no failures or skips. Includes the Wave11F mount, model identity, thread header,
+  pending requests, scoped pull requests, live projection and provider glyph tests. A read-only merge-tree
+  calculation with `11c0366488` found no textual conflicts.
+- NOT RUN: full gate, contact sheets including SplitThreadPullRequestsTest, emulator, live host, hosted CI.
+  Shared QA should open a linked PR from the thread list in split view, dismiss the sheet, and verify one
+  Thread actions menu, one populated Board and a Find jump after toggling a fold.
