@@ -5,8 +5,8 @@ import Observation
 public enum GitOverviewMenuSelection: Equatable, Sendable {
     case none
     case navigate(GoatRoute)
+    case replaceAndNavigate(GoatRoute)
     case dismissAndRunAction(ThreadGitActionRequest)
-    case openURL(URL)
     case showAlert(title: String, message: String)
 }
 
@@ -23,6 +23,7 @@ public final class GitOverviewViewModel {
     public private(set) var isRefreshing = false
     public private(set) var isBusy = false
     public private(set) var loadErrorMessage: String?
+    public private(set) var allowsLoadRetry = true
 
     public var alertTitle: String?
     public var alertMessage: String?
@@ -82,6 +83,20 @@ public final class GitOverviewViewModel {
         ThreadGitActionsLogic.buildSheetMenuRows(status: status, isBusy: isBusy)
     }
 
+    public var openPullRequestRoute: GoatRoute? {
+        ThreadGitPullRequestRouting.route(thread: thread, status: status)
+    }
+
+    /// Hides the `View PR` row until the in-app `.pullRequest` route is registered and resolvable.
+    public func visibleMenuRows(canOpenPullRequest: Bool) -> [ThreadGitSheetMenuRow] {
+        menuRows.filter { row in
+            if row.item.kind == .openPR {
+                return canOpenPullRequest && openPullRequestRoute != nil
+            }
+            return true
+        }
+    }
+
     public var pullLatestRow: ThreadGitPullLatestRow? {
         guard behindCount > 0 else { return nil }
         return ThreadGitActionsLogic.pullLatestRow(
@@ -101,16 +116,44 @@ public final class GitOverviewViewModel {
         return raw
     }
 
+    public var canLinkPullRequests: Bool {
+        status?.capabilities.canLinkPullRequests == true
+    }
+
+    public var canWatchPullRequests: Bool {
+        status?.capabilities.canWatchPullRequests == true
+    }
+
+    /// Open linked PRs first, then merged/closed (matches RN `LinkedPullRequestList.tsx:42-44`).
+    public var linkedPullRequests: [ThreadGitLinkedPullRequest] {
+        guard let links = status?.linkedPullRequests, !links.isEmpty else { return [] }
+        let open = links.filter(\.isOpen)
+        let done = links.filter { !$0.isOpen }
+        return open + done
+    }
+
+    public func resolveLinkedPullRequestRoute(_ link: ThreadGitLinkedPullRequest) -> GoatRoute? {
+        ThreadGitPullRequestRouting.route(
+            thread: thread,
+            status: status,
+            urlOverride: link.url,
+            projectIdOverride: link.projectId
+        )
+    }
+
     public func load() async {
         if status == nil {
             isLoading = true
         }
         loadErrorMessage = nil
+        allowsLoadRetry = true
         do {
             status = try await client.loadThreadGitStatus(thread: thread)
             loadErrorMessage = nil
+            allowsLoadRetry = true
         } catch {
             loadErrorMessage = error.localizedDescription
+            allowsLoadRetry = !ThreadGitPullRequestRouting.isUnattachedClientError(error)
         }
         isLoading = false
     }
@@ -122,9 +165,11 @@ public final class GitOverviewViewModel {
         do {
             status = try await client.loadThreadGitStatus(thread: thread)
             loadErrorMessage = nil
+            allowsLoadRetry = true
         } catch {
             if status == nil {
                 loadErrorMessage = error.localizedDescription
+                allowsLoadRetry = !ThreadGitPullRequestRouting.isUnattachedClientError(error)
             } else {
                 feedbackStore.recordFailure(
                     title: "Could not refresh git status",
@@ -135,29 +180,23 @@ public final class GitOverviewViewModel {
         }
     }
 
-    /// Resolves a menu row tap into its RN-aligned navigation, URL, alert, or background action effect.
-    public func resolveSelection(for row: ThreadGitSheetMenuRow) -> GitOverviewMenuSelection {
+    /// Resolves a menu row tap into its RN-aligned navigation, alert, or background action effect.
+    /// Never falls back to Safari for `View PR` (P7T2a-02): navigates to `.pullRequest` when registered.
+    public func resolveSelection(
+        for row: ThreadGitSheetMenuRow,
+        canOpenPullRequest: Bool = false
+    ) -> GitOverviewMenuSelection {
         guard !row.item.disabled else { return .none }
 
         if row.item.kind == .openPR {
-            let pr = status?.pr
-            guard pr?.state == "open",
-                  let rawURL = pr?.url?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !rawURL.isEmpty else {
+            guard canOpenPullRequest else { return .none }
+            guard let route = openPullRequestRoute else {
                 return .showAlert(
                     title: "No open \(terminology.shortLabel)",
                     message: "This branch does not have an open \(terminology.singular)."
                 )
             }
-            guard let url = URL(string: rawURL),
-                  let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https" else {
-                return .showAlert(
-                    title: "Unable to open \(terminology.shortLabel)",
-                    message: "The \(terminology.singular) could not be opened."
-                )
-            }
-            return .openURL(url)
+            return .replaceAndNavigate(route)
         }
 
         guard canWriteSourceControl else { return .none }
@@ -237,6 +276,70 @@ public final class GitOverviewViewModel {
             )
             return nil
         }
+    }
+
+    @discardableResult
+    public func linkPullRequest(reference: String) async -> Bool {
+        let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        let singular = terminology.singular
+        guard Self.isValidPullRequestReference(trimmed) else {
+            presentAlert(
+                title: "Couldn't link this \(singular)",
+                message: "Use a \(singular) URL, 123, or #123."
+            )
+            return false
+        }
+        do {
+            status = try await client.linkThreadPullRequest(thread: thread, reference: trimmed)
+            return true
+        } catch {
+            presentAlert(
+                title: "Couldn't link this \(singular)",
+                message: error.localizedDescription
+            )
+            return false
+        }
+    }
+
+    @discardableResult
+    public func unlinkPullRequest(_ link: ThreadGitLinkedPullRequest) async -> Bool {
+        do {
+            status = try await client.unlinkThreadPullRequest(thread: thread, url: link.url)
+            return true
+        } catch {
+            presentAlert(
+                title: "Couldn't unlink this \(terminology.singular)",
+                message: error.localizedDescription
+            )
+            return false
+        }
+    }
+
+    @discardableResult
+    public func toggleWatch(_ link: ThreadGitLinkedPullRequest) async -> Bool {
+        do {
+            status = try await client.setThreadPullRequestWatch(
+                thread: thread,
+                url: link.url,
+                watching: !link.isWatching
+            )
+            return true
+        } catch {
+            presentAlert(
+                title: "Couldn't update watch",
+                message: error.localizedDescription
+            )
+            return false
+        }
+    }
+
+    private static func isValidPullRequestReference(_ trimmed: String) -> Bool {
+        guard !trimmed.isEmpty else { return false }
+        if ThreadGitPullRequestRouting.parseChangeRequestURL(trimmed) != nil {
+            return true
+        }
+        let digits = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+        return !digits.isEmpty && digits.allSatisfy(\.isNumber) && (Int(digits) ?? 0) > 0
     }
 
     private func failureTitle(for action: ThreadGitStackedAction) -> String {

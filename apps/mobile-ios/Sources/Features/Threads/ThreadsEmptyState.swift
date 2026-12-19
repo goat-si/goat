@@ -94,7 +94,7 @@ public struct ThreadsEmptyState: Equatable, Sendable {
     }
 }
 
-/// RN `v2ListEmpty` (`HomeScreen.tsx:960-1005`): threads exist but none is listed in this scope.
+/// RN `v2ListEmpty` (`HomeScreen.tsx:947-990`): threads exist but none is listed in this scope.
 public struct ThreadsListEmptyState: Equatable, Sendable {
     public let title: String
     public let detail: String
@@ -102,6 +102,7 @@ public struct ThreadsListEmptyState: Equatable, Sendable {
 
     public static func derive(
         query: String,
+        pagingFailed: Bool = false,
         searchPending: Bool,
         searchFailed: Bool,
         projectTitle: String?,
@@ -109,6 +110,8 @@ public struct ThreadsListEmptyState: Equatable, Sendable {
     ) -> ThreadsListEmptyState? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
+            // A failed search page leaves only the "Load failed · Retry" footer.
+            if pagingFailed { return nil }
             if searchPending {
                 return ThreadsListEmptyState(
                     title: "Searching thread messages…",

@@ -1,4 +1,4 @@
-# ConversationFind (apps/mobile/src/features/conversation-find/ConversationFindBar.tsx & ConversationFind.tsx)
+# ConversationFind (apps/mobile/src/features/conversation-find/ConversationFindBar.tsx, HistorySearchSheet.tsx & ConversationFind.tsx)
 w11f_find_in_thread	Find in thread
 w11f_find_in_chat	Find in chat
 w11f_find_previous_match	Previous match
@@ -11,6 +11,18 @@ w11f_find_searching_loaded	Searching loaded messages
 w11f_find_loading	Loading…
 w11f_find_load_older	Load older
 w11f_find_search_history	Search history
+w11f_find_history_scope_this_thread	This thread
+w11f_find_history_scope_this_chat	This chat
+w11f_find_history_scope_subtree	Subtree
+w11f_find_history_scope_all_chats	All chats
+w11f_find_history_close	Close
+w11f_find_history_placeholder	Search past messages
+w11f_find_history_local_only	Searched this computer only.
+w11f_find_history_searching	Searching…
+w11f_find_history_failed	Couldn't search history. Try again
+w11f_find_history_source_you	You
+w11f_find_history_source_assistant	Assistant
+w11f_find_history_source_title	Title
 # VoiceInput (apps/mobile/src/features/voice-input/* & features/threads/ThreadComposer.tsx)
 w11f_voice_preparing	Preparing
 w11f_voice_recording_time	Recording {time}

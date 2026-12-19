@@ -7,9 +7,13 @@ import SwiftUI
 public struct SettingsMachinesPage: View {
     @Environment(\.goatPalette) private var palette
     @Bindable private var model: SettingsMachinesViewModel
+    private let fleet: SettingsFleetSheetPresenter?
+    private let fleetSheet: SettingsFleetSheetBuilder?
 
-    public init(model: SettingsMachinesViewModel) {
+    public init(model: SettingsMachinesViewModel, fleet: SettingsFleetSheetPresenter? = nil, fleetSheet: SettingsFleetSheetBuilder? = nil) {
         self.model = model
+        self.fleet = fleet
+        self.fleetSheet = fleetSheet
     }
 
     public var body: some View {
@@ -130,6 +134,11 @@ public struct SettingsMachinesPage: View {
         } message: {
             Text(model.routingSaveAlert?.message ?? "")
         }
+        .sheet(isPresented: fleetPresented, onDismiss: { fleet?.didDismiss() }) {
+            if let fleet, let fleetSheet {
+                fleetSheet { action in fleet.runAfterDismiss(action) }
+            }
+        }
         .task { await model.load() }
     }
 
@@ -139,6 +148,10 @@ public struct SettingsMachinesPage: View {
             Spacer()
             Text(model.onlineSummary).font(.caption).foregroundStyle(palette.foregroundMuted.color)
         }
+    }
+
+    private var fleetPresented: Binding<Bool> {
+        Binding(get: { fleet?.isPresented ?? false }, set: { fleet?.isPresented = $0 })
     }
 
     private var routingAlertPresented: Binding<Bool> {

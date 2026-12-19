@@ -46,6 +46,8 @@ public final class ThreadChromeViewModel {
     /// which RN runs on the host from the thread screen (`useCloseThreadTerminals.ts`).
     public func available(with destinations: ThreadChromeDestinations) -> Set<ThreadChromeActionKind> {
         var kinds = destinations.available
+        // The quick action's RN alerts (choose a feature branch, no open PR) run here.
+        kinds.insert(.gitQuickAction)
         kinds.insert(.findInThread)
         kinds.insert(.closeTerminals)
         if boardService != nil { kinds.insert(.openBoard) }

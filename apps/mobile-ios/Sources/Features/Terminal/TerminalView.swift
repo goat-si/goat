@@ -8,6 +8,7 @@ public struct TerminalView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(\.threadHeaderLayout) private var headerLayout
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Bindable public var viewModel: TerminalViewModel
     private let attachOutput: (() -> Void)?
     @State private var showClose = false
@@ -34,11 +35,12 @@ public struct TerminalView: View {
             .navigationTitle("Terminal")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(showsBackToChat)
             #endif
             .toolbar {
                 ToolbarItem(placement: .navigation) {
-                    if headerLayout?.usesSplitView == true {
-                        Button("Back to chat", systemImage: "chevron.left") { dismiss() }
+                    if showsBackToChat {
+                        Button("Back to chat", systemImage: "chevron.left") { leave() }
                     }
                 }
                 ToolbarItem(placement: .principal) {
@@ -89,8 +91,21 @@ public struct TerminalView: View {
             }
             // RN `useTerminalExitNavigation`: no live terminal left, so the screen goes back to the thread.
             .onChange(of: viewModel.exitRequested) { _, exit in
-                if exit { dismiss() }
+                if exit { leave() }
             }
+    }
+
+    private var showsBackToChat: Bool {
+        terminalShowsBackToChat(navigator: navigator, headerLayout: headerLayout)
+    }
+
+    /// Back, or the thread in the terminal's place when nothing is under it (P7T2b-08).
+    private func leave() {
+        if let navigator, let environmentID = viewModel.environmentID, let threadID = viewModel.threadID {
+            leaveTerminal(navigator: navigator, thread: GoatThreadRef(environmentId: environmentID, threadId: threadID))
+        } else {
+            dismiss()
+        }
     }
 
     private func dismissKeyboard() {

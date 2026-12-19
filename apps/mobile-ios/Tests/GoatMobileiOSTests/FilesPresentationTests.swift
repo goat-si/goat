@@ -11,10 +11,45 @@ final class FilesPresentationTests: XCTestCase {
         let image = FilePresentation(path: "assets/photo.png", line: nil)
         XCTAssertEqual(image.mode, .preview)
         XCTAssertFalse(image.hasModeSwitch)
-        for path in ["main.swift", "movie.mp4", "index.html", "file.pdf", "table.csv", "archive.zip", "image.SVG"] {
+        for path in ["main.swift", "archive.zip"] {
             let file = FilePresentation(path: path, line: nil)
             XCTAssertEqual(file.mode, .source, path)
             XCTAssertFalse(file.hasModeSwitch, path)
+        }
+        for path in ["movie.mp4", "index.html", "file.pdf", "table.csv", "image.SVG"] {
+            XCTAssertEqual(FilePresentation(path: path, line: nil).mode, .preview, path)
+        }
+        XCTAssertTrue(FilePresentation(path: "index.html", line: nil).hasModeSwitch)
+        XCTAssertFalse(FilePresentation(path: "file.pdf", line: nil).hasModeSwitch)
+        XCTAssertEqual(FilePresentation(path: "table.csv", line: 7).mode, .source)
+    }
+
+    func testPreviewExtensionTable() {
+        let extensions = [
+            "md", "mdx", "markdown", "mdown", "mkd", "htm", "html", "pdf",
+            "avif", "bmp", "gif", "ico", "heic", "heif", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp",
+            "avi", "m4v", "mkv", "mov", "mp4", "ogv", "webm",
+            "mp3", "wav", "ogg", "oga", "flac", "aac", "m4a", "opus", "aiff", "webm-audio", "weba", "csv", "tsv"
+        ]
+        for ext in extensions {
+            XCTAssertEqual(FilePresentation(path: "file.\(ext.uppercased())", line: nil).mode, .preview, ext)
+        }
+        for ext in ["csv", "tsv", "md", "mdx", "markdown", "mdown", "mkd"] {
+            XCTAssertEqual(FilePresentation(path: "file.\(ext)", line: 2).mode, .source, ext)
+        }
+    }
+
+    @MainActor
+    func testMenuModeActionsMatchPreviewableKinds() {
+        for path in ["readme.md", "index.html", "file.pdf", "table.csv", "table.tsv"] {
+            let model = FileScreenViewModel(scope: .thread(nil), client: PreviewGoatCoreClient(), path: path, line: nil)
+            XCTAssertTrue(model.actions.contains(.preview), path)
+            XCTAssertTrue(model.actions.contains(.source), path)
+        }
+        for path in ["image.svg", "photo.png", "movie.mp4", "sound.mp3", "main.swift"] {
+            let model = FileScreenViewModel(scope: .thread(nil), client: PreviewGoatCoreClient(), path: path, line: nil)
+            XCTAssertFalse(model.actions.contains(.preview), path)
+            XCTAssertFalse(model.actions.contains(.source), path)
         }
     }
 
@@ -194,4 +229,42 @@ final class FilesPresentationTests: XCTestCase {
         XCTAssertEqual(image.actions, [.copyPath, .refresh])
     }
 
+
+    /// RN `ThreadFilesRouteScreen.tsx:791-816`: images and videos list the media actions in place of Copy path.
+    @MainActor
+    func testImagesGetMediaActionsInPlaceOfCopyPath() async throws {
+        let image = FileScreenViewModel(scope: FilesScope(environmentId: "mac", threadId: "t1", cwd: "/repo"), client: PreviewGoatCoreClient(), path: "assets/goat-icon.png", line: nil)
+        await image.load()
+        let media = try XCTUnwrap(image.mediaActions)
+        XCTAssertEqual(media.actions.map(\.title), ["Copy full path", "Copy relative path", "Copy image", "Save or share"])
+        XCTAssertEqual(media.source.fullPath, "/repo/assets/goat-icon.png")
+        XCTAssertEqual(media.source.mimeType, "image/png")
+        XCTAssertFalse(image.actions.contains(.copyPath))
+        let text = FileScreenViewModel(scope: .thread("t1"), client: PreviewGoatCoreClient(), path: "README.md", line: nil)
+        await text.load()
+        XCTAssertNil(text.mediaActions)
+        XCTAssertTrue(text.actions.contains(.copyPath))
+    }
+
+    /// Review P1: RN gates Copy image and Save or share on the filesystem read grant and re-checks it after loading
+    /// (`state/mediaActions.ts:34-57,65-84`).
+    @MainActor
+    func testMediaActionsFollowTheFileReadGrant() async throws {
+        let client = TestGoatCoreClient()
+        client.fileReadAllowed = false
+        let image = FileScreenViewModel(scope: FilesScope(environmentId: "mac", threadId: "t1"), client: client, path: "assets/goat-icon.png", line: nil)
+        await image.load()
+        let media = try XCTUnwrap(image.mediaActions)
+        XCTAssertFalse(media.canReadMedia)
+        XCTAssertEqual(media.actions.filter(\.isDisabled).map(\.title), ["Copy image", "Save or share"])
+
+        client.fileReadAllowed = true
+        let granted = FileScreenViewModel(scope: FilesScope(environmentId: "mac", threadId: "t1"), client: client, path: "assets/goat-icon.png", line: nil)
+        await granted.load()
+        XCTAssertEqual(granted.mediaActions?.canReadMedia, true)
+        client.fileReadAllowed = false
+        await granted.retryPreview()
+        XCTAssertEqual(granted.mediaActions?.canReadMedia, false, "each load refreshes the grant")
+    }
 }
+

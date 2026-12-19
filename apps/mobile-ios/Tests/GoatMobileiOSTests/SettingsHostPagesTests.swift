@@ -285,7 +285,8 @@ struct SettingsMachineDetailPageTests {
         #expect(view.hubRole?.showsSetAsHubButton == false)
         #expect(view.hubRole?.disabledReason == "Connect this machine before setting it as Hub.")
         #expect(view.manageNote == "Connect this environment to manage it.")
-        #expect(!view.showsGoatVersion && !view.showsProviders && !view.showsComputerUse && !view.showsRoutes && !view.showsDirectConnection)
+        // Routes shows for a saved machine (EnvironmentRoutesSection.tsx:90-91; pass 7 P7T1a-11).
+        #expect(!view.showsGoatVersion && !view.showsProviders && !view.showsComputerUse && !view.showsDirectConnection && view.showsRoutes)
         view.toggleConnection()
         #expect(view.connectionExpanded)
         #expect(view.showsReconnect && view.showsRemove)
@@ -311,7 +312,6 @@ struct SettingsMachineDetailPageTests {
 }
 
 private struct EmptyAccountError: Error {}
-
 @MainActor
 private final class FakeAccount: SettingsAccountServing {
     var status: SettingsAccountStatus

@@ -18,6 +18,10 @@
     <string name="w11f_device_shut_down">Gerät herunterfahren</string>
     <string name="w11f_device_connecting">Verbindung zum Gerät wird hergestellt...</string>
     <string name="w11f_device_retry">Erneut versuchen</string>
+    <string name="w11f_device_retry_host">%1$s erneut versuchen</string>
+    <string name="w11f_device_check_tool_versions">Geräte-Tool-Versionen prüfen</string>
+    <string name="w11f_device_tool_versions">Geräte-Tool-Versionen</string>
+    <string name="w11f_device_reload_stream">Stream neu laden</string>
     <string name="w11f_remote_computer_use_active">Computernutzung aktiv</string>
     <string name="w11f_remote_controlling_target">Steuert %1$s</string>
     <string name="w11f_remote_stopping_ellipsis">Wird gestoppt…</string>
