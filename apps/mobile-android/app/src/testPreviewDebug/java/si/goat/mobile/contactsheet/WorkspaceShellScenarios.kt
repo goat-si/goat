@@ -44,6 +44,7 @@ internal class WorkspaceShellScenarios(
         backClearsTheThreadsSearchBeforeReturningToBots()
         theLastListItemClearsTheFloatingDock()
         artifactNoticesShowOverTheWorkspace()
+        anUnsentDraftSurvivesRecreation()
         ShellEvidenceCaptures(ui, launch, removeWindowsExcept).captureAll()
     }
 
@@ -80,6 +81,9 @@ internal class WorkspaceShellScenarios(
         assertFalse(ui.isShowing("Change machine"))
         ui.assertShows("paired hosts online")
         ui.assertShows("Pull requests")
+        // A tap on the card's header keeps the menu open (pass-13 N14-304).
+        ui.tapAt("GOAT")
+        ui.assertShows("paired hosts online")
         // The open menu is modal: nothing under it is reachable (pass-6 N7-504).
         assertFalse(ui.describeClickables().contains("Quick prompt"))
         // Settings (lane 12F2), Pair a machine (lane A5) and Usage (lane A13) are registered; their rows show.
@@ -311,6 +315,19 @@ internal class WorkspaceShellScenarios(
         } finally {
             store.clear()
         }
+        close(controller)
+    }
+
+    /** RN keeps unsent drafts for the session (App.tsx:323): a rotation or theme change keeps them (pass-13 N14-308). */
+    private fun anUnsentDraftSurvivesRecreation() {
+        val controller = launch("goat2-preview://threads/env-office/thread-m3b")
+        ui.assertShows("Open Files")
+        val field = "Message GOAT 2 (@mention, /slash)"
+        ui.typeInto(field, "keep this draft")
+        controller.recreate()
+        removeWindowsExcept(controller.get().window.decorView)
+        ui.settle()
+        assertEquals("keep this draft", ui.editableText(field))
         close(controller)
     }
 

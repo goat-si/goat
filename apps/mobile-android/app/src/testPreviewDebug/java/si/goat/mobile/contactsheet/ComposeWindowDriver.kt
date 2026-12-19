@@ -121,6 +121,26 @@ internal class ComposeWindowDriver {
         ?.boundsInRoot?.bottom
         ?: throw AssertionError("'$label' is not on screen. Clickable now: " + describeClickables())
 
+    /** A real finger tap at the centre of the first node labelled exactly [label], in its window. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    fun tapAt(label: String) {
+        val (root, node) = rootViews().asReversed().firstNotNullOfOrNull { root ->
+            composeRoots(root).flatMap { owner ->
+                owner.measureAndLayoutForTest()
+                owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+            }.firstOrNull { node -> labelsOf(node).any { it == label } }?.let { root to it }
+        } ?: throw AssertionError("'$label' is not on screen. Clickable now: " + describeClickables())
+        val x = node.boundsInRoot.center.x
+        val y = node.boundsInRoot.center.y
+        val time = android.os.SystemClock.uptimeMillis()
+        listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP).forEach { action ->
+            val event = android.view.MotionEvent.obtain(time, time + 50, action, x, y, 0)
+            root.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        settle()
+    }
+
     /** Whether [label] is anywhere on screen now (no waiting). */
     fun isShowing(label: String): Boolean = nodesByWindow().flatten().any { node -> labelsOf(node).any { it.contains(label) } }
 

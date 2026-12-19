@@ -1,5 +1,7 @@
 package si.goat.mobile.ui.workspace
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -83,7 +85,9 @@ fun AccountMenuPopover(
                 .padding(top = maxOf(statusTop, 16.dp) + GoatTokens.HeaderRowHeight, start = 16.dp, end = 16.dp)
                 .widthIn(max = 310.dp)
                 .fillMaxWidth()
-                .semantics { paneTitle = displayName },
+                .semantics { paneTitle = displayName }
+                // A tap on the card outside a row keeps the menu open (RN AccountMenuPopover.tsx:226-271; N14-304).
+                .pointerInput(Unit) { detectTapGestures { } },
         ) {
             // RN's card is GlassSurface with fallbackClassName "bg-card": opaque card on Android, so the rows under
             // the menu never show through (AccountMenuPopover.tsx:242-244, GlassSurface.tsx:135-136).
