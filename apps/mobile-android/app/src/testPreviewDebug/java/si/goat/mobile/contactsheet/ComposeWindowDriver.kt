@@ -65,7 +65,7 @@ internal class ComposeWindowDriver {
         node.config.getOrNull(SemanticsActions.OnClick)?.action != null
 
     /** Clicks the clickable node whose labels contain [label], searching the topmost window first. */
-    fun click(label: String, occurrence: Int = 0) {
+    fun click(label: String, occurrence: Int = 0, settleMillis: Long = 1_500) {
         val matches = nodesByWindow().asReversed().asSequence()
             .map { window -> window.filter { isClickable(it) && label in labelsOf(it) } }
             .firstOrNull { it.isNotEmpty() }
@@ -75,7 +75,7 @@ internal class ComposeWindowDriver {
             ?: throw AssertionError("Only ${matches.size} nodes labelled '$label', wanted #$occurrence")
         val clicked = node.config[SemanticsActions.OnClick].action!!.invoke()
         if (!clicked) throw AssertionError("Click on '$label' was not handled")
-        settle()
+        if (settleMillis > 0) settle(settleMillis)
     }
 
     private fun editableNode(label: String): SemanticsNode =
