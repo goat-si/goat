@@ -37,13 +37,44 @@ final class S12PullRequestRoutingTests: XCTestCase {
         )
     }
 
+    /// Suspends cleanly until the enclosing task is cancelled by `PullRequestRoutingClient`'s timeout,
+    /// avoiding any fixed sleep in tests.
+    private final class CancellationGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, any Error>?
+        private var cancelled = false
+
+        func waitUntilCancelled() async throws {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+                    let alreadyCancelled = lock.withLock { () -> Bool in
+                        if cancelled { return true }
+                        continuation = cont
+                        return false
+                    }
+                    if alreadyCancelled { cont.resume(throwing: CancellationError()) }
+                }
+            } onCancel: {
+                let pending = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
+                    cancelled = true
+                    let c = continuation
+                    continuation = nil
+                    return c
+                }
+                pending?.resume(throwing: CancellationError())
+            }
+        }
+    }
+
     /// Spy client implementing `GoatCoreClientProtocol` and `PullRequestRoutingVerifying` to observe exact dispatch
     /// targets, identity checks, state reports, and invalidations without touching host storage.
     private final class RoutingSpyClient: GoatCoreClientProtocol, PullRequestRoutingVerifying, @unchecked Sendable {
         let base = PreviewGoatCoreClient()
         private let lock = NSLock()
         private var _detailCalls: [String] = []
+        private var _detailExpectedAccounts: [String?] = []
         private var _actionCalls: [String] = []
+        private var _actionExpectedAccounts: [String?] = []
         private var _guideCalls: [String] = []
         private var _invalidationCalls: [String] = []
         private var _reportedStates: [(envID: String, state: PrState, isDraft: Bool)] = []
@@ -56,9 +87,13 @@ final class S12PullRequestRoutingTests: XCTestCase {
         ]
         private var _failDetailEnvs: Set<String> = []
         private var _failActionByEnv: [String: any Error] = [:]
+        private var _hangDetailEnvs: Set<String> = []
+        private var _hangProbeEnvs: Set<String> = []
 
         var detailCalls: [String] { lock.withLock { _detailCalls } }
+        var detailExpectedAccounts: [String?] { lock.withLock { _detailExpectedAccounts } }
         var actionCalls: [String] { lock.withLock { _actionCalls } }
+        var actionExpectedAccounts: [String?] { lock.withLock { _actionExpectedAccounts } }
         var guideCalls: [String] { lock.withLock { _guideCalls } }
         var invalidationCalls: [String] { lock.withLock { _invalidationCalls } }
         var reportedStates: [(envID: String, state: PrState, isDraft: Bool)] { lock.withLock { _reportedStates } }
@@ -75,10 +110,22 @@ final class S12PullRequestRoutingTests: XCTestCase {
         func setFailAction(_ error: (any Error)?, for envID: String) {
             lock.withLock { _failActionByEnv[envID] = error }
         }
+        func setHangDetail(_ hanging: Bool, for envID: String) {
+            lock.withLock {
+                if hanging { _hangDetailEnvs.insert(envID) } else { _hangDetailEnvs.remove(envID) }
+            }
+        }
+        func setHangProbe(_ hanging: Bool, for envID: String) {
+            lock.withLock {
+                if hanging { _hangProbeEnvs.insert(envID) } else { _hangProbeEnvs.remove(envID) }
+            }
+        }
         func resetCalls() {
             lock.withLock {
                 _detailCalls = []
+                _detailExpectedAccounts = []
                 _actionCalls = []
+                _actionExpectedAccounts = []
                 _guideCalls = []
                 _invalidationCalls = []
                 _reportedStates = []
@@ -86,11 +133,17 @@ final class S12PullRequestRoutingTests: XCTestCase {
         }
 
         func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity? {
-            lock.withLock { _originIdentity }
+            if lock.withLock({ _hangProbeEnvs.contains(target.environmentId) }) {
+                try await CancellationGate().waitUntilCancelled()
+            }
+            return lock.withLock { _originIdentity }
         }
 
         func loadPullRequestRoutingIdentity(environmentID: String, host: String) async throws -> PullRequestRoutingAccountIdentity? {
-            lock.withLock { _identitiesByEnv[environmentID] }
+            if lock.withLock({ _hangProbeEnvs.contains(environmentID) }) {
+                try await CancellationGate().waitUntilCancelled()
+            }
+            return lock.withLock { _identitiesByEnv[environmentID] }
         }
 
         func reportPullRequestRoutedState(target: GoatPullRequestTarget, state: PrState, isDraft: Bool) async {
@@ -98,10 +151,12 @@ final class S12PullRequestRoutingTests: XCTestCase {
         }
 
         func loadPullRequestDetailV2(target: GoatPullRequestTarget) async throws -> PullRequestDetailRecord {
-            let shouldFail = lock.withLock { () -> Bool in
+            let (shouldFail, shouldHang) = lock.withLock { () -> (Bool, Bool) in
                 _detailCalls.append(target.environmentId)
-                return _failDetailEnvs.contains(target.environmentId)
+                _detailExpectedAccounts.append(target.expectedAccountId)
+                return (_failDetailEnvs.contains(target.environmentId), _hangDetailEnvs.contains(target.environmentId))
             }
+            if shouldHang { try await CancellationGate().waitUntilCancelled() }
             if shouldFail { throw GoatCoreError.environmentOffline(environmentID: target.environmentId) }
             let sample = try await base.loadPullRequestDetailV2(target: target)
             let entry = PullRequestListEntry(
@@ -126,6 +181,7 @@ final class S12PullRequestRoutingTests: XCTestCase {
         func runPullRequestAction(target: GoatPullRequestTarget, action: PullRequestMutationAction) async throws -> PullRequestDetailRecord {
             let errorToThrow = lock.withLock { () -> (any Error)? in
                 _actionCalls.append(target.environmentId)
+                _actionExpectedAccounts.append(target.expectedAccountId)
                 return _failActionByEnv[target.environmentId]
             }
             if let errorToThrow { throw errorToThrow }
@@ -216,6 +272,7 @@ final class S12PullRequestRoutingTests: XCTestCase {
 
         let detail = try await router.loadPullRequestDetailV2(target: Self.sampleTarget())
         XCTAssertEqual(spy.detailCalls, ["local-mac"], "remote origin read routes to verified local destination")
+        XCTAssertEqual(spy.detailExpectedAccounts, ["acct-42"], "routed read carries expectedAccountId")
         XCTAssertEqual(detail.entry.environmentId, "remote-box", "origin environmentId is preserved")
         XCTAssertEqual(detail.entry.projectId, "proj-goat", "origin projectId is preserved")
         XCTAssertEqual(detail.entry.projectName, "Origin Goat", "origin projectTitle is preserved")
@@ -228,7 +285,7 @@ final class S12PullRequestRoutingTests: XCTestCase {
         XCTAssertTrue(spy.invalidationCalls.contains("local-mac"), "write invalidates prior routed reader")
     }
 
-    func testReadWriteRoutesWriteInvalidatesReadersAndDoesNotRetryServerRpcFailure() async throws {
+    func testReadWriteRoutesWriteInvalidatesReadersAndDoesNotRetryOfflineOrRpcFailure() async throws {
         let box = MachineBox([Self.remoteMachine("remote-box"), Self.lanMachine("local-mac")])
         let store = DevicePullRequestRoutingStore(defaults: defaults) { box.list }
         _ = try await store.load()
@@ -240,19 +297,94 @@ final class S12PullRequestRoutingTests: XCTestCase {
 
         _ = try await router.runPullRequestAction(target: Self.sampleTarget(), action: .reopen)
         XCTAssertEqual(spy.actionCalls, ["local-mac"])
+        XCTAssertEqual(spy.actionExpectedAccounts, ["acct-42"], "routed write carries expectedAccountId")
         XCTAssertTrue(spy.invalidationCalls.contains("remote-box"))
         XCTAssertTrue(spy.invalidationCalls.contains("local-mac"))
 
-        // Server RPC failures (post-dispatch) must not retry on another environment.
-        spy.resetCalls()
-        spy.setFailAction(GoatCoreError.rpcFailure(message: "Merge blocked"), for: "local-mac")
-        do {
-            _ = try await router.runPullRequestAction(target: Self.sampleTarget(), action: .reopen)
-            XCTFail("expected rpcFailure to propagate without retrying on origin")
-        } catch let err as GoatCoreError {
-            XCTAssertEqual(err, .rpcFailure(message: "Merge blocked"))
+        // Post-dispatch failures (including environmentOffline on mid-RPC socket drop) must NOT retry on origin.
+        for nonRetryable in [GoatCoreError.rpcFailure(message: "Merge blocked"), .environmentOffline(environmentID: "local-mac")] {
+            spy.resetCalls()
+            spy.setFailAction(nonRetryable, for: "local-mac")
+            do {
+                _ = try await router.runPullRequestAction(target: Self.sampleTarget(), action: .reopen)
+                XCTFail("expected \(nonRetryable) to propagate without retrying on origin")
+            } catch let err as GoatCoreError {
+                XCTAssertEqual(err, nonRetryable)
+            }
+            XCTAssertEqual(spy.actionCalls, ["local-mac"])
         }
-        XCTAssertEqual(spy.actionCalls, ["local-mac"])
+
+        // Provably pre-dispatch failures (.remoteOutdated) safely fall over to origin with expectedAccountId.
+        spy.resetCalls()
+        spy.setFailAction(GoatCoreError.remoteOutdated, for: "local-mac")
+        _ = try await router.runPullRequestAction(target: Self.sampleTarget(), action: .reopen)
+        XCTAssertEqual(spy.actionCalls, ["local-mac", "remote-box"])
+        XCTAssertEqual(spy.actionExpectedAccounts, ["acct-42", "acct-42"])
+    }
+
+    func testTimeoutsBoundIdentityProbesAndCandidateReads() async throws {
+        let box = MachineBox([Self.remoteMachine("remote-box"), Self.lanMachine("local-mac")])
+        let store = DevicePullRequestRoutingStore(defaults: defaults) { box.list }
+        _ = try await store.load()
+        try await store.save(environmentID: "remote-box", permission: .read)
+        try await store.save(environmentID: "local-mac", permission: .read)
+
+        let spy = RoutingSpyClient()
+        let router = PullRequestRoutingClient(
+            underlying: spy,
+            routingStore: store,
+            probeTimeoutNs: 50_000_000,
+            readTimeoutNs: 50_000_000
+        )
+
+        // Hung candidate read times out and falls back to origin.
+        spy.setHangDetail(true, for: "local-mac")
+        _ = try await router.loadPullRequestDetailV2(target: Self.sampleTarget())
+        XCTAssertEqual(spy.detailCalls, ["local-mac", "remote-box"])
+
+        // Hung destination identity probe times out and skips candidate to origin.
+        spy.resetCalls()
+        spy.setHangDetail(false, for: "local-mac")
+        spy.setHangProbe(true, for: "local-mac")
+        _ = try await router.loadPullRequestDetailV2(target: Self.sampleTarget())
+        XCTAssertEqual(spy.detailCalls, ["remote-box"])
+    }
+
+    func testPreviewClientRejectsMismatchedExpectedAccountId() async {
+        let preview = PreviewGoatCoreClient()
+        let badTarget = GoatPullRequestTarget(
+            environmentId: "mac-studio",
+            projectId: "proj-goat",
+            repository: "goat-si/goat",
+            number: 6528,
+            host: "github.com",
+            expectedAccountId: "wrong-account"
+        )
+        do {
+            _ = try await preview.loadPullRequestDetailV2(target: badTarget)
+            XCTFail("expected account mismatch failure")
+        } catch let error as GoatCoreError {
+            XCTAssertEqual(error, .rpcFailure(message: "Pull request routing account mismatch."))
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
+    func testLiveProductionWrapperChainConformsToPullRequestRoutingVerifying() {
+        func requireVerifying<T: PullRequestRoutingVerifying>(_: T.Type) {}
+        requireVerifying(LiveGoatCoreClient.self)
+        requireVerifying(CutoverGatedGoatCoreClient.self)
+        requireVerifying(DeferredLiveGoatCoreClient.self)
+        requireVerifying(PreviewGoatCoreClient.self)
+        let types: [any GoatCoreClientProtocol.Type] = [
+            LiveGoatCoreClient.self,
+            CutoverGatedGoatCoreClient.self,
+            DeferredLiveGoatCoreClient.self,
+            PreviewGoatCoreClient.self,
+        ]
+        for clientType in types {
+            XCTAssertTrue(clientType is any PullRequestRoutingVerifying.Type)
+        }
     }
 
     func testAccountIdentityMismatchAndUnroutableEndpointsFailClosedToOrigin() async throws {

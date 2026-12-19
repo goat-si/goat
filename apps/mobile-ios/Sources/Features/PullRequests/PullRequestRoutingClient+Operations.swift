@@ -67,7 +67,8 @@ extension PullRequestRoutingClient {
         guard let (destID, identity) = routedFrom else { return detail }
         let normalized = Self.normalizeDetail(detail, for: target, identity: identity)
         if let verifier = underlying as? any PullRequestRoutingVerifying, destID != target.environmentId {
-            await verifier.reportPullRequestRoutedState(
+            await reportRoutedStateBounded(
+                verifier: verifier,
                 target: target,
                 state: normalized.entry.state,
                 isDraft: normalized.entry.isDraft

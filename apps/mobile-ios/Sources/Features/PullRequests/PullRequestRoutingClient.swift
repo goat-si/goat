@@ -59,44 +59,58 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
     typealias RoutedOutcome<T> = (result: T, routedFrom: (destinationID: String, identity: PullRequestRoutingOriginIdentity)?)
 
     private static let maxRecordedReads = 256
+    /// RN timeouts (`pullRequestRouting.ts:68-78, 204, 289, 349`): 2s identity probe, 30s read, 5s state report.
+    public static let defaultProbeTimeoutNs: UInt64 = 2_000_000_000
+    public static let defaultReadTimeoutNs: UInt64 = 30_000_000_000
+    public static let defaultReportTimeoutNs: UInt64 = 5_000_000_000
 
     public let underlying: any GoatCoreClientProtocol
     private let routingStore: DevicePullRequestRoutingStore?
+    private let probeTimeoutNs: UInt64
+    private let readTimeoutNs: UInt64
+    let reportTimeoutNs: UInt64
     private let lock = NSLock()
     private var routedReads: [String: RoutedReadRecord] = [:]
     private var routedReadOrder: [String] = []
 
     public init(
         underlying: any GoatCoreClientProtocol,
-        routingStore: DevicePullRequestRoutingStore? = nil
+        routingStore: DevicePullRequestRoutingStore? = nil,
+        probeTimeoutNs: UInt64 = PullRequestRoutingClient.defaultProbeTimeoutNs,
+        readTimeoutNs: UInt64 = PullRequestRoutingClient.defaultReadTimeoutNs,
+        reportTimeoutNs: UInt64 = PullRequestRoutingClient.defaultReportTimeoutNs
     ) {
         self.underlying = underlying
         self.routingStore = routingStore
+        self.probeTimeoutNs = probeTimeoutNs
+        self.readTimeoutNs = readTimeoutNs
+        self.reportTimeoutNs = reportTimeoutNs
     }
 
     // MARK: - Routing Core (`pullRequestRouting.ts:154-420`)
 
-    func executeRoutedRead<T>(
+    func executeRoutedRead<T: Sendable>(
         target: GoatPullRequestTarget,
-        operation: (GoatPullRequestTarget) async throws -> T
+        operation: @escaping @Sendable (GoatPullRequestTarget) async throws -> T
     ) async throws -> RoutedOutcome<T> {
         guard canConsiderRouting(target: target),
               let plan = await routingPlan(for: target.environmentId, isWrite: false) else {
             return (try await operation(target), nil)
         }
 
-        // Local origin reads try origin first and fall back to verified alternatives on failure (`pullRequestRouting.ts:408-412`).
+        // Local origin reads try origin first (with read timeout) and fall back to verified alternatives (`pullRequestRouting.ts:408-412`).
         var originError: (any Error)?
         if plan.originIsLocal {
             do {
-                return (try await operation(target), nil)
+                let value = try await runTimedRead(environmentID: target.environmentId) { try await operation(target) }
+                return (value, nil)
             } catch {
                 originError = error
             }
         }
 
         guard let verifier = underlying as? any PullRequestRoutingVerifying,
-              let identity = try? await verifier.loadPullRequestRoutingOrigin(target: target) else {
+              let identity = await probeOriginIdentity(verifier: verifier, target: target) else {
             if let originError { throw originError }
             return (try await operation(target), nil)
         }
@@ -105,8 +119,12 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         let candidates = plan.originIsLocal ? plan.alternatives : plan.alternatives + [target.environmentId]
         for candidateID in candidates {
             if candidateID == target.environmentId {
+                let guardedOrigin = Self.routedTarget(
+                    from: target, environmentID: target.environmentId, host: identity.host, expectedAccountId: identity.accountId
+                )
                 do {
-                    return (try await operation(target), nil)
+                    let value = try await runTimedRead(environmentID: target.environmentId) { try await operation(guardedOrigin) }
+                    return (value, nil)
                 } catch {
                     lastError = error
                     continue
@@ -119,9 +137,11 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                 identity: identity,
                 verifier: verifier
             ) else { continue }
-            let dispatched = Self.routedTarget(from: target, environmentID: candidateID, host: identity.host)
+            let dispatched = Self.routedTarget(
+                from: target, environmentID: candidateID, host: identity.host, expectedAccountId: identity.accountId
+            )
             do {
-                let value = try await operation(dispatched)
+                let value = try await runTimedRead(environmentID: candidateID) { try await operation(dispatched) }
                 recordRoutedRead(origin: target.environmentId, target: target, host: identity.host, destinationID: candidateID)
                 return (value, (candidateID, identity))
             } catch {
@@ -133,10 +153,10 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         return (try await operation(target), nil)
     }
 
-    func executeRoutedWrite<T>(
+    func executeRoutedWrite<T: Sendable>(
         target: GoatPullRequestTarget,
         invalidateOnFailure: Bool = false,
-        operation: (GoatPullRequestTarget) async throws -> T
+        operation: @escaping @Sendable (GoatPullRequestTarget) async throws -> T
     ) async throws -> RoutedOutcome<T> {
         if invalidateOnFailure {
             do {
@@ -154,14 +174,14 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         }
     }
 
-    private func performRoutedWrite<T>(
+    private func performRoutedWrite<T: Sendable>(
         target: GoatPullRequestTarget,
-        operation: (GoatPullRequestTarget) async throws -> T
+        operation: @escaping @Sendable (GoatPullRequestTarget) async throws -> T
     ) async throws -> RoutedOutcome<T> {
         guard canConsiderRouting(target: target),
               let plan = await routingPlan(for: target.environmentId, isWrite: true),
               let verifier = underlying as? any PullRequestRoutingVerifying,
-              let identity = try? await verifier.loadPullRequestRoutingOrigin(target: target) else {
+              let identity = await probeOriginIdentity(verifier: verifier, target: target) else {
             return (try await operation(target), nil)
         }
 
@@ -175,8 +195,11 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         for (index, candidateID) in candidates.enumerated() {
             let isLast = index == candidates.count - 1
             if candidateID == target.environmentId {
+                let guardedOrigin = Self.routedTarget(
+                    from: target, environmentID: target.environmentId, host: identity.host, expectedAccountId: identity.accountId
+                )
                 do {
-                    return (try await operation(target), nil)
+                    return (try await operation(guardedOrigin), nil)
                 } catch {
                     if !isLast && Self.isRejectedBeforeDispatch(error) {
                         lastError = error
@@ -192,7 +215,9 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                 identity: identity,
                 verifier: verifier
             ) else { continue }
-            let dispatched = Self.routedTarget(from: target, environmentID: candidateID, host: identity.host)
+            let dispatched = Self.routedTarget(
+                from: target, environmentID: candidateID, host: identity.host, expectedAccountId: identity.accountId
+            )
             do {
                 let value = try await operation(dispatched)
                 recordRoutedRead(origin: target.environmentId, target: target, host: identity.host, destinationID: candidateID)
@@ -207,6 +232,20 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         }
         if let lastError { throw lastError }
         return (try await operation(target), nil)
+    }
+
+    func reportRoutedStateBounded(
+        verifier: any PullRequestRoutingVerifying,
+        target: GoatPullRequestTarget,
+        state: PrState,
+        isDraft: Bool
+    ) async {
+        _ = try? await Self.withTimeout(
+            nanoseconds: reportTimeoutNs,
+            timeoutError: GoatCoreError.rpcFailure(message: "Timed out reporting routed PR state.")
+        ) {
+            await verifier.reportPullRequestRoutedState(target: target, state: state, isDraft: isDraft)
+        }
     }
 
     func isRoutingAllowed(originID: String, destinationID: String, isWrite: Bool) async -> Bool {
@@ -231,6 +270,62 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                 }
             }
             return Array(results)
+        }
+    }
+
+    private func probeOriginIdentity(
+        verifier: any PullRequestRoutingVerifying,
+        target: GoatPullRequestTarget
+    ) async -> PullRequestRoutingOriginIdentity? {
+        (try? await Self.withTimeout(
+            nanoseconds: probeTimeoutNs,
+            timeoutError: GoatCoreError.rpcFailure(message: "Pull request routing origin probe timed out.")
+        ) {
+            try await verifier.loadPullRequestRoutingOrigin(target: target)
+        }) ?? nil
+    }
+
+    private func probeDestinationIdentity(
+        verifier: any PullRequestRoutingVerifying,
+        destinationID: String,
+        host: String
+    ) async -> PullRequestRoutingAccountIdentity? {
+        (try? await Self.withTimeout(
+            nanoseconds: probeTimeoutNs,
+            timeoutError: GoatCoreError.rpcFailure(message: "Pull request routing identity probe timed out.")
+        ) {
+            try await verifier.loadPullRequestRoutingIdentity(environmentID: destinationID, host: host)
+        }) ?? nil
+    }
+
+    private func runTimedRead<T: Sendable>(
+        environmentID: String,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await Self.withTimeout(
+            nanoseconds: readTimeoutNs,
+            timeoutError: GoatCoreError.rpcFailure(message: "The environment \(environmentID) did not respond to the PR request.")
+        ) {
+            try await operation()
+        }
+    }
+
+    private static func withTimeout<T: Sendable>(
+        nanoseconds: UInt64,
+        timeoutError: @autoclosure @escaping @Sendable () -> any Error,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: nanoseconds)
+                throw timeoutError()
+            }
+            guard let first = try await group.next() else {
+                throw timeoutError()
+            }
+            group.cancelAll()
+            return first
         }
     }
 
@@ -282,8 +377,9 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         verifier: any PullRequestRoutingVerifying
     ) async -> Bool {
         guard await isRoutingAllowed(originID: originID, destinationID: destinationID, isWrite: isWrite),
-              let alternate = try? await verifier.loadPullRequestRoutingIdentity(
-                  environmentID: destinationID,
+              let alternate = await probeDestinationIdentity(
+                  verifier: verifier,
+                  destinationID: destinationID,
                   host: identity.host
               ),
               alternate.provider.lowercased() == identity.provider.lowercased(),
@@ -363,17 +459,25 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         return host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1"
     }
 
+    /// Only errors guaranteed to fire BEFORE a write reached the remote host may fall over to another candidate.
+    /// `.environmentOffline` is excluded because `LiveGoatCoreClient+Transport` can emit it on a socket drop AFTER
+    /// `sendRpcRequest` already transmitted the write on the wire.
     private static func isRejectedBeforeDispatch(_ error: any Error) -> Bool {
         guard let coreError = error as? GoatCoreError else { return false }
         switch coreError {
-        case .coreBindingNotAttached, .environmentOffline, .authExpired, .remoteOutdated:
+        case .coreBindingNotAttached, .authExpired, .remoteOutdated:
             return true
-        case .invalidPairingInput, .rpcFailure, .mcpAppRefused:
+        case .environmentOffline, .invalidPairingInput, .rpcFailure, .mcpAppRefused:
             return false
         }
     }
 
-    private static func routedTarget(from target: GoatPullRequestTarget, environmentID: String, host: String) -> GoatPullRequestTarget {
+    private static func routedTarget(
+        from target: GoatPullRequestTarget,
+        environmentID: String,
+        host: String,
+        expectedAccountId: String
+    ) -> GoatPullRequestTarget {
         GoatPullRequestTarget(
             environmentId: environmentID,
             projectId: target.projectId,
@@ -381,7 +485,9 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
             number: target.number,
             host: host,
             threadId: target.threadId,
-            navigationUrl: target.navigationUrl
+            navigationUrl: target.navigationUrl,
+            navigationId: target.navigationId,
+            expectedAccountId: expectedAccountId
         )
     }
 

@@ -73,6 +73,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestDetailV2(target: GoatPullRequestTarget) async throws -> PullRequestDetailRecord {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
             let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             if let existing = prV2State.detailsByKey[key] { return existing }
@@ -173,6 +174,14 @@ extension PreviewGoatCoreClient {
 }
 
 extension PreviewGoatCoreClient: PullRequestRoutingVerifying {
+    static let previewRoutingAccountID = "preview-account-1"
+
+    func verifyPreviewExpectedAccount(for target: GoatPullRequestTarget) throws {
+        if let expected = target.expectedAccountId, expected != Self.previewRoutingAccountID {
+            throw GoatCoreError.rpcFailure(message: "Pull request routing account mismatch.")
+        }
+    }
+
     public func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity? {
         try checkForcedError()
         return lock.withLock {
@@ -182,7 +191,7 @@ extension PreviewGoatCoreClient: PullRequestRoutingVerifying {
             return PullRequestRoutingOriginIdentity(
                 provider: detail?.entry.providerName.lowercased() ?? "github",
                 host: host,
-                accountId: "preview-account-1",
+                accountId: Self.previewRoutingAccountID,
                 projectTitle: detail?.entry.projectName
             )
         }
@@ -195,7 +204,7 @@ extension PreviewGoatCoreClient: PullRequestRoutingVerifying {
             return PullRequestRoutingAccountIdentity(
                 provider: "github",
                 host: host,
-                accountId: "preview-account-1"
+                accountId: Self.previewRoutingAccountID
             )
         }
     }

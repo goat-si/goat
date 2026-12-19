@@ -3,6 +3,7 @@ import Foundation
 extension PreviewGoatCoreClient {
     public func runPullRequestAction(target: GoatPullRequestTarget, action: PullRequestMutationAction) async throws -> PullRequestDetailRecord {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             guard let detail = prV2State.detailsByKey[key] else {
@@ -49,6 +50,7 @@ extension PreviewGoatCoreClient {
 
     public func updatePullRequest(target: GoatPullRequestTarget, update: PullRequestFieldUpdate) async throws -> PullRequestDetailRecord {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             guard let detail = prV2State.detailsByKey[key] else {
