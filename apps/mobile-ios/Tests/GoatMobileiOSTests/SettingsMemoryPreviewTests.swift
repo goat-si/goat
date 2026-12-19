@@ -23,4 +23,15 @@ struct SettingsMemoryPreviewTests {
             #expect(error == .environmentOffline(environmentID: "synthetic-selected-tunnel"))
         }
     }
+
+    @Test func previewGoat2FileCallsReadTheSameFixture() async throws {
+        let client: any GoatCoreClientProtocol = PreviewGoatCoreClient()
+        let files = try await client.listMemoryFiles(environmentID: "synthetic-selected-tunnel", includeConflicts: true)
+        let file = try #require(files.first)
+        let document = try await client.readMemoryFile(
+            environmentID: "synthetic-selected-tunnel", path: file.path, includeHistory: true
+        )
+        #expect(document.path == file.path)
+        #expect(document.content == "Synthetic memory body")
+    }
 }
