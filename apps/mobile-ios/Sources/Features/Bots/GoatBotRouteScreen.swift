@@ -9,6 +9,22 @@ import UIKit
 @MainActor
 final class GoatBotRouteState {
     var isHomePresented = false
+    /// A Settings page asked for from Home, pushed over the chat once the sheet has gone so Back returns to this bot
+    /// (RN settingsOnDismiss, GoatBotScreen.tsx:705-720).
+    var settingsOnDismiss: GoatRoute?
+
+    /// Closes Home and keeps the page for when the sheet has gone.
+    func openSettingsOverChat(_ page: GoatRoute) {
+        settingsOnDismiss = page
+        isHomePresented = false
+    }
+
+    /// RN sheetGone: pushes the page Home asked for, once.
+    func homeDismissed(navigator: GoatNavigator?) {
+        guard let page = settingsOnDismiss else { return }
+        settingsOnDismiss = nil
+        navigator?.navigate(page)
+    }
 }
 
 /// The `GoatBot` route (RN `Stack.tsx` GoatBot, pushed from BotsTabScreen.tsx:495-510): GoatBotChatView on the
