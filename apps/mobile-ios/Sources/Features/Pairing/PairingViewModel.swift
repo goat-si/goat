@@ -379,6 +379,8 @@ public final class PairingViewModel: Identifiable {
     }
 
     public func hostChanged(_ value: String) {
+        // The field writes its unchanged text back when the keyboard goes away; RN onChangeText only fires on an edit.
+        guard value != hostInput else { return }
         lastEditedManualField = .hub
         let pen = withPenScheme(value)
         if PairingInputClassifier.isPenPairingQrPayload(pen) {
@@ -398,12 +400,14 @@ public final class PairingViewModel: Identifiable {
     }
 
     public func codeChanged(_ value: String) {
+        guard value != codeInput else { return }
         lastEditedManualField = .hub
         codeInput = value
         clearAttempt()
     }
 
     public func penLinkChanged(_ value: String) {
+        guard value != penLinkInput else { return }
         lastEditedManualField = .pen
         penLinkInput = value
         penError = nil
