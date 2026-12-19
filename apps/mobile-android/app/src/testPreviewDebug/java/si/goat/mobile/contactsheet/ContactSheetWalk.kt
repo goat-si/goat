@@ -13,7 +13,7 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, shot, _ -> ui.assertShows("Load older threads"); shot("01-threads") },
     { ui, shot, _ -> ui.click("M3-B Android 4-screen interactive MVP"); ui.assertShows("Open Files"); shot("09-thread") },
     { ui, shot, _ -> ui.click(MODEL_CHIP); ui.assertShows("Effort"); shot("12-model-picker") },
-    { ui, shot, _ -> ui.dismissTopmost(); ui.click("Add attachment"); ui.assertShows("Attach context"); shot("13-attachment-picker") },
+    { ui, shot, _ -> ui.dismissTopmost(); ui.click("Add attachment"); ui.assertShows("Photo Library"); shot("13-attachment-picker") },
     { ui, shot, _ -> ui.dismissTopmost(); ui.click("Open Files"); ui.assertShows("Search workspace files"); shot("10-thread-files") },
     { ui, shot, _ -> ui.click("Back"); ui.click("Open Terminal"); ui.assertShows("Command or Enter"); shot("11-thread-terminal") },
     { ui, _, back -> ui.click("Back"); back(); ui.assertShows("Load older threads") },

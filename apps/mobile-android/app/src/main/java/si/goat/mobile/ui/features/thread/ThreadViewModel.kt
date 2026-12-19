@@ -21,6 +21,7 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.InlineApprovalPayload
 import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.features.composerattach.providerAttachmentLimitError
 import java.util.concurrent.ConcurrentHashMap
 
 class ThreadViewModel(
@@ -556,6 +557,11 @@ class ThreadViewModel(
      */
     fun sendMessage() {
         if (!scope.isActive) return
+        // The contract rejects the turn otherwise (chatAttachment.ts:208-225); the draft and attachments stay.
+        providerAttachmentLimitError(uiState.value.attachments)?.let { limitError ->
+            chrome.update { it.copy(feedbackMessage = limitError) }
+            return
+        }
         val reservation = store.tryReserveSend(threadId) ?: return
         val selection = uiState.value.composerSelection
         chrome.update { it.copy(feedbackMessage = null) }

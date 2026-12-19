@@ -8,18 +8,22 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import androidx.test.core.app.ApplicationProvider
-import java.io.File
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
 import si.goat.mobile.core.AppThemeMode
+import java.io.File
+import java.time.Duration
 
 /**
  * Headless contact sheet of every screen reachable on the trunk, Light and Dark, on the debug demo
@@ -32,6 +36,20 @@ import si.goat.mobile.core.AppThemeMode
 class DemoContactSheetTest {
 
     private val outputDir = File("build/outputs/contact-sheet")
+
+    // An open Material DropdownMenu (the composer + menu) polls its position every frame. With Robolectric's
+    // default unpaused Choreographer each frame schedules the next one at once, so looper.idle() never returns
+    // until the heap runs out and the window recomposer dies. Paused, frames advance only in settle()'s idleFor.
+    @Before
+    fun pauseChoreographer() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+    }
+
+    @After
+    fun resetChoreographer() {
+        ShadowChoreographer.reset()
+    }
 
     @Test
     fun everyReachableDemoScreenRendersInLightAndDark() {

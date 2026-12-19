@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -88,7 +89,10 @@ fun ComposerAttachmentDropdownMenu(
         tonalElevation = 0.dp,
         shadowElevation = 6.dp,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = modifier.widthIn(min = 248.dp, max = 304.dp),
+        modifier = modifier
+            .widthIn(min = 248.dp, max = 304.dp)
+            // TalkBack's Dismiss closes the menu like the system back gesture (RN's native menu offers both).
+            .semantics { dismiss { onDismissRequest(); true } },
     ) {
         ComposerAttachmentMenuRows(
             items = items,

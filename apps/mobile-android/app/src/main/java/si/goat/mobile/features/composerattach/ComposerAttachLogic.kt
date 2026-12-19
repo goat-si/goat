@@ -13,6 +13,32 @@ const val COMPOSER_MAX_ATTACHMENTS: Int = 100
 const val COMPOSER_MAX_IMAGE_BYTES: Long = 10L * 1024L * 1024L
 const val COMPOSER_MAX_FILE_BYTES: Long = 50L * 1024L * 1024L
 
+/** `PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES` (packages/contracts/src/chatAttachment.ts:16). */
+const val COMPOSER_MAX_TOTAL_IMAGE_BYTES: Long = 80L * 1024L * 1024L
+
+/** Verbatim contract copy (packages/contracts/src/chatAttachment.ts:223). */
+const val PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE: String =
+    "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once."
+
+private val PROVIDER_IMAGE_MIME_TYPES = setOf("image/gif", "image/jpeg", "image/png", "image/webp")
+
+/**
+ * Mirrors the contract's send-time `getProviderAttachmentLimitError` (packages/contracts/src/chatAttachment.ts:208-225):
+ * at most [COMPOSER_MAX_ATTACHMENTS] attachments, and images (image kind or a supported image MIME type) totalling at
+ * most [COMPOSER_MAX_TOTAL_IMAGE_BYTES]. Returns the contract's message, or null when the set can be sent.
+ */
+fun providerAttachmentLimitError(attachments: List<ComposerAttachment>): String? {
+    if (attachments.size > COMPOSER_MAX_ATTACHMENTS) {
+        return "You can attach up to $COMPOSER_MAX_ATTACHMENTS files per message or question response."
+    }
+    val imageBytes = attachments.sumOf { attachment ->
+        val isImage = attachment.kind == AttachmentKind.IMAGE ||
+            attachment.mimeType?.lowercase(Locale.ROOT) in PROVIDER_IMAGE_MIME_TYPES
+        if (isImage) attachment.sizeBytes ?: 0L else 0L
+    }
+    return if (imageBytes > COMPOSER_MAX_TOTAL_IMAGE_BYTES) PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE else null
+}
+
 /** Exact RN alert titles from `apps/mobile/src/state/use-composer-attachment-actions.ts`. */
 const val ALERT_TITLE_ATTACH_MEDIA: String = "Could not attach photo or video"
 const val ALERT_TITLE_ATTACH_FILE: String = "Could not attach file"
