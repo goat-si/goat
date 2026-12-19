@@ -49,3 +49,7 @@ w11f_board_join	Join board
 w11f_board_handoff_details	Handoff details
 w11f_board_open_thread	Open thread
 w11f_board_back	Back
+w11f_board_manage_live_work	Manage live work
+w11f_board_stop	Stop
+w11f_board_force_stop	Force stop
+w11f_board_dismiss	Dismiss

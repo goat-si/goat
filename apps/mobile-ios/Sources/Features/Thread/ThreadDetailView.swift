@@ -32,7 +32,7 @@ public struct ThreadDetailView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
+        ThreadComposerColumn {
             ZStack(alignment: .bottomTrailing) {
                 feedBody
 
@@ -48,13 +48,19 @@ public struct ThreadDetailView: View {
             .overlay(alignment: .top) {
                 findBar
             }
-
+        } pending: {
             // Pending approvals and questions hook (lane s7 owns ThreadPendingRequestsView).
             ThreadPendingRequestsView(viewModel: viewModel)
-
+        } composer: {
             Divider().overlay(palette.border.color)
 
-            ThreadComposerBarView(viewModel: viewModel) {
+            // Composer hooks (P8B1-03, P8B1-11). Media Studio comes from the composer's own navigator read (#6652);
+            // Status, Fork and Clear stay nil until their screens and client calls exist, which hides their rows.
+            ThreadComposerBarView(
+                viewModel: viewModel,
+                onOpenBoard: composerBoardOpener,
+                onOpenSideChat: sideChatOpener
+            ) {
                 scrolledMessageID = viewModel.messages.last?.id
                 viewModel.markJumpedToBottom()
             }
@@ -126,6 +132,25 @@ public struct ThreadDetailView: View {
         )
     }
 
+    /// The shell's destinations for this thread's project (View PR needs it, RN `useOpenPullRequest`).
+    private var resolvedDestinations: ThreadChromeDestinations {
+        destinations.resolved(projectId: chrome.snapshot.projectId)
+    }
+
+    /// RN `onOpenBoard: board?.open` (`ThreadComposer.tsx:373`): /board exists only while the thread has a board.
+    private var composerBoardOpener: (() -> Void)? {
+        guard ThreadHeaderLogic.composerOpensBoard(
+            snapshot: chrome.snapshot,
+            available: chrome.available(with: resolvedDestinations)
+        ) else { return nil }
+        return { chrome.perform(.openBoard, destinations: resolvedDestinations, messages: viewModel.messages) }
+    }
+
+    /// RN opens the side chat a /side or /btw started (`useSideChatCommand.ts`, `useOpenLinkedThread.ts:21-34`).
+    private var sideChatOpener: ((ThreadSummary) -> Void)? {
+        destinations.openThread.map { open in { child in open(child.id) } }
+    }
+
     private var navigationTitle: String {
         if case .loaded(let detail) = viewModel.loadState {
             return ThreadHeaderLogic.title(snapshot: chrome.snapshot, threadTitle: detail.summary.title)
@@ -157,7 +182,7 @@ public struct ThreadDetailView: View {
 
     @ToolbarContentBuilder
     private var headerToolbar: some ToolbarContent {
-        let available = chrome.available(with: destinations)
+        let available = chrome.available(with: resolvedDestinations)
         let snapshot = chrome.snapshot
         let layout = headerLayout
         ThreadHeaderToolbar(
@@ -168,7 +193,7 @@ public struct ThreadDetailView: View {
             tint: palette.foreground.color,
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
             onAction: { action in
-                chrome.perform(action, destinations: destinations, messages: viewModel.messages)
+                chrome.perform(action, destinations: resolvedDestinations, messages: viewModel.messages)
             }
         )
     }
@@ -177,7 +202,7 @@ public struct ThreadDetailView: View {
     @ViewBuilder
     private var findBar: some View {
         if let find = chrome.findViewModel {
-            let available = chrome.available(with: destinations)
+            let available = chrome.available(with: resolvedDestinations)
             ConversationFindBarView(
                 viewModel: find,
                 placeholder: "Find in thread",

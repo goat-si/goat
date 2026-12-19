@@ -53,7 +53,7 @@ public final class LibraryTabModel {
     /// nil while not loaded (no session yet), as RN `Goat2PhoneCapabilitiesState.loaded == false`.
     public private(set) var capabilities: [String]?
     public private(set) var capabilitiesMachineID: String?
-    private var localChoice: (sharedID: String?, machineID: String)?
+    private var localChoice: (sharedID: String?, revision: UInt64, machineID: String)?
     private let store: any LibraryMachineStore
     private var projectGeneration: UInt64 = 0
     private var capabilityGeneration: UInt64 = 0
@@ -111,17 +111,29 @@ public final class LibraryTabModel {
 
     /// RN resolution (`LibraryTabScreen.tsx:154-185`): a Library pick made under the current shared
     /// selection, else the shared selection, else the last Library machine, else the first ordered one.
-    public func activeMachine(in machines: [MachineSummary], sharedID: String?) -> MachineSummary? {
-        let local = localChoice.flatMap { $0.sharedID == sharedID ? $0.machineID : nil }
+    /// \`revision\` is the shared selection's revision (RN selectionRevision): a pick made under an earlier one is gone.
+    public func activeMachine(
+        in machines: [MachineSummary],
+        sharedID: String?,
+        revision: UInt64 = 0,
+        threads: [ThreadSummary] = []
+    ) -> MachineSummary? {
+        let local = localChoice.flatMap { $0.sharedID == sharedID && $0.revision == revision ? $0.machineID : nil }
         let candidate = local ?? sharedID
         return machines.first(where: { $0.id == candidate })
             ?? machines.first(where: { $0.id == lastMachineID })
-            ?? Self.orderedMachines(machines).first
+            ?? Self.firstInFleetOrder(machines, threads: threads)
+    }
+
+    /// RN takes the first of the same ordered list the Machines sheet shows (LibraryTabScreen.tsx:162-182).
+    nonisolated static func firstInFleetOrder(_ machines: [MachineSummary], threads: [ThreadSummary]) -> MachineSummary? {
+        let first = FleetModel.libraryOrder(FleetMachineSummary.fleet(from: machines, threads: threads)).first
+        return machines.first(where: { $0.id == first?.environmentId })
     }
 
     /// A pick in Library's Machines sheet stays Library's own and becomes its last machine.
-    public func chooseMachine(_ id: String, sharedID: String?) {
-        localChoice = (sharedID, id)
+    public func chooseMachine(_ id: String, sharedID: String?, revision: UInt64 = 0) {
+        localChoice = (sharedID, revision, id)
         lastMachineID = id
         store.setLastMachineID(id)
     }

@@ -74,6 +74,48 @@ public struct SettingsMachineDetailPage: View {
                         Text("Hub role")
                     }
                 }
+                if model.showsRoutes {
+                    Section {
+                        ForEach(model.routes) { route in
+                            HStack(spacing: 16) {
+                                Image(systemName: route.symbol)
+                                    .font(.body)
+                                    .foregroundStyle(palette.icon.color)
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 8) {
+                                        Text(route.label).font(.body).foregroundStyle(palette.foreground.color).lineLimit(1)
+                                        if route.inUse {
+                                            Text("In use")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(palette.statusOnline.color)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(palette.statusOnline.color.opacity(0.14), in: Capsule())
+                                        }
+                                    }
+                                    if let address = route.address {
+                                        Text(address).font(.subheadline).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                                    }
+                                }
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(route.accessibilityLabel)
+                            .listRowBackground(palette.groupedCard.color)
+                        }
+                        if model.showsAddRoute {
+                            Button(action: model.addRoute) {
+                                Label(model.addRouteTitle, systemImage: "plus")
+                                    .font(.body)
+                                    .foregroundStyle(palette.foreground.color)
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(palette.groupedCard.color)
+                        }
+                    } header: {
+                        Text("Routes")
+                    }
+                }
                 if let note = model.manageNote {
                     Section {
                         Text(note).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)

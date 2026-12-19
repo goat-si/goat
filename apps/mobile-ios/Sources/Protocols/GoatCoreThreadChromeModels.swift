@@ -143,6 +143,9 @@ public enum ThreadSideChatRole: Sendable, Equatable, Hashable {
 /// Everything the thread screen's chrome reads from the host, one snapshot per thread.
 public struct ThreadChromeSnapshot: Sendable, Equatable {
     public var threadID: String
+    /// The thread's project (RN `useThreadShell().projectId`); opening the branch's pull request in the app needs it
+    /// (`useOpenPullRequest.ts`). Nil until the host answers or for a thread outside a project.
+    public var projectId: String?
     /// A new-task draft that has no thread yet (RN `draft`).
     public var isDraft: Bool
     /// RN `hasThread`: false until the first message creates the thread.
@@ -180,6 +183,7 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
 
     public init(
         threadID: String,
+        projectId: String? = nil,
         isDraft: Bool = false,
         hasThread: Bool = true,
         currentBranch: String? = nil,
@@ -204,6 +208,7 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
         followAvailable: Bool = false
     ) {
         self.threadID = threadID
+        self.projectId = projectId
         self.isDraft = isDraft
         self.hasThread = hasThread
         self.currentBranch = currentBranch

@@ -4,238 +4,283 @@ import Observation
 @Observable
 @MainActor
 public final class PullRequestsViewModel {
-    public let client: any GoatCoreClientProtocol
+    public let coordinator: PullRequestCoordinatorStore
 
-    public var stateFilter: PrStateFilterOption = .all
-    public var watchedOnly: Bool = false
     public var searchQuery: String = ""
-    public var selectedPrID: String?
-    public var selectedMergeMethod: PrMergeMethod = .squash
-    public var reviewFeedbackDraft: String = ""
-    public var pendingConfirmation: PendingPrConfirmation?
+    public var selectedSavedViewID: String?
+    public var pendingConfirmation: PendingPullRequestListConfirmation?
+    public var activeAlert: PullRequestListAlert?
 
-    public private(set) var listState: PullRequestsLoadState = .idle
-    public private(set) var detailState: PullRequestDetailLoadState = .idle
-    public private(set) var isPerformingAction: Bool = false
-    public private(set) var actionMessage: String?
-    public private(set) var actionMessageTone: PrActionMessageTone = .neutral
-    public private(set) var actionMessagePrID: String?
+    public private(set) var loadState: PullRequestsListLoadState = .idle
+    public private(set) var isRefreshing: Bool = false
+    public private(set) var isLoadingMore: Bool = false
+    public private(set) var loadMoreError: String?
+    public private(set) var rawEntries: [PullRequestListEntry] = []
+    public private(set) var nextCursor: String?
+    public private(set) var environments: [PullRequestEnvironmentOption] = []
+    public private(set) var projects: [PullRequestProjectOption] = []
+    public private(set) var knownLabels: [String] = []
+    public private(set) var knownAuthors: [String] = []
+    public private(set) var labelColorsByLowercasedName: [String: String] = [:]
+    public private(set) var listErrors: [String] = []
+    public private(set) var hasProviders: Bool = true
+    public private(set) var hasLoadedOnce: Bool = false
+    public private(set) var busyEntryKey: String?
     public private(set) var lastExecutedSearchQuery: String = ""
-    public private(set) var lastKnownWatchedCount: Int?
+    public private(set) var lastLoadedFiltersDocument: PullRequestListFiltersDocument?
 
-    private var listGeneration: UInt64 = 0
-    private var detailGeneration: UInt64 = 0
-    private var lastLoadedSnapshot: PrSnapshot?
+    @ObservationIgnored private var listGeneration: UInt64 = 0
+    @ObservationIgnored private var facetsEnvironmentID: String?
 
-    public init(client: any GoatCoreClientProtocol) {
-        self.client = client
-    }
-
-    public var snapshot: PrSnapshot? {
-        if case .loaded(let snap) = listState { return snap }
-        return nil
-    }
-
-    public var activeDetail: PrDetailItem? {
-        if case .loaded(let detail) = detailState { return detail }
-        return nil
-    }
-
-    /// Feedback message scoped to the currently open PR detail sheet so a late action on another PR never leaks across sheets.
-    public var detailActionMessage: String? {
-        guard let message = actionMessage else { return nil }
-        if let ownerID = actionMessagePrID, ownerID != selectedPrID {
-            return nil
+    public init(
+        coordinator: PullRequestCoordinatorStore,
+        initialPage: PullRequestListPage? = nil
+    ) {
+        self.coordinator = coordinator
+        if let initialPage {
+            applyPage(initialPage, appending: false)
+            hasLoadedOnce = true
+            loadState = .loaded
         }
-        return message
     }
 
-    public var currentFilter: PrFilter {
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return PrFilter(
-            state: stateFilter.prState,
-            repo: nil,
-            watchedOnly: watchedOnly,
-            searchQuery: trimmed.isEmpty ? nil : trimmed
+    public convenience init(client: any GoatCoreClientProtocol) {
+        self.init(coordinator: PullRequestCoordinatorStore(client: client))
+    }
+
+    public var client: any GoatCoreClientProtocol {
+        coordinator.client
+    }
+
+    public var preferences: PullRequestPreferencesStore {
+        coordinator.preferences
+    }
+
+    public var selectedEnvironmentId: String? {
+        guard let stored = preferences.selectedEnvironmentId, !stored.isEmpty else { return nil }
+        if environments.isEmpty || environments.contains(where: { $0.id == stored }) {
+            return stored
+        }
+        return nil
+    }
+
+    public var activeControls: PullRequestListControls {
+        preferences.filtersDocument.controls(for: selectedEnvironmentId)
+    }
+
+    public var filteredEntries: [PullRequestListEntry] {
+        PullRequestFilterRules.filterList(
+            rawEntries,
+            controls: activeControls,
+            query: searchQuery,
+            environmentId: selectedEnvironmentId
         )
     }
 
-    /// Evaluates whether the active PR passes client-side mergeability & check safety guards.
-    public func mergeGuardFailureReason(for detail: PrDetailItem) -> String? {
-        let s = detail.summary
-        if s.state != .open {
-            return "PR #\(s.number) is \(s.state.rawValue.lowercased()) and cannot be merged."
-        }
-        if s.mergeable != .mergeable {
-            return "Merge blocked: \(s.mergeable.label)."
-        }
-        if s.checkRollup.state == .failing {
-            return "Merge blocked: \(s.checkRollup.failed) failing check(s)."
-        }
-        return nil
+    public var visibleProjects: [PullRequestProjectOption] {
+        guard let envID = selectedEnvironmentId else { return projects }
+        return projects.filter { $0.environmentId == envID }
     }
 
-    public func load(preserveActionMessage: Bool = false) async {
+    public var targetEnvironmentIDs: [String] {
+        environments
+            .filter { env in
+                if let selected = selectedEnvironmentId, env.id != selected { return false }
+                if let projEnv = activeControls.projectEnvironmentId, !projEnv.isEmpty, env.id != projEnv {
+                    return false
+                }
+                return true
+            }
+            .map(\.id)
+    }
+
+    public var connectedEnvironmentIDs: [String] {
+        let targets = Set(targetEnvironmentIDs)
+        return environments
+            .filter { targets.contains($0.id) && $0.isConnected }
+            .map(\.id)
+    }
+
+    public var hasMore: Bool {
+        nextCursor != nil
+    }
+
+    public var savedViewScope: PullRequestSavedViewScope {
+        PullRequestSavedViewScope(
+            environmentId: selectedEnvironmentId,
+            controls: activeControls,
+            query: searchQuery
+        )
+    }
+
+    public var emptyReason: PullRequestListEmptyReason {
+        if case .failed(let message) = loadState {
+            return .error(message)
+        }
+        if !listErrors.isEmpty {
+            return .error(listErrors.joined(separator: "\n"))
+        }
+        if environments.isEmpty && hasLoadedOnce {
+            return .connectEnvironment
+        }
+        if !targetEnvironmentIDs.isEmpty && connectedEnvironmentIDs.isEmpty {
+            return .environmentOffline
+        }
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedQuery.isEmpty && hasLoadedOnce && !hasProviders {
+            if let projectId = activeControls.projectId, !projectId.isEmpty {
+                return .unavailableForProject
+            }
+            return .noRepositories
+        }
+        if !trimmedQuery.isEmpty {
+            return .noSearchResults
+        }
+        return .noMatchingPullRequests
+    }
+
+    public func canMutateEntry(_ entry: PullRequestListEntry) -> Bool {
+        guard entry.canWrite else { return false }
+        if environments.isEmpty { return true }
+        return connectedEnvironmentIDs.contains(entry.environmentId)
+    }
+
+    // MARK: - Loading & Pagination
+
+    public func load(refresh: Bool = false) async {
         listGeneration &+= 1
         let gen = listGeneration
         let querySnapshot = searchQuery
-        let previousState = listState
-        listState = .loading
-        if !preserveActionMessage {
-            setActionMessage(nil, tone: .neutral)
+        let trimmedQuery = querySnapshot.trimmingCharacters(in: .whitespacesAndNewlines)
+        let previousState = loadState
+        lastLoadedFiltersDocument = preferences.filtersDocument
+        if !hasLoadedOnce {
+            loadState = .loading
         }
+        loadMoreError = nil
+
+        let request = PullRequestListRequest(
+            environmentId: selectedEnvironmentId,
+            controls: activeControls,
+            query: trimmedQuery,
+            cursor: nil,
+            limit: 30,
+            refresh: refresh
+        )
+
         do {
-            let next = try await client.loadPullRequests(filter: currentFilter)
+            let page = try await client.loadPullRequestList(request: request)
             if Task.isCancelled {
-                if gen == listGeneration {
-                    listState = lastLoadedSnapshot.map(PullRequestsLoadState.loaded) ?? .idle
-                }
+                restoreCancelledState(generation: gen, previousState: previousState)
                 return
             }
             guard gen == listGeneration else { return }
+            applyPage(page, appending: false)
             lastExecutedSearchQuery = querySnapshot
-            lastLoadedSnapshot = next
-            lastKnownWatchedCount = next.watchedCount
-            listState = .loaded(next)
+            hasLoadedOnce = true
+            loadState = .loaded
+            await hydrateMissingStats(for: page.items, generation: gen)
         } catch is CancellationError {
-            if gen == listGeneration {
-                listState = lastLoadedSnapshot.map(PullRequestsLoadState.loaded) ?? previousState
-                if case .loading = listState {
-                    listState = .idle
-                }
-            }
+            restoreCancelledState(generation: gen, previousState: previousState)
         } catch {
             if Task.isCancelled {
-                if gen == listGeneration {
-                    listState = lastLoadedSnapshot.map(PullRequestsLoadState.loaded) ?? .idle
-                }
+                restoreCancelledState(generation: gen, previousState: previousState)
                 return
             }
             guard gen == listGeneration else { return }
-            listState = .failed(error.localizedDescription)
+            loadState = .failed(error.localizedDescription)
         }
     }
 
-    public func selectStateFilter(_ filter: PrStateFilterOption) async {
-        stateFilter = filter
-        await load()
+    public func pullToRefresh() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+
+        var envIDs = connectedEnvironmentIDs.isEmpty ? targetEnvironmentIDs : connectedEnvironmentIDs
+        if envIDs.isEmpty, let selected = selectedEnvironmentId {
+            envIDs = [selected]
+        }
+        for envID in envIDs {
+            try? await client.invalidatePullRequests(environmentID: envID, reference: nil)
+        }
+        await load(refresh: true)
     }
 
-    public func toggleWatchedOnly() async {
-        watchedOnly.toggle()
-        await load()
-    }
+    public func loadMore(retry: Bool = false) async {
+        guard !isLoadingMore, let cursor = nextCursor else { return }
+        if !retry, loadMoreError != nil { return }
+        isLoadingMore = true
+        loadMoreError = nil
+        let gen = listGeneration
+        defer { isLoadingMore = false }
 
-    public func updateSearchQuery(_ query: String) async {
-        searchQuery = query
-        await load()
-    }
-
-    public func resetFilters() async {
-        stateFilter = .all
-        watchedOnly = false
-        searchQuery = ""
-        await load()
-    }
-
-    public func openDetail(prID: String) async {
-        detailGeneration &+= 1
-        let gen = detailGeneration
-        selectedPrID = prID
-        detailState = .loading
-        setActionMessage(nil, tone: .neutral)
+        let request = PullRequestListRequest(
+            environmentId: selectedEnvironmentId,
+            controls: activeControls,
+            query: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
+            cursor: cursor,
+            limit: 30,
+            refresh: false
+        )
         do {
-            let detail = try await client.loadPullRequestDetail(prID: prID)
-            guard gen == detailGeneration, selectedPrID == prID else { return }
-            detailState = .loaded(detail)
-        } catch {
-            guard gen == detailGeneration, selectedPrID == prID else { return }
-            detailState = .failed(error.localizedDescription)
-        }
-    }
-
-    public func closeDetail() {
-        detailGeneration &+= 1
-        selectedPrID = nil
-        detailState = .idle
-        pendingConfirmation = nil
-        reviewFeedbackDraft = ""
-    }
-
-    public func toggleWatch(prID: String, currentlyWatched: Bool) async {
-        let detailGen = detailGeneration
-        setActionMessage(nil, tone: .neutral)
-        do {
-            let updated = try await client.setPullRequestWatched(prID: prID, watched: !currentlyWatched)
-            setActionMessage(
-                updated.watched ? "Watching PR #\(updated.number)." : "Unwatched PR #\(updated.number).",
-                tone: .success,
-                prID: prID
-            )
-            await load(preserveActionMessage: true)
-            if selectedPrID == prID, detailGen == detailGeneration {
-                let detail = try await client.loadPullRequestDetail(prID: prID)
-                guard detailGen == detailGeneration, selectedPrID == prID else { return }
-                detailState = .loaded(detail)
-            }
-        } catch {
-            setActionMessage(error.localizedDescription, tone: .error, prID: prID)
-        }
-    }
-
-    public func requestMergeConfirmation() {
-        guard let detail = activeDetail else { return }
-        if let blocked = mergeGuardFailureReason(for: detail) {
-            setActionMessage(blocked, tone: .warning, prID: detail.summary.prID)
+            let page = try await client.loadPullRequestList(request: request)
+            guard gen == listGeneration else { return }
+            applyPage(page, appending: true)
+        } catch is CancellationError {
             return
+        } catch {
+            guard gen == listGeneration else { return }
+            loadMoreError = error.localizedDescription
         }
-        pendingConfirmation = .merge(
-            prID: detail.summary.prID,
-            number: detail.summary.number,
-            headSHA: detail.summary.headSHA,
-            method: selectedMergeMethod
+    }
+
+    // MARK: - Filter & View Controls
+
+    public func selectEnvironment(_ environmentId: String?) async {
+        preferences.selectEnvironment(environmentId)
+        await load()
+    }
+
+    public func updateControls(_ mutate: (inout PullRequestListControls) -> Void) async {
+        preferences.updateControls(for: selectedEnvironmentId, mutate)
+        await load()
+    }
+
+    public func resetFilters(clearEnvironment: Bool = false) async {
+        preferences.resetFilters(clearEnvironment: clearEnvironment)
+        await load()
+    }
+
+    public func applySavedView(_ view: PullRequestSavedView) async {
+        preferences.applySavedView(view)
+        selectedSavedViewID = view.id
+        searchQuery = view.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        await load()
+    }
+
+    public func filterSearchParams(for kind: GoatPullRequestFilterSearchParams.Kind) -> GoatPullRequestFilterSearchParams {
+        let suggestions: [String] = switch kind {
+        case .labels: knownLabels
+        case .authors: knownAuthors
+        case .references: []
+        }
+        return GoatPullRequestFilterSearchParams(
+            kind: kind,
+            environmentId: selectedEnvironmentId,
+            environmentIds: targetEnvironmentIDs,
+            suggestions: suggestions,
+            labelColors: labelColorsByLowercasedName
         )
     }
 
-    public func requestApproveConfirmation() {
-        guard let detail = activeDetail else { return }
-        pendingConfirmation = .approve(
-            prID: detail.summary.prID,
-            number: detail.summary.number,
-            headSHA: detail.summary.headSHA
-        )
-    }
+    // MARK: - Row Quick Actions
 
-    public func requestChangesConfirmation() {
-        guard let detail = activeDetail else { return }
-        let trimmed = reviewFeedbackDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            setActionMessage("Enter review feedback before requesting changes.", tone: .warning, prID: detail.summary.prID)
-            return
-        }
-        pendingConfirmation = .requestChanges(
-            prID: detail.summary.prID,
-            number: detail.summary.number,
-            headSHA: detail.summary.headSHA,
-            body: trimmed
-        )
-    }
-
-    public func requestCloseOrReopenConfirmation() {
-        guard let detail = activeDetail else { return }
-        if detail.summary.state == .closed {
-            pendingConfirmation = .reopen(
-                prID: detail.summary.prID,
-                number: detail.summary.number,
-                headSHA: detail.summary.headSHA
-            )
-        } else if detail.summary.state == .open || detail.summary.state == .draft {
-            pendingConfirmation = .close(
-                prID: detail.summary.prID,
-                number: detail.summary.number,
-                headSHA: detail.summary.headSHA
-            )
-        }
+    public func requestMutationConfirmation(
+        for entry: PullRequestListEntry,
+        mutation: PullRequestMutationAction
+    ) {
+        pendingConfirmation = PendingPullRequestListConfirmation(entry: entry, mutation: mutation)
     }
 
     public func cancelConfirmation() {
@@ -243,53 +288,164 @@ public final class PullRequestsViewModel {
     }
 
     public func confirmPendingAction() async {
-        guard let pending = pendingConfirmation, !isPerformingAction else { return }
+        guard let pending = pendingConfirmation else { return }
         pendingConfirmation = nil
-        isPerformingAction = true
-        let detailGen = detailGeneration
-        setActionMessage(nil, tone: .neutral)
-        defer { isPerformingAction = false }
+        await performMutation(entry: pending.entry, action: pending.mutation)
+    }
 
-        let prID: String
-        let action: PrActionKind
-        switch pending {
-        case .merge(let id, _, let sha, let method):
-            prID = id
-            action = .merge(method: method, expectedHeadSHA: sha)
-        case .approve(let id, _, let sha):
-            prID = id
-            action = .approve(expectedHeadSHA: sha)
-        case .requestChanges(let id, _, let sha, let body):
-            prID = id
-            action = .requestChanges(body: body, expectedHeadSHA: sha)
-        case .close(let id, _, let sha):
-            prID = id
-            action = .close(expectedHeadSHA: sha)
-        case .reopen(let id, _, let sha):
-            prID = id
-            action = .reopen(expectedHeadSHA: sha)
-        }
-
+    public func prepareRequestReview(for entry: PullRequestListEntry) async -> GoatPullRequestTarget? {
+        guard busyEntryKey == nil else { return nil }
+        busyEntryKey = entry.id
+        defer { busyEntryKey = nil }
         do {
-            let updated = try await client.performPullRequestAction(prID: prID, action: action)
-            if detailGen == detailGeneration, selectedPrID == prID {
-                detailState = .loaded(updated)
-                reviewFeedbackDraft = ""
+            let detail = try await client.loadPullRequestDetailV2(target: entry.target)
+            guard (detail.entry.state == .open || detail.entry.state == .draft),
+                  detail.capabilities.requestReviewers,
+                  detail.capabilities.canWrite
+            else {
+                activeAlert = PullRequestListAlert(
+                    title: "Couldn't update this \(entry.changeRequestSingular)",
+                    message: "Review requests aren't available for this \(entry.changeRequestSingular)."
+                )
+                return nil
             }
-            setActionMessage(
-                "Updated PR #\(updated.summary.number) (\(updated.summary.state.rawValue)).",
-                tone: .success,
-                prID: prID
-            )
-            await load(preserveActionMessage: true)
+            return entry.target
         } catch {
-            setActionMessage(error.localizedDescription, tone: .error, prID: prID)
+            activeAlert = PullRequestListAlert(
+                title: "Couldn't update this \(entry.changeRequestSingular)",
+                message: error.localizedDescription
+            )
+            return nil
         }
     }
 
-    private func setActionMessage(_ message: String?, tone: PrActionMessageTone, prID: String? = nil) {
-        actionMessage = message
-        actionMessageTone = message == nil ? .neutral : tone
-        actionMessagePrID = message == nil ? nil : prID
+    public func performMutation(entry: PullRequestListEntry, action: PullRequestMutationAction) async {
+        guard busyEntryKey == nil else { return }
+        busyEntryKey = entry.id
+        defer { busyEntryKey = nil }
+        do {
+            let detail = try await client.loadPullRequestDetailV2(target: entry.target)
+            guard detail.capabilities.canWrite else {
+                activeAlert = PullRequestListAlert(
+                    title: "Couldn't update this \(entry.changeRequestSingular)",
+                    message: "This action isn't available for this \(entry.changeRequestSingular)."
+                )
+                return
+            }
+            let updated = try await client.runPullRequestAction(target: entry.target, action: action)
+            replaceEntry(updated.entry)
+            coordinator.bumpRefresh(for: entry.target)
+        } catch {
+            activeAlert = PullRequestListAlert(
+                title: "Couldn't update this \(entry.changeRequestSingular)",
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    // MARK: - Internal Helpers
+
+    private func restoreCancelledState(generation: UInt64, previousState: PullRequestsListLoadState) {
+        guard generation == listGeneration else { return }
+        if hasLoadedOnce {
+            loadState = .loaded
+        } else if case .loading = previousState {
+            loadState = .idle
+        } else {
+            loadState = previousState
+        }
+    }
+
+    /// Hydrates diff counts for visible PR rows that arrived with `0+0` (RN `usePullRequestList.ts:272-298`).
+    private func hydrateMissingStats(for loadedEntries: [PullRequestListEntry], generation: UInt64) async {
+        let missing = Array(loadedEntries.filter { $0.additions == 0 && $0.deletions == 0 }.prefix(8))
+        guard !missing.isEmpty else { return }
+        let byEnv = Dictionary(grouping: missing, by: \.environmentId)
+        for (envID, envEntries) in byEnv {
+            let refs = envEntries.map {
+                PullRequestReference(projectId: $0.projectId, repository: $0.repository, number: $0.number, host: $0.host)
+            }
+            guard let stats = try? await client.loadPullRequestListStats(environmentID: envID, refs: refs),
+                  generation == listGeneration,
+                  !stats.isEmpty else { continue }
+            rawEntries = rawEntries.map { item in
+                let ref = PullRequestReference(projectId: item.projectId, repository: item.repository, number: item.number, host: item.host)
+                guard item.environmentId == envID, let counts = stats[ref.key] else { return item }
+                return PullRequestListEntry(
+                    environmentId: item.environmentId, environmentLabel: item.environmentLabel,
+                    projectId: item.projectId, projectName: item.projectName, repository: item.repository,
+                    number: item.number, host: item.host, providerName: item.providerName,
+                    changeRequestSingular: item.changeRequestSingular, changeRequestPlural: item.changeRequestPlural,
+                    shortLabel: item.shortLabel, title: item.title, url: item.url, state: item.state,
+                    isDraft: item.isDraft, mergeability: item.mergeability, author: item.author,
+                    headBranch: item.headBranch, baseBranch: item.baseBranch, headSha: item.headSha,
+                    labels: item.labels, checksState: item.checksState, reviewDecision: item.reviewDecision,
+                    viewerReviewRequested: item.viewerReviewRequested, viewerIsAuthor: item.viewerIsAuthor,
+                    additions: counts.additions, deletions: counts.deletions,
+                    changedFiles: counts.changedFiles > 0 ? counts.changedFiles : item.changedFiles,
+                    stack: item.stack, createdAtMs: item.createdAtMs, updatedAtMs: item.updatedAtMs, canWrite: item.canWrite
+                )
+            }
+        }
+    }
+
+    private func applyPage(_ page: PullRequestListPage, appending: Bool) {
+        if appending {
+            var existingKeys = Set(rawEntries.map(\.id))
+            for item in page.items where existingKeys.insert(item.id).inserted {
+                rawEntries.append(item)
+            }
+        } else {
+            rawEntries = page.items
+            environments = page.environments
+            projects = page.projects
+            listErrors = page.errors
+            hasProviders = page.hasProviders
+        }
+        nextCursor = page.nextCursor
+        mergeFacets(from: page)
+    }
+
+    private func mergeFacets(from page: PullRequestListPage) {
+        let envID = selectedEnvironmentId
+        let reset = facetsEnvironmentID != envID
+        facetsEnvironmentID = envID
+
+        var labels = reset ? [] : knownLabels
+        var authors = reset ? [] : knownAuthors
+        var colors = reset ? [:] : labelColorsByLowercasedName
+
+        for item in page.labelFacets {
+            labels.append(item.name)
+            if let color = item.color, !color.isEmpty {
+                colors[item.name.lowercased()] = color
+            }
+        }
+        for entry in page.items {
+            for label in entry.labels {
+                labels.append(label.name)
+                if let color = label.color, !color.isEmpty {
+                    colors[label.name.lowercased()] = color
+                }
+            }
+            if let login = entry.author?.login, !login.isEmpty {
+                authors.append(login)
+            }
+        }
+        authors.append(contentsOf: page.authorFacets)
+
+        knownLabels = PullRequestListFormatting.distinctIgnoringCase(labels).sorted {
+            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+        }
+        knownAuthors = PullRequestListFormatting.distinctIgnoringCase(authors).sorted {
+            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+        }
+        labelColorsByLowercasedName = colors
+    }
+
+    private func replaceEntry(_ updated: PullRequestListEntry) {
+        if let idx = rawEntries.firstIndex(where: { $0.id == updated.id }) {
+            rawEntries[idx] = updated
+        }
     }
 }

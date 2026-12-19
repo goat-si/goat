@@ -21,7 +21,13 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, GoatRichContentHost by PreviewRichContentHost(), PullRequestCoreCalls by PreviewPullRequestCalls() {
+) : GoatCoreClient,
+    GoatRichContentHost by PreviewRichContentHost(),
+    PullRequestCoreCalls by PreviewPullRequestCalls(),
+    GitHostCalls by PreviewGitHostCalls(),
+    NotesHostCalls by PreviewNotesHostCalls(),
+    MediaHostCalls by PreviewMediaHostCalls(),
+    ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
 
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 
@@ -411,17 +417,17 @@ class PreviewGoatCoreClient(
     }
 
     override suspend fun setThemeId(themeId: String): CoreActionResult {
-        val id = AppPreferences.normalizeThemeId(themeId)
-        _preferences.update { it.copy(themeId = id, dynamicColorEnabled = id == AppPreferences.MATERIAL_YOU_THEME_ID) }
+        _preferences.update { it.withThemeId(themeId) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
+        _preferences.update { it.withThemeIdForAppearance(darkTheme, themeId) }
         return CoreActionResult.Accepted
     }
 
     override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        _preferences.update { cur ->
-            val id = if (enabled) AppPreferences.MATERIAL_YOU_THEME_ID
-            else if (cur.themeId == AppPreferences.MATERIAL_YOU_THEME_ID) AppPreferences.DEFAULT_THEME_ID else cur.themeId
-            cur.copy(themeId = id, dynamicColorEnabled = enabled)
-        }
+        _preferences.update { it.withDynamicColorEnabled(enabled) }
         return CoreActionResult.Accepted
     }
 

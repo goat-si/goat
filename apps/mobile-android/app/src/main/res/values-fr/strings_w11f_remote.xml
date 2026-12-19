@@ -18,6 +18,10 @@
     <string name="w11f_device_shut_down">Éteindre l\'appareil</string>
     <string name="w11f_device_connecting">Connexion à l\'appareil...</string>
     <string name="w11f_device_retry">Réessayer</string>
+    <string name="w11f_device_retry_host">Réessayer %1$s</string>
+    <string name="w11f_device_check_tool_versions">Vérifier les versions des outils de l\'appareil</string>
+    <string name="w11f_device_tool_versions">Versions des outils de l\'appareil</string>
+    <string name="w11f_device_reload_stream">Recharger le flux</string>
     <string name="w11f_remote_computer_use_active">Contrôle de l\'ordinateur actif</string>
     <string name="w11f_remote_controlling_target">Contrôle de %1$s</string>
     <string name="w11f_remote_stopping_ellipsis">Arrêt…</string>

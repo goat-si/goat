@@ -74,8 +74,13 @@ final class ThreadChromeLogicTests: XCTestCase {
 
     func testUnwiredDestinationsLeaveTheHeader() {
         let items = ThreadHeaderLogic.items(snapshot: loaded(), layout: .phone, available: [.findInThread])
-        XCTAssertEqual(items, [.git, .threadActions])
-        XCTAssertEqual(ThreadHeaderLogic.items(snapshot: loaded(), layout: .phone, available: []), [.git])
+        // P7T1b-05: a Git menu whose rows cannot run anything stays out of the bar.
+        XCTAssertEqual(items, [.threadActions])
+        XCTAssertEqual(ThreadHeaderLogic.items(snapshot: loaded(), layout: .phone, available: []), [])
+        XCTAssertEqual(
+            ThreadHeaderLogic.items(snapshot: loaded(), layout: .phone, available: [.findInThread, .openReview]),
+            [.git, .threadActions]
+        )
     }
 
     func testUnwiredControlsRNWouldShowAreReportedAsWaiting() {

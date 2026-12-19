@@ -9,6 +9,7 @@ extension PreviewGoatCoreClient {
         try checkForcedError()
         return ThreadChromeSnapshot(
             threadID: threadID,
+            projectId: "proj-goat",
             currentBranch: "goat/thread-chrome",
             gitStatus: ThreadGitStatusSummary(
                 refName: "goat/thread-chrome",

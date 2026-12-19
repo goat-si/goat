@@ -7,7 +7,7 @@ import UIKit
 /// - iPhone: one stack over the selected tab, with the floating `WorkspaceMuseDock` that leaves while the
 ///   keyboard is up. Pages push over the whole screen, dock included.
 /// - iPad: `WorkspacePadShell`, the selected tab in the primary column and the workspace page in the detail.
-/// The account popover overlays every tab. RN has no connection banner here; degraded connections show as the
+/// The account popover overlays every tab. RN has no connection banner here; a lost connection shows as the
 /// quiet status pill beside the Threads wordmark.
 public struct WorkspaceShellView: View {
     @Environment(\.goatPalette) private var palette
@@ -80,17 +80,21 @@ public struct WorkspaceShellView: View {
             // Machines sheet (lane S1b). Library lists no "All machines" row (LibraryTabScreen.tsx:711).
             let surface = viewModel.selectedTab.machinePillSurface
             let fleetUI = viewModel.fleetUI
+            let sheet = MachinesSheetConfiguration.make(
+                surface: surface,
+                machines: viewModel.snapshot?.machines ?? [],
+                threads: viewModel.snapshot?.threads ?? [],
+                sharedSelection: fleetUI.selectedEnvironmentId,
+                librarySelection: viewModel.librarySelectedMachineID?(),
+                activeMachineID: viewModel.snapshot?.activeMachine?.id
+            )
             FleetSwitcherSheetView(
-                machines: FleetMachineSummary.fleet(
-                    from: viewModel.snapshot?.machines ?? [],
-                    threads: viewModel.snapshot?.threads ?? []
-                ),
-                selectedEnvironmentId: surface.allowsAllMachines
-                    ? fleetUI.selectedEnvironmentId
-                    : viewModel.librarySelectedMachineID?() ?? viewModel.snapshot?.activeMachine?.id,
+                machines: sheet.machines,
+                selectedEnvironmentId: sheet.selectedEnvironmentId,
                 pinnedIds: fleetUI.pinnedIds,
                 recentIds: fleetUI.recentIds,
-                allowAllOption: surface.allowsAllMachines,
+                allowAllOption: sheet.allowAllOption,
+                preserveOrder: sheet.preserveOrder,
                 onSelectMachine: { environmentID in
                     switch fleetUI.recordPick(environmentID, from: surface) {
                     case .shared(let machineID):
@@ -103,6 +107,7 @@ public struct WorkspaceShellView: View {
                             Task { await viewModel.selectMachine(id: machineID) }
                         }
                     case .allMachines, .ignored:
+                        // recordPick already cleared the shared pick, which Threads, Inbox and Bots filter on.
                         break
                     }
                 },
@@ -111,12 +116,15 @@ public struct WorkspaceShellView: View {
             )
             .environment(\.goatPalette, palette)
         }
+        // RN `NewTerminalSheet`: a form sheet with its own title bar and close (`ModalSheet.tsx:26-31`), opened from the
+        // dock pill and the Terminals roster (`WorkspaceRootScreen.tsx:529,557-561`).
+        .sheet(isPresented: $viewModel.isNewTerminalLauncherPresented) {
+            NewTerminalSheetView(workspace: viewModel)
+                .environment(\.goatPalette, palette)
+        }
         .task {
             if case .idle = viewModel.loadState {
                 await viewModel.refresh()
-            }
-            if case .idle = viewModel.deviceSettings.settingsState, !viewModel.isBlockedByCutover {
-                await viewModel.loadDeviceSettings()
             }
         }
     }

@@ -162,7 +162,7 @@ public struct DecisionsRouteScreen: View {
                 client: workspace.client,
                 onRefresh: { await workspace.refresh() },
                 onOpenThread: { openThread(item) },
-                presentation: .focus
+                presentation: .decisions
             )
             if let error = viewModel.itemErrors[item.id] {
                 Text(error)

@@ -4,7 +4,8 @@ import XCTest
 
 /// Option A (one sheet, two stages) parity with RN `#6356` (`ThreadSettingsStages.tsx`, `ThreadSettingsModelStage.tsx`).
 final class ComposerPickerSheetTests: XCTestCase {
-    private let models = [
+    private var models: [ComposerModelOption] {
+        [
         ComposerModelOption(id: "claude-opus", displayName: "Claude Opus 4.6", providerLabel: "Anthropic"),
         ComposerModelOption(
             id: "claude-haiku",
@@ -12,16 +13,36 @@ final class ComposerPickerSheetTests: XCTestCase {
             providerLabel: "Anthropic",
             supportsReasoningEffort: false
         ),
-        ComposerModelOption(id: "gpt-astra", displayName: "GPT-6.3 Astra", providerLabel: "OpenAI"),
+        ComposerModelOption(
+            id: "gpt-astra",
+            displayName: "GPT-6.3 Astra",
+            providerLabel: "OpenAI",
+            optionDescriptors: [Self.serviceTier, Self.persistence]
+        ),
         ComposerModelOption(id: "gemini-neon", displayName: "Gemini 4 Neon", providerLabel: "Google"),
     ]
+    }
+
+    private static let serviceTier = ProviderOptionDescriptor.select(
+        id: "serviceTier",
+        label: "Service Tier",
+        options: [
+            ProviderOptionChoice(id: "default", label: "Standard", isDefault: true),
+            ProviderOptionChoice(id: "fast", label: "Fast", description: "1.5x faster"),
+            ProviderOptionChoice(id: "ultrafast", label: "Ultrafast", description: "Even faster, more expensive"),
+        ],
+        currentValue: "default"
+    )
+    private static let persistence = ProviderOptionDescriptor.boolean(
+        id: "persistenceMode",
+        label: "Persistence",
+        currentValue: false
+    )
 
     private let traits: [String: ComposerModelTraits] = [
         "gpt-astra": ComposerModelTraits(
             effortLevels: [.low, .medium, .high],
             defaultEffort: .medium,
-            speedLevels: [.standard, .fast, .ultrafast],
-            supportsPersistent: true,
             isDefault: true
         ),
     ]
@@ -29,16 +50,29 @@ final class ComposerPickerSheetTests: XCTestCase {
     private func makeState(
         modelID: String = "claude-opus",
         effort: ReasoningEffortLevel = .high,
-        mode: AgentExecutionMode = .auto,
+        selections: [ProviderOptionSelection] = [],
         extras: ComposerPickerExtras = ComposerPickerExtras()
     ) -> ComposerPickerState {
         let label = models.first { $0.id == modelID }?.displayName ?? modelID
         return ComposerPickerState(
             models: models,
-            config: ComposerConfiguration(modelID: modelID, modelLabel: label, effort: effort, mode: mode),
+            config: ComposerConfiguration(
+                modelID: modelID,
+                modelLabel: label,
+                effort: effort,
+                optionSelections: selections
+            ),
             traits: traits,
             extras: extras
         )
+    }
+
+    private func fastSelection(_ id: String = "fast") -> ProviderOptionSelection {
+        ProviderOptionSelection(id: "serviceTier", value: .string(id))
+    }
+
+    private func persistentSelection(_ on: Bool = true) -> ProviderOptionSelection {
+        ProviderOptionSelection(id: "persistenceMode", value: .bool(on))
     }
 
     func testOpensOnCompactEffortStageAndExpandsAndCollapsesTheSameSheet() {
@@ -93,7 +127,7 @@ final class ComposerPickerSheetTests: XCTestCase {
         var state = makeState(
             modelID: "gpt-astra",
             effort: .high,
-            extras: ComposerPickerExtras(speed: .fast, isPersistent: true)
+            selections: [fastSelection(), persistentSelection()]
         )
         XCTAssertEqual(state.models.filter(state.isSelected).map(\.id), ["gpt-astra"])
 
@@ -101,8 +135,8 @@ final class ComposerPickerSheetTests: XCTestCase {
         XCTAssertEqual(state.config.modelID, "claude-haiku")
         XCTAssertEqual(state.config.modelLabel, "Claude Haiku 4.5")
         XCTAssertEqual(state.models.filter(state.isSelected).map(\.id), ["claude-haiku"])
-        XCTAssertEqual(state.extras.speed, .standard, "Speed falls back to Standard when the model has no speed choices")
-        XCTAssertFalse(state.extras.isPersistent, "Persistent turns off when the model cannot persist")
+        XCTAssertEqual(state.speedLevel, .standard, "Speed falls back to Standard when the model has no speed choices")
+        XCTAssertFalse(state.isPersistent, "Persistent turns off when the model cannot persist")
 
         // Max is not offered by Astra: the effort snaps to the model's default step.
         var maxed = makeState(modelID: "claude-opus", effort: .max)
@@ -136,30 +170,27 @@ final class ComposerPickerSheetTests: XCTestCase {
     }
 
     func testStandardSpeedStaysSilentOnTheRailAndBoltsAppearOnlyWhenFaster() {
-        let config = ComposerConfiguration(modelID: "gpt-astra", modelLabel: "GPT-6.3 Astra", effort: .high, mode: .auto)
-        let silent = ComposerRailPhrase(config: config, extras: ComposerPickerExtras(), supportsEffort: true)
+        let descriptors = [Self.serviceTier, Self.persistence]
+        let config = ComposerConfiguration(modelID: "gpt-astra", modelLabel: "GPT-6.3 Astra", effort: .high)
+        let silent = ComposerRailPhrase(config: config, descriptors: descriptors, supportsEffort: true)
         XCTAssertEqual(silent.boltCount, 0)
         XCTAssertEqual(silent.effortLabel, "High")
-        XCTAssertNil(silent.modeLabel, "Auto is the default mode and stays silent")
+        XCTAssertFalse(silent.accessibilityLabel.contains(" mode"))
         XCTAssertEqual(silent.accessibilityLabel, "Model GPT-6.3 Astra, effort High")
 
-        XCTAssertEqual(ComposerRailPhrase(config: config, extras: ComposerPickerExtras(speed: .fast), supportsEffort: true).boltCount, 1)
-        XCTAssertEqual(
-            ComposerRailPhrase(config: config, extras: ComposerPickerExtras(speed: .ultrafast), supportsEffort: true).boltCount,
-            2
-        )
+        var fast = config
+        fast.optionSelections = [fastSelection()]
+        XCTAssertEqual(ComposerRailPhrase(config: fast, descriptors: descriptors, supportsEffort: true).boltCount, 1)
+        var ultra = config
+        ultra.optionSelections = [fastSelection("ultrafast")]
+        XCTAssertEqual(ComposerRailPhrase(config: ultra, descriptors: descriptors, supportsEffort: true).boltCount, 2)
 
-        var planConfig = config
-        planConfig.mode = .plan
-        let persistent = ComposerRailPhrase(
-            config: planConfig,
-            extras: ComposerPickerExtras(isPersistent: true),
-            supportsEffort: true
-        )
-        XCTAssertEqual(persistent.effortLabel, "∞", "∞ replaces the effort label only while Persistent")
-        XCTAssertEqual(persistent.modeLabel, "Plan")
+        var persistentConfig = config
+        persistentConfig.optionSelections = [persistentSelection()]
+        let persistent = ComposerRailPhrase(config: persistentConfig, descriptors: descriptors, supportsEffort: true)
+        XCTAssertEqual(persistent.effortLabel, "∞", "infinity replaces the effort label only while Persistent")
 
-        let plain = ComposerRailPhrase(config: config, extras: ComposerPickerExtras(), supportsEffort: false)
+        let plain = ComposerRailPhrase(config: config, descriptors: descriptors, supportsEffort: false)
         XCTAssertNil(plain.effortLabel, "Models without reasoning show no effort label")
     }
 
@@ -167,19 +198,19 @@ final class ComposerPickerSheetTests: XCTestCase {
         var opus = makeState(modelID: "claude-opus")
         XCTAssertFalse(opus.showsPersistentButton)
         opus.togglePersistent()
-        XCTAssertFalse(opus.extras.isPersistent)
+        XCTAssertFalse(opus.isPersistent)
 
         var astra = makeState(modelID: "gpt-astra", effort: .high)
         XCTAssertTrue(astra.showsPersistentButton)
         astra.togglePersistent()
-        XCTAssertTrue(astra.extras.isPersistent)
+        XCTAssertTrue(astra.isPersistent)
         XCTAssertEqual(astra.effortTitle, "Persistent")
         XCTAssertTrue(astra.isSliderDimmed)
         XCTAssertFalse(astra.showsDefaultTag)
 
         // A commit on the dimmed slider leaves Persistent and applies the step (RN ReasoningStepSlider).
         astra.setEffort(.low)
-        XCTAssertFalse(astra.extras.isPersistent)
+        XCTAssertFalse(astra.isPersistent)
         XCTAssertEqual(astra.config.effort, .low)
         XCTAssertEqual(astra.effortTitle, "Low")
     }
@@ -187,21 +218,21 @@ final class ComposerPickerSheetTests: XCTestCase {
     func testSpeedControlAndOptionsDotFollowTheModelAndDefaults() {
         var opus = makeState(modelID: "claude-opus")
         XCTAssertFalse(opus.showsSpeedControl)
-        opus.setSpeed(.fast)
-        XCTAssertEqual(opus.extras.speed, .standard)
+        opus.setSpeed(choiceID: "fast")
+        XCTAssertEqual(opus.speedLevel, .standard)
 
         var astra = makeState(modelID: "gpt-astra", effort: .medium)
         XCTAssertTrue(astra.showsSpeedControl)
-        XCTAssertEqual(astra.availableSpeeds, [.standard, .fast, .ultrafast])
+        XCTAssertEqual(astra.speedMenu?.choices.map { $0.label }, ["Standard", "Fast", "Ultrafast"])
         XCTAssertTrue(astra.showsDefaultTag)
         XCTAssertTrue(astra.isDefaultModel(astra.models[2]))
-        astra.setSpeed(.ultrafast)
-        XCTAssertEqual(astra.extras.speed, .ultrafast)
+        astra.setSpeed(choiceID: "ultrafast")
+        XCTAssertEqual(astra.speedLevel, .ultrafast)
 
         XCTAssertFalse(astra.optionsDeviateFromDefault)
-        astra.setMode(.ask)
-        XCTAssertEqual(astra.config.mode, .ask)
-        XCTAssertTrue(astra.optionsDeviateFromDefault, "A non-default mode earns one quiet dot on the options corner")
+        astra.setRuntime(.approvalRequired)
+        XCTAssertEqual(astra.config.runtimeMode, .approvalRequired)
+        XCTAssertTrue(astra.optionsDeviateFromDefault, "A non-default runtime earns one quiet dot on the options corner")
     }
 
     func testSliderGeometryFillsFlushToTheRimAtMaxAndSnapsToTheNearestStop() {
@@ -238,36 +269,32 @@ final class ComposerPickerSheetTests: XCTestCase {
             saved.append(updated)
         }
         XCTAssertEqual(sheet.models.count, 4)
-        sheet.onSave(ComposerConfiguration(modelID: "gpt-astra"))
+        sheet.onChange(ComposerConfiguration(modelID: "gpt-astra"))
         XCTAssertEqual(saved.map(\.modelID), ["gpt-astra"])
     }
     func testSheetOpenedBeforeLoadFollowsTheLoadedThreadAndAnUntouchedCloseSavesNothing() {
-        // Opened while the thread is loading: empty catalog, default configuration.
         var session = ComposerPickerSession(models: [], config: ComposerConfiguration())
         XCTAssertEqual(session.state.config.modelID, "default")
 
-        // The thread loads while the sheet is open.
-        let loaded = ComposerConfiguration(modelID: "gpt-astra", modelLabel: "GPT-6.3 Astra", effort: .low, mode: .plan)
-        session.reconcile(models: models, config: loaded, traits: traits, extras: ComposerPickerExtras(speed: .fast))
+        var loaded = ComposerConfiguration(modelID: "gpt-astra", modelLabel: "GPT-6.3 Astra", effort: .low, runtimeMode: .approvalRequired)
+        loaded.optionSelections = [fastSelection()]
+        session.reconcile(models: models, config: loaded, traits: traits, extras: ComposerPickerExtras())
         XCTAssertEqual(session.state.config, loaded)
-        XCTAssertEqual(session.state.extras.speed, .fast)
+        XCTAssertEqual(session.state.speedLevel, .fast)
         XCTAssertEqual(session.state.models.count, 4)
 
-        // A refresh keeps the dock tab the person picked while that provider still exists.
         var browsing = session.state
         browsing.expand()
         browsing.selectTab(.provider("Google"))
-        session.update(browsing)
-        session.reconcile(models: models, config: loaded, traits: traits, extras: ComposerPickerExtras(speed: .fast))
+        XCTAssertNil(session.update(browsing), "Opening the model list is not a setting change")
+        session.reconcile(models: models, config: loaded, traits: traits, extras: ComposerPickerExtras())
         XCTAssertEqual(session.state.activeTab, .provider("Google"))
         XCTAssertEqual(session.state.stage, .models)
-        session.reconcile(models: Array(models.prefix(3)), config: loaded, traits: traits, extras: ComposerPickerExtras(speed: .fast))
+        session.reconcile(models: Array(models.prefix(3)), config: loaded, traits: traits, extras: ComposerPickerExtras())
         XCTAssertEqual(session.state.activeTab, .provider("OpenAI"), "A vanished provider falls back to the model's provider")
 
-        // Closing without an edit must not write the stale defaults (or anything) over the loaded thread.
-        let first = session.commit()
-        XCTAssertNil(first.config)
-        XCTAssertNil(first.extras)
+        XCTAssertFalse(session.hasUserEdits)
+        XCTAssertEqual(session.state.config, loaded, "Closing without an edit does not rewrite the loaded thread")
     }
 
     func testOnlyRealEditsSaveAndASecondCloseNeverSavesAgain() {
@@ -276,40 +303,32 @@ final class ComposerPickerSheetTests: XCTestCase {
             config: ComposerConfiguration(modelID: "claude-opus", modelLabel: "Claude Opus 4.6"),
             traits: traits
         )
-        // Navigation, search and favorites are not edits.
         var state = session.state
         state.expand()
         state.selectTab(.provider("OpenAI"))
         state.searchQuery = "astra"
         state.toggleFavorite(modelID: "gpt-astra")
-        session.update(state)
+        XCTAssertNil(session.update(state))
         XCTAssertFalse(session.hasUserEdits)
 
         state = session.state
         state.selectModel(id: "gpt-astra")
-        state.setSpeed(.fast)
-        session.update(state)
+        state.setSpeed(choiceID: "fast")
+        let saved = session.update(state)
         XCTAssertTrue(session.hasUserEdits)
+        XCTAssertEqual(saved?.modelID, "gpt-astra")
+        XCTAssertEqual(saved?.optionSelections, [fastSelection()])
 
-        // A parent refresh after an edit keeps the person's choice.
         session.reconcile(models: models, config: ComposerConfiguration(modelID: "claude-opus"), traits: traits, extras: ComposerPickerExtras())
-        XCTAssertEqual(session.state.config.modelID, "gpt-astra")
+        XCTAssertEqual(session.state.config.modelID, "claude-opus", "The open picker follows the parent, including a failed write rollback")
+        XCTAssertNil(session.update(session.state), "The same state is not saved twice")
 
-        let first = session.commit()
-        XCTAssertEqual(first.config?.modelID, "gpt-astra")
-        XCTAssertEqual(first.extras?.speed, .fast)
-        let second = session.commit()
-        XCTAssertNil(second.config, "Dismissal is idempotent")
-        XCTAssertNil(second.extras)
-
-        // Reverting an edit before closing saves nothing.
         var reverted = ComposerPickerSession(models: models, config: ComposerConfiguration(modelID: "claude-opus", modelLabel: "Claude Opus 4.6", effort: .high))
         var next = reverted.state
         next.setEffort(.low)
-        reverted.update(next)
+        XCTAssertEqual(reverted.update(next)?.effort, .low, "Effort applies on tap")
         next.setEffort(.high)
-        reverted.update(next)
-        XCTAssertNil(reverted.commit().config)
+        XCTAssertEqual(reverted.update(next)?.effort, .high, "Changing it back applies on tap too")
     }
 
     func testEffortTheModelDoesNotOfferStillPlacesTheThumbWithoutChangingTheSavedValue() {

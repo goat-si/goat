@@ -32,10 +32,6 @@ public struct BotsTabView: View {
             armRecovery()
         }
         .onDisappear { tabMounted = false }
-        .onChange(of: workspace.pendingBotsComposeNonce) { _, _ in
-            consumePendingCompose()
-        }
-        .task { consumePendingCompose() }
         .onChange(of: workspace.snapshot?.activeMachine?.id) { _, machineID in
             viewModel.computerID = machineID ?? ""
             if let sheet, sheet.openedOnMachineID != viewModel.computerID {
@@ -82,9 +78,11 @@ public struct BotsTabView: View {
                 Spacer(minLength: 0)
             } else {
             WorkspaceMachinePill(
-                machine: workspace.snapshot?.activeMachine,
+                machine: nil,
                 machines: machines,
-                needsYouCount: workspace.needsYouCount
+                selectedMachineName: MachinePillSelection.name(selectedID: workspace.fleetUI.selectedEnvironmentId, machines: machines),
+                needsYouCount: workspace.needsYouCount,
+                isActive: workspace.fleetUI.selectedEnvironmentId != nil
             ) {
                 if machines.isEmpty {
                     routes.openAddEnvironment()
@@ -177,12 +175,6 @@ public struct BotsTabView: View {
         viewModel.computerID = workspace.snapshot?.activeMachine?.id ?? ""
     }
 
-    private func consumePendingCompose() {
-        guard workspace.consumePendingBotsComposeRequest() else { return }
-        // RN Message GOAT pushes GoatBot with no member id (WorkspaceMuseDock.tsx:158-163).
-        routes.openGoatBot(BotsDockRoute.goatBotID)
-    }
-
     private var newBotContext: BotsNewBotContext {
         let machines = workspace.snapshot?.machines ?? []
         let active = workspace.snapshot?.activeMachine
@@ -232,8 +224,15 @@ public struct BotsTabView: View {
     @State private var newBotAlert: NewBotAlert?
 
     private func open(_ entry: BotRosterEntry) {
-        // RN selects GoatBot for every bot: no member id for the main bot (BotsTabScreen.tsx:495-510).
-        routes.openGoatBot(entry.kind == .main ? nil : entry.id)
+        // RN selects GoatBot for every bot: no member id for the main bot, and a member with no session thread names
+        // the roster's machine (BotsTabScreen.tsx:495-510).
+        let item = workspace.snapshot?.bots.first { $0.id == entry.id }
+        routes.openGoatBotRoute(BotsOpenRouting.goatBotRoute(
+            kind: entry.kind,
+            botID: entry.id,
+            hasSessionThread: item?.activeThreadID != nil,
+            rosterMachineID: workspace.snapshot?.activeMachine?.id
+        ))
     }
 
     private func recover(_ recovery: BotsRecoveryControl?) {

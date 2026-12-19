@@ -83,27 +83,28 @@ struct ThreadListShelfHeader: View {
     }
 }
 
-/// RN `ThreadListV2ShowMoreRow`: dashed "Show more (n)" and "Show less".
-struct ThreadListShowMoreRow: View {
+/// RN `ThreadListV2ShowMoreRow` (`thread-list-v2-group-rows.tsx:120-147`): dashed "Show more ({count})", "Loading" or
+/// "Load failed · Retry", then "Show less".
+struct ThreadListPagingRow: View {
     @Environment(\.goatPalette) private var palette
-    let hidden: Int
-    let canShowLess: Bool
+    let paging: ThreadListPaging
     let onMore: () -> Void
     let onLess: () -> Void
 
     var body: some View {
         VStack(spacing: 8) {
-            if hidden > 0 {
-                button("Show more (\(hidden))", action: onMore)
-                    .accessibilityHint("Show \(min(hidden, ThreadListPartition.settledPageCount)) more")
+            if let label = paging.label {
+                button(label, busy: paging.loading, action: onMore)
+                    .accessibilityHint(paging.loading || paging.failed ? ""
+                        : "Show \(min(paging.hidden, ThreadListPartition.pageCount)) more")
             }
-            if canShowLess { button("Show less", action: onLess) }
+            if paging.canShowLess { button("Show less", busy: false, action: onLess) }
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
     }
 
-    private func button(_ title: String, action: @escaping () -> Void) -> some View {
+    private func button(_ title: String, busy: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.caption.weight(.medium))
@@ -116,29 +117,8 @@ struct ThreadListShowMoreRow: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-/// RN's failed page button: "Load failed · Retry" in the dashed show-more style.
-struct ThreadListRetryRow: View {
-    @Environment(\.goatPalette) private var palette
-    let onRetry: () -> Void
-
-    var body: some View {
-        Button(action: onRetry) {
-            Text("Load failed · Retry")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(palette.foregroundMuted.color)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(palette.border.color, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .disabled(busy)
+        .opacity(busy ? 0.6 : 1)
     }
 }
 
