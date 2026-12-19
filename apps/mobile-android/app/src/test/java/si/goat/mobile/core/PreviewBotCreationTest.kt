@@ -20,6 +20,11 @@ class PreviewBotCreationTest {
     }
 
     @Test(expected = IllegalArgumentException::class)
+    fun malformedUploadIsRejected() {
+        PreviewBotCreation().upload(byteArrayOf(1, 2, 3), "image/png")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
     fun emptyUploadIsRejected() {
         PreviewBotCreation().upload(byteArrayOf(), "image/png")
     }
