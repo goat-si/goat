@@ -56,4 +56,17 @@ struct SettingsMemoryRouteTests {
         await model.load()
         #expect(model.state == .connected)
     }
+
+    @Test func connectedRouteRefreshesWhenTheHostSignalsAChange() async throws {
+        let client = PreviewGoatCoreClient()
+        let model = SettingsMemoryRouteViewModel(params: ["environmentId": "one"], machines: [online], client: client)
+        await model.load()
+        let original = try await client.readMemoryFile(environmentID: "one", path: "USER.md", includeHistory: false)
+        _ = try await client.removeMemoryFile(environmentID: "one", path: original.path, baseRevision: original.revision)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while model.snapshot?.files.isEmpty != true && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.snapshot?.files.isEmpty == true)
+        model.stop()
+    }
 }
