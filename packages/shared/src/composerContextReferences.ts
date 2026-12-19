@@ -25,6 +25,7 @@ import { unified } from "unified";
 import { capabilityRecordApp } from "./appContextId.ts";
 import { expandAssistantCitationsForProvider } from "./assistantCitations.ts";
 import { markdownLinksStartingBefore } from "./markdownLinkPrefix.ts";
+import { trimEndChars } from "@goat2/client/linear-text";
 
 /**
  * Canonical inline reference: `[label](goat-context://v1/<kind>/<contextId>)`, or the image
@@ -386,7 +387,7 @@ function formatComposerContextProviderPayload(record: KnownComposerContextRecord
       ];
       if (record.text.trim()) lines.push("comment:", indent(record.text.trim()));
       if (record.diff.trim()) {
-        lines.push(`${record.fenceLanguage ?? "diff"}:`, indent(record.diff.replace(/\n+$/, "")));
+        lines.push(`${record.fenceLanguage ?? "diff"}:`, indent(trimEndChars(record.diff, "\n")));
       }
       return lines.join("\n");
     }
