@@ -12,7 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetCoordinator
+import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
 import si.goat.mobile.navigation.GoatShellViewModel
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.theme.GoatPaletteTheme
@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
         val demoClient = DemoLaunch.clientFor(intent, app.coreClient.penChannel)
         activeCoreClient = demoClient ?: app.coreClient
         val client = activeCoreClient
+        attachSubscriptionUsageWidgetCoordinator(activity = this, coreClient = client)
         setContent {
             val preferences by client.preferences.collectAsStateWithLifecycle()
             val darkTheme = when (preferences.themeMode) {
@@ -48,11 +49,6 @@ class MainActivity : ComponentActivity() {
             }
 
             val workspaceContent: @Composable () -> Unit = {
-                SubscriptionUsageWidgetCoordinator(
-                    coreClient = client,
-                    preferences = preferences,
-                    darkTheme = darkTheme,
-                )
                 GoatWorkspaceApp(
                     coreClient = client,
                     cutoverStateFlow = app.cutoverMigrationState,

@@ -9,8 +9,12 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -54,6 +58,7 @@ import si.goat.mobile.features.usage.widget.publishUsageWidgetFromClient
  * unpaired snapshot publication, and active theme palette / Material You colors in snapshots
  * and RemoteViews.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class SubscriptionUsageWidgetCoordinatorAndThemeTest {
@@ -64,6 +69,7 @@ class SubscriptionUsageWidgetCoordinatorAndThemeTest {
 
     @Before
     fun setUp() {
+        Dispatchers.resetMain()
         context = ApplicationProvider.getApplicationContext()
         SubscriptionUsageWidgetStore.clear(context)
     }
@@ -231,14 +237,16 @@ class SubscriptionUsageWidgetCoordinatorAndThemeTest {
         assertNull(SubscriptionUsageWidgetStore.loadSnapshot(context))
         val intent = Intent(context, MainActivity::class.java).putExtra(DemoLaunch.EXTRA_DEMO, true)
         val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
-        shadowOf(Looper.getMainLooper()).idle()
+        try {
+            shadowOf(Looper.getMainLooper()).idle()
 
-        val published = SubscriptionUsageWidgetStore.loadSnapshot(context)
-        assertNotNull("MainActivity must publish a widget snapshot without opening UsageScreen", published)
-        assertNotNull(published?.theme)
-        assertEquals(SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl(), published?.url)
-
-        controller.pause().stop().destroy()
-        shadowOf(Looper.getMainLooper()).idle()
+            val published = SubscriptionUsageWidgetStore.loadSnapshot(context)
+            assertNotNull("MainActivity must publish a widget snapshot without opening UsageScreen", published)
+            assertNotNull(published?.theme)
+            assertEquals(SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl(), published?.url)
+        } finally {
+            controller.pause().stop().destroy()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 }

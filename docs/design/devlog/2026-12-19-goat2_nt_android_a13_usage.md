@@ -57,3 +57,29 @@ Bring native Android (`apps/mobile-android`) to full React Native parity (`origi
   - `NOT RUN: Android emulator / live device verification` (no Android emulator installed on lidge; UI and widget verified via headless Robolectric renders and unit tests).
   - `NOT RUN: Usage on a live GOAT 2 host` (live UniFFI usage client calls do not exist yet; routes are registered and show the standard not-attached state on `UnboundGoatCoreClient` and demo data on `PreviewGoatCoreClient`).
   - `NOT RUN: Live widget tap routing from launcher` (requires lane A1 `ACTION_VIEW` deep-link intake in `MainActivity`/`WorkspaceShell` which lane A1 owns; `SubscriptionUsageWidgetProvider` emits the sanitized `settings/usage?tab=limits` intent).
+
+## Pass-5 Follow-up (`goat2_nt_android_a13_usage_pass5`)
+
+- **Base & PR target**: `origin/goat2_native_android_trunk` (cut from `b592a305e5`, checked clean against `d8123ac490`).
+- **Scope**: Pass-5 rows owned by A13 (`N6-101`, `N6-104`, `N6-105` A13 half, `N6-106`, `N6-107`). `N6-114` (Material You neutral primary/focus/switch-track ink) left untouched pending owner decision.
+- **Red-first commits (one per row + verification/devlog)**:
+  1. `2d64931b78` — `N6-101`: gate `UsageFleetPane` actions (`Open Connections`, `Scan new QR`, `New thread`, thread rows, disconnected machine rows) on `navigator.canOpen`/`canDraw` via `resolveUsageFleetNavigationActions`, route `Scan new QR` to `SettingsEnvironmentNew` (`routeFor`/`preferRoute`), hide controls whose callback is `null`.
+  2. `654f18bf56` — `N6-106`: in `Fleet`/`Machine` scoped mode on `UsageTab.USAGE`, pull-to-refresh calls only `loadScopedUsageLedger` and binds `isRefreshing` to that active request; disable `PullToRefreshBox` and `refresh()` on `UsageTab.LIMITS` when no direct environment is visible (`hasVisibleDirectEnvironment == false`).
+  3. `540e12c06b` — `N6-107`: surface `state.isNotAttached` and `state.errorMessage` (with `Retry`) in `UsageAccountScreen` / `UsageAccountContent` via `resolveUsageAccountDisplayState` instead of conflating them with missing account copy.
+  4. `2b15ec0ee6` — `N6-105` (A13 half): add per-appearance `lightThemeId` and `darkThemeId` + `activeThemeId(darkTheme)` + `isMaterialYouActive(darkTheme, sdkInt)` on `AppPreferences`, `setThemeIdForAppearance` on `GoatCoreClient`, `SharedPreferencesAppPreferencesStore` persistence wired into `UnboundGoatCoreClient` from `GoatNativeApplication`, and per-appearance resolution in `MainActivity`. (12F half: wire `Settings -> Appearance` in `SettingsSuiteViewModel` / `SettingsPagesInterface`, row `N6-302`, to `GoatCoreClient.updateAppTheme` / `setThemeIdForAppearance`.)
+  5. `19879bb820` (+ `lifecycleScope` coordinator refinement) — `N6-104`: move widget publishing out of `UsageScreen`-only into Activity-lifecycle-scoped `attachSubscriptionUsageWidgetCoordinator` in `MainActivity` (immediate start/resume publish, workspace/preference reactive, 5-min foreground cadence, unpaired snapshot publication), carry active palette / Material You colors (`SubscriptionUsageWidgetTheme`) in `SubscriptionUsageWidgetSnapshot`, and apply them in `SubscriptionUsageWidgetProvider.buildRemoteViews`.
+- **Widget scheme hook**: `SubscriptionUsageWidgetProvider.defaultWidgetAppScheme()` centralizes the per-flavor scheme (`preview` -> `goat2-native`, `dev` -> `goat2-native-dev`, `production` -> `goat2`); lane A1's BuildConfig scheme field is not on `origin/goat2_native_android_trunk` yet (`d8123ac490`), so the hook comment marks the single line to swap once A1 lands it.
+- **Verification (fresh, `--no-daemon --max-workers=3`, shared lock `/tmp/goat2-android-gradle.lock`)**:
+  - `:app:testDebugUnitTest :app:assemblePreviewDebug` — exit 0
+    - `testPreviewDebugUnitTest`: **711 tests, 0 failures, 0 errors, 1 skipped** (95 suites)
+    - `contactSheetPreviewDebug`: **8 tests, 0 failures, 0 errors, 0 skipped** (8 suites; `UsageHeadlessRenderTest` generates 22 Light/Dark renders including `usage-account-not-attached-{light,dark}` and `usage-widget-grove-{light,dark}`)
+    - `testDevDebugUnitTest`: **711 tests, 0 failures, 0 errors, 1 skipped** (95 suites)
+    - `testProductionDebugUnitTest`: **711 tests, 0 failures, 0 errors, 1 skipped** (95 suites)
+    - `:app:assemblePreviewDebug`: passed
+  - `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`: **0 finding(s)**
+  - Largest touched file: `UsageViewModel.kt` (593 lines <= 600); zero edits to `WorkspaceShell`, tab bodies, `ThreadDetailScreen`, `ui/theme/`, `features/settingssuite/`, `values/strings.xml`, or Gradle dependencies.
+- **Independent Code Review**: pending fresh `antigravity / gemini-4-neon` (`thought_level: xhigh`) review (recorded after review completes).
+- **NOT RUN**:
+  - `NOT RUN: Android emulator / live device verification` (no Android emulator installed on lidge; UI, account error/not-attached states, and themed widgets verified via Robolectric unit tests and 22 headless Light/Dark renders).
+  - `NOT RUN: Usage on a live GOAT 2 host` (live UniFFI usage client calls are wired by M3-INT; `UnboundGoatCoreClient` exposes the standard not-attached state).
+  - `NOT RUN: Live widget tap routing from launcher and Settings -> Appearance picker` (owned by lanes A1 `N6-103` and 12F `N6-302` respectively).

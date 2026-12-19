@@ -23,18 +23,22 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
+import si.goat.mobile.core.AppPreferences
+import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.core.UsageWindowRequest
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider
 import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
+import si.goat.mobile.features.usage.widget.buildWidgetTheme
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.theme.GoatPaletteTheme
 import si.goat.mobile.ui.theme.GoatThemePaletteId
@@ -77,10 +81,12 @@ class UsageHeadlessRenderTest {
             val suffix = if (dark) "dark" else "light"
             produced += captureConnectedWalk(darkTheme = dark, suffix = suffix)
             produced += captureNotAttached(darkTheme = dark, suffix = suffix)
-            produced += captureWidget(darkTheme = dark, suffix = suffix)
+            produced += captureAccountNotAttached(darkTheme = dark, suffix = suffix)
+            produced += captureWidget(darkTheme = dark, suffix = suffix, themeId = AppPreferences.DEFAULT_THEME_ID, name = "usage-widget")
+            produced += captureWidget(darkTheme = dark, suffix = suffix, themeId = "grove", name = "usage-widget-grove")
         }
 
-        assertTrue("Expected 18 headless renders, got ${produced.size}", produced.size == 18)
+        assertTrue("Expected 22 headless renders, got ${produced.size}", produced.size == 22)
         produced.forEach { file ->
             assertTrue("Missing or empty render: ${file.path}", file.isFile && file.length() > 1024L)
         }
@@ -90,6 +96,7 @@ class UsageHeadlessRenderTest {
         client: GoatCoreClient,
         darkTheme: Boolean,
         paletteId: GoatThemePaletteId = GoatThemePaletteId.STOCK,
+        initialRoute: GoatRoute = checkNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsUsage)),
     ): Pair<org.robolectric.android.controller.ActivityController<MainActivity>, GoatNavigator> {
         val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
             .putExtra(DemoLaunch.EXTRA_DEMO, true)
@@ -104,8 +111,7 @@ class UsageHeadlessRenderTest {
             )
         }
         val navigator = GoatNavigator(GoatNavigationState(), registry)
-        val route = checkNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsUsage))
-        navigator.navigate(route)
+        navigator.navigate(initialRoute)
         activity.setContent {
             GoatPaletteTheme(paletteId = paletteId, darkTheme = darkTheme) {
                 GoatNavigationHost(navigator) {
@@ -190,7 +196,31 @@ class UsageHeadlessRenderTest {
         return file
     }
 
-    private fun captureWidget(darkTheme: Boolean, suffix: String): File {
+    private fun captureAccountNotAttached(darkTheme: Boolean, suffix: String): File {
+        val client = UnboundGoatCoreClient()
+        val route = checkNotNull(
+            GoatRoute.settingsPageRoute(
+                GoatRouteName.SettingsUsageAccount,
+                GoatRouteParams(mapOf("accountKey" to "codex:alex@goat.si")),
+            ),
+        )
+        val (controller, _) = mountUsageHost(client = client, darkTheme = darkTheme, initialRoute = route)
+        val metrics = Resources.getSystem().displayMetrics
+        ui.assertShows("Account")
+        ui.assertShows(GoatCoreClient.USAGE_NOT_ATTACHED_REASON)
+        val file = File(outputDir, "usage-account-not-attached-$suffix.png")
+        ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), file)
+        controller.pause().stop().destroy()
+        removeWindowsExcept(keep = null)
+        return file
+    }
+
+    private fun captureWidget(
+        darkTheme: Boolean,
+        suffix: String,
+        themeId: String,
+        name: String,
+    ): File {
         val baseContext = ApplicationProvider.getApplicationContext<android.content.Context>()
         val config = android.content.res.Configuration(baseContext.resources.configuration).apply {
             uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
@@ -209,11 +239,20 @@ class UsageHeadlessRenderTest {
         }
         val envs = (result as si.goat.mobile.core.CoreValueResult.Success).value.environments
         val nowMs = 1_797_645_300_000L // 5 min after observedAt (fresh)
+        val widgetTheme = buildWidgetTheme(
+            preferences = AppPreferences(
+                themeMode = AppThemeMode.SYSTEM,
+                lightThemeId = themeId,
+                darkThemeId = themeId,
+            ),
+            context = context,
+        )
         val snapshot = buildWidgetSnapshot(
             environments = envs,
             nowEpochMs = nowMs,
-            deepLinkUrl = "goat2://settings/usage?tab=limits",
+            deepLinkUrl = SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl(),
             zoneId = ZoneId.of("UTC"),
+            theme = widgetTheme,
         )
         val remoteViews = SubscriptionUsageWidgetProvider.buildRemoteViews(
             context = context,
@@ -235,7 +274,7 @@ class UsageHeadlessRenderTest {
         val canvas = Canvas(bitmap)
         canvas.drawColor(if (darkTheme) Color.rgb(22, 23, 26) else Color.rgb(241, 242, 244))
         view.draw(canvas)
-        val file = File(outputDir, "usage-widget-$suffix.png")
+        val file = File(outputDir, "$name-$suffix.png")
         ui.writePng(bitmap, file)
         return file
     }

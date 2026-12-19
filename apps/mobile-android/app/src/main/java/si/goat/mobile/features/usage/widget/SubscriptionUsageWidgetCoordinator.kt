@@ -2,18 +2,20 @@ package si.goat.mobile.features.usage.widget
 
 import android.content.Context
 import android.os.Build
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.platform.LocalContext
+import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import si.goat.mobile.core.AppPreferences
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
@@ -70,46 +72,37 @@ suspend fun publishUsageWidgetFromClient(
 }
 
 /**
- * App-scope coordinator mounted in [si.goat.mobile.MainActivity] (mirroring RN
+ * Attaches an Activity-lifecycle-scoped coordinator to [activity] (mirroring RN
  * `widgets/SubscriptionUsageCoordinator.tsx` in `App.tsx`) so the Android home-screen widget
- * publishes immediately on app start/resume, on workspace/theme changes, and every 5 minutes
- * while in the foreground without requiring the user to open `UsageScreen`.
+ * publishes immediately on start/resume, on workspace or theme preference changes, and every
+ * 5 minutes while in the foreground without requiring the user to open `UsageScreen`.
  */
-@Composable
-fun SubscriptionUsageWidgetCoordinator(
+fun attachSubscriptionUsageWidgetCoordinator(
+    activity: ComponentActivity,
     coreClient: GoatCoreClient,
-    preferences: AppPreferences,
-    darkTheme: Boolean,
     clock: () -> Long = { System.currentTimeMillis() },
     zoneId: ZoneId = ZoneId.systemDefault(),
-) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
-
-    LaunchedEffect(
-        coreClient,
-        workspace.connectionState,
-        workspace.hosts,
-        preferences,
-        darkTheme,
-        lifecycleOwner,
-    ) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (isActive) {
-                runCatching {
-                    publishUsageWidgetFromClient(
-                        context = context,
-                        coreClient = coreClient,
-                        preferences = preferences,
-                        nowEpochMs = clock(),
-                        zoneId = zoneId,
-                    )
-                }.onFailure { error ->
-                    if (error is CancellationException) throw error
+): Job = activity.lifecycleScope.launch {
+    activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        combine(
+            coreClient.workspace.map { it.connectionState to it.hosts }.distinctUntilChanged(),
+            coreClient.preferences,
+        ) { _, preferences -> preferences }
+            .collectLatest { preferences ->
+                while (isActive) {
+                    runCatching {
+                        publishUsageWidgetFromClient(
+                            context = activity,
+                            coreClient = coreClient,
+                            preferences = preferences,
+                            nowEpochMs = clock(),
+                            zoneId = zoneId,
+                        )
+                    }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                    }
+                    delay(WIDGET_REFRESH_INTERVAL_MS)
                 }
-                delay(WIDGET_REFRESH_INTERVAL_MS)
             }
-        }
     }
 }

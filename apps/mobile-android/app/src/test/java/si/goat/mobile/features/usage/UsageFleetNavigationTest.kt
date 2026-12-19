@@ -1,0 +1,104 @@
+package si.goat.mobile.features.usage
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+
+/**
+ * Pass-5 N6-101 pure navigation gating tests for [resolveUsageFleetNavigationActions].
+ */
+class UsageFleetNavigationTest {
+
+    @Test
+    fun emptyRegistryReturnsAllNullFleetNavigationActions() {
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        val actions = resolveUsageFleetNavigationActions(navigator)
+
+        assertNull(actions.onOpenConnections)
+        assertNull(actions.onOpenScanQr)
+        assertNull(actions.onOpenThread)
+        assertNull(actions.onNewThread)
+    }
+
+    @Test
+    fun trunkWorkspaceRegistryGatesNewThreadAndRoutesConnectionsAndScanQr() {
+        val registry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(
+                coreClient = PreviewGoatCoreClient(),
+                draftStore = ThreadDraftStore(),
+                isPreviewDemoActive = true,
+                lastOpenedThreadId = { null },
+            )
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        val actions = resolveUsageFleetNavigationActions(navigator)
+
+        // Draft route is undrawable on trunk -> New thread must be hidden.
+        assertNull(actions.onNewThread)
+
+        // Connections route is registered on trunk -> Open Connections works.
+        assertNotNull(actions.onOpenConnections)
+        actions.onOpenConnections!!.invoke()
+        assertEquals(GoatRoute.Connections, navigator.topRoute)
+
+        // SettingsEnvironmentNew is registered on trunk -> Scan new QR routes there with params.
+        assertNotNull(actions.onOpenScanQr)
+        actions.onOpenScanQr!!.invoke("env-hub")
+        val qrRoute = navigator.topRoute as? GoatRoute.SettingsPage
+        assertNotNull(qrRoute)
+        assertEquals(GoatRouteName.SettingsEnvironmentNew, qrRoute!!.name)
+        assertEquals("env-hub", qrRoute.params["routeFor"])
+        assertEquals("true", qrRoute.params["preferRoute"])
+
+        // Existing thread route is drawable -> Open thread works.
+        assertNotNull(actions.onOpenThread)
+        actions.onOpenThread!!.invoke("env-1", "thread-42")
+        assertEquals(
+            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "thread-42"))),
+            navigator.topRoute,
+        )
+    }
+
+    @Test
+    fun settingsEnvironmentsAndDraftRegistrationsRouteCleanlyWithOrWithoutSettingsRoot() {
+        val withoutSettingsRoot = GoatDestinationRegistry().apply {
+            register(GoatRouteName.SettingsEnvironments) {}
+            register(GoatRouteName.Thread) {}
+        }
+        val navDirect = GoatNavigator(GoatNavigationState(), withoutSettingsRoot)
+        val directActions = resolveUsageFleetNavigationActions(navDirect)
+        assertNotNull(directActions.onOpenConnections)
+        assertNotNull(directActions.onNewThread)
+
+        directActions.onOpenConnections!!.invoke()
+        assertEquals(GoatRouteName.SettingsEnvironments, navDirect.topRoute?.name)
+        assertEquals(1, navDirect.stack.size)
+
+        directActions.onNewThread!!.invoke()
+        assertTrue((navDirect.topRoute as? GoatRoute.Thread)?.target is GoatThreadTarget.Draft)
+
+        val withSettingsRoot = GoatDestinationRegistry().apply {
+            register(GoatRouteName.Settings) {}
+            register(GoatRouteName.SettingsEnvironments) {}
+        }
+        val navSettings = GoatNavigator(GoatNavigationState(), withSettingsRoot)
+        val settingsActions = resolveUsageFleetNavigationActions(navSettings)
+        settingsActions.onOpenConnections!!.invoke()
+        assertEquals(
+            listOf(GoatRouteName.Settings, GoatRouteName.SettingsEnvironments),
+            navSettings.stack.map { it.route.name },
+        )
+    }
+}

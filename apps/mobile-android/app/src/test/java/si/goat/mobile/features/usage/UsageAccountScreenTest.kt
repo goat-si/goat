@@ -1,27 +1,34 @@
 package si.goat.mobile.features.usage
 
 import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import java.time.Duration
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.resetMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.MainActivity
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.core.UsageLimitAccount
@@ -35,9 +42,15 @@ import si.goat.mobile.ui.theme.GoatNativeTheme
  * explicitly (with Retry on transient load failures) instead of misreporting them as
  * "This account is no longer reporting limits on the selected environments.".
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class UsageAccountScreenTest {
+
+    @Before
+    fun resetMainDispatcher() {
+        Dispatchers.resetMain()
+    }
 
     private val missingCopy = "This account is no longer reporting limits on the selected environments."
 
@@ -84,108 +97,92 @@ class UsageAccountScreenTest {
         )
     }
 
+    @OptIn(ExperimentalComposeUiApi::class)
     @Test
     fun accountContentRendersNotAttachedErrorWithRetryAndMissingStateAccurately() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        val activity = controller.get()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            lateinit var root: RootForTest
 
-        // 1. Not-attached state shows unavailable reason, not missing-account copy or Retry.
-        activity.setContent {
-            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
-                UsageAccountContent(
-                    detail = null,
-                    nowEpochMs = 1_797_645_300_000L,
-                    zoneId = ZoneId.of("UTC"),
-                    isLoading = false,
-                    isNotAttached = true,
-                    errorMessage = GoatCoreClient.USAGE_NOT_ATTACHED_REASON,
-                    onNavigateBack = {},
-                    onRetry = {},
-                )
+            var useScreenMode by mutableStateOf(false)
+            var currentNotAttached by mutableStateOf(true)
+            var currentError by mutableStateOf<String?>(GoatCoreClient.USAGE_NOT_ATTACHED_REASON)
+            var currentRetry by mutableStateOf<(() -> Unit)?>(null)
+            var retryClicks = 0
+
+            activity.setContent {
+                root = LocalView.current as RootForTest
+                GoatNativeTheme(darkTheme = false, dynamicColor = false) {
+                    if (useScreenMode) {
+                        UsageAccountScreen(
+                            coreClient = UnboundGoatCoreClient(),
+                            accountKey = "codex:alex",
+                            windowId = null,
+                            windowKind = null,
+                            environmentIds = null,
+                            onNavigateBack = {},
+                            clock = { 1_797_645_300_000L },
+                            zoneId = ZoneId.of("UTC"),
+                        )
+                    } else {
+                        UsageAccountContent(
+                            detail = null,
+                            nowEpochMs = 1_797_645_300_000L,
+                            zoneId = ZoneId.of("UTC"),
+                            isLoading = false,
+                            isNotAttached = currentNotAttached,
+                            errorMessage = currentError,
+                            onNavigateBack = {},
+                            onRetry = currentRetry,
+                        )
+                    }
+                }
             }
-        }
-        val notAttachedNodes = collectSemanticsNodes(activity.window.decorView)
-        assertTrue(hasText(notAttachedNodes, GoatCoreClient.USAGE_NOT_ATTACHED_REASON))
-        assertFalse(hasText(notAttachedNodes, missingCopy))
-        assertFalse(hasText(notAttachedNodes, "Retry"))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
 
-        // 2. Load error shows errorMessage + clickable Retry button, not missing-account copy.
-        var retryClicks = 0
-        activity.setContent {
-            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
-                UsageAccountContent(
-                    detail = null,
-                    nowEpochMs = 1_797_645_300_000L,
-                    zoneId = ZoneId.of("UTC"),
-                    isLoading = false,
-                    isNotAttached = false,
-                    errorMessage = "Could not load usage telemetry.",
-                    onNavigateBack = {},
-                    onRetry = { retryClicks += 1 },
-                )
-            }
-        }
-        val errorNodes = collectSemanticsNodes(activity.window.decorView)
-        assertTrue(hasText(errorNodes, "Could not load usage telemetry."))
-        assertFalse(hasText(errorNodes, missingCopy))
-        clickNodeWithText(errorNodes, "Retry")
-        assertEquals(1, retryClicks)
+            // 1. Not-attached state shows unavailable reason, not missing-account copy or Retry.
+            currentRetry = { retryClicks += 1 }
+            val notAttachedNodes = collectSemanticsNodes { root }
+            assertTrue(hasText(notAttachedNodes, GoatCoreClient.USAGE_NOT_ATTACHED_REASON))
+            assertFalse(hasText(notAttachedNodes, missingCopy))
+            assertFalse(hasText(notAttachedNodes, "Retry"))
 
-        // 3. Cleanly loaded with no matching account shows missing-account copy.
-        activity.setContent {
-            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
-                UsageAccountContent(
-                    detail = null,
-                    nowEpochMs = 1_797_645_300_000L,
-                    zoneId = ZoneId.of("UTC"),
-                    isLoading = false,
-                    isNotAttached = false,
-                    errorMessage = null,
-                    onNavigateBack = {},
-                )
-            }
-        }
-        val missingNodes = collectSemanticsNodes(activity.window.decorView)
-        assertTrue(hasText(missingNodes, missingCopy))
+            // 2. Load error shows errorMessage + clickable Retry button, not missing-account copy.
+            currentNotAttached = false
+            currentError = "Could not load usage telemetry."
+            currentRetry = { retryClicks += 1 }
+            val errorNodes = collectSemanticsNodes { root }
+            assertTrue(hasText(errorNodes, "Could not load usage telemetry."))
+            assertFalse(hasText(errorNodes, missingCopy))
+            clickNodeWithText(errorNodes, "Retry")
+            assertEquals(1, retryClicks)
 
-        // 4. End-to-end UsageAccountScreen with UnboundGoatCoreClient shows not-attached reason.
-        activity.setContent {
-            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
-                UsageAccountScreen(
-                    coreClient = UnboundGoatCoreClient(),
-                    accountKey = "codex:alex",
-                    windowId = null,
-                    windowKind = null,
-                    environmentIds = null,
-                    onNavigateBack = {},
-                    clock = { 1_797_645_300_000L },
-                    zoneId = ZoneId.of("UTC"),
-                )
-            }
-        }
-        val unboundNodes = collectSemanticsNodes(activity.window.decorView)
-        assertTrue(hasText(unboundNodes, GoatCoreClient.USAGE_NOT_ATTACHED_REASON))
-        assertFalse(hasText(unboundNodes, missingCopy))
+            // 3. Cleanly loaded with no matching account shows missing-account copy.
+            currentError = null
+            currentRetry = null
+            val missingNodes = collectSemanticsNodes { root }
+            assertTrue(hasText(missingNodes, missingCopy))
 
-        controller.pause().stop().destroy()
-        shadowOf(Looper.getMainLooper()).idle()
+            // 4. End-to-end UsageAccountScreen with UnboundGoatCoreClient shows not-attached reason.
+            useScreenMode = true
+            val unboundNodes = collectSemanticsNodes { root }
+            assertTrue(hasText(unboundNodes, GoatCoreClient.USAGE_NOT_ATTACHED_REASON))
+            assertFalse(hasText(unboundNodes, missingCopy))
+        } finally {
+            controller.pause().stop().destroy()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        }
     }
 
     @OptIn(ExperimentalComposeUiApi::class)
-    private fun collectSemanticsNodes(root: View): List<SemanticsNode> {
-        shadowOf(Looper.getMainLooper()).idle()
-        val roots = mutableListOf<ViewRootForTest>()
-        fun walk(view: View) {
-            if (view is ViewRootForTest) roots += view
-            if (view is ViewGroup) {
-                for (i in 0 until view.childCount) walk(view.getChildAt(i))
-            }
-        }
-        walk(root)
-        return roots.flatMap { owner ->
-            owner.measureAndLayoutForTest()
-            owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
-        }
+    private fun collectSemanticsNodes(rootProvider: () -> RootForTest): List<SemanticsNode> {
+        Snapshot.sendApplyNotifications()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        val root = rootProvider()
+        root.measureAndLayoutForTest()
+        fun walk(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::walk)
+        return walk(root.semanticsOwner.rootSemanticsNode)
     }
 
     private fun labelsOf(node: SemanticsNode): List<String> {
