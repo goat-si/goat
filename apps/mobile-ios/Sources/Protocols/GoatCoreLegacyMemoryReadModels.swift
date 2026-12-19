@@ -20,6 +20,15 @@ public struct GoatCoreLegacyMemoryDeferredStatus: Codable, Equatable, Sendable {
     public let generation: Int
     public let sinceAtUtc: String?
     private enum CodingKeys: String, CodingKey { case kind, state, reason, revisionId, generation, sinceAtUtc }
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decode(String.self, forKey: .kind)
+        state = try container.decode(String.self, forKey: .state)
+        reason = try container.decode(String?.self, forKey: .reason)
+        revisionId = try container.decode(String?.self, forKey: .revisionId)
+        generation = try container.decode(Int.self, forKey: .generation)
+        sinceAtUtc = try container.decode(String?.self, forKey: .sinceAtUtc)
+    }
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(kind, forKey: .kind); try container.encode(state, forKey: .state)

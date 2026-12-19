@@ -52,9 +52,15 @@ public struct GoatCoreLegacyMemoryProjectBinding: Codable, Equatable, Sendable {
         project = try container.decode(GoatCoreLegacyMemoryProjectRef.self, forKey: .project)
         projectKey = try container.decode(GoatCoreLegacyMemoryProjectKey?.self, forKey: .projectKey)
         repositoryKey = try container.decode(GoatCoreLegacyMemoryProjectKey?.self, forKey: .repositoryKey)
+        if case .some(.explicit(_)) = repositoryKey {
+            throw DecodingError.dataCorruptedError(forKey: .repositoryKey, in: container, debugDescription: "Repository binding requires a repository key")
+        }
         version = try container.decode(Int.self, forKey: .version)
     }
     public func encode(to encoder: any Encoder) throws {
+        if case .some(.explicit(_)) = repositoryKey {
+            throw EncodingError.invalidValue(repositoryKey as Any, .init(codingPath: encoder.codingPath, debugDescription: "Repository binding requires a repository key"))
+        }
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(memorySpaceId, forKey: .memorySpaceId); try container.encode(project, forKey: .project)
         try container.encode(projectKey, forKey: .projectKey); try container.encode(repositoryKey, forKey: .repositoryKey)

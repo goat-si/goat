@@ -94,6 +94,18 @@ public struct GoatCoreLegacyMemoryUpsertInput: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case memorySpaceId, operationId, memoryId, expectedHeads, scope, assertionKind, payload, baseBoundary, includeFailureDetails
     }
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        memorySpaceId = try container.decode(String.self, forKey: .memorySpaceId)
+        operationId = try container.decode(String.self, forKey: .operationId)
+        memoryId = try container.decode(String.self, forKey: .memoryId)
+        expectedHeads = try container.decode([String].self, forKey: .expectedHeads)
+        scope = try container.decode(GoatCoreLegacyMemoryScope.self, forKey: .scope)
+        assertionKind = try container.decode(String.self, forKey: .assertionKind)
+        payload = try container.decode(GoatCoreLegacyMemoryPayload.self, forKey: .payload)
+        baseBoundary = try container.decode(GoatCoreLegacyMemoryCausalBoundary?.self, forKey: .baseBoundary)
+        includeFailureDetails = try container.decodeIfPresent(Bool.self, forKey: .includeFailureDetails)
+    }
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(memorySpaceId, forKey: .memorySpaceId); try container.encode(operationId, forKey: .operationId)

@@ -56,6 +56,18 @@ public struct GoatCoreLegacyMemoryMutationReceipt: Codable, Equatable, Sendable 
     private enum CodingKeys: String, CodingKey {
         case operationId, memoryId, outcome, failureCode, capacity, forgetExpansion, forgetRetryOf, revisionId, pendingSync
     }
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        operationId = try container.decode(String.self, forKey: .operationId)
+        memoryId = try container.decode(String.self, forKey: .memoryId)
+        outcome = try container.decode(String.self, forKey: .outcome)
+        failureCode = try container.decodeIfPresent(String.self, forKey: .failureCode)
+        capacity = try container.decodeIfPresent(GoatCoreLegacyMemoryCapacityExceeded.self, forKey: .capacity)
+        forgetExpansion = try container.decodeIfPresent(GoatCoreLegacyMemoryForgetExpansion.self, forKey: .forgetExpansion)
+        forgetRetryOf = try container.decodeIfPresent(GoatCoreLegacyMemoryForgetRetry.self, forKey: .forgetRetryOf)
+        revisionId = try container.decode(String?.self, forKey: .revisionId)
+        pendingSync = try container.decode(Bool.self, forKey: .pendingSync)
+    }
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(operationId, forKey: .operationId)

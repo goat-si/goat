@@ -5,6 +5,7 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
     private let lock = NSLock()
     private var files: [String: [String: GoatCoreMemoryFileDocument]] = [:]
     private var forgotten: [String: Set<String>] = [:]
+    private var histories: [String: [String: [GoatCoreMemoryHistoryEntry]]] = [:]
 
     private func documents(_ environmentID: String) -> [String: GoatCoreMemoryFileDocument] {
         files[environmentID] ?? [PreviewMemoryFixture.path: PreviewMemoryFixture.document]
@@ -21,13 +22,22 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
         }
     }
 
-    func read(environmentID: String, path: String) throws -> GoatCoreMemoryFileDocument {
+    func read(environmentID: String, path: String, includeHistory: Bool) throws -> GoatCoreMemoryFileDocument {
         try lock.withLock {
             guard let document = documents(environmentID)[path] else {
                 throw GoatCoreError.rpcFailure(message: "Memory file not found: \(path)")
             }
-            return document
+            guard includeHistory else { return document }
+            return GoatCoreMemoryFileDocument(path: document.path, kind: document.kind, content: document.content,
+                revision: document.revision, bytes: document.bytes, updatedAt: document.updatedAt, synced: document.synced,
+                virtualMerged: document.virtualMerged, conflicts: document.conflicts, history: histories[environmentID]?[path] ?? [])
         }
+    }
+
+    private func remember(_ document: GoatCoreMemoryFileDocument, environmentID: String) {
+        let entry = GoatCoreMemoryHistoryEntry(revision: document.revision, at: document.updatedAt,
+            actor: "ui", content: document.content)
+        histories[environmentID, default: [:]][document.path, default: []].append(entry)
     }
 
     func current(environmentID: String, path: String) -> GoatCoreMemoryFileDocument? {
@@ -44,6 +54,7 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
             guard let document = current[path], document.revision == baseRevision else {
                 throw GoatCoreError.rpcFailure(message: "Memory revision conflict")
             }
+            remember(document, environmentID: environmentID)
             current.removeValue(forKey: path)
             files[environmentID] = current
             return GoatCoreMemoryRemoveResult(path: path, runId: UUID().uuidString, removed: true)
@@ -57,6 +68,7 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
             guard (old?.revision ?? "") == baseRevision, path == PreviewMemoryFixture.path else {
                 throw GoatCoreError.rpcFailure(message: "Memory revision conflict")
             }
+            if let old { remember(old, environmentID: environmentID) }
             let revision = UUID().uuidString
             let updated = GoatCoreMemoryFileDocument(path: path, kind: old?.kind ?? PreviewMemoryFixture.document.kind,
                 content: content, revision: revision, bytes: content.utf8.count,
@@ -91,11 +103,12 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
         lock.withLock {
             var current = documents(environmentID)
             let existed = current.removeValue(forKey: path) != nil
+            let scrubbed = histories[environmentID]?.removeValue(forKey: path)?.count ?? 0
             files[environmentID] = current
             forgotten[environmentID, default: []].insert(path)
             return GoatCoreMemoryForgetResult(tombstoneId: UUID().uuidString,
-                removedFiles: existed ? [path] : [], updatedFiles: [], scrubbedHistoryEntries: 0,
-                purgedOps: 0, removedConflicts: 0, noop: !existed, externalUntouched: nil)
+                removedFiles: existed ? [path] : [], updatedFiles: [], scrubbedHistoryEntries: scrubbed,
+                purgedOps: 0, removedConflicts: 0, noop: !existed && scrubbed == 0, externalUntouched: nil)
         }
     }
 }

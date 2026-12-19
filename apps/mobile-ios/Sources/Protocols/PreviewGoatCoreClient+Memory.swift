@@ -120,7 +120,7 @@ public extension PreviewGoatCoreClient {
 
     func readHostMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryFileDocument {
         try checkForcedError()
-        return try memoryFiles.read(environmentID: environmentID, path: path)
+        return try memoryFiles.read(environmentID: environmentID, path: path, includeHistory: false)
     }
 
     func listMemoryFiles(environmentID: String, includeConflicts: Bool) async throws -> [GoatCoreMemoryFileEntry] {
@@ -129,7 +129,8 @@ public extension PreviewGoatCoreClient {
     }
 
     func readMemoryFile(environmentID: String, path: String, includeHistory: Bool) async throws -> GoatCoreMemoryFileDocument {
-        try await readHostMemoryFile(environmentID: environmentID, path: path)
+        try checkForcedError()
+        return try memoryFiles.read(environmentID: environmentID, path: path, includeHistory: includeHistory)
     }
 
     func removeMemoryFile(environmentID: String, path: String, baseRevision: String) async throws -> GoatCoreMemoryRemoveResult {
