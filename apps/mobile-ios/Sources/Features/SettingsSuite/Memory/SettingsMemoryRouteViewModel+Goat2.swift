@@ -236,6 +236,12 @@ extension SettingsMemoryRouteViewModel {
                 )
             }
         )
+        if accessSnapshot?.allows(.write) != true {
+            actions.onResetBotMemory = nil
+            actions.onRemoveFile = nil
+            actions.onUndoRemove = nil
+            actions.onPermanentForgetFile = nil
+        }
         if isSettingsWritable {
             actions.onToggleMemory = { [weak self] enabled in
                 try await self?.saveSettingsPatch(.init(memoryEnabled: enabled))

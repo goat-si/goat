@@ -301,6 +301,8 @@ public final class GoatNavigator {
 
     private func ensureDrawable(_ route: GoatRoute) -> Bool {
         if registry.canDraw(route) { return true }
+        // A previously valid Memory link can lose its host grant between display and selection.
+        if route.name == .settingsMemory && registry.isRegistered(.settingsMemory) { return false }
         onUnregisteredRoute(route)
         return false
     }

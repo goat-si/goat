@@ -63,6 +63,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var hostLabelsByEnv: [String: String] = [:]
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
+    let memory = LiveMemoryStore()
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
@@ -156,6 +157,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         threadList.clearEnvironment(environmentID)
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
+        memory.clear(environmentID)
     }
 
     func handleInboundFrame(
@@ -168,6 +170,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
               let frameType = root["type"] as? String else {
             return
         }
+        memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
         if botSettings.handleFrame(frameType, root: root, environmentID: environmentID) {
             onWorkspaceChanged?()
         }
@@ -180,6 +183,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 lock.withLock { hostLabelsByEnv[environmentID] = label }
             }
             onPhoneHello?(environmentID, socketID)
+            memory.notifyAccessChanged(environmentID)
             onWorkspaceChanged?()
 
         case "projects":
