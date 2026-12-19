@@ -341,13 +341,60 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
         )
     }
 
+    private final class SignalingProtectedDataProvider: ProtectedDataAvailabilityProvider, @unchecked Sendable {
+        private let lock = NSLock()
+        private var available: Bool
+        private var handlers: [@Sendable () -> Void] = []
+        private var observerRegisteredWaiter: CheckedContinuation<Void, Never>?
+        private var observerCount = 0
+
+        init(initial: Bool) { self.available = initial }
+
+        var isProtectedDataAvailable: Bool {
+            lock.withLock { available }
+        }
+
+        func waitUntilObserverRegistered() async {
+            await withCheckedContinuation { continuation in
+                let alreadyRegistered: Bool = lock.withLock {
+                    if observerCount > 0 { return true }
+                    observerRegisteredWaiter = continuation
+                    return false
+                }
+                if alreadyRegistered {
+                    continuation.resume()
+                }
+            }
+        }
+
+        func observeAvailability(_ handler: @escaping @Sendable () -> Void) -> AnyObject {
+            let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
+                handlers.append(handler)
+                observerCount += 1
+                let w = observerRegisteredWaiter
+                observerRegisteredWaiter = nil
+                return w
+            }
+            waiter?.resume()
+            return NSObject()
+        }
+
+        func unlock() {
+            let callbacks = lock.withLock { () -> [@Sendable () -> Void] in
+                available = true
+                return handlers
+            }
+            for cb in callbacks { cb() }
+        }
+    }
+
     /// Mixed `waitForUnlock: true` + `waitForUnlock: false` while locked: `waitForUnlock: false`
     /// fails fast without hanging behind the unlock waiter, and unlocking lets `waitForUnlock: true` finish.
     func testMixedWaitForUnlockFalseFailsFastWhileTrueWaitsForUnlock() async {
         let identity = GoatAppIdentity.dev
         let backend = SpyKeychainBackend()
         seedSampleLegacyMachine(in: backend, identity: identity)
-        let protectedData = MutableProtectedDataProvider(initial: false)
+        let protectedData = SignalingProtectedDataProvider(initial: false)
         let gate = ProtectedDataGate(provider: protectedData)
         let catalogSpy = SpyCatalogProvider(envelopeJSON: nil)
 
@@ -362,7 +409,7 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
         let waitingTask = Task {
             await bootstrap.awaitCutoverMigration(waitForUnlock: true)
         }
-        try? await Task.sleep(for: .milliseconds(25))
+        await protectedData.waitUntilObserverRegistered()
 
         // waitForUnlock: false must return immediately with .incomplete instead of hanging behind waitingTask.
         let fastState = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
