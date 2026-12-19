@@ -48,4 +48,11 @@ struct SettingsMemoryLegacyOwnerValidationTests {
         #expect(try JSONDecoder().decode(GoatCoreLegacyMemoryOwnerRevokeAck.self, from: data) == ack)
     }
 
+    @Test func ownerUpdateRejectsDuplicateRequesters() {
+        let json = #"{"requestId":"00000000-0000-4000-8000-000000000010","expectedVersion":3,"allowedRequesterEnvironmentIds":["requester","requester"]}"#
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(GoatCoreLegacyMemoryOwnerPolicyUpdateInput.self, from: Data(json.utf8))
+        }
+    }
+
 }
