@@ -14,9 +14,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.VerticalDivider
@@ -69,15 +67,18 @@ import si.goat.mobile.ui.features.library.LibraryViewModel
 import si.goat.mobile.ui.features.pairing.openAddEnvironment
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.features.threads.ThreadGroupingMode
+import si.goat.mobile.ui.features.threads.ThreadsInlineSearchRow
 import si.goat.mobile.ui.features.threads.ThreadsScreen
+import si.goat.mobile.ui.features.threads.ThreadsTabHeaderTitle
+import si.goat.mobile.ui.features.threads.ThreadsTabHeaderTrailing
 import si.goat.mobile.ui.features.threads.ThreadsViewModel
+import si.goat.mobile.ui.features.threads.rememberThreadsViewModel
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 internal enum class WorkspaceHeaderActionKind {
     REFRESH_BOTS,
-    TOGGLE_THREAD_GROUPING,
+    SEARCH_THREADS,
     MARK_ALL_INBOX_READ,
     NONE,
 }
@@ -93,7 +94,7 @@ internal fun resolveWorkspaceHeaderActionKind(
     hasUnreadInboxDone: Boolean,
 ): WorkspaceHeaderActionKind = when (selectedTab) {
     WorkspaceTab.BOTS -> WorkspaceHeaderActionKind.REFRESH_BOTS
-    WorkspaceTab.THREADS -> WorkspaceHeaderActionKind.TOGGLE_THREAD_GROUPING
+    WorkspaceTab.THREADS -> WorkspaceHeaderActionKind.SEARCH_THREADS
     WorkspaceTab.INBOX -> if (hasUnreadInboxDone) {
         WorkspaceHeaderActionKind.MARK_ALL_INBOX_READ
     } else {
@@ -149,17 +150,18 @@ fun GoatWorkspaceApp(
     DisposableEffect(tabVmScope) {
         onDispose { tabVmScope.cancel() }
     }
-    val tabViewModels = remember(coreClient, cutoverStateFlow, biometricAuthorizer, tabVmScope) {
+    val threadsViewModel = rememberThreadsViewModel(
+        coreClient = coreClient,
+        scope = tabVmScope,
+    )
+    val tabViewModels = remember(coreClient, cutoverStateFlow, biometricAuthorizer, tabVmScope, threadsViewModel) {
         WorkspaceTabViewModels(
             bots = BotsViewModel(
                 coreClient = coreClient,
                 scope = tabVmScope,
                 onOpenThread = { threadId -> openThreadDispatch.value(threadId) },
             ),
-            threads = ThreadsViewModel(
-                coreClient = coreClient,
-                scope = tabVmScope,
-            ),
+            threads = threadsViewModel,
             inbox = InboxViewModel(
                 coreClient = coreClient,
                 scope = tabVmScope,
@@ -244,7 +246,7 @@ fun GoatWorkspaceApp(
                 when (section) {
                     LibrarySectionId.PULL_REQUESTS -> navigator.navigate(GoatRoute.PullRequests)
                     LibrarySectionId.ARCHIVE -> {
-                        tabViewModels.threads.openArchivedView()
+                        // Fabricated Threads Archived status filter was removed (TICKET-08/TICKET-11).
                         selectedTab = WorkspaceTab.THREADS
                     }
                     else -> Unit
@@ -254,14 +256,42 @@ fun GoatWorkspaceApp(
             val showTopCutoverAlert = cutoverState is CutoverMigrationState.Incomplete ||
                 cutoverState is CutoverMigrationState.Failed
 
+            val headerTitleSlot: (@Composable () -> Unit)? = if (selectedTab == WorkspaceTab.THREADS) {
+                {
+                    ThreadsTabHeaderTitle(
+                        connectionState = threadsState.connectionState,
+                        isOffline = threadsState.isOffline,
+                        isLoading = threadsState.isLoading,
+                        hasMachines = threadsState.fleetMachines.isNotEmpty(),
+                    )
+                }
+            } else {
+                null
+            }
+
             val headerTrailingAction: (@Composable () -> Unit)? = buildHeaderTrailingAction(
                 selectedTab = selectedTab,
-                threadsGroupingMode = threadsState.groupingMode,
+                threadsSearchOpen = threadsState.isSearchOpen,
                 hasUnreadInboxDone = inboxState.hasUnreadDone,
                 onRefreshBots = tabViewModels.bots::refresh,
-                onToggleThreadsGrouping = tabViewModels.threads::toggleGroupingMode,
+                onOpenThreadsSearch = tabViewModels.threads::openSearch,
+                onCancelThreadsSearch = tabViewModels.threads::cancelSearch,
                 onMarkAllInboxRead = tabViewModels.inbox::markAllRead,
             )
+
+            val headerSearchSubRow: (@Composable () -> Unit)? =
+                if (selectedTab == WorkspaceTab.THREADS && threadsState.isSearchOpen) {
+                    {
+                        ThreadsInlineSearchRow(
+                            query = threadsState.searchQuery,
+                            onQueryChange = tabViewModels.threads::updateSearchQuery,
+                            onClear = tabViewModels.threads::clearSearchQuery,
+                            onCancelSearch = tabViewModels.threads::cancelSearch,
+                        )
+                    }
+                } else {
+                    null
+                }
 
             if (windowLayout.usesNavigationRail) {
                 AdaptiveRailWorkspace(
@@ -278,7 +308,9 @@ fun GoatWorkspaceApp(
                     onRetryCutover = onRetryCutover,
                     selectedTab = selectedTab,
                     selectedThreadId = selectedThreadId,
+                    headerTitleSlot = headerTitleSlot,
                     headerTrailingAction = headerTrailingAction,
+                    headerSearchSubRow = headerSearchSubRow,
                     isPreviewDemoActive = isPreviewDemoActive,
                     onTogglePreviewDemo = onTogglePreviewDemo,
                     onSelectTab = { tab -> selectedTab = tab },
@@ -299,7 +331,9 @@ fun GoatWorkspaceApp(
                     onDismissWorkspaceNotice = { workspaceNotice = null },
                     onRetryCutover = onRetryCutover,
                     selectedTab = selectedTab,
+                    headerTitleSlot = headerTitleSlot,
                     headerTrailingAction = headerTrailingAction,
+                    headerSearchSubRow = headerSearchSubRow,
                     isPreviewDemoActive = isPreviewDemoActive,
                     onTogglePreviewDemo = onTogglePreviewDemo,
                     onSelectTab = { tab -> selectedTab = tab },
@@ -322,10 +356,11 @@ private fun threadRefFor(threadId: String, snapshot: WorkspaceSnapshot): GoatThr
 
 private fun buildHeaderTrailingAction(
     selectedTab: WorkspaceTab,
-    threadsGroupingMode: ThreadGroupingMode,
+    threadsSearchOpen: Boolean,
     hasUnreadInboxDone: Boolean,
     onRefreshBots: () -> Unit,
-    onToggleThreadsGrouping: () -> Unit,
+    onOpenThreadsSearch: () -> Unit,
+    onCancelThreadsSearch: () -> Unit,
     onMarkAllInboxRead: () -> Unit,
 ): (@Composable () -> Unit)? = when (resolveWorkspaceHeaderActionKind(selectedTab, hasUnreadInboxDone)) {
     WorkspaceHeaderActionKind.REFRESH_BOTS -> {
@@ -337,17 +372,12 @@ private fun buildHeaderTrailingAction(
             )
         }
     }
-    WorkspaceHeaderActionKind.TOGGLE_THREAD_GROUPING -> {
+    WorkspaceHeaderActionKind.SEARCH_THREADS -> {
         {
-            val showingProjects = threadsGroupingMode == ThreadGroupingMode.BY_PROJECT
-            WorkspaceHeaderIconButton(
-                imageVector = if (showingProjects) {
-                    Icons.AutoMirrored.Outlined.FormatListBulleted
-                } else {
-                    Icons.Outlined.Folder
-                },
-                contentDescription = if (showingProjects) "Switch to flat list" else "Group by project",
-                onClick = onToggleThreadsGrouping,
+            ThreadsTabHeaderTrailing(
+                isSearchOpen = threadsSearchOpen,
+                onOpenSearch = onOpenThreadsSearch,
+                onCancelSearch = onCancelThreadsSearch,
             )
         }
     }
@@ -375,7 +405,9 @@ private fun CompactBottomBarWorkspace(
     onDismissWorkspaceNotice: () -> Unit,
     onRetryCutover: () -> Unit,
     selectedTab: WorkspaceTab,
+    headerTitleSlot: (@Composable () -> Unit)?,
     headerTrailingAction: (@Composable () -> Unit)?,
+    headerSearchSubRow: (@Composable () -> Unit)?,
     isPreviewDemoActive: Boolean,
     onTogglePreviewDemo: (() -> Unit)?,
     onSelectTab: (WorkspaceTab) -> Unit,
@@ -393,14 +425,20 @@ private fun CompactBottomBarWorkspace(
                 accountInitial = snapshot.accountInitial,
                 onOpenAccount = onOpenPairing,
                 trailingAction = headerTrailingAction,
-                subRow = if (showTopCutoverAlert || workspaceNotice != null) {
+                titleSlot = headerTitleSlot,
+                subRow = if (headerSearchSubRow != null || showTopCutoverAlert || workspaceNotice != null) {
                     {
-                        WorkspaceHeaderBanners(
-                            cutoverState = if (showTopCutoverAlert) cutoverState else null,
-                            workspaceNotice = workspaceNotice,
-                            onRetryCutover = onRetryCutover,
-                            onDismissNotice = onDismissWorkspaceNotice,
-                        )
+                        Column {
+                            headerSearchSubRow?.invoke()
+                            if (showTopCutoverAlert || workspaceNotice != null) {
+                                WorkspaceHeaderBanners(
+                                    cutoverState = if (showTopCutoverAlert) cutoverState else null,
+                                    workspaceNotice = workspaceNotice,
+                                    onRetryCutover = onRetryCutover,
+                                    onDismissNotice = onDismissWorkspaceNotice,
+                                )
+                            }
+                        }
                     }
                 } else {
                     null

@@ -2,7 +2,6 @@ package si.goat.mobile.ui.features.threads
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,12 +10,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Unarchive
@@ -44,114 +41,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.PullRequestBadgeState
 import si.goat.mobile.core.ThreadSummary
-import si.goat.mobile.ui.components.GoatFilterPill
-import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
-
-@Composable
-internal fun ThreadsFilterHeader(
-    state: ThreadsUiState,
-    onSearchChange: (String) -> Unit,
-    onSelectGrouping: (ThreadGroupingMode) -> Unit,
-    onSelectStatus: (ThreadStatusFilter) -> Unit,
-    onSelectMachine: (String?) -> Unit,
-    onToggleOwnedOnly: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        GoatSearchField(
-            query = state.searchQuery,
-            placeholder = "Search threads, projects, or snippets",
-            onQueryChange = onSearchChange,
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ThreadGroupingMode.entries.forEach { mode ->
-                GoatFilterPill(
-                    label = mode.label,
-                    selected = state.groupingMode == mode,
-                    onClick = { onSelectGrouping(mode) },
-                )
-            }
-            GoatFilterPill(
-                label = "Owned agents only",
-                selected = state.ownedAgentsOnly,
-                onClick = onToggleOwnedOnly,
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ThreadStatusFilter.entries.forEach { filter ->
-                GoatFilterPill(
-                    label = filter.label,
-                    selected = state.statusFilter == filter,
-                    onClick = { onSelectStatus(filter) },
-                )
-            }
-            if (state.availableMachines.size > 1) {
-                GoatFilterPill(
-                    label = "All machines",
-                    selected = state.selectedMachine == null,
-                    onClick = { onSelectMachine(null) },
-                )
-                state.availableMachines.forEach { machine ->
-                    GoatFilterPill(
-                        label = machine,
-                        selected = state.selectedMachine == machine,
-                        onClick = { onSelectMachine(machine) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ThreadProjectHeader(
-    projectName: String,
-    count: Int,
-) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.Folder,
-            contentDescription = null,
-            tint = colors.foregroundMuted,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = projectName,
-            style = MaterialTheme.typography.labelLarge,
-            color = colors.foregroundMuted,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = count.toString(),
-            style = GoatTokens.TabularNumericStyle,
-            color = colors.foregroundTertiary,
-        )
-    }
-}
 
 @Composable
 internal fun ThreadRowCard(
@@ -355,8 +246,8 @@ internal fun LoadMoreThreadsButton(
 }
 
 /**
- * Monochrome PR reference pill on default thread list rows (`PHIL-03` Tactile Monochrome:
- * chromatic PR badges stay on dedicated Pull Requests surfaces, not resting thread list rows).
+ * Monochrome PR reference pill on default thread list rows (`PHIL-03` Tactile Monochrome).
+ * Replaced by RN flat row layout in Part B.
  */
 @Composable
 private fun PullRequestStateBadge(

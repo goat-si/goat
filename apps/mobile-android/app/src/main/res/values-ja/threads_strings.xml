@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RN apps/mobile/src/features/workspace/ThreadsTabHeader.tsx, WorkspaceConnectionTitle.tsx, ThreadListFilters.tsx. -->
+    <string name="threads_brand_a11y">GOAT、%1$s</string>
+    <string name="threads_search">スレッドを検索</string>
+    <string name="threads_cancel_search">検索をキャンセル</string>
+    <string name="threads_clear_search">検索をクリア</string>
+    <string name="threads_env_settings_hint">環境設定を開く</string>
+    <string name="threads_status_offline">オフライン</string>
+    <string name="threads_status_syncing">同期中…</string>
+    <string name="threads_status_reconnecting_hub">ハブに再接続中…</string>
+    <string name="threads_status_reconnecting">再接続中…</string>
+    <string name="threads_status_reconnecting_to">%1$s に再接続中</string>
+    <string name="threads_status_hub_unreachable">ハブに接続できません</string>
+    <string name="threads_status_machine_unreachable">マシンに接続できません</string>
+    <string name="threads_status_not_connected">未接続</string>
+    <string name="threads_terminals">ターミナル</string>
+    <string name="threads_terminals_running_a11y">ターミナル、%1$s 個が実行中</string>
+    <string name="threads_all_projects">すべてのプロジェクト</string>
+    <string name="threads_no_project">プロジェクトなし</string>
+    <string name="threads_filter_by_project">プロジェクトでスレッドを絞り込む</string>
+    <string name="threads_projects_title">プロジェクト</string>
+    <string name="threads_search_projects">プロジェクトを検索</string>
+    <string name="threads_no_matching_projects">一致するプロジェクトがありません</string>
+    <string name="threads_try_different_search">別の検索語を試してください。</string>
+    <string name="threads_reset_filters">スレッドのフィルターをリセット</string>
+</resources>

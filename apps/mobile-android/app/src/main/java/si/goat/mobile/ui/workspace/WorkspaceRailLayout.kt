@@ -40,7 +40,9 @@ internal fun AdaptiveRailWorkspace(
     onRetryCutover: () -> Unit,
     selectedTab: WorkspaceTab,
     selectedThreadId: String?,
+    headerTitleSlot: (@Composable () -> Unit)? = null,
     headerTrailingAction: (@Composable () -> Unit)?,
+    headerSearchSubRow: (@Composable () -> Unit)? = null,
     isPreviewDemoActive: Boolean,
     onTogglePreviewDemo: (() -> Unit)?,
     onSelectTab: (WorkspaceTab) -> Unit,
@@ -76,14 +78,20 @@ internal fun AdaptiveRailWorkspace(
                 accountInitial = snapshot.accountInitial,
                 onOpenAccount = onOpenPairing,
                 trailingAction = headerTrailingAction,
-                subRow = if (showTopCutoverAlert || workspaceNotice != null) {
+                titleSlot = headerTitleSlot,
+                subRow = if (headerSearchSubRow != null || showTopCutoverAlert || workspaceNotice != null) {
                     {
-                        WorkspaceHeaderBanners(
-                            cutoverState = if (showTopCutoverAlert) cutoverState else null,
-                            workspaceNotice = workspaceNotice,
-                            onRetryCutover = onRetryCutover,
-                            onDismissNotice = onDismissWorkspaceNotice,
-                        )
+                        Column {
+                            headerSearchSubRow?.invoke()
+                            if (showTopCutoverAlert || workspaceNotice != null) {
+                                WorkspaceHeaderBanners(
+                                    cutoverState = if (showTopCutoverAlert) cutoverState else null,
+                                    workspaceNotice = workspaceNotice,
+                                    onRetryCutover = onRetryCutover,
+                                    onDismissNotice = onDismissWorkspaceNotice,
+                                )
+                            }
+                        }
                     }
                 } else {
                     null

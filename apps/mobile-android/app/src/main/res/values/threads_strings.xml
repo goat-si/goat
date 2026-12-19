@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RN apps/mobile/src/features/workspace/ThreadsTabHeader.tsx, WorkspaceConnectionTitle.tsx, ThreadListFilters.tsx. -->
+    <string name="threads_brand_a11y">GOAT, %1$s</string>
+    <string name="threads_search">Search threads</string>
+    <string name="threads_cancel_search">Cancel search</string>
+    <string name="threads_clear_search">Clear search</string>
+    <string name="threads_env_settings_hint">Opens environment settings</string>
+    <string name="threads_status_offline">Offline</string>
+    <string name="threads_status_syncing">Syncing…</string>
+    <string name="threads_status_reconnecting_hub">Reconnecting hub…</string>
+    <string name="threads_status_reconnecting">Reconnecting…</string>
+    <string name="threads_status_reconnecting_to">Reconnecting to %1$s</string>
+    <string name="threads_status_hub_unreachable">Hub unreachable</string>
+    <string name="threads_status_machine_unreachable">Machine unreachable</string>
+    <string name="threads_status_not_connected">Not connected</string>
+    <string name="threads_terminals">Terminals</string>
+    <string name="threads_terminals_running_a11y">Terminals, %1$s running</string>
+    <string name="threads_all_projects">All projects</string>
+    <string name="threads_no_project">No project</string>
+    <string name="threads_filter_by_project">Filter threads by project</string>
+    <string name="threads_projects_title">Projects</string>
+    <string name="threads_search_projects">Search projects</string>
+    <string name="threads_no_matching_projects">No matching projects</string>
+    <string name="threads_try_different_search">Try a different search term.</string>
+    <string name="threads_reset_filters">Reset thread filters</string>
+</resources>

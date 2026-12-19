@@ -36,7 +36,7 @@ private val laptopPattern = Regex("\\b(macbook|laptop|notebook|thinkpad|xps|ultr
 @Composable
 fun FleetSwitcherSheet(
     machines: List<FleetMachine>, onClose: () -> Unit, onSelect: (String?) -> Unit,
-    onPair: () -> Unit, selectedId: String? = null, pinnedIds: List<String> = emptyList(),
+    onPair: (() -> Unit)? = null, selectedId: String? = null, pinnedIds: List<String> = emptyList(),
     recentIds: List<String> = emptyList(), allowAllOption: Boolean = false, preserveOrder: Boolean = false,
     hubId: String? = null, onTogglePin: ((String) -> Unit)? = null, onSetHub: ((String) -> Unit)? = null,
 ) {
@@ -117,8 +117,10 @@ fun FleetSwitcherSheet(
                     }
                 }
             }
-            HorizontalDivider()
-            Button(onClick = { close(); onPair() }, modifier = Modifier.fillMaxWidth().padding(8.dp)) { Text(stringResource(R.string.fleet_pair)) }
+            if (onPair != null) {
+                HorizontalDivider()
+                Button(onClick = { close(); onPair() }, modifier = Modifier.fillMaxWidth().padding(8.dp)) { Text(stringResource(R.string.fleet_pair)) }
+            }
         }
     }
 }

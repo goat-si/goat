@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RN apps/mobile/src/features/workspace/ThreadsTabHeader.tsx, WorkspaceConnectionTitle.tsx, ThreadListFilters.tsx. -->
+    <string name="threads_brand_a11y">GOAT, %1$s</string>
+    <string name="threads_search">스레드 검색</string>
+    <string name="threads_cancel_search">검색 취소</string>
+    <string name="threads_clear_search">검색어 지우기</string>
+    <string name="threads_env_settings_hint">환경 설정 열기</string>
+    <string name="threads_status_offline">오프라인</string>
+    <string name="threads_status_syncing">동기화 중…</string>
+    <string name="threads_status_reconnecting_hub">허브 다시 연결 중…</string>
+    <string name="threads_status_reconnecting">다시 연결 중…</string>
+    <string name="threads_status_reconnecting_to">%1$s에 다시 연결 중</string>
+    <string name="threads_status_hub_unreachable">허브 연결 안 됨</string>
+    <string name="threads_status_machine_unreachable">기기 연결 안 됨</string>
+    <string name="threads_status_not_connected">연결 안 됨</string>
+    <string name="threads_terminals">터미널</string>
+    <string name="threads_terminals_running_a11y">터미널, %1$s개 실행 중</string>
+    <string name="threads_all_projects">전체 프로젝트</string>
+    <string name="threads_no_project">프로젝트 없음</string>
+    <string name="threads_filter_by_project">프로젝트별로 스레드 필터링</string>
+    <string name="threads_projects_title">프로젝트</string>
+    <string name="threads_search_projects">프로젝트 검색</string>
+    <string name="threads_no_matching_projects">일치하는 프로젝트가 없어요</string>
+    <string name="threads_try_different_search">다른 검색어로 찾아보세요.</string>
+    <string name="threads_reset_filters">스레드 필터 초기화</string>
+</resources>

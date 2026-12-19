@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RN apps/mobile/src/features/workspace/ThreadsTabHeader.tsx, WorkspaceConnectionTitle.tsx, ThreadListFilters.tsx. -->
+    <string name="threads_brand_a11y">GOAT, %1$s</string>
+    <string name="threads_search">Поиск по тредам</string>
+    <string name="threads_cancel_search">Отменить поиск</string>
+    <string name="threads_clear_search">Очистить поиск</string>
+    <string name="threads_env_settings_hint">Открывает настройки окружений</string>
+    <string name="threads_status_offline">Оффлайн</string>
+    <string name="threads_status_syncing">Синхронизация…</string>
+    <string name="threads_status_reconnecting_hub">Переподключение к хабу…</string>
+    <string name="threads_status_reconnecting">Переподключение…</string>
+    <string name="threads_status_reconnecting_to">Переподключение к %1$s</string>
+    <string name="threads_status_hub_unreachable">Хаб недоступен</string>
+    <string name="threads_status_machine_unreachable">Компьютер недоступен</string>
+    <string name="threads_status_not_connected">Нет подключения</string>
+    <string name="threads_terminals">Терминалы</string>
+    <string name="threads_terminals_running_a11y">Терминалы, запущено: %1$s</string>
+    <string name="threads_all_projects">Все проекты</string>
+    <string name="threads_no_project">Без проекта</string>
+    <string name="threads_filter_by_project">Фильтровать треды по проекту</string>
+    <string name="threads_projects_title">Проекты</string>
+    <string name="threads_search_projects">Поиск проектов</string>
+    <string name="threads_no_matching_projects">Подходящих проектов нет</string>
+    <string name="threads_try_different_search">Попробуйте другой поисковый запрос.</string>
+    <string name="threads_reset_filters">Сбросить фильтры тредов</string>
+</resources>
