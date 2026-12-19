@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Logical-clock home claim matching `packages/contracts/src/settings.ts` (`GoatBotHomeClaim`).
 struct GoatBotHomeClaim: Equatable, Sendable {
@@ -46,6 +47,14 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var phoneHelloReceived = false
         var scopes: Set<String>?
         var hostStatusReceived = false
+        var mobileRoutineCrud = false
+        var timeZone: String?
+        var isOwner = false
+        var phones: [SettingsMeshDevice]?
+        var canManageAccount: Bool {
+            isOwner && scopes?.isSuperset(of: ["settings:write", "orchestration:operate"]) == true
+        }
+        var canManageRoutines: Bool { mobileRoutineCrud && canManageAccount }
         var settingsReceived = false
         var botChannels = false
         var slackChannel = false
@@ -100,6 +109,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     private var observedMaxHomeClaim: GoatBotHomeClaim?
     private var hostStatusWaitersByEnv: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
     private var botsSnapshotWaitersByEnv: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
+    private var phoneWaiters: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
     private var waiterTimeoutTasks: [UUID: Task<Void, Never>] = [:]
 
     func clearEnvironment(_ environmentID: String) {
@@ -107,26 +117,20 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             _ = byEnv.removeValue(forKey: environmentID)
             let hs = hostStatusWaitersByEnv.removeValue(forKey: environmentID) ?? [:]
             let bs = botsSnapshotWaitersByEnv.removeValue(forKey: environmentID) ?? [:]
+            let phones = phoneWaiters.removeValue(forKey: environmentID) ?? [:]
             var cancelledTasks: [Task<Void, Never>] = []
             for id in hs.keys { if let t = waiterTimeoutTasks.removeValue(forKey: id) { cancelledTasks.append(t) } }
             for id in bs.keys { if let t = waiterTimeoutTasks.removeValue(forKey: id) { cancelledTasks.append(t) } }
-            return (Array(hs.values) + Array(bs.values), cancelledTasks)
+            for id in phones.keys { if let t = waiterTimeoutTasks.removeValue(forKey: id) { cancelledTasks.append(t) } }
+            return (Array(hs.values) + Array(bs.values) + Array(phones.values), cancelledTasks)
         }
         for task in tasks { task.cancel() }
         for waiter in waiters { waiter.resume(returning: false) }
     }
 
     func cancelHostStatusWaiters(for environmentID: String) {
-        let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
-            let hs = hostStatusWaitersByEnv.removeValue(forKey: environmentID) ?? [:]
-            let bs = botsSnapshotWaitersByEnv.removeValue(forKey: environmentID) ?? [:]
-            var cancelledTasks: [Task<Void, Never>] = []
-            for id in hs.keys { if let t = waiterTimeoutTasks.removeValue(forKey: id) { cancelledTasks.append(t) } }
-            for id in bs.keys { if let t = waiterTimeoutTasks.removeValue(forKey: id) { cancelledTasks.append(t) } }
-            return (Array(hs.values) + Array(bs.values), cancelledTasks)
-        }
-        for task in tasks { task.cancel() }
-        for waiter in waiters { waiter.resume(returning: false) }
+        // The transport calls this on active socket loss. Never reuse an old grant or bot session.
+        clearEnvironment(environmentID)
     }
 
     func cancelAllHostStatusWaiters() {
@@ -137,7 +141,9 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             hostStatusWaitersByEnv.removeAll()
             botsSnapshotWaitersByEnv.removeAll()
             waiterTimeoutTasks.removeAll()
-            return (hs + bs, allTasks)
+            let phones = phoneWaiters.values.flatMap(\.values)
+            phoneWaiters.removeAll()
+            return (hs + bs + phones, allTasks)
         }
         for task in tasks { task.cancel() }
         for waiter in waiters { waiter.resume(returning: false) }
@@ -165,6 +171,32 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 }
                 if waiters.isEmpty { self.hostStatusWaitersByEnv.removeValue(forKey: env) }
                 else { self.hostStatusWaitersByEnv[env] = waiters }
+                return cont
+            }
+        )
+    }
+
+    func waitForPhones(
+        environmentID: String,
+        timeoutNanoseconds: UInt64,
+        isStillConnected: @escaping @Sendable () -> Bool = { true }
+    ) async -> Bool {
+        await waitForCondition(
+            environmentID: environmentID,
+            timeoutNanoseconds: timeoutNanoseconds,
+            isStillConnected: isStillConnected,
+            isReady: { byEnv[$0]?.phones != nil },
+            storeWaiter: { env, id, cont in
+                var waiters = phoneWaiters[env] ?? [:]
+                waiters[id] = cont
+                phoneWaiters[env] = waiters
+            },
+            removeWaiter: { [weak self] env, id in
+                guard let self, var waiters = self.phoneWaiters[env], let cont = waiters.removeValue(forKey: id) else {
+                    return nil
+                }
+                if waiters.isEmpty { self.phoneWaiters.removeValue(forKey: env) }
+                else { self.phoneWaiters[env] = waiters }
                 return cont
             }
         )
@@ -363,6 +395,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                 entry.phoneHelloReceived = true
+                entry.isOwner = root["trustLevel"] as? String == "owner"
                 entry.scopes = parsedScopes
                 entry.hostMemory = parsedCaps.hostMemory
                 entry.helloBotModelPolicy = parsedCaps.botModelPolicy
@@ -372,7 +405,25 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             }
             return false
 
+        case "phones":
+            guard let rows = root["phones"] as? [[String: Any]] else { return false }
+            let phones: [SettingsMeshDevice] = rows.compactMap { row in
+                guard let id = Self.nonEmpty(row["id"]), let name = Self.nonEmpty(row["name"]) else { return nil }
+                return SettingsMeshDevice(id: "phone:" + id, name: name, kind: .phone,
+                    platform: row["platform"] as? String, connected: row["connected"] as? Bool == true)
+            }
+            let (waiters, timers) = lock.withLock {
+                byEnv[environmentID, default: EnvironmentSnapshot()].phones = phones
+                return drainWaitersLocked(from: &phoneWaiters, environmentID: environmentID)
+            }
+            for timer in timers { timer.cancel() }
+            for waiter in waiters { waiter.resume(returning: true) }
+            return true
         case "host_status":
+            let routineCapability = root["mobileRoutineCrud"] as? NSNumber
+            let mobileRoutineCrud = routineCapability.map {
+                CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
+            } ?? false
             let botChannels = (root["botChannels"] as? Bool) ?? false
             let slackChannel = (root["slackChannel"] as? Bool) ?? false
             let botModelPolicy = (root["botModelPolicy"] as? Bool) ?? false
@@ -384,6 +435,8 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                 entry.hostStatusReceived = true
+                entry.mobileRoutineCrud = mobileRoutineCrud
+                entry.timeZone = root["timeZone"] as? String
                 entry.botChannels = botChannels
                 entry.slackChannel = slackChannel
                 entry.botModelPolicy = botModelPolicy

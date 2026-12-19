@@ -345,6 +345,7 @@ public enum GoatBotChatCopy {
 
 /// Feed operations from the host, as the native feed receives them (goatBotNativeRowMapper.ts:538-548).
 public enum GoatBotStreamEvent: Sendable, Equatable {
+    case snapshot(GoatBotChatSnapshot)
     case insertRow(GoatBotChatRow)
     /// Append text at offset (UTF-16 units already held); applies only at the held end.
     case appendText(rowID: String, offset: Int, text: String)

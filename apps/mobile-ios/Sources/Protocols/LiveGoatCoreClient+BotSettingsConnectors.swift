@@ -15,7 +15,7 @@ extension LiveGoatCoreClient {
         guard let machine else {
             throw GoatCoreError.environmentOffline(environmentID: botSettingsDisplayName(for: environmentID, record: nil))
         }
-        let phoneIdentity = try LiveGoatCoreClientPairing.loadOrCreatePhoneIdentity(bridge: bridge, store: machineStore)
+        let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(for: machine, bridge: bridge, store: machineStore)
         let relays = machine.relays.isEmpty ? bridge.compiledRelays() : machine.relays
         return PenHttpRequest(
             requestID: "pen-http-\(UUID().uuidString)",

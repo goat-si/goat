@@ -308,6 +308,11 @@ final class SettingsBotHomeModel {
         self.models = models; self.proactive = proactive
     }
     var targets: [SettingsBotHomeTarget] { snapshot?.targets.filter { $0.supportsHome && $0.supportsBot } ?? [] }
+    static func offlineSwitchTargets(_ snapshot: SettingsBotHomeSnapshot) -> [SettingsBotHomeTarget] {
+        guard !snapshot.supported, snapshot.resolutionKnown, let homeID = snapshot.homeID,
+              !snapshot.targets.contains(where: { $0.id == homeID && $0.connected }) else { return [] }
+        return snapshot.targets.filter { $0.id != homeID && $0.connected && $0.supportsBot }
+    }
     var homeStatus: String {
         guard let snapshot else { return "Loading…" }
         guard snapshot.resolutionKnown else { return "Loading…" }

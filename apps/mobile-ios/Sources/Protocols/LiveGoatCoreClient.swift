@@ -19,6 +19,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let reconnectMaxDelaySeconds: TimeInterval
     let botSettingsHostStatusWaitTimeoutNanoseconds: UInt64
     /// The GOAT Bot computer this device saved or picked (goat.preferences), read by the non-claim Home resolver.
+    var botPreferences: @MainActor @Sendable () -> SettingsPreferences? = { nil }
     let goatBotSelection: @Sendable () -> GoatBotDeviceSelection
 
     let lock = NSLock()
