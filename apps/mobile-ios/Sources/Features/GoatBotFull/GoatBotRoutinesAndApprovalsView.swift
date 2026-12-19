@@ -121,6 +121,9 @@ struct GoatBotRoutinesContent: View {
 
     private var routineCard: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if viewModel.showsCheckInForm {
+                GoatBotCheckInFormView(viewModel: viewModel)
+            }
             routineBody
             if viewModel.routines.count > GoatBotRoutineCopy.collapsedCount {
                 Button {
