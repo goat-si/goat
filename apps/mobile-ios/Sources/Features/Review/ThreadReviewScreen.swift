@@ -42,6 +42,8 @@ public struct ThreadReviewScreen: View {
     }
 
     public var body: some View {
+        @Bindable var bindableModel = viewModel
+
         HStack(spacing: 0) {
             mainPane
 
@@ -80,6 +82,14 @@ public struct ThreadReviewScreen: View {
         }
         .task(id: viewModel.thread) {
             await viewModel.load()
+        }
+        .alert(
+            bindableModel.alertTitle ?? "",
+            isPresented: $bindableModel.isAlertPresented
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(bindableModel.alertMessage ?? "")
         }
     }
 
@@ -355,7 +365,7 @@ public struct ThreadReviewScreen: View {
                     Task {
                         await viewModel.runQuickGitAction(
                             navigator: navigator,
-                            openExternalURL: { openURL($0) }
+                            openExternalURL: { openExternalPullRequestURL($0) }
                         )
                     }
                 } label: {
@@ -391,6 +401,14 @@ public struct ThreadReviewScreen: View {
                 .foregroundStyle(palette.icon.color)
         }
         .accessibilityLabel("Git controls")
+    }
+
+    private func openExternalPullRequestURL(_ url: URL) {
+        openURL(url) { accepted in
+            if !accepted {
+                viewModel.reportOpenPRFailed()
+            }
+        }
     }
 
     private var selectDiffMenu: some View {

@@ -50,6 +50,10 @@ public final class SettingsHubViewModel {
     @ObservationIgnored private let probeBotHome: (@MainActor () async throws -> Bool)?
     /// The probe's answer; nil while unknown or when the call fails, so the bot rows stay hidden.
     private var botHomeSupported: Bool?
+    /// Asks which computers' memory is reachable (RN memoryReachability.logic.ts:15-31).
+    @ObservationIgnored private let probeMemoryReachability: (@MainActor () async throws -> [String: Bool])?
+    /// Reachable computer ids; nil while unknown or when the call fails, so no Memory row is drawn.
+    private var memoryReachable: Set<String>?
 
     public init(
         loadMachines: @escaping @MainActor () async throws -> [SettingsHubMachine],
@@ -57,6 +61,7 @@ public final class SettingsHubViewModel {
         capabilities: SettingsHostCapabilities = .notExposed,
         permissionReader: any SettingsNotificationPermissionReading,
         probeBotHome: (@MainActor () async throws -> Bool)? = nil,
+        probeMemoryReachability: (@MainActor () async throws -> [String: Bool])? = nil,
         canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
         scopeStore: SettingsScopeStore = SettingsScopeStore(),
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
@@ -64,6 +69,7 @@ public final class SettingsHubViewModel {
         self.scopeStore = scopeStore
         self.canOpen = canOpen
         self.probeBotHome = probeBotHome
+        self.probeMemoryReachability = probeMemoryReachability
         self.loadMachines = loadMachines
         self.preferences = preferences
         self.capabilities = capabilities
@@ -82,6 +88,9 @@ public final class SettingsHubViewModel {
         notificationPermission = await permissionReader.currentPermission()
         if let probeBotHome {
             botHomeSupported = try? await probeBotHome()
+        }
+        if let probeMemoryReachability {
+            memoryReachable = (try? await probeMemoryReachability()).map { Set($0.filter(\.value).keys) }
         }
         // A failed reload keeps the machines already shown; only a first failure leaves the list empty.
         if let loaded = try? await loadMachines() {
@@ -107,6 +116,7 @@ public final class SettingsHubViewModel {
     private var resolvedCapabilities: SettingsHostCapabilities {
         var resolved = capabilities
         if let botHomeSupported { resolved.goatBotHomeSupported = botHomeSupported }
+        if let memoryReachable { resolved.memoryReachableMachineIDs = memoryReachable }
         return resolved
     }
 

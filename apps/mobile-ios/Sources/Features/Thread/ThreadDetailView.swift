@@ -19,6 +19,12 @@ public struct ThreadDetailView: View {
     @State private var findBarHeight: CGFloat = 0
     /// The composer's open '@' or '/' menu height (ComposerPopoverHeightKey).
     @State private var composerPopoverHeight: CGFloat = 0
+    /// The floating capsule's measured height, which grows with Dynamic Type (P18B-06).
+    @State private var floatingCapsuleHeight: CGFloat = ThreadFloatingControlLogic.controlHeight
+    /// The feed's bottom and the composer's top in the column, whose gap is the pending card slot (P18B-07).
+    @State private var feedBottom: CGFloat = 0
+    @State private var composerTop: CGFloat = 0
+    nonisolated private static let columnSpace = "threadComposerColumn"
     @State private var scrolledMessageID: String?
     @State private var windowMetrics: ThreadWindowMetrics?
     private let destinations: ThreadChromeDestinations
@@ -77,14 +83,18 @@ public struct ThreadDetailView: View {
                         onOpenStatus: openBackgroundWork,
                         onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) },
                         lift: ThreadFloatingControlLogic.popoverLift(
-                            popoverHeight: composerPopoverHeight, composerHidden: viewModel.isComposerSlotHidden
-                        )
+                            popoverHeight: composerPopoverHeight, composerHidden: viewModel.isComposerSlotHidden,
+                            pendingSlotHeight: max(0, composerTop - feedBottom)
+                        ),
+                        onCapsuleHeight: { floatingCapsuleHeight = $0 },
+                        capsuleHeight: floatingCapsuleHeight
                     )
                     .threadFeedTapExcluded()
                 }
                 .overlay(alignment: .top) {
                     findBar
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.columnSpace)).maxY } action: { feedBottom = $0 }
         } pending: {
             // RN shows the background card first in the composer cards when the capsule has no room
             // (ComposerStatusBanners.tsx:374-392).
@@ -124,11 +134,13 @@ public struct ThreadDetailView: View {
                 }
             }
             .threadComposerSlotHidden(viewModel.isComposerSlotHidden)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.columnSpace)).minY } action: { composerTop = $0 }
             // A question that arrives while the composer is focused takes its keyboard away with it.
             .onChange(of: viewModel.isComposerSlotHidden) { _, hidden in
                 if hidden { viewModel.requestComposerBlur() }
             }
         }
+        .coordinateSpace(.named(Self.columnSpace))
         .onPreferenceChange(ComposerPopoverHeightKey.self) { composerPopoverHeight = $0 }
         // RN mounts the Git action toast on the screen, before and outside the thread's content, under the header
         // (ThreadRouteScreen.tsx:1220-1224). Over the column, not the feed: an overlay on the feed's scroll view
@@ -301,7 +313,8 @@ public struct ThreadDetailView: View {
         let capsuleStatus = background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil }
         return ThreadFloatingControlLogic.pendingTopReserve(
             ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background), hasStatus: capsuleStatus != nil,
-            findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight
+            findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight,
+            capsuleHeight: floatingCapsuleHeight
         )
     }
 
@@ -463,19 +476,25 @@ public struct ThreadDetailView: View {
         switch viewModel.loadState {
         case .idle, .loading:
             // RN ThreadFeed.tsx:737-753.
-            ThreadFeedPlaceholderView(title: ThreadFeedPlaceholderView.syncing.title, detail: ThreadFeedPlaceholderView.syncing.detail, loading: true)
+            ThreadFeedNonScrollingContent {
+                ThreadFeedPlaceholderView(title: ThreadFeedPlaceholderView.syncing.title, detail: ThreadFeedPlaceholderView.syncing.detail, loading: true)
+            }
         case .failed(let message):
-            GoatErrorStateView(
-                title: "Could not load thread",
-                message: message,
-                onRetry: { Task { await viewModel.load() } }
-            )
+            ThreadFeedNonScrollingContent {
+                GoatErrorStateView(
+                    title: "Could not load thread",
+                    message: message,
+                    onRetry: { Task { await viewModel.load() } }
+                )
+            }
         case .loaded(let loaded):
             // Queued outbox messages end the thread inside the feed (RN renderMessageEntry.tsx:550-585).
             let detail = viewModel.feedDetail ?? loaded
             // RN ThreadFeed.tsx:965-984: an empty, ready thread with no work running shows RN's placeholder.
             if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail) {
-                ThreadFeedPlaceholderView(title: placeholder.title, detail: placeholder.detail)
+                ThreadFeedNonScrollingContent {
+                    ThreadFeedPlaceholderView(title: placeholder.title, detail: placeholder.detail)
+                }
             } else {
                 // Feed hook (lane s7 owns ThreadFeedScrollView).
                 ThreadFeedScrollView(viewModel: viewModel, detail: detail, scrolledRowID: $scrolledMessageID)

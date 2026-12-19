@@ -13,7 +13,7 @@ extension LiveGoatCoreClient {
     ) throws -> PenHttpRequest {
         let machine = lock.withLock { pairedMachines[environmentID] }
         guard let machine else {
-            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+            throw GoatCoreError.environmentOffline(environmentID: botSettingsDisplayName(for: environmentID, record: nil))
         }
         let phoneIdentity = try LiveGoatCoreClientPairing.loadOrCreatePhoneIdentity(bridge: bridge, store: machineStore)
         let relays = machine.relays.isEmpty ? bridge.compiledRelays() : machine.relays
@@ -71,8 +71,26 @@ extension LiveGoatCoreClient {
 
     // MARK: - Connectors (`/api/connectors/*`)
 
+    /// Matches RN `SettingsConnectorsRouteScreen.tsx:709-711`:
+    /// `environments.find((env) => env.connection.phase === "connected") ?? environments[0] ?? null`.
+    /// When `preferLoaded` is true (mutations against an already-loaded snapshot), stays pinned to
+    /// `lastConnectorsEnvironmentID` even if it went offline so secrets/approvals fail closed instead
+    /// of silently routing to a different computer.
+    private func resolveBotSettingsConnectorsEnvironmentID(preferLoaded: Bool) -> String? {
+        let state = botSettingsMachineSnapshot()
+        if preferLoaded,
+           let loaded = lock.withLock({ lastConnectorsEnvironmentID }),
+           state.records[loaded] != nil {
+            return loaded
+        }
+        if let online = state.order.first(where: { state.records[$0] != nil && state.statuses[$0] == .online }) {
+            return online
+        }
+        return state.order.first(where: { state.records[$0] != nil })
+    }
+
     public func loadBotSettingsConnectors() async throws -> SettingsBotConnectorsSnapshot {
-        guard let envID = resolveBotSettingsPrimaryEnvironmentID() else {
+        guard let envID = resolveBotSettingsConnectorsEnvironmentID(preferLoaded: false) else {
             return .noComputer
         }
         let connectedEnv = try requireConnectedBotSettingsEnvironment(envID)
@@ -86,6 +104,7 @@ extension LiveGoatCoreClient {
             method: "GET",
             path: "/api/connectors/bots"
         )
+        lock.withLock { lastConnectorsEnvironmentID = connectedEnv }
         let connectors = Self.parseConnectors(snapshotObj["connectors"] as? [[String: Any]] ?? [])
         let bots = Self.parseConnectorBots(botsObj?["bots"] as? [[String: Any]] ?? [])
         let grants = Self.parseConnectorGrants(snapshotObj["standingGrants"] as? [[String: Any]] ?? [])
@@ -101,7 +120,7 @@ extension LiveGoatCoreClient {
     }
 
     public func setBotSettingsConnectorEnabled(id: String, enabled: Bool) async throws {
-        guard let envID = resolveBotSettingsPrimaryEnvironmentID() else {
+        guard let envID = resolveBotSettingsConnectorsEnvironmentID(preferLoaded: true) else {
             throw GoatCoreError.rpcFailure(message: "No paired computer available.")
         }
         let connectedEnv = try requireConnectedBotSettingsEnvironment(envID)
@@ -114,7 +133,7 @@ extension LiveGoatCoreClient {
     }
 
     public func performSettingsConnectorAction(_ action: SettingsConnectorAction) async throws -> URL? {
-        guard let envID = resolveBotSettingsPrimaryEnvironmentID() else {
+        guard let envID = resolveBotSettingsConnectorsEnvironmentID(preferLoaded: true) else {
             throw GoatCoreError.rpcFailure(message: "No paired computer available.")
         }
         let connectedEnv = try requireConnectedBotSettingsEnvironment(envID)

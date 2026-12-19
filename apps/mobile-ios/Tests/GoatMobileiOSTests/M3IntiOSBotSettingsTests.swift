@@ -59,9 +59,10 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         ]
         if poolBrain {
             statusObj["poolBrain"] = [
-                "machine": ["nodeId": envID, "name": label],
-                "primarySet": true,
-                "primary": ["nodeId": envID, "name": label],
+                "machine": envID,
+                "primarySet": envID,
+                "primary": envID,
+                "answering": envID,
             ]
         }
         bridge.emitInboundFrame(environmentID: envID, socketID: socketID, rawJSON: encode(statusObj))
@@ -400,7 +401,8 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
             bridgeFactory: { _, _, _ in FakeNativeClientBridge() }
         )
         let home = try await unlocked.coreClient.loadBotSettingsHome()
-        XCTAssertTrue(home.supported, "DeferredLiveGoatCoreClient must forward loadBotSettingsHome to LiveGoatCoreClient")
+        XCTAssertFalse(home.supported, "Offline host without goatBotHome/poolBrain must report supported == false")
+        XCTAssertEqual(home.targets.map(\.id), ["env-1"], "DeferredLiveGoatCoreClient must forward loadBotSettingsHome to LiveGoatCoreClient")
         XCTAssertEqual(home.homeID, "env-1")
     }
 
