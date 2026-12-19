@@ -278,3 +278,6 @@ public extension View {
             )
     }
 }
+
+// Deliberate compile error for the native CI red-run proof (throwaway PR, never merged).
+let nativeCIProofCompileError: Int = "not an Int"
