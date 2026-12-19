@@ -38,20 +38,37 @@ data class SettingsSuiteUiState(
 ) {
     val isMutating: Boolean get() = activeMutations > 0
 
+    /**
+     * The Settings scope as it applies now: a chosen project that no longer exists, or a machine that left, drops
+     * out, so removing the selected project clears the scope (pass-8 N9-305). Every Settings page and lane 12G's
+     * Overview and Decision inbox read this one value (SettingsScopeController).
+     */
+    val effectiveScope: SettingsScope
+        get() {
+            val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return scope
+            val project = scope.selectedProjectKey?.takeIf { key -> snapshot.projectGroups.any { it.key == key } }
+            val environments = scope.selectedEnvironmentIds?.let { ids ->
+                ids.filterTo(LinkedHashSet()) { id -> snapshot.environments.any { it.id == id } }.takeIf { it.isNotEmpty() }
+            }
+            return if (project == scope.selectedProjectKey && environments == scope.selectedEnvironmentIds) scope
+            else scope.copy(selectedProjectKey = project, selectedEnvironmentIds = environments)
+        }
+
     val hubSections: List<SettingsHubSectionRows>
         get() {
             val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return emptyList()
             val visibility = SettingsSurface.resolve(
                 snapshot.environments,
-                scope,
+                effectiveScope,
                 snapshot.hasCloudConfig,
                 snapshot.goatConnectEnabled,
                 snapshot.legacyPrimarySelection,
             )
-            val projectLabel = if (scope.selectedProjectKey == null) {
+            val chosen = effectiveScope
+            val projectLabel = if (chosen.selectedProjectKey == null) {
                 snapshot.hubInputs.selectedProjectLabel
             } else {
-                SettingsScopeFilter.projectTitle(scope.selectedProjectKey, snapshot.projectGroups)
+                SettingsScopeFilter.projectTitle(chosen.selectedProjectKey, snapshot.projectGroups)
             }
             val inputs = snapshot.hubInputs.copy(
                 languageValue = SettingsLocale.hubValue(appLocale ?: snapshot.locale),
@@ -83,7 +100,7 @@ data class SettingsSuiteUiState(
         archivedQuery = archivedQuery,
         archivedNewestFirst = archivedNewestFirst,
         licenseQuery = licenseQuery,
-        scope = scope,
+        scope = effectiveScope,
         testNotificationSent = testNotificationSent,
         selectedVoiceEnvironmentId = selectedVoiceEnvironmentId,
         voiceLinkPath = voiceLinkPath,

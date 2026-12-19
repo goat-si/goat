@@ -72,7 +72,7 @@ fun SettingsSubScreen(
                 val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
                 IconButton(
                     onClick = { actions.open(SettingsTarget.ScheduledTaskNew) },
-                    enabled = snapshot != null && scheduledTaskTargets(snapshot, state.scope).isNotEmpty(),
+                    enabled = snapshot != null && scheduledTaskTargets(snapshot, state.effectiveScope).isNotEmpty(),
                 ) { Icon(Icons.Rounded.Add, contentDescription = "New task") }
             }
         }

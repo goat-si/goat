@@ -62,7 +62,7 @@ internal fun SettingsScopeHeaderButton(
 internal fun SettingsScopeSubHeaderHint(route: SettingsRoute, state: SettingsSuiteUiState) {
     if (route != SettingsRoute.PROJECT_OVERVIEW) return
     val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return
-    val hint = SettingsScopeHeader.projectOverviewHint(state.scope, snapshot) ?: return
+    val hint = SettingsScopeHeader.projectOverviewHint(state.effectiveScope, snapshot) ?: return
     Text(
         text = hint,
         style = MaterialTheme.typography.bodySmall,

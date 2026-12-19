@@ -2,6 +2,10 @@ package si.goat.mobile
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.features.settingssuite.SettingsProjectGroup
+import si.goat.mobile.features.settingssuite.scopeController
+import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
+import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
 import org.junit.Assert.assertTrue
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.goatbotfull.goatBotArtifactRoute
@@ -129,5 +133,35 @@ class Wave12F3Pass7Test {
         val route = goatBotArtifactRoute("env-studio", "Mac Studio (Office)", "art_1", null) as GoatRoute.ArtifactViewer
         assertEquals(setOf("environmentId", "machineLabel", "artifactId", "showActions"), route.params.values.keys)
         assertEquals("false", route.params["showActions"])
+    }
+
+    @Test
+    fun n9305SettingsScopeIsSharedAndDropsAProjectThatWasRemoved() {
+        val snapshot = SettingsSuiteFixtures.snapshot().copy(
+            projectGroups = listOf(SettingsProjectGroup("proj-goat", "goat"), SettingsProjectGroup("proj-infra", "infra")),
+        )
+        val project = snapshot.projectGroups.first().key
+        val state = SettingsSuiteUiState(
+            loadState = SettingsSuiteLoadState.Loaded(snapshot),
+            scope = SettingsScope(selectedEnvironmentIds = setOf("env-studio", "env-gone"), selectedProjectKey = project),
+        )
+        assertEquals(SettingsScope(selectedEnvironmentIds = setOf("env-studio"), selectedProjectKey = project), state.effectiveScope)
+        val removed = state.copy(loadState = SettingsSuiteLoadState.Loaded(snapshot.copy(projectGroups = snapshot.projectGroups.drop(1))))
+        assertEquals(null, removed.effectiveScope.selectedProjectKey)
+        // Pages read the same scope the header shows.
+        assertEquals(removed.effectiveScope, removed.pageUi().scope)
+    }
+
+    @Test
+    fun n9305TheControllerReadsAndWritesTheSettingsHeaderScope() {
+        val vm = SettingsSuiteViewModel(PreviewSettingsSuiteService())
+        val controller = vm.scopeController()
+        assertEquals(null, controller.selectedProjectKey)
+        vm.setScope(SettingsScope(selectedProjectKey = "proj-x"))
+        assertEquals("proj-x", controller.selectedProjectKey) // not loaded yet: nothing to drop
+        controller.clearProject()
+        assertEquals(null, vm.uiState.value.scope.selectedProjectKey)
+        controller.setScope(SettingsScope(selectedEnvironmentIds = setOf("env-studio")))
+        assertEquals(setOf("env-studio"), controller.selectedEnvironmentIds)
     }
 }

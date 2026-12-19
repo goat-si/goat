@@ -110,7 +110,7 @@ object SettingsHubSearchBar {
 }
 
 fun settingsScopeMenu(state: SettingsSuiteUiState): SettingsScopeMenuModel =
-    settingsScopeMenu(state.scope, (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot)
+    settingsScopeMenu(state.effectiveScope, (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot)
 
 fun settingsScopeMenu(
     scope: SettingsScope,
@@ -236,14 +236,14 @@ internal fun SettingsScopeMenuButton(
                     model = model,
                     onBack = { panel = SettingsScopeMenu.navigateBack(panel) },
                     onSelectAll = {
-                        viewModel.setScope(state.scope.copy(selectedEnvironmentIds = null))
+                        viewModel.setScope(state.effectiveScope.copy(selectedEnvironmentIds = null))
                         dismiss()
                     },
                     onToggleEnvironment = { envId ->
                         val allIds = model.environments.map { it.id }.toSet()
-                        val selected = state.scope.selectedEnvironmentIds ?: allIds
+                        val selected = state.effectiveScope.selectedEnvironmentIds ?: allIds
                         val next = if (envId in selected) selected - envId else selected + envId
-                        viewModel.setScope(SettingsScopeFilter.select(state.scope, next, allIds))
+                        viewModel.setScope(SettingsScopeFilter.select(state.effectiveScope, next, allIds))
                         dismiss()
                     },
                 )
@@ -251,11 +251,11 @@ internal fun SettingsScopeMenuButton(
                     model = model,
                     onBack = { panel = SettingsScopeMenu.navigateBack(panel) },
                     onSelectAll = {
-                        viewModel.setScope(state.scope.copy(selectedProjectKey = null))
+                        viewModel.setScope(state.effectiveScope.copy(selectedProjectKey = null))
                         dismiss()
                     },
                     onSelectProject = { key ->
-                        viewModel.setScope(state.scope.copy(selectedProjectKey = key))
+                        viewModel.setScope(state.effectiveScope.copy(selectedProjectKey = key))
                         dismiss()
                     },
                 )

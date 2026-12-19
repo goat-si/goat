@@ -132,7 +132,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
             is SettingsSuiteLoadState.Failed -> Column(Modifier.padding(16.dp)) { Text("Could not load settings", style = MaterialTheme.typography.titleMedium); Text(load.message, style = MaterialTheme.typography.bodyMedium); TextButton(onClick = { viewModel.load() }) { Text("Retry") } }
             is SettingsSuiteLoadState.Loaded -> {
                 val snapshot = load.snapshot
-                val visibility = SettingsSurface.resolve(snapshot.environments, state.scope, snapshot.hasCloudConfig, snapshot.goatConnectEnabled, snapshot.legacyPrimarySelection)
+                val visibility = SettingsSurface.resolve(snapshot.environments, state.effectiveScope, snapshot.hasCloudConfig, snapshot.goatConnectEnabled, snapshot.legacyPrimarySelection)
                 val computerUse = SettingsChecklist.computerUseSignal(snapshot)
                 val steps = SettingsChecklist.steps(visibility, computerUse?.platform)
                 fun completed(step: SettingsChecklistStep): Boolean = when (step) {
