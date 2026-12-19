@@ -186,5 +186,20 @@ final class ConnectionsSheetTests: XCTestCase {
         XCTAssertEqual(GoatRouteName.connections.presentation, .formSheet(detents: [.fraction(0.55), .fraction(0.7)], grabberVisible: true))
         GoatAppDestinations.connectionsModel(workspace: workspace).add()
         XCTAssertEqual(navigator.presentations.map(\.root.name), [.connections, .connectionsNew])
+        // RN goes back from ConnectionsNew to the Environments sheet after Done or a hub finish
+        // (leaveSettingsPage, settings-navigation.ts:125-136) and when the pairing sheet is closed.
+        navigator.leavePairing()
+        XCTAssertEqual(navigator.presentations.map(\.root.name), [.connections], "Done returns to Environments")
+        GoatAppDestinations.connectionsModel(workspace: workspace).add()
+        navigator.goBack()
+        XCTAssertEqual(navigator.presentations.map(\.root.name), [.connections], "closing returns to Environments")
+    }
+
+    /// HIG 44 pt: the + gets a 44 pt target; Reconnect and Remove keep RN's 42 pt look
+    /// (ConnectionEnvironmentRow.tsx:333-351) with the target extended to 44 pt.
+    func testTapTargetsAreAtLeast44Points() {
+        XCTAssertGreaterThanOrEqual(ConnectionsSheetLayout.addTarget, GoatTokens.Layout.minTouchTarget)
+        XCTAssertEqual(ConnectionsSheetLayout.actionSize, 42)
+        XCTAssertGreaterThanOrEqual(ConnectionsSheetLayout.actionSize + 2 * ConnectionsSheetLayout.actionTargetOutset, GoatTokens.Layout.minTouchTarget)
     }
 }

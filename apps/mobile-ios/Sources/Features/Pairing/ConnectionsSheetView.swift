@@ -1,5 +1,14 @@
 import SwiftUI
 
+/// Tap targets of the Environments sheet. RN's + is a native bar button (`AppBar.tsx:166-183`) with the system's
+/// 44 pt target; Reconnect and Remove are 42 pt by design (`ConnectionEnvironmentRow.tsx:333-351`), so they keep that
+/// look and their target reaches 44 pt (the thread chrome's `contentShape(Rectangle().inset(by:))`).
+enum ConnectionsSheetLayout {
+    static let addTarget: CGFloat = GoatTokens.Layout.minTouchTarget
+    static let actionSize: CGFloat = 42
+    static let actionTargetOutset: CGFloat = 1
+}
+
 /// RN `Connections` sheet "Environments" (`ConnectionsRouteScreen.tsx:17-84`): + opens Pair a machine over it, the
 /// environments sit in one card (`LocalEnvironmentList.tsx`), and a row opens to Reconnect and Remove
 /// (`ConnectionEnvironmentRow.tsx:241-364`). What the client cannot back yet is listed on `ConnectionsSheetModel`.
@@ -48,8 +57,12 @@ public struct ConnectionsSheetView: View {
         #endif
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button(action: model.add) { Image(systemName: "plus") }
-                    .accessibilityLabel(model.addTitle)
+                Button(action: model.add) {
+                    Image(systemName: "plus")
+                        .frame(minWidth: ConnectionsSheetLayout.addTarget, minHeight: ConnectionsSheetLayout.addTarget)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(model.addTitle)
             }
         }
         .task { if model.phase == .loading { await model.load() } }
@@ -150,12 +163,13 @@ struct ConnectionsSheetRow: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.iconMuted.color)
-                            .frame(width: 42, height: 42)
+                            .frame(width: ConnectionsSheetLayout.actionSize, height: ConnectionsSheetLayout.actionSize)
                             .background(palette.card.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                             )
+                            .contentShape(Rectangle().inset(by: -ConnectionsSheetLayout.actionTargetOutset))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Reconnect environment")
@@ -163,8 +177,9 @@ struct ConnectionsSheetRow: View {
                         Image(systemName: "trash")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.danger.color)
-                            .frame(width: 42, height: 42)
+                            .frame(width: ConnectionsSheetLayout.actionSize, height: ConnectionsSheetLayout.actionSize)
                             .background(palette.danger.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .contentShape(Rectangle().inset(by: -ConnectionsSheetLayout.actionTargetOutset))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Remove environment")
