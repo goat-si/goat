@@ -1,0 +1,292 @@
+#if canImport(GoatClientCore)
+import Foundation
+import Security
+import GoatClientCore
+
+extension CutoverGatedGoatCoreClient: GoatCloudAccountProviding {
+    public func makeCloudAccountClient() -> any CloudAccountClient { LiveCloudAccountClient(client: self) }
+}
+
+private struct OfferedComputer: Codable, Sendable {
+    let nodeId, name, noisePub: String
+    let relays: [String]
+}
+
+private struct MobileSession: Codable, Sendable {
+    let accountId, email, phoneKey, keyRef: String
+    let members: [OfferedComputer]
+    let entitlement: String?
+    var roomKey: String?
+    var relay: String?
+}
+
+private final class RoomPresence: PenAccountRoomEvents {
+    private let lock = NSLock()
+    private nonisolated(unsafe) var state: CloudRoomState = .connecting
+    private nonisolated(unsafe) var availability: [String: Bool] = [:]
+    private let account: String
+    init(account: String) { self.account = account }
+
+    func onPresence(roomId: String, snapshotJson: String) {
+        struct Presence: Decodable {
+            struct Node: Decodable { let nodeId: String; let online: Bool }
+            let accountId: String
+            let nodes: [Node]
+        }
+        guard let snapshot = try? JSONDecoder().decode(Presence.self, from: Data(snapshotJson.utf8)),
+              snapshot.accountId == account else { return }
+        lock.withLock {
+            availability = Dictionary(snapshot.nodes.map { ($0.nodeId, $0.online) }, uniquingKeysWith: { _, last in last })
+        }
+    }
+
+    func onState(roomId: String, state: String) {
+        lock.withLock { self.state = CloudRoomState(rawValue: state) ?? .connecting }
+    }
+
+    func onError(roomId: String, message: String) { lock.withLock { state = .error } }
+
+    func current() -> (CloudRoomState, [String: Bool]) { lock.withLock { (state, availability) } }
+}
+
+actor LiveCloudAccountClient: CloudAccountClient {
+    private static let sessionKey = "signed-mobile-session"
+    private let client: any GoatCoreClientProtocol
+    private var service: GoatClientCore.PenPairingService?
+    private var vault: MobileCloudVault?
+    private var session: MobileSession?
+    private var assertion: String?
+    private var pending: CloudPendingApproval?
+    private var browser: MobileLoginBrowser?
+    private var generation = UUID()
+    private var room: (id: String, events: RoomPresence)?
+
+    init(client: any GoatCoreClientProtocol) { self.client = client }
+
+    /// No Keychain, database, or FFI access at construction or during a synchronous capability read.
+    private func context() async throws -> (LiveGoatCoreClient, MobileCloudVault, GoatClientCore.PenPairingService) {
+        let live = try await mobileLiveClient(client)
+        if let vault, let service { return (live, vault, service) }
+        var config = defaultPenPairingConfig()
+        config.channel = live.identity.penChannel == .dev ? .dev : .release
+        let service = GoatClientCore.PenPairingService(config: config)
+        let vault = MobileCloudVault(group: live.identity.keychainAccessGroup)
+        self.service = service
+        self.vault = vault
+        return (live, vault, service)
+    }
+
+    private func snapshot() -> CloudAccountSnapshot {
+        guard let session else {
+            return CloudAccountSnapshot(status: browser == nil ? .signedOut : .signingIn, roomState: .disconnected,
+                browserSignIn: browser == nil ? .none : .inBrowser, supportsAppleSignIn: false)
+        }
+        let (state, availability) = room?.events.current() ?? (.disconnected, [:])
+        return CloudAccountSnapshot(status: pending == nil ? .signedIn : .awaitingApproval, roomState: state,
+            email: session.email, accountId: session.accountId,
+            machines: session.members.map { CloudAccountMachine(nodeId: $0.nodeId, name: $0.name,
+                online: availability[$0.nodeId] ?? true) }, pendingApproval: pending, supportsAppleSignIn: false)
+    }
+
+    private func save(_ value: MobileSession, _ vault: MobileCloudVault) throws {
+        let data = try JSONEncoder().encode(value)
+        try vault.setSecret(key: Self.sessionKey, value: String(decoding: data, as: UTF8.self))
+        session = value
+    }
+
+    func loadSnapshot() async throws -> CloudAccountSnapshot {
+        let (_, vault, service) = try await context()
+        if session == nil, let raw = try vault.getSecret(key: Self.sessionKey) {
+            session = try JSONDecoder().decode(MobileSession.self, from: Data(raw.utf8))
+        }
+        if let pending, Self.now >= cloudApprovalDeadlineMs(pending) { self.pending = nil }
+        if room == nil, let session, session.roomKey != nil { try join(session, service) }
+        return snapshot()
+    }
+
+    private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    func startGoogleSignIn() async throws -> CloudAccountSnapshot {
+        guard browser == nil, session == nil else { throw MobileLoginError.refused }
+        let token = UUID()
+        generation = token
+        let (live, vault, service) = try await context()
+        try check(token)
+        guard try vault.getSecret(key: Self.sessionKey) == nil else { return try await loadSnapshot() }
+        do {
+            let identity = try live.bridge.newPhoneIdentity()
+            let scheme = live.identity.urlScheme
+            let started = try service.startDeviceLogin(noiseKeyB64: identity.noiseKeyB64, loginUrl: CloudMobileLogin.origin,
+                provider: "google", deviceName: LiveGoatCoreClientPairing.sanitizedDeviceName(), timeoutMs: 20_000)
+            let login = try CloudMobileLogin(start: started, scheme: scheme)
+            let browser = await MainActor.run { MobileLoginBrowser() }
+            try check(token)
+            self.browser = browser
+            defer { if generation == token { self.browser = nil } }
+            let callback = try await browser.open(login.url, scheme: scheme)
+            try check(token)
+            let handoff = try vault.manager().verifyOauthCallback(callbackUrl: callback.absoluteString,
+                expectedRedirectUri: login.redirect, expectedState: login.state)
+            try await login.redeem(handoff.code())
+            try check(token)
+            var interval = login.interval
+            while ContinuousClock.now < login.deadline {
+                let raw = try service.pollDeviceToken(noiseKeyB64: identity.noiseKeyB64, loginUrl: CloudMobileLogin.origin,
+                    deviceCode: login.deviceCode, timeoutMs: 15_000)
+                try check(token)
+                struct Response: Decodable {
+                    let pending: Bool
+                    let slowDown: Bool?
+                    let accountId, email, assertionJson, entitlement: String?
+                    let members: [OfferedComputer]?
+                }
+                let answer = try JSONDecoder().decode(Response.self, from: Data(raw.utf8))
+                if answer.pending {
+                    if answer.slowDown == true { interval = min(interval + 5, 30) }
+                    try await Task.sleep(for: .seconds(interval))
+                    try check(token)
+                    continue
+                }
+                guard let account = answer.accountId, !account.isEmpty, let assertion = answer.assertionJson,
+                      !assertion.isEmpty, ContinuousClock.now < login.deadline else { throw MobileLoginError.refused }
+                // The signed-device protocol supplies a machine-admission assertion, never an OAuth bearer token.
+                let value = MobileSession(accountId: account, email: answer.email ?? "", phoneKey: identity.noiseKeyB64,
+                    keyRef: "goat.native.cloud.identity." + UUID().uuidString,
+                    members: answer.members ?? [], entitlement: answer.entitlement)
+                try save(value, vault)
+                self.assertion = assertion
+                return snapshot()
+            }
+            throw MobileLoginError.refused
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw MobileLoginError.refused }
+    }
+
+    private func check(_ token: UUID) throws {
+        guard generation == token, !Task.isCancelled else { throw CancellationError() }
+    }
+
+    func continueBrowserSignIn() async throws -> CloudAccountSnapshot {
+        if browser != nil { return snapshot() }
+        return try await startGoogleSignIn()
+    }
+
+    func cancelBrowserSignIn() async throws -> CloudAccountSnapshot {
+        generation = UUID()
+        let previous = browser
+        browser = nil
+        await previous?.cancel()
+        return snapshot()
+    }
+
+    func startAppleSignIn() async throws -> CloudAccountSnapshot { throw MobileLoginError.refused }
+
+    private func dial(_ member: OfferedComputer, in session: MobileSession) -> PenServiceDial {
+        PenServiceDial(nodeId: member.nodeId, remoteNoisePubB64: member.noisePub, localNoiseKeyB64: session.phoneKey,
+            relays: member.relays, direct: [], service: "goat2", timeoutMs: 15_000)
+    }
+
+    func requestMachineApproval(nodeId: String) async throws -> CloudAccountSnapshot {
+        let (_, _, service) = try await context()
+        guard let session, let member = session.members.first(where: { $0.nodeId == nodeId }),
+              let assertion else { throw MobileLoginError.refused }
+        struct Admission: Decodable { let requestId, nodeId, noisePub, code, expiresAt: String }
+        do {
+            let raw = try service.requestAccountPhoneAdmit(dial: dial(member, in: session), assertionJson: assertion,
+                deviceName: LiveGoatCoreClientPairing.sanitizedDeviceName(), platform: "ios")
+            let result = try JSONDecoder().decode(Admission.self, from: Data(raw.utf8))
+            let expiry = (try? Date(result.expiresAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+                ?? (try? Date(result.expiresAt, strategy: .iso8601))
+            guard result.nodeId == nodeId, result.noisePub == member.noisePub, !result.requestId.isEmpty,
+                  let expiry, expiry.timeIntervalSinceNow > 0, result.code.count == 6,
+                  result.code.utf8.allSatisfy({ (48...57).contains($0) }) else { throw MobileLoginError.refused }
+            pending = CloudPendingApproval(requestId: result.requestId, nodeId: nodeId, machineName: member.name,
+                code: result.code, expiresAtMs: Int64(expiry.timeIntervalSince1970 * 1000), startedAtMs: Self.now)
+            return snapshot()
+        } catch { throw MobileLoginError.refused }
+    }
+
+    func completeApprovedMachineConnection(nodeId: String) async throws -> CloudAccountSnapshot? {
+        let (live, vault, service) = try await context()
+        guard var current = session, let pending, pending.nodeId == nodeId,
+              Self.now < cloudApprovalDeadlineMs(pending),
+              let member = current.members.first(where: { $0.nodeId == nodeId }) else { return nil }
+        let request = dial(member, in: current)
+        guard let raw = try? service.fetchAccountRoomKey(dial: request),
+              let answer = LiveGoatCoreClientProjections.parseJSONObject(raw),
+              answer["status"] as? Int == 200 else { return nil }
+        guard answer["accountId"] as? String == current.accountId, let roomKey = answer["roomKey"] as? String,
+              let hello = try? service.pairReadFirstFrame(dial: request, wsPath: "/ws", timeoutMs: 10_000),
+              let frame = LiveGoatCoreClientProjections.parseJSONObject(hello),
+              frame["type"] as? String == "phone_hello", frame["trustLevel"] as? String == "owner",
+              let env = frame["environmentId"] as? String, !env.isEmpty,
+              Self.now < cloudApprovalDeadlineMs(pending), !Task.isCancelled else { throw MobileLoginError.refused }
+        current.roomKey = roomKey
+        current.relay = (answer["relayUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? member.relays.first
+        try live.admitMobileAccountHost(member: member, environment: env, session: current)
+        try save(current, vault)
+        self.pending = nil
+        try join(current, service)
+        return snapshot()
+    }
+
+    private func join(_ session: MobileSession, _ service: GoatClientCore.PenPairingService) throws {
+        if let room { service.stopAccountRoom(roomId: room.id); self.room = nil }
+        guard let key = session.roomKey, let relay = session.relay else { throw MobileLoginError.refused }
+        let events = RoomPresence(account: session.accountId)
+        do {
+            let id = try service.subscribeAccountRoom(noiseKeyB64: session.phoneKey, accountId: session.accountId,
+                roomKeyB64: key, relayUrl: relay, entitlement: session.entitlement ?? "", events: events)
+            room = (id, events)
+        } catch { throw MobileLoginError.refused }
+    }
+
+    func signOut() async throws -> CloudAccountSnapshot {
+        let (live, vault, service) = try await context()
+        _ = try await cancelBrowserSignIn()
+        if let room { service.stopAccountRoom(roomId: room.id); self.room = nil }
+        if let session {
+            try await live.forgetMobileAccountHosts(keyRef: session.keyRef)
+        }
+        try vault.deleteSecret(key: Self.sessionKey)
+        assertion = nil
+        session = nil
+        pending = nil
+        return snapshot()
+    }
+}
+
+extension LiveGoatCoreClient {
+    fileprivate func admitMobileAccountHost(member: OfferedComputer, environment: String, session: MobileSession) throws {
+        let record = PersistedPairedMachineRecord(environmentID: environment, nodeID: member.nodeId,
+            displayName: member.name, remoteNoisePubB64: member.noisePub, relays: member.relays,
+            direct: [], hostAddress: member.relays.first ?? "", routeKindRaw: ConnectionRouteKind.penRelay.rawValue,
+            phoneKeyRef: session.keyRef)
+        let key = NativeKeychainWriteItem(service: LegacyExpoSecureStoreReader.defaultNativeService,
+            logicalKey: session.keyRef, valueData: Data(session.phoneKey.utf8), accessGroup: identity.keychainAccessGroup,
+            accessibility: .whenUnlockedThisDeviceOnly)
+        let backend = SecurityFrameworkKeychainBackend()
+        guard backend.upsert(key) == errSecSuccess else { throw MobileLoginError.refused }
+        try lock.withLock {
+            guard pairedMachines[environment] == nil || pairedMachines[environment] == record else {
+                throw MobileLoginError.refused
+            }
+            pairedMachines[environment] = record
+            if !machineOrder.contains(environment) { machineOrder.append(environment) }
+            if activeMachineID == nil { activeMachineID = environment }
+        }
+        persistMachinesSnapshot()
+        try connectMachineSocket(record)
+        notifyWorkspaceChanged()
+    }
+
+    fileprivate func forgetMobileAccountHosts(keyRef: String) async throws {
+        guard keyRef.hasPrefix("goat.native.cloud.identity.") else { throw MobileLoginError.refused }
+        let hosts = lock.withLock { pairedMachines.values.filter { $0.phoneKeyRef == keyRef }.map(\.environmentID) }
+        for id in hosts { _ = try await removeMachine(id: id) }
+        let result = SecurityFrameworkKeychainBackend().delete(LegacyKeychainLookupQuery(
+            service: LegacyExpoSecureStoreReader.defaultNativeService, logicalKey: keyRef, accessGroup: identity.keychainAccessGroup))
+        guard result == errSecSuccess || result == errSecItemNotFound else { throw MobileLoginError.refused }
+    }
+}
+#endif
