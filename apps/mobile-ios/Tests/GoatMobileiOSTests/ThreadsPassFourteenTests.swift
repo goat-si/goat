@@ -103,5 +103,26 @@ final class ThreadsPassFourteenTests: XCTestCase {
         vm.notePriorityRows(["thr-elsewhere"])
         XCTAssertFalse(vm.priorityClearPlan(threads: threads).releaseIDs.contains("thr-elsewhere"))
     }
-}
 
+    /// P15C-02: RN's header visits at the latest wake still ahead of now over every row it shows, not only the rows it
+    /// marks (`thread-list-v2-priority-header.tsx:49-59`).
+    func testPriorityReadVisitsAtTheLatestWakeOfAnyShownRow() async {
+        let client = PreviewGoatCoreClient()
+        let ahead = F.now.addingTimeInterval(7_200)
+        let state = PreviewThreadListState.state(for: client)
+        state.lock.withLock {
+            var life = state.lifecycles["thr-pen-route"] ?? ThreadListLifecycle()
+            life.wokeAt = ahead
+            state.lifecycles["thr-pen-route"] = life
+        }
+        let vm = F.viewModel()
+        await F.loadHostPage(vm, client)
+        let threads = vm.listedThreads(snapshot: nil)
+        await vm.loadLifecycle(threads: threads, client: client)
+        XCTAssertTrue(vm.layout(threads: threads, selectedThreadID: nil).priorityThreadIDs.contains("thr-pen-route"))
+        XCTAssertFalse(vm.priorityMarkAllPlan(threads: threads).markReadIDs.contains("thr-pen-route"))
+        await vm.markAllRead(threads: threads, client: client, refresh: {})
+        XCTAssertFalse(visits(client).isEmpty)
+        XCTAssertTrue(visits(client).allSatisfy { $0.visitedAt == ahead })
+    }
+}
