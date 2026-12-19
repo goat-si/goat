@@ -196,6 +196,34 @@ final class GoatBotRoutineCrudTests: XCTestCase {
         XCTAssertEqual(deleted, [])
     }
 
+    /// The relay's device check found the delete confirmation drawn as an anchored popover with no Cancel on iOS 27. RN's
+    /// Dialog.confirm is a system alert with Cancel first and a destructive Delete (Dialog.tsx:10-19,
+    /// MobileBotRoutines.tsx:285-295).
+    func testDeleteConfirmationIsAnAlertWithCancel() async throws {
+        let (viewModel, _) = await loaded(Self.writable)
+        viewModel.requestDeleteRoutine("rt-ci")
+        let alert = try XCTUnwrap(viewModel.routineEdit.pendingDelete?.alert)
+        XCTAssertEqual(alert.title, "Delete routine?")
+        XCTAssertEqual(alert.message, "CI watch")
+        XCTAssertEqual(alert.actions, [.init("Cancel", role: .cancel), .init("Delete", role: .destructive)])
+    }
+
+    /// Run now asks through the same RN Dialog.confirm (MobileBotRoutines.tsx:238-251).
+    func testRunConfirmationIsAnAlertWithCancel() {
+        let alert = GoatBotRunConfirmation(routineID: "rt-ci", routineTitle: "CI watch", machineLabel: "mac-studio").alert
+        XCTAssertEqual(alert.title, "Run routine on mac-studio?")
+        XCTAssertEqual(alert.actions, [.init("Cancel", role: .cancel), .init("Run on mac-studio", role: .standard)])
+    }
+
+    /// Home presents both confirmations as system alerts; a confirmation dialog would hide Cancel in a popover.
+    func testHomeConfirmationsAreSystemAlerts() throws {
+        let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/Features/GoatBotFull/GoatBotRoutinesAndApprovalsView.swift")
+        let file = try String(contentsOf: path, encoding: .utf8)
+        XCTAssertFalse(file.contains(".confirmationDialog("))
+        XCTAssertEqual(file.components(separatedBy: ".goatBotConfirmAlert(").count - 1, 2)
+    }
+
     /// The dialog may close before its Delete action runs, so the action carries the routine it confirms.
     func testDeleteRunsWhenTheDialogClosesBeforeItsAction() async throws {
         let (viewModel, service) = await loaded(Self.writable)

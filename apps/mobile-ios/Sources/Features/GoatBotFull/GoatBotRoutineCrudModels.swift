@@ -86,6 +86,56 @@ public struct GoatBotRoutineDeleteConfirmation: Identifiable, Sendable, Equatabl
     public var cancelText: String { GoatL10n.string(.actionCancel) }
 }
 
+/// RN Dialog.confirm (apps/mobile/src/components/ui/Dialog.tsx:10-19): a system alert with Cancel first, then the
+/// confirm action, so Cancel always shows.
+public struct GoatBotConfirmAlert: Sendable, Equatable {
+    public enum Role: Sendable, Equatable {
+        case cancel
+        case destructive
+        case standard
+    }
+
+    public struct Action: Sendable, Equatable {
+        public let title: String
+        public let role: Role
+
+        public init(_ title: String, role: Role) {
+            self.title = title
+            self.role = role
+        }
+    }
+
+    public let title: String
+    public let message: String
+    public let actions: [Action]
+
+    public init(title: String, message: String, actions: [Action]) {
+        self.title = title
+        self.message = message
+        self.actions = actions
+    }
+}
+
+public extension GoatBotRoutineDeleteConfirmation {
+    /// RN requestDelete: "Delete routine?", the title, Cancel and a destructive Delete (MobileBotRoutines.tsx:285-295).
+    var alert: GoatBotConfirmAlert {
+        GoatBotConfirmAlert(title: title, message: message, actions: [
+            .init(cancelText, role: .cancel),
+            .init(confirmText, role: .destructive),
+        ])
+    }
+}
+
+public extension GoatBotRunConfirmation {
+    /// RN requestRunNow's Dialog.confirm (MobileBotRoutines.tsx:238-251): Cancel and Run on {machine}.
+    var alert: GoatBotConfirmAlert {
+        GoatBotConfirmAlert(title: title, message: message, actions: [
+            .init(cancelText, role: .cancel),
+            .init(confirmText, role: .standard),
+        ])
+    }
+}
+
 /// Routine create, edit and delete state on the bot Home, kept by the view model across the sheet closing.
 public struct GoatBotRoutineEditState: Sendable, Equatable {
     public var access = GoatBotRoutineAccess.readOnly
