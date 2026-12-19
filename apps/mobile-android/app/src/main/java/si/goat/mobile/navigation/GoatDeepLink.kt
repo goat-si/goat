@@ -2,6 +2,7 @@ package si.goat.mobile.navigation
 
 import java.net.URLDecoder
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.BuildConfig
 import si.goat.mobile.ui.workspace.WorkspaceTab
 
 /**
@@ -28,10 +29,18 @@ sealed interface GoatDeepLink {
 
     companion object {
         /**
-         * Every scheme a GOAT build registers (packages/goat2-client/src/shared/mobileAppIdentity.ts:44-49), plus the
-         * native preview and dev apps' own schemes, which their manifests also register beside RN's (pass-3 N1-07).
+         * RN's three schemes, which RN accepts on every build (APP_SCHEMES, packages/goat2-client/src/shared/
+         * mobileAppIdentity.ts:44-49: "links may arrive on any of them"), plus this build's own scheme, the one its
+         * manifest registers (BuildConfig.APP_SCHEME, set beside the appScheme placeholder in app/build.gradle.kts).
+         * Another flavor's native scheme is not this app's and opens nothing.
          */
-        val schemes: Set<String> = setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev")
+        val schemes: Set<String> = setOf("goat2", "goat2-dev", "goat2-preview", BuildConfig.APP_SCHEME)
+
+        /**
+         * The scheme this build writes into links it shows or shares (pairing helper text, prompt links): its own
+         * manifest scheme, so the link opens this app.
+         */
+        val appScheme: String get() = BuildConfig.APP_SCHEME
 
         /** The routes the pairing form opens from (appLinking.ts:147-206). */
         internal val PAIRING_ROUTES = setOf(GoatRouteName.Pair, GoatRouteName.ConnectionsNew, GoatRouteName.SettingsEnvironmentNew)

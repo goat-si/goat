@@ -1,5 +1,6 @@
 package si.goat.mobile.navigation
 
+import si.goat.mobile.BuildConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -22,9 +23,30 @@ class GoatDeepLinkTest {
         assertEquals(GoatDeepLink.Tab(WorkspaceTab.LIBRARY), GoatDeepLink.parse("goat2-preview:///Library"))
         assertEquals(GoatDeepLink.Tab(WorkspaceTab.BOTS), GoatDeepLink.parse("goat2://bots?x=1"))
         assertNull(GoatDeepLink.parse("https://goat.si/inbox"))
-        // The native preview and dev apps' manifest schemes parse too (pass-3 N1-07).
-        assertEquals(GoatDeepLink.Tab(WorkspaceTab.INBOX), GoatDeepLink.parse("goat2-native://inbox"))
-        assertEquals(GoatDeepLink.Tab(WorkspaceTab.LIBRARY), GoatDeepLink.parse("goat2-native-dev://library"))
+    }
+
+    /**
+     * Runs in each flavor's unit test task. The build's own scheme (the manifest's appScheme, also BuildConfig.APP_SCHEME)
+     * opens links, as do RN's three schemes, which RN accepts on every build (APP_SCHEMES, mobileAppIdentity.ts:44-49);
+     * another flavor's native scheme is not this app's and opens nothing.
+     */
+    @Test
+    fun theFlavorsOwnSchemeOpensLinksAndAnotherFlavorsNativeSchemeDoesNot() {
+        val own = BuildConfig.APP_SCHEME
+        val expected = mapOf("preview" to "goat2-native", "dev" to "goat2-native-dev", "production" to "goat2")
+        assertEquals(expected.getValue(BuildConfig.GOAT_APP_CHANNEL), own)
+        assertEquals(
+            mapOf("preview" to "goat2-preview", "dev" to "goat2-dev", "production" to "goat2").getValue(BuildConfig.GOAT_APP_CHANNEL),
+            BuildConfig.RN_APP_SCHEME,
+        )
+        val usage = checkNotNull(GoatDeepLink.parse("goat2://settings/usage"))
+        assertEquals(usage, GoatDeepLink.parse("$own://settings/usage"))
+        listOf("goat2", "goat2-dev", "goat2-preview").forEach { scheme ->
+            assertEquals(GoatDeepLink.Tab(WorkspaceTab.INBOX), GoatDeepLink.parse("$scheme://inbox"))
+        }
+        (setOf("goat2-native", "goat2-native-dev") - own).forEach { other ->
+            assertNull("$other is another flavor's scheme", GoatDeepLink.parse("$other://inbox"))
+        }
     }
 
     @Test
