@@ -12,7 +12,10 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, FleetHubClient, GoatBotRosterClient {
+) : GoatCoreClient, FleetHubClient, GoatBotRosterClient, InboxQueueClient {
+    private val _inboxQueue = MutableStateFlow(previewInboxQueue())
+    override val inboxQueue: StateFlow<InboxQueueSnapshot> = _inboxQueue.asStateFlow()
+    fun setPreviewInboxQueue(snapshot: InboxQueueSnapshot) { _inboxQueue.value = snapshot }
     private val previewRosters = mutableMapOf<String, BotRosterSnapshot>()
     private val botCreateRequests = mutableMapOf<String, Pair<List<String>, BotCreationResult>>()
     private val _botRoster = MutableStateFlow(previewBotRoster())

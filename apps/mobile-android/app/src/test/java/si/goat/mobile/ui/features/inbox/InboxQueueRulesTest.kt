@@ -1,0 +1,42 @@
+package si.goat.mobile.ui.features.inbox
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import si.goat.mobile.core.InboxQueueItem
+import si.goat.mobile.core.InboxQueueKind
+
+class InboxQueueRulesTest {
+    private val approval = InboxQueueItem("a", InboxQueueKind.APPROVAL, "one", "One", "Thread", "Approve")
+    private val question = InboxQueueItem("q", InboxQueueKind.QUESTION, "two", "Two", "Thread", "Question")
+
+    @Test fun chipsHideEmptyKindsButKeepAll() {
+        assertEquals(listOf(null, InboxQueueKind.APPROVAL, InboxQueueKind.QUESTION), inboxVisibleKinds(listOf(approval, question)))
+        assertEquals(listOf(null), inboxVisibleKinds(emptyList()))
+    }
+
+    @Test fun groupedIsDefaultAndSwitchNeedsItems() {
+        val state = InboxQueueState()
+        assertEquals(InboxDisplayMode.GROUPED, state.mode)
+        assertFalse(state.showModeSwitch)
+        assertTrue(state.copy(items = listOf(approval)).showModeSwitch)
+    }
+
+    @Test fun expandingAnotherRowClosesTheFirst() {
+        val state = InboxQueueState(items = listOf(approval, question))
+        assertEquals("q", state.toggleRow("a").toggleRow("q").expandedId)
+        assertEquals(null, state.toggleRow("a").toggleRow("a").expandedId)
+    }
+
+    @Test fun fleetSelectionFiltersItems() {
+        val state = InboxQueueState(items = listOf(approval, question), selectedMachineId = "two")
+        assertEquals(listOf(question), state.filteredItems)
+    }
+
+    @Test fun countLineTracksLoadingAndAgentState() {
+        assertEquals("2 need you", InboxQueueState(items = listOf(approval, question)).countLine)
+        assertEquals("2 loaded", InboxQueueState(items = listOf(approval, question), isLoading = true).countLine)
+        assertEquals("2 with agents", InboxQueueState(items = listOf(approval, question), waitingCount = 0).countLine)
+    }
+}
