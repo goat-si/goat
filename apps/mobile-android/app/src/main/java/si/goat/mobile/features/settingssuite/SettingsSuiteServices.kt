@@ -36,6 +36,16 @@ interface SettingsSuiteService {
     /** Send local test notification (RN GoatBotLocalNotificationsSettings.tsx:59, sendTestNotification). */
     suspend fun sendTestNotification(): M4CResult<Unit> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendTestNotification"))
+    /**
+     * Saves "Alerts from agents" on the GOAT Bot home computer, else the first connected one (RN
+     * GoatBotLocalNotificationsSettings.tsx AgentAlertScopeSection): read goat2.notifications.get, send
+     * goat2.notifications.update with that fresh copy and only agentScope changed, then read it back. The snapshot
+     * carries the read-back value (an older computer drops the key and keeps all_agents), or a null agentScope when
+     * it could not be read back. A refused update is a Failure with the computer's message. The delivery controls
+     * ([apply]) likewise send the computer's current agentScope, never an older copy (HostNotificationSettingsSection.tsx).
+     */
+    suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("setAgentAlertScope"))
     /** Load environment voice models & speech config (RN VoiceEnvironmentSettings.tsx:224-225). */
     suspend fun loadVoiceModels(environmentId: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadVoiceModels"))
@@ -176,6 +186,9 @@ class UnconfiguredSettingsSuiteService : SettingsSuiteService {
 
     override suspend fun sendTestNotification(): M4CResult<Unit> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendTestNotification"))
+
+    override suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("setAgentAlertScope"))
 
     override suspend fun loadVoiceModels(environmentId: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadVoiceModels"))
@@ -324,6 +337,11 @@ class PreviewSettingsSuiteService(
     }
 
     override suspend fun sendTestNotification(): M4CResult<Unit> = M4CResult.Success(Unit)
+
+    override suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> {
+        current = current.copy(notifications = current.notifications.copy(agentScope = scope))
+        return M4CResult.Success(current)
+    }
 
     override suspend fun loadVoiceModels(environmentId: String): M4CResult<SettingsSuiteSnapshot> {
         val env = current.environments.firstOrNull { it.id == environmentId }

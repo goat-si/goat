@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import si.goat.mobile.core.NotificationPrivacyMode
 sealed interface SettingsActionEffect {
     data object Mutate : SettingsActionEffect
     data class Confirm(val confirmation: SettingsConfirmation) : SettingsActionEffect
@@ -26,6 +27,7 @@ sealed interface SettingsControl {
         val selectedIndex: Int,
         val subtitle: String? = null,
         val optionDescriptions: List<String?> = emptyList(),
+        val enabled: Boolean = true,
     ) : SettingsControl
 
     data class Action(
@@ -72,6 +74,8 @@ data class SettingsPageSection(
     val title: String?,
     val footer: String? = null,
     val controls: List<SettingsControl>,
+    /** A save that did not stick, shown above the section's rows as an alert. */
+    val error: String? = null,
 )
 
 data class SettingsPage(
@@ -99,6 +103,12 @@ data class SettingsPageUi(
     val interruptedMemoryUndo: MemoryInterruptedUndoNotice? = null,
     val channelPlatformFilter: SettingsChannelPlatform? = null,
     val archivedEnvironmentId: String? = null,
+    val lockScreenPreview: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
+    /** The "Alerts from agents" option being saved, shown until the computer answers. */
+    val agentScopePending: SettingsAgentAlertScope? = null,
+    val agentScopeSaving: Boolean = false,
+    val agentScopeError: SettingsAgentScopeError? = null,
+    val notificationsCopy: SettingsNotificationsCopy = SettingsNotificationsCopy.ENGLISH,
 )
 
 sealed interface SettingsMutation {
@@ -157,6 +167,8 @@ object SettingsControlIds {
     const val NOTIFICATIONS_OPEN_SYSTEM = "notifications.openSystem"
     const val NOTIFICATIONS_SEND_TEST = "notifications.sendTest"
     const val NOTIFICATIONS_QUIET_PRESET = "notifications.quietPreset"
+    const val NOTIFICATIONS_HIDE_LOCK_SCREEN = "notifications.hideLockScreenContent"
+    const val NOTIFICATIONS_AGENT_SCOPE = "notifications.agentScope"
     const val GOAT_BOT_SHOW_THREADS = "goatBot.showThreads"
     const val GOAT_BOT_SEPARATE_MEMORY = "goatBot.separateMemory"
     const val GOAT_BOT_AUTO_WORKER = "goatBot.autoWorker"

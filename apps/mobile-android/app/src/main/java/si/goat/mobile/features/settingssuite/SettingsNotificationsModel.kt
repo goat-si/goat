@@ -66,3 +66,29 @@ internal fun applyNotificationsPreviewMutation(
     }
     return null
 }
+
+/**
+ * "Alerts from agents" (R12-01, RN GoatBotLocalNotificationsSettings.tsx AgentAlertScopeSection): two choices with
+ * their descriptions, shown once the computer reported its setting and while a computer is connected, disabled while
+ * it cannot be written or a save runs. The option being saved shows until the computer answers.
+ */
+internal fun agentAlertScopeSection(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi): SettingsPageSection? {
+    if (!SettingsNotificationsModel.isHostConnected(snapshot)) return null
+    val prefs = snapshot.notifications
+    val shown = ui.agentScopePending ?: prefs.agentScope ?: return null
+    val copy = ui.notificationsCopy
+    return SettingsPageSection(
+        title = copy.alertsFromAgents,
+        controls = listOf(
+            SettingsControl.Choice(
+                id = SettingsControlIds.NOTIFICATIONS_AGENT_SCOPE,
+                label = "",
+                options = listOf(copy.agentScopeAll, copy.agentScopeOwned),
+                selectedIndex = SettingsAgentAlertScope.entries.indexOf(shown),
+                optionDescriptions = listOf(copy.agentScopeAllDetail, copy.agentScopeOwnedDetail),
+                enabled = prefs.canWriteNotifications && !ui.agentScopeSaving,
+            ),
+        ),
+        error = ui.agentScopeError?.let(copy::errorText),
+    )
+}

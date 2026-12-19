@@ -276,6 +276,10 @@ object SettingsSuiteFixtures {
                 SettingsEnvironmentCache("env-build", PREVIEW_BUILDER_LABEL, 2048),
             ),
             hubInputs = SettingsHubInputs(pairedCount = 2, fleetCount = 2),
+            notifications = SettingsNotificationPrefs(
+                agentScope = SettingsAgentAlertScope.ALL_AGENTS,
+                canWriteNotifications = true,
+            ),
             memory = listOf(SettingsMemoryItem("mem-1", "Prefers concise diffs", "machine", environmentId = "env-studio", path = "USER.md")),
             voiceModelsByEnvironment = SettingsMicrophoneModel.previewVoiceStates(),
             webSessions = listOf(

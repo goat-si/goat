@@ -49,7 +49,8 @@ fun SettingsSubScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     LaunchedEffect(viewModel) { if (viewModel.uiState.value.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
-    val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else state.page(route, environmentId)
+    val notificationsCopy = if (route == SettingsRoute.NOTIFICATIONS) rememberSettingsNotificationsCopy() else SettingsNotificationsCopy.ENGLISH
+    val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else state.page(route, environmentId, notificationsCopy)
     val title = when (route) {
         SettingsRoute.ACCOUNT_DELETE -> {
             val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot

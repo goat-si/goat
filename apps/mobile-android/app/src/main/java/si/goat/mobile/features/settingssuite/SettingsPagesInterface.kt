@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import si.goat.mobile.core.NotificationPrivacyMode
 // Interface pages: notifications, appearance, language, navigation tabs, microphone.
 
 /**
@@ -8,6 +9,7 @@ package si.goat.mobile.features.settingssuite
  */
 internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = SettingsPageUi()): SettingsPage {
     val prefs = snapshot.notifications
+    val copy = ui.notificationsCopy
     val botAlertsEnabled = SettingsNotificationsModel.botAlertsEnabled(prefs)
     val localControls = buildList {
         add(
@@ -16,6 +18,15 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                 "Bot alerts on this device",
                 botAlertsEnabled,
                 "Show alerts from paired computers while GOAT is running.",
+            ),
+        )
+        // R12-01 (RN GoatBotLocalNotificationsSettings.tsx): this device's preference, on unless "full" was chosen here.
+        add(
+            toggle(
+                SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN,
+                copy.hideLockScreenContent,
+                ui.lockScreenPreview != NotificationPrivacyMode.FULL,
+                copy.hideLockScreenContentDetail,
             ),
         )
         if (prefs.permission == SettingsNotificationPermission.NOT_ASKED) {
@@ -52,6 +63,7 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
 
     val sections = buildList {
         add(section(*localControls.toTypedArray(), title = "GOAT Bot"))
+        agentAlertScopeSection(snapshot, ui)?.let(::add)
         if (SettingsNotificationsModel.isHostConnected(snapshot)) {
             val quietSubtitle = if (prefs.quietHoursEnabled) {
                 "${prefs.quietStart} – ${prefs.quietEnd}"

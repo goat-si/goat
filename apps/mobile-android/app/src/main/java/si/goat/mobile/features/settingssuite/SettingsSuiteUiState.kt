@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import si.goat.mobile.core.NotificationPrivacyMode
 data class SettingsSuiteUiState(
     /** The app's theme preferences when the page is bound to them (N6-302); they win over the host snapshot. */
     val appTheme: SettingsAppTheme? = null,
@@ -35,6 +36,11 @@ data class SettingsSuiteUiState(
     val interruptedMemoryUndo: MemoryInterruptedUndoNotice? = null,
     val channelPlatformFilter: SettingsChannelPlatform? = null,
     val archivedEnvironmentId: String? = null,
+    /** This device's lock-screen preview choice (AppPreferences.notificationPrivacy, R13-01). */
+    val lockScreenPreview: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
+    val agentScopePending: SettingsAgentAlertScope? = null,
+    val agentScopeSaving: Boolean = false,
+    val agentScopeError: SettingsAgentScopeError? = null,
 ) {
     val isMutating: Boolean get() = activeMutations > 0
 
@@ -77,16 +83,23 @@ data class SettingsSuiteUiState(
     /** The model of one Settings page, or null before the snapshot loads. */
     fun page(route: SettingsRoute): SettingsPage? = page(route, environmentId = null)
 
-    /** The model of one Settings page for a specific route host (e.g. per-host Memory). */
-    fun page(route: SettingsRoute, environmentId: String?): SettingsPage? {
+    /**
+     * The model of one Settings page for a specific route host (e.g. per-host Memory). [notificationsCopy] is the
+     * device's language for the strings Settings > Notifications reads from the catalogs (R12-01).
+     */
+    fun page(
+        route: SettingsRoute,
+        environmentId: String?,
+        notificationsCopy: SettingsNotificationsCopy = SettingsNotificationsCopy.ENGLISH,
+    ): SettingsPage? {
         val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
             ?.withAppTheme(appTheme)
             ?.withAppLocale(appLocale)
             ?: return null
         val ui = if (route == SettingsRoute.MEMORY && environmentId != null) {
-            pageUi().copy(memoryEnvironmentId = environmentId)
+            pageUi().copy(memoryEnvironmentId = environmentId, notificationsCopy = notificationsCopy)
         } else {
-            pageUi()
+            pageUi().copy(notificationsCopy = notificationsCopy)
         }
         return SettingsPages.build(route, snapshot, ui)
     }
@@ -107,5 +120,9 @@ data class SettingsSuiteUiState(
         interruptedMemoryUndo = interruptedMemoryUndo,
         channelPlatformFilter = channelPlatformFilter,
         archivedEnvironmentId = archivedEnvironmentId,
+        lockScreenPreview = lockScreenPreview,
+        agentScopePending = agentScopePending,
+        agentScopeSaving = agentScopeSaving,
+        agentScopeError = agentScopeError,
     )
 }

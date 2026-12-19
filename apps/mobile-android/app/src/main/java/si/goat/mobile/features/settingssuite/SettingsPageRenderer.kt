@@ -21,6 +21,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -47,6 +50,14 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     section.title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
+                    section.error?.let {
+                        Text(
+                            it,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.danger,
+                        )
+                    }
                     if (controls.isNotEmpty()) {
                         Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
                             Column { controls.forEachIndexed { index, control ->
@@ -131,11 +142,11 @@ private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewMo
             ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); Switch(checked = control.checked, onCheckedChange = null, enabled = control.enabled)
         }
         is SettingsControl.Choice -> Column {
-            ControlLabel(control.label, control.subtitle, Modifier.padding(16.dp))
+            if (control.label.isNotBlank()) ControlLabel(control.label, control.subtitle, Modifier.padding(16.dp))
             control.options.forEachIndexed { index, option ->
                 val description = control.optionDescriptions.getOrNull(index)
-                Row(row.selectable(index == control.selectedIndex, role = Role.RadioButton) { vm.apply(SettingsMutation.Choose(control.id, index)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = index == control.selectedIndex, onClick = null)
+                Row(row.alpha(if (control.enabled) 1f else 0.45f).selectable(index == control.selectedIndex, enabled = control.enabled, role = Role.RadioButton) { vm.apply(SettingsMutation.Choose(control.id, index)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = index == control.selectedIndex, onClick = null, enabled = control.enabled)
                     Column(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp)) {
                         Text(option, color = colors.foreground)
                         description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
