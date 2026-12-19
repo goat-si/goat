@@ -1,6 +1,9 @@
 import Foundation
 
 public extension GoatCoreClientProtocol {
+    func forgetLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryForgetInput) async throws -> GoatCoreLegacyMemoryMutationReceipt {
+        throw GoatCoreError.coreBindingNotAttached(operation: "forgetLegacyMemory")
+    }
     func loadLegacyMemoryProjectBinding(environmentID: String, input: GoatCoreLegacyMemoryProjectBindingGetInput) async throws -> GoatCoreLegacyMemoryProjectBinding {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadLegacyMemoryProjectBinding")
     }
