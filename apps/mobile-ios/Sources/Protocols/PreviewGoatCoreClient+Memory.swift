@@ -139,10 +139,13 @@ public extension PreviewGoatCoreClient {
     func loadLegacyMemorySyncStatus(environmentID: String, input: GoatCoreLegacyMemorySyncStatusInput) async throws -> GoatCoreLegacyMemorySyncStatus {
         try checkForcedError()
         return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
-            let pending = try legacyMemory.pendingCount(environmentID: environmentID)
-            let enabled = try legacyMemoryHub.memoryEnabled(environmentID: environmentID)
+            let selected = environmentID == "synthetic-selected-tunnel"
+            let pending: Int
+            if selected { pending = try legacyMemory.pendingCount(environmentID: environmentID) } else { pending = 0 }
+            let status = try legacyMemoryHub.memoryStatus(environmentID: environmentID)
             return try PreviewLegacyMemoryStatusFixture.make(pendingSync: pending,
-                includeRetainedLocalSpaceId: input.includeRetainedLocalSpaceId, hubEnabled: enabled)
+                includeRetainedLocalSpaceId: input.includeRetainedLocalSpaceId, state: status.state,
+                memorySpaceID: status.space, retainedLocalSpaceID: status.retained)
         }
     }
     func subscribeLegacyMemoryChanges(environmentID: String, memorySpaceID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {

@@ -58,12 +58,16 @@ final class PreviewLegacyMemoryHubBacking: @unchecked Sendable {
             return state.view
         }
     }
-    func memoryEnabled(environmentID: String) throws -> Bool {
-        switch try get(environmentID: environmentID).settings {
-        case .disabled: return false
-        case .hub(let space): return space != nil
-        case .member(_, _, _, let space): return space != nil
+    func memoryStatus(environmentID: String) throws -> (state: String, space: String?, retained: String?) {
+        let settings = try get(environmentID: environmentID).settings
+        switch settings {
+        case .disabled: return ("disabled", nil, environmentID == hub ? space : nil)
+        case .hub(let id): return (id == nil ? "bootstrapping" : "online", id, nil)
+        case .member(_, _, _, let id): return (id == nil ? "bootstrapping" : "offline", id, nil)
         }
+    }
+    func memoryEnabled(environmentID: String) throws -> Bool {
+        try memoryStatus(environmentID: environmentID).state == "online"
     }
     func update(environmentID: String, input: GoatCoreLegacyMemoryHubUpdateInput) throws -> GoatCoreLegacyMemoryHubUpdateResult {
         try lock.withLock {

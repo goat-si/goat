@@ -1,12 +1,36 @@
 import Foundation
 
 // packages/contracts/src/memory.ts:2079-2214.
-public struct GoatCoreLegacyMemoryImportProfile: Codable, Equatable, Sendable {
+public struct GoatCoreLegacyMemoryImportProfile: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let sourceId: String
     public let format: String
     public let parserVersion: String
     public let profile: String
     public let label: String
+    public init(sourceId: String, format: String, parserVersion: String, profile: String, label: String) {
+        self.sourceId = sourceId; self.format = format; self.parserVersion = parserVersion; self.profile = profile; self.label = label
+    }
+    public var description: String { "Memory import profile (details redacted)" }
+    public var debugDescription: String { description }
+    private var valid: Bool {
+        GoatCoreMemoryWireValidation.isMemoryID(sourceId) && ["codex", "claude", "omo", "aside"].contains(format) &&
+            [parserVersion, profile, label].allSatisfy(GoatCoreMemoryWireValidation.isCanonical)
+    }
+    private enum Keys: String, CodingKey { case sourceId, format, parserVersion, profile, label }
+    public init(from decoder: any Decoder) throws {
+        try GoatCoreMemoryWireValidation.rejectUnknown(decoder, allowed: ["sourceId", "format", "parserVersion", "profile", "label"])
+        let c = try decoder.container(keyedBy: Keys.self)
+        sourceId = try c.decode(String.self, forKey: .sourceId); format = try c.decode(String.self, forKey: .format)
+        parserVersion = try c.decode(String.self, forKey: .parserVersion); profile = try c.decode(String.self, forKey: .profile)
+        label = try c.decode(String.self, forKey: .label)
+        guard valid else { throw DecodingError.dataCorruptedError(forKey: .sourceId, in: c, debugDescription: "Invalid Memory import profile") }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        guard valid else { throw EncodingError.invalidValue(description, .init(codingPath: encoder.codingPath, debugDescription: "Invalid Memory import profile")) }
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(sourceId, forKey: .sourceId); try c.encode(format, forKey: .format); try c.encode(parserVersion, forKey: .parserVersion)
+        try c.encode(profile, forKey: .profile); try c.encode(label, forKey: .label)
+    }
 }
 public struct GoatCoreLegacyMemoryImportPreviewItem: Codable, Equatable, Sendable {
     public let sourceItemKey: String
@@ -28,10 +52,18 @@ public struct GoatCoreLegacyMemoryImportPreviewItem: Codable, Equatable, Sendabl
     }
     private enum CodingKeys: String, CodingKey { case sourceItemKey, sourceFingerprint, byteCount, mappingRequired, title, priorOutcome, issue, memoryId, revisionId, tooLargeForTurnStart }
     private var valid: Bool {
-        byteCount >= 0 && (tooLargeForTurnStart == nil || tooLargeForTurnStart == true) &&
+        GoatCoreMemoryWireValidation.isKey(sourceItemKey) && byteCount >= 0 &&
+            (sourceFingerprint.map(GoatCoreMemoryWireValidation.isDigest) ?? true) &&
+            (title.map { GoatCoreMemoryWireValidation.isCanonical($0) && $0.unicodeScalars.count <= 256 } ?? true) &&
+            (priorOutcome.map { ["created", "revised", "noop", "aliased", "suppressed", "rejected", "conflicted"].contains($0) } ?? true) &&
+            (issue.map { GoatCoreLegacyMemoryImportError.Issue(rawValue: $0) != nil } ?? true) &&
+            (memoryId.map(GoatCoreMemoryWireValidation.isMemoryID) ?? true) &&
+            (revisionId.map(GoatCoreMemoryWireValidation.isMemoryID) ?? true) &&
+            (tooLargeForTurnStart == nil || tooLargeForTurnStart == true) &&
             ((priorOutcome != "suppressed" && issue != "secret_detected") || title == nil)
     }
     public init(from decoder: any Decoder) throws {
+        try GoatCoreMemoryWireValidation.rejectUnknown(decoder, allowed: ["sourceItemKey", "sourceFingerprint", "byteCount", "mappingRequired", "title", "priorOutcome", "issue", "memoryId", "revisionId", "tooLargeForTurnStart"])
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sourceItemKey = try c.decode(String.self, forKey: .sourceItemKey); byteCount = try c.decode(Int.self, forKey: .byteCount)
         mappingRequired = try c.decode(Bool.self, forKey: .mappingRequired)
@@ -45,7 +77,7 @@ public struct GoatCoreLegacyMemoryImportPreviewItem: Codable, Equatable, Sendabl
         guard valid else { throw DecodingError.dataCorruptedError(forKey: .title, in: c, debugDescription: "Invalid import preview item") }
     }
     public func encode(to encoder: any Encoder) throws {
-        guard valid else { throw EncodingError.invalidValue(sourceItemKey, .init(codingPath: encoder.codingPath, debugDescription: "Invalid import preview item")) }
+        guard valid else { throw EncodingError.invalidValue("Memory import item", .init(codingPath: encoder.codingPath, debugDescription: "Invalid import preview item")) }
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(sourceItemKey, forKey: .sourceItemKey); try c.encode(byteCount, forKey: .byteCount); try c.encode(mappingRequired, forKey: .mappingRequired)
         try c.encodeIfPresent(sourceFingerprint, forKey: .sourceFingerprint); try c.encodeIfPresent(title, forKey: .title)
@@ -62,6 +94,29 @@ public struct GoatCoreLegacyMemoryImportSelector: Codable, Equatable, Sendable {
     public init(sourceItemKey: String, sourceFingerprint: String, scope: GoatCoreLegacyMemoryScope, project: GoatCoreLegacyMemoryProjectRef? = nil) {
         self.sourceItemKey = sourceItemKey; self.sourceFingerprint = sourceFingerprint; self.scope = scope; self.project = project
     }
+    private var valid: Bool {
+        guard GoatCoreMemoryWireValidation.isKey(sourceItemKey), GoatCoreMemoryWireValidation.isDigest(sourceFingerprint) else { return false }
+        switch scope {
+        case .project: return project != nil
+        case .user: return project == nil
+        case .thread: return true
+        }
+    }
+    private enum Keys: String, CodingKey { case sourceItemKey, sourceFingerprint, scope, project }
+    public init(from decoder: any Decoder) throws {
+        try GoatCoreMemoryWireValidation.rejectUnknown(decoder, allowed: ["sourceItemKey", "sourceFingerprint", "scope", "project"])
+        let c = try decoder.container(keyedBy: Keys.self)
+        sourceItemKey = try c.decode(String.self, forKey: .sourceItemKey); sourceFingerprint = try c.decode(String.self, forKey: .sourceFingerprint)
+        scope = try c.decode(GoatCoreLegacyMemoryScope.self, forKey: .scope)
+        if c.contains(.project) { project = try c.decode(GoatCoreLegacyMemoryProjectRef.self, forKey: .project) } else { project = nil }
+        guard valid else { throw DecodingError.dataCorruptedError(forKey: .scope, in: c, debugDescription: "Invalid Memory import selector") }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        guard valid else { throw EncodingError.invalidValue("Memory import selector", .init(codingPath: encoder.codingPath, debugDescription: "Invalid Memory import selector")) }
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(sourceItemKey, forKey: .sourceItemKey); try c.encode(sourceFingerprint, forKey: .sourceFingerprint)
+        try c.encode(scope, forKey: .scope); try c.encodeIfPresent(project, forKey: .project)
+    }
 }
 public struct GoatCoreLegacyMemoryImportItemResult: Codable, Equatable, Sendable {
     public let sourceItemKey: String
@@ -77,12 +132,16 @@ public struct GoatCoreLegacyMemoryImportItemResult: Codable, Equatable, Sendable
     }
     private enum CodingKeys: String, CodingKey { case sourceItemKey, outcome, issue, capacity, memoryId, revisionId }
     private var valid: Bool {
-        ["created", "revised", "noop", "aliased", "suppressed", "rejected", "conflicted"].contains(outcome) &&
+        GoatCoreMemoryWireValidation.isKey(sourceItemKey) &&
+            (memoryId.map(GoatCoreMemoryWireValidation.isMemoryID) ?? true) &&
+            (revisionId.map(GoatCoreMemoryWireValidation.isMemoryID) ?? true) &&
+            ["created", "revised", "noop", "aliased", "suppressed", "rejected", "conflicted"].contains(outcome) &&
             (issue.map { GoatCoreLegacyMemoryImportError.Issue(rawValue: $0) != nil } ?? true) &&
             (outcome != "rejected" || issue != nil) && ((issue == "capacity_exceeded") == (capacity != nil)) &&
             (capacity == nil || capacity?.isValid == true)
     }
     public init(from decoder: any Decoder) throws {
+        try GoatCoreMemoryWireValidation.rejectUnknown(decoder, allowed: ["sourceItemKey", "outcome", "issue", "capacity", "memoryId", "revisionId"])
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sourceItemKey = try c.decode(String.self, forKey: .sourceItemKey); outcome = try c.decode(String.self, forKey: .outcome)
         if c.contains(.issue) { issue = try c.decode(String.self, forKey: .issue) } else { issue = nil }
@@ -120,6 +179,7 @@ public struct GoatCoreLegacyMemoryImportReceipt: Codable, Equatable, Sendable {
             ["partial", "completed"].contains(state) && ((state == "completed") == (remaining == 0)) && sessionId.utf8.count <= 64
     }
     public init(from decoder: any Decoder) throws {
+        try GoatCoreMemoryWireValidation.rejectUnknown(decoder, allowed: ["operationId", "sourceId", "sessionId", "sessionNewItems", "sessionBodyBytes", "state", "items", "remaining"])
         let c = try decoder.container(keyedBy: CodingKeys.self)
         operationId = try c.decode(String.self, forKey: .operationId); sourceId = try c.decode(String.self, forKey: .sourceId)
         sessionId = try c.decode(String.self, forKey: .sessionId); sessionNewItems = try c.decode(Int.self, forKey: .sessionNewItems)
@@ -141,7 +201,9 @@ public struct GoatCoreLegacyMemoryImportBaseline: Codable, Equatable, Sendable {
     public let scope: GoatCoreLegacyMemoryScope
     public let locallyEdited: Bool
 }
-public enum GoatCoreLegacyMemoryImportInput: Equatable, Sendable {
+public enum GoatCoreLegacyMemoryImportInput: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "Memory import request (details redacted)" }
+    public var debugDescription: String { description }
     case baseline(memorySpaceId: String, after: String?)
     case compare(memorySpaceId: String, sourceId: String, sessionId: String, sourceItemKey: String, sourceFingerprint: String)
     case discover(memorySpaceId: String, format: String)
@@ -149,7 +211,9 @@ public enum GoatCoreLegacyMemoryImportInput: Equatable, Sendable {
     case apply(memorySpaceId: String, sourceId: String, sessionId: String, operationId: String, items: [GoatCoreLegacyMemoryImportSelector])
     case status(memorySpaceId: String, operationId: String)
 }
-public enum GoatCoreLegacyMemoryImportResult: Equatable, Sendable {
+public enum GoatCoreLegacyMemoryImportResult: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "Memory import result (content redacted)" }
+    public var debugDescription: String { description }
     case baseline(sourceId: String?, items: [GoatCoreLegacyMemoryImportBaseline], next: String?)
     case compare(sourceText: String, savedText: String)
     case discover(sources: [GoatCoreLegacyMemoryImportProfile])
@@ -163,7 +227,19 @@ extension GoatCoreLegacyMemoryImportInput: Codable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         let space = try c.decode(String.self, forKey: .memorySpaceId)
-        switch try c.decode(String.self, forKey: .action) {
+        let kind = try c.decode(String.self, forKey: .action)
+        var allowed: Set<String> = ["memorySpaceId", "action"]
+        switch kind {
+        case "codexBaseline": allowed.insert("after")
+        case "compareCodex": allowed.formUnion(["sourceId", "sessionId", "sourceItemKey", "sourceFingerprint"])
+        case "discover": allowed.insert("format")
+        case "preview": allowed.formUnion(["sourceId", "includeTurnStartFit"])
+        case "apply": allowed.formUnion(["sourceId", "sessionId", "operationId", "items"])
+        case "status": allowed.insert("operationId")
+        default: break
+        }
+        try GoatCoreMemoryWireValidation.rejectUnknown(decoder, allowed: allowed)
+        switch kind {
         case "codexBaseline":
             let after: String?
             if c.contains(.after) { after = try c.decode(String.self, forKey: .after) } else { after = nil }
@@ -211,7 +287,7 @@ extension GoatCoreLegacyMemoryImportInput: Codable {
         }
     }
     public func encode(to encoder: any Encoder) throws {
-        guard valid else { throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath, debugDescription: "Invalid memory import input")) }
+        guard valid else { throw EncodingError.invalidValue("Memory import request", .init(codingPath: encoder.codingPath, debugDescription: "Invalid memory import input")) }
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
         case .baseline(let space, let after):
@@ -234,7 +310,18 @@ extension GoatCoreLegacyMemoryImportResult: Codable {
     private enum Keys: String, CodingKey { case action, sourceId, items, next, sourceText, savedText, sources, sessionId, receipt, syncStatus }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
-        switch try c.decode(String.self, forKey: .action) {
+        let kind = try c.decode(String.self, forKey: .action)
+        var allowed: Set<String> = ["action"]
+        switch kind {
+        case "codexBaseline": allowed.formUnion(["sourceId", "items", "next"])
+        case "compareCodex": allowed.formUnion(["sourceText", "savedText"])
+        case "discover": allowed.insert("sources")
+        case "preview": allowed.formUnion(["sourceId", "sessionId", "items"])
+        case "apply", "status": allowed.formUnion(["receipt", "syncStatus"])
+        default: break
+        }
+        try GoatCoreMemoryWireValidation.rejectUnknown(decoder, allowed: allowed)
+        switch kind {
         case "codexBaseline": self = .baseline(sourceId: try c.decode(String?.self, forKey: .sourceId), items: try c.decode([GoatCoreLegacyMemoryImportBaseline].self, forKey: .items), next: try c.decode(String?.self, forKey: .next))
         case "compareCodex": self = .compare(sourceText: try c.decode(String.self, forKey: .sourceText), savedText: try c.decode(String.self, forKey: .savedText))
         case "discover": self = .discover(sources: try c.decode([GoatCoreLegacyMemoryImportProfile].self, forKey: .sources))
