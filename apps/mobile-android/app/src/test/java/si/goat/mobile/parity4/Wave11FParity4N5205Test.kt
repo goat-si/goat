@@ -35,6 +35,7 @@ import si.goat.mobile.features.devicepreview.DeviceLiveAccess
 import si.goat.mobile.features.devicepreview.DevicePlatform
 import si.goat.mobile.features.devicepreview.DevicePreview
 import si.goat.mobile.features.devicepreview.DevicePreviewClient
+import si.goat.mobile.features.devicepreview.DevicePreviewHostState
 import si.goat.mobile.features.devicepreview.DevicePreviewKey
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.devicepreview.DevicePreviewViewModel
@@ -84,6 +85,8 @@ class Wave11FParity4N5205Test {
     private val noopClient = object : DevicePreviewClient {
         override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) = Unit
         override suspend fun shutdown(key: DevicePreviewKey) = Unit
+        override suspend fun retryHost(hostId: String) = Unit
+        override suspend fun inspectDeviceTools() = Unit
     }
 
     private lateinit var root: RootForTest
@@ -160,6 +163,7 @@ class Wave11FParity4N5205Test {
         val source = object : DevicePreviewSource {
             override val devices = devicesFlow
             override val loadError = MutableStateFlow<String?>(null)
+            override val hostState = MutableStateFlow(DevicePreviewHostState())
             override val client = noopClient
             override fun retryLoad() = Unit
             override fun connect(threadId: String, viewModel: DevicePreviewViewModel): AutoCloseable {
@@ -191,6 +195,7 @@ class Wave11FParity4N5205Test {
         val source = object : DevicePreviewSource {
             override val devices = devicesFlow
             override val loadError = loadErrorFlow
+            override val hostState = MutableStateFlow(DevicePreviewHostState())
             override val client = noopClient
             override fun retryLoad() {
                 retryCalls += 1
@@ -225,6 +230,7 @@ class Wave11FParity4N5205Test {
         val source = object : DevicePreviewSource {
             override val devices = MutableStateFlow<List<DevicePreview>?>(null)
             override val loadError = MutableStateFlow<String?>("Could not reach device host")
+            override val hostState = MutableStateFlow(DevicePreviewHostState())
             override val client = noopClient
             override fun retryLoad() = Unit
             override fun connect(threadId: String, viewModel: DevicePreviewViewModel): AutoCloseable {

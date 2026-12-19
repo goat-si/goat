@@ -47,12 +47,14 @@ class CutoverGatedGoatCoreClient(
     private val underlyingProvider: () -> GoatCoreClient,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val preferencesStore: AppPreferencesStore? = null,
 ) : GoatCoreClient {
 
     private val resolvedClientFlow = MutableStateFlow<GoatCoreClient?>(null)
     private val resolveMutex = Mutex()
+    private val preferencesLock = Any()
 
-    private val gatedPreferences = MutableStateFlow(AppPreferences())
+    private val gatedPreferences = MutableStateFlow(preferencesStore?.load() ?: AppPreferences())
 
     init {
         scope.launch(ioDispatcher) {
@@ -342,33 +344,36 @@ class CutoverGatedGoatCoreClient(
     override suspend fun clearThreadUnreadBelow(threadId: String) =
         gatedAction { it.clearThreadUnreadBelow(threadId) }
 
+    private fun updateGatedPreferences(transform: (AppPreferences) -> AppPreferences) {
+        synchronized(preferencesLock) {
+            val next = transform(gatedPreferences.value)
+            gatedPreferences.value = next
+            preferencesStore?.save(next)
+        }
+    }
+
     override suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult {
-        gatedPreferences.value = gatedPreferences.value.copy(themeMode = mode)
+        updateGatedPreferences { it.copy(themeMode = mode) }
         return resolveActiveClientOffMain()?.updateAppTheme(mode) ?: CoreActionResult.Accepted
     }
 
     override suspend fun setThemeId(themeId: String): CoreActionResult {
-        val normalized = AppPreferences.normalizeThemeId(themeId)
-        gatedPreferences.value = gatedPreferences.value.copy(
-            themeId = normalized,
-            dynamicColorEnabled = normalized == AppPreferences.MATERIAL_YOU_THEME_ID,
-        )
+        updateGatedPreferences { it.withThemeId(themeId) }
         return resolveActiveClientOffMain()?.setThemeId(themeId) ?: CoreActionResult.Accepted
     }
 
+    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
+        updateGatedPreferences { it.withThemeIdForAppearance(darkTheme, themeId) }
+        return resolveActiveClientOffMain()?.setThemeIdForAppearance(darkTheme, themeId) ?: CoreActionResult.Accepted
+    }
+
     override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        val current = gatedPreferences.value
-        val nextThemeId = when {
-            enabled -> AppPreferences.MATERIAL_YOU_THEME_ID
-            current.themeId == AppPreferences.MATERIAL_YOU_THEME_ID -> AppPreferences.DEFAULT_THEME_ID
-            else -> current.themeId
-        }
-        gatedPreferences.value = current.copy(themeId = nextThemeId, dynamicColorEnabled = enabled)
+        updateGatedPreferences { it.withDynamicColorEnabled(enabled) }
         return resolveActiveClientOffMain()?.setDynamicColorEnabled(enabled) ?: CoreActionResult.Accepted
     }
 
     override suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult {
-        gatedPreferences.value = gatedPreferences.value.copy(notificationPrivacy = mode)
+        updateGatedPreferences { it.copy(notificationPrivacy = mode) }
         return resolveActiveClientOffMain()?.setNotificationPrivacy(mode) ?: CoreActionResult.Accepted
     }
 

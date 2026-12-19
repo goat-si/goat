@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatCoreLog
+import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatShellViewModel
@@ -61,7 +62,7 @@ class MainActivity : ComponentActivity() {
         }
         val client = activeCoreClient
         handleIncomingDeepLinkIntent(intent)
-
+        attachSubscriptionUsageWidgetCoordinator(activity = this, coreClient = client)
         setContent {
             val preferences by client.preferences.collectAsStateWithLifecycle()
             val darkTheme = when (preferences.themeMode) {
@@ -81,9 +82,9 @@ class MainActivity : ComponentActivity() {
                     navigation = shell.navigation,
                 )
             }
-            val resolvedPaletteId = GoatThemePalettes.resolve(preferences.themeId).id
+            val resolvedPaletteId = GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id
             when {
-                preferences.isMaterialYouActive(Build.VERSION.SDK_INT) -> {
+                preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT) -> {
                     GoatNativeTheme(
                         darkTheme = darkTheme,
                         dynamicColor = true,

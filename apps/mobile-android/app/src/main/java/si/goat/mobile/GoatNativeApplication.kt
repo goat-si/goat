@@ -17,6 +17,7 @@ import si.goat.mobile.core.GoatCoreLog
 import si.goat.mobile.core.LiveGoatCoreClient
 import si.goat.mobile.core.NativeClientBridge
 import si.goat.mobile.core.PenChannel
+import si.goat.mobile.core.SharedPreferencesAppPreferencesStore
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.core.UniFFINativeClientBridge
 import si.goat.mobile.cutover.AndroidEncryptedSecretStore
@@ -66,6 +67,9 @@ class GoatNativeApplication : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val migrationRunning = AtomicBoolean(false)
     private val liveClientInitFuture = AtomicReference<CompletableFuture<LiveGoatCoreClient?>?>(null)
+    private val preferencesStore: SharedPreferencesAppPreferencesStore by lazy {
+        SharedPreferencesAppPreferencesStore(this)
+    }
 
     @Volatile
     private var liveCoreClient: LiveGoatCoreClient? = null
@@ -75,7 +79,10 @@ class GoatNativeApplication : Application() {
         private set
 
     private val fallbackUnboundClient: UnboundGoatCoreClient by lazy {
-        UnboundGoatCoreClient(penChannel = PenChannel.fromBuildConfig())
+        UnboundGoatCoreClient(
+            penChannel = PenChannel.fromBuildConfig(),
+            preferencesStore = preferencesStore,
+        )
     }
 
     /**
@@ -95,6 +102,7 @@ class GoatNativeApplication : Application() {
                 cutoverState = cutoverMigrationState,
                 underlyingProvider = { resolveOrOpenLiveCoreClient() ?: fallbackUnboundClient },
                 scope = appScope,
+                preferencesStore = preferencesStore,
             )
         } else {
             val diag = UniFFINativeClientBridge.availabilityDiagnostic()
@@ -274,6 +282,7 @@ class GoatNativeApplication : Application() {
                 bridge = bridge,
                 secretStore = secretStore,
                 ioDispatcher = Dispatchers.IO,
+                preferencesStore = preferencesStore,
             )
             lifecycleDriver.registerLifecycleParticipant(client)
             lifecycleDriver.registerMemoryParticipant(client)
