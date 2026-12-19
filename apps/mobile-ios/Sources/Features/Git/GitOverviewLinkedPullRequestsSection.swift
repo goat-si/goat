@@ -13,7 +13,6 @@ struct GitOverviewLinkedPullRequestsSection: View {
     let links: [ThreadGitLinkedPullRequest]
     let canEdit: Bool
     let canWatch: Bool
-    let canOpenLink: (ThreadGitLinkedPullRequest) -> Bool
     let onOpen: (ThreadGitLinkedPullRequest) -> Void
     let onToggleWatch: (ThreadGitLinkedPullRequest) -> Void
     let onUnlink: (ThreadGitLinkedPullRequest) -> Void
@@ -41,19 +40,12 @@ struct GitOverviewLinkedPullRequestsSection: View {
     }
 
     private func rowView(_ link: ThreadGitLinkedPullRequest, showSeparator: Bool) -> some View {
-        let openable = canOpenLink(link)
-        return Group {
-            if openable {
-                Button {
-                    onOpen(link)
-                } label: {
-                    rowContent(link, showSeparator: showSeparator)
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-            } else {
-                rowContent(link, showSeparator: showSeparator)
-            }
+        Button {
+            onOpen(link)
+        } label: {
+            rowContent(link, showSeparator: showSeparator)
         }
+        .buttonStyle(GoatPlainChromeButtonStyle())
         .contextMenu {
             Button {
                 copyLink(link.url)

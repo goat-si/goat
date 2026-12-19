@@ -51,7 +51,7 @@ extension PreviewGoatCoreClient {
     }
 
     func resolvedPreviewProjectIDUnsafe(for threadID: String) -> String? {
-        let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values)
+        let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values) + agentChildren.all
         guard let projectID = allThreads.first(where: { $0.id == threadID })?.projectID,
               !projectID.isEmpty else {
             return nil

@@ -237,26 +237,29 @@ public final class ThreadReviewViewModel {
         )
     }
 
+    public func openPullRequestDestination(canOpenInApp: Bool) -> ThreadGitPullRequestDestination? {
+        ThreadGitPullRequestRouting.destination(
+            thread: thread, status: gitStatus, projectIdOverride: resolvedProjectId, canOpenInApp: canOpenInApp
+        )
+    }
+
     private var fallbackProjectId: String?
 
     private var resolvedProjectId: String? {
-        for candidate in [gitStatus?.pr?.projectId, gitStatus?.projectId, fallbackProjectId] {
-            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-                return trimmed
-            }
-        }
-        return nil
+        [gitStatus?.pr?.projectId, gitStatus?.projectId, fallbackProjectId]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
     }
 
-    /// Hides the `View PR` quick action until `.pullRequest` is registered (P7T2a-02), and hides
-    /// default-branch confirm actions when `.gitConfirm` is unregistered so no enabled row no-ops (P7T2a-06).
+    /// Keeps `View PR` visible for in-app or allowed external URLs (`P15C-03`, `P10T1-04`), and hides
+    /// default-branch confirm actions when `.gitConfirm` is unregistered (`P7T2a-06`).
     public func showsQuickGitAction(
         canOpenPullRequest: Bool,
         canOpenGitConfirm: Bool = true
     ) -> Bool {
         let quick = quickGitAction
         if quick.kind == .openPR {
-            return canOpenPullRequest && openPullRequestRoute != nil
+            return openPullRequestDestination(canOpenInApp: canOpenPullRequest) != nil
         }
         if !quick.disabled,
            quick.kind == .runAction,
@@ -478,7 +481,10 @@ public final class ThreadReviewViewModel {
 
     // MARK: - Git Quick Action
 
-    public func runQuickGitAction(navigator: GoatNavigator?) async {
+    public func runQuickGitAction(
+        navigator: GoatNavigator?,
+        openExternalURL: (@MainActor (URL) -> Void)? = nil
+    ) async {
         let quick = quickGitAction
         guard !quick.disabled else { return }
 
@@ -486,10 +492,14 @@ public final class ThreadReviewViewModel {
         case .showHint:
             return
         case .openPR:
-            if let route = openPullRequestRoute,
-               let navigator,
-               ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) {
-                navigator.navigate(route)
+            let canOpenInApp = ThreadGitPullRequestRouting.canOpen(route: openPullRequestRoute, navigator: navigator)
+            switch openPullRequestDestination(canOpenInApp: canOpenInApp) {
+            case .inApp(let route):
+                navigator?.navigate(route)
+            case .externalBrowser(let url):
+                openExternalURL?(url)
+            case nil:
+                break
             }
         case .runPull:
             guard gitStatus?.capabilities.canWriteSourceControl == true else {

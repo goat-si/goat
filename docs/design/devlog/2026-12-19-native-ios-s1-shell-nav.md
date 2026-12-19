@@ -157,6 +157,28 @@ navigator every other lane mounts its screens through. Truth is the React Native
 - P10T1-05: `GoatNavigator.openLinkedThread` follows RN `linkedThreadStep` (stay, pop, push). RN's tablet path that
   opens the linked thread in the inspector is not ported: the native inspector shows files only.
 
+## Pass 14 P2 rows, pass 15 rows and the dock tree (trunk eff3c556a8, branch `goat2_nt_ios_s1_pass14_p2`)
+
+- P15B-01: the feed's goat-thread links and child-agent rows (`ThreadFeedNavigation.openThread`) go through
+  `GoatNavigator.openLinkedThread`, so a link to the thread below pops (RN `useOpenLinkedThread.ts:20-34`). The Agents
+  sheet row is the thread-chrome lane's.
+- P14B-02: `navigate` replaces a focused `ThreadFile` with the same file at another line. React Navigation 7.5's
+  `navigate` would also replace a different file; native opens files from a folder screen through `navigate` where RN
+  pushes (`ThreadFilesRouteScreen.tsx:723`), so other files still push.
+- P14B-04: the sidebar rule takes off the horizontal safe area and uses the files column's drawn width
+  (`lib/layout.ts:306-320`); the column reports it with `onGeometryChange`.
+- P15B-02: a project's files without a name or a thread take the project title by id from the workspace's threads.
+  NOT done: the directory subtitle. RN shows the directory for a folder route (`ThreadFilesRouteScreen.tsx:732`); native
+  learns a file route is a folder only when `FileScreenViewModel` loads it, so that needs a Files-lane hook.
+- P14A-03: Preview and Dev use `$(DEVELOPMENT_TEAM).` in `GOAT_KEYCHAIN_ACCESS_GROUP`; `CutoverTargetsIdentityTests`
+  expected the old value.
+- Dock tree (keeper walk of #6721): the tab-bar trait turned each slot's icon and text into tabs of their own in UIKit's
+  automation tree (what Phone Use and UI tests read). VoiceOver's tree already had four tabs. Each slot now represents
+  itself as one Button with RN's label and selected state (`accessibilityRepresentation`). The test walks
+  `automationElements`: eleven elements on the trunk strip, four now. Phone Use on iPhone 17e lists four tabs and a tap
+  through the snapshot selects Library. `.accessibilityElement(children: .ignore)` on a Button left two elements per tab,
+  and `.accessibilityHidden` on the label left the children.
+
 ## Thread screen focus effects and demo identity (trunk f355c1609a with #6728's head fcff682322, branch `goat2_nt_ios_s1_thread_focus`)
 
 - P14B-01 with P14B-08: RN's thread screen visits the shown thread (`ThreadDetailScreen.tsx:1227-1233`, tracker in
