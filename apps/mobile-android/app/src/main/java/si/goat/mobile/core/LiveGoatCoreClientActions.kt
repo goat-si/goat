@@ -18,6 +18,8 @@ internal class LiveGoatCoreClientActions(
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
     private val allHostsProvider: () -> List<PersistedPairedHost>,
     private val clockMs: () -> Long,
+    private val uploader: LiveAttachmentUpload? = null,
+    private val answerAttachmentError: () -> String = { "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread." },
 ) {
     private val lastSyncedSelectionByThread = ConcurrentHashMap<String, ComposerSelection>()
     suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
@@ -93,7 +95,8 @@ internal class LiveGoatCoreClientActions(
         attachments: List<ComposerAttachment> = emptyList(),
     ): CoreActionResult {
         val trimmed = answer.trim()
-        if (trimmed.isEmpty() && attachments.isEmpty()) {
+        if (attachments.isNotEmpty()) return CoreActionResult.Rejected(answerAttachmentError())
+        if (trimmed.isEmpty()) {
             return CoreActionResult.Rejected("Select or type an answer first.")
         }
         val scoped = runtime.resolveScopedThreadId(threadId)
@@ -102,7 +105,7 @@ internal class LiveGoatCoreClientActions(
             ?.takeIf { it.isNotBlank() }
             ?: runtime.frames.askQuestionId(askId)
             ?: askId
-        val answerValue = trimmed.ifEmpty { attachments.joinToString(", ") { it.name } }
+        val answerValue = trimmed
         val params = JSONObject().apply {
             put("threadId", scoped.threadId)
             put("requestId", askId)
@@ -168,12 +171,26 @@ internal class LiveGoatCoreClientActions(
             return CoreActionResult.Unavailable("Pair a MacBook Pro host before sending messages.")
         }
         val encodedAttachments = if (attachments.isNotEmpty()) {
+            val socket = runtime.resolveAttachedSocket(envId)
+                ?: return CoreActionResult.Unavailable("Connect this computer before sending attachments.")
             val arr = JSONArray()
             for (attachment in attachments) {
-                val wire = LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(attachment)
-                    ?: return CoreActionResult.Rejected(
-                        "Attachment '${attachment.name}' is missing uploaded metadata and cannot be sent.",
-                    )
+                // A picker ID is local, even when the picker supplied every metadata field.
+                val wire = if (attachment.uriString != null) {
+                    try {
+                        checkNotNull(uploader).upload(envId, scoped.threadId, attachment)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        return CoreActionResult.Rejected("Attachment upload failed. Try again.")
+                    }
+                } else {
+                    LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(attachment)
+                        ?: return CoreActionResult.Rejected("Attachment is missing uploaded metadata.")
+                }
+                if (runtime.resolveAttachedSocket(envId) != socket) {
+                    return CoreActionResult.Unavailable("Computer changed during upload. Try again.")
+                }
                 arr.put(wire)
             }
             arr

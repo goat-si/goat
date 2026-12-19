@@ -9,19 +9,12 @@ rejects before sending, so the view model's rejected-result path retains the dra
 `apps/server/src/orchestration-v2/ThreadMessageIntake.ts` at `916b5ccc1b2` claims attachments and
 passes paths to provider input; the GOAT 2 answer contract does not yet offer that path.
 
-Composer byte delivery remains unfinished: `LiveGoatCoreClientActions.sendMessageWithOptions`
-encodes picker metadata without minting an upload or transferring its bytes. The RN implementation
-at `262794c8b540` mints an upload URL, transfers bytes and sends the host-issued attachment ID.
-The Rust Pen HTTP FFI exposes upload operations in `crates/goat2-client-ffi/src/pen_http_media_ffi.rs`,
-but the Android live client needs a content URI reader, per-machine identity, upload bridge and
-send/outbox integration. The actions and runtime files are assigned to other lanes and need an
-agreed integration seam. Do not treat metadata encoding as a successful upload.
+## Integrated sender
 
-Verification: `CI=true ./gradlew --no-daemon -Pkotlin.daemon.jvmargs=-Xmx6g
-:app:testPreviewDebugUnitTest --tests si.goat.mobile.M3IntAndroidRound5FixesTest` under the shared
-Gradle lock, using the existing JDK 17 and Android SDK: 5 tests, 0 failures, 0 skipped. `git diff
---check` passed. The rejected-result draft-retention path was inspected but not exercised together
-with this live client in this test.
+The question guard from d9ca5268141 is now in LiveGoatCoreClientActions with the RN refusal in nine Android resource sets. The upload helper from 3f61f7971f6 reads picker content, signs for the exact thread, POSTs through the per-machine Pen HTTP adapter and validates the response. The outbox receives the host ID and blob. A missing socket or failed upload keeps the draft out of the queue. The existing no-URI path for already uploaded IDs remains subject to the host's ownership check in crates/goat2-contracts/src/subscribe/client_frame_workspace_turns.rs:557-567.
 
-NOT RUN: full integration, device QA, independent review and CI. The assigned task excludes devices,
-full gates and CI.
+## Checks
+
+:app:testPreviewDebugUnitTest filtered to LiveAttachmentUploadTest, M3IntAndroidRound5FixesTest and M3IntAndroidRound5Session2FixesTest passed 17 tests. LiveMessageDeliveryTest passed one integration test with real coroutine time for IO, a fixture transport and the live sender, verifying byte equality, HTTP rejection, host ID and blob, no URI in the send, and retention of both question draft fields. A first attempt mixed virtual RPC deadlines with real IO and timed out before reaching the fixture transport.
+
+NOT RUN: real device, native Pen, CI, full gate, independent pre-merge review. Verify a picked photo and file on a paired host, an interrupted upload and a refused attached answer followed by a text-only answer.

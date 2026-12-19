@@ -1,6 +1,5 @@
 package si.goat.mobile.core
 
-import android.content.ContentResolver
 import android.net.Uri
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -15,12 +14,6 @@ internal class LiveAttachmentUpload(
     private val sign: suspend (String, String, JSONObject) -> JSONObject,
     private val upload: suspend (String, String, String, ByteArray) -> HttpResult,
 ) {
-    constructor(
-        resolver: ContentResolver,
-        sign: suspend (String, String, JSONObject) -> JSONObject,
-        upload: suspend (String, String, String, ByteArray) -> HttpResult,
-    ) : this({ resolver.openInputStream(it) }, sign, upload)
-
     data class HttpResult(val status: Int, val body: String)
 
     suspend fun upload(environmentId: String, threadId: String, attachment: ComposerAttachment): JSONObject {
@@ -51,8 +44,8 @@ internal class LiveAttachmentUpload(
             val type = if (image) "image" else "file"
             val request = JSONObject().put("type", type).put("name", name).put("mimeType", mime).put("sizeBytes", bytes.size)
             val signed = sign(environmentId, threadId, request)
-            val id = signed.getString("attachmentId")
-            val path = signed.getString("relativeUrl")
+            val id = requireNotNull(signed.string("attachmentId"))
+            val path = requireNotNull(signed.string("relativeUrl"))
             require(id.isNotBlank() && id.length <= 256 && path.length <= 4096)
             val prefix = "/api/attachments/upload/"
             require(path.startsWith(prefix))
@@ -64,7 +57,8 @@ internal class LiveAttachmentUpload(
             require(result.getString("id") == id && result.getString("type") == type && result.getString("name") == name && result.getString("mimeType") == mime && result.getLong("sizeBytes") == bytes.size.toLong())
             val blob = result.getJSONObject("blob")
             require(blob.getString("path").isNotBlank() && blob.getLong("sizeBytes") == bytes.size.toLong())
-            return result
+            return request.put("id", id).put("blob", JSONObject()
+                .put("path", requireNotNull(blob.string("path"))).put("sizeBytes", bytes.size))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -72,3 +66,20 @@ internal class LiveAttachmentUpload(
         }
     }
 }
+
+internal fun LiveGoatCoreClientRuntime.attachmentUploader(
+    openContent: (Uri) -> InputStream?,
+    http: LivePenHttp,
+): LiveAttachmentUpload = LiveAttachmentUpload(
+    openContent,
+    sign = { id, thread, attachment ->
+        val params = JSONObject().put("threadId", thread).put("attachment", attachment)
+        val result = performCanonicalRpc(id, "create_attachment_upload_url", params, java.util.UUID.randomUUID().toString())
+        check(result is CoreValueResult.Success)
+        JSONObject(result.value).getJSONObject("attachmentUpload")
+    },
+    upload = { id, path, mime, bytes ->
+        val (status, body) = http.post(id, path, mime, bytes)
+        LiveAttachmentUpload.HttpResult(status, body)
+    },
+)
