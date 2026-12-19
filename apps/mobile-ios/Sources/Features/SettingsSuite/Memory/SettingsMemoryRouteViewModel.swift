@@ -13,10 +13,12 @@ public final class SettingsMemoryRouteViewModel {
     public private(set) var chooserMachines: [SettingsMachineRecord] = []
     public var selectedTab: Tab = .overview
     public let machines: [SettingsMachineRecord]
+    public let params: [String: String]
     public let environmentID: String?
     private let client: any GoatCoreClientProtocol
 
     public init(params: [String: String], machines: [SettingsMachineRecord], client: any GoatCoreClientProtocol) {
+        self.params = params
         self.machines = machines
         self.environmentID = params["environmentId"]
         self.client = client

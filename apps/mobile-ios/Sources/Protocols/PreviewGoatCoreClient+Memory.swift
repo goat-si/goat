@@ -34,17 +34,7 @@ public extension PreviewGoatCoreClient {
     // GOAT 2 snapshot inputs: Goat2Memory.test.ts:12-65.
     func subscribeMemoryStatus(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemoryLiveStatus, any Error> {
         try checkForcedError()
-        let status = GoatCoreMemoryLiveStatus(enabled: true, syncEnabled: true, deviceId: "device-1",
-            tombstoneCount: 0, indexError: nil,
-            budget: GoatCoreMemoryBudget(filesBytes: 120, filesHardBytes: 2048, historyBytes: 64,
-                indexBytes: 32, syncJournalBytes: 16, syncJournalHardBytes: 256, inboxBytes: 0),
-            sync: GoatCoreMemorySync(peers: []), semantic: nil, episodicRetention: nil, dreamEnabled: nil,
-            dreamRequireL1Approval: nil, dreamLeaderDevice: nil, dreamPendingSessions: nil,
-            dreamLastRunAt: nil, dreamStage: nil, hasGitDir: nil)
-        return AsyncThrowingStream { continuation in
-            continuation.yield(status)
-            continuation.finish()
-        }
+        return memorySettings.subscribeStatus(environmentID: environmentID)
     }
 
     func loadMemoryDreamProviders(environmentID: String) async throws -> [GoatCoreMemoryDreamProvider] {
