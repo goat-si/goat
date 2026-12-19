@@ -1,6 +1,6 @@
 import Foundation
 
-extension PreviewGoatCoreClient: GoatCoreMcpAppClient, GoatCoreMachineOutboxClient {
+extension PreviewGoatCoreClient: GoatCoreMcpAppClient {
     public func mcpAppRequest(_ target: GoatMcpAppTarget, _ request: GoatMcpAppRequest) async throws -> Data {
         guard target.threadID == "thr-ios-scaffold", target.itemID == "preview-mcp-tool" else {
             throw GoatCoreError.mcpAppRefused(reason: "not-an-app")
@@ -47,9 +47,4 @@ extension PreviewGoatCoreClient: GoatCoreMcpAppClient, GoatCoreMachineOutboxClie
         return GoatMcpAppToolCall(arguments: Data("{}".utf8), result: nil)
     }
 
-    public func queueOutboxMessage(threadID: String, machineID: String, text: String) async throws -> OutboxMessageEntry {
-        let matches = lock.withLock { snapshot.threads.contains { $0.id == threadID && $0.machineID == machineID } }
-        guard matches else { throw GoatCoreError.environmentOffline(environmentID: machineID) }
-        return try await queueOutboxMessage(threadID: threadID, text: text, attachments: [])
-    }
 }

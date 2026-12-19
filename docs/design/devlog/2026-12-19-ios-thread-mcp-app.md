@@ -216,10 +216,10 @@ Implementation through `7129262b8a3` (the documentation commit follows it):
 - `Tests/GoatMobileiOSTests/ThreadMcpAppRenderTests.swift:8` renders three placeholders and four confirmations
   in both palettes. `ImageRenderer` cannot draw WKWebView; it renders the confirmation detail as plain text for
   evidence because headless `ScrollView` omitted its content. Live confirmation detail remains scrollable.
-- Deviation: the existing outbox contract has no machine parameter. The new optional
-  `GoatCoreMachineOutboxClient` makes scoped messages fail closed when a client cannot bind the machine; the
-  preview implements it. FFI owners must bind this capability as well as `GoatCoreMcpAppClient` for
-  machine-scoped messages. The existing `CutoverGatedGoatCoreClient` does not conform to either protocol.
+- App messages queue through the same `queueOutboxMessage(threadID:text:attachments:)` the composer uses, after checking the
+  conversation is still the one the app was shown in (an earlier draft added a machine-scoped outbox protocol; it was dropped so
+  the app reaches the thread exactly as the composer does). `CutoverGatedGoatCoreClient` does not conform to
+  `GoatCoreMcpAppClient`, so the feed draws no app until the FFI owners bind it and forward it through that wrapper.
 - Red-first: builds failed before implementation on missing `ThreadMediaSharePresenter.shareResult`,
   `ThreadMcpAppBridge`, `ThreadMcpAppViewState`, preview MCP methods, and `ThreadMcpAppRenderFixtures`.
   A regression test also failed because numeric tool permissions were accepted and the tool was called; another
