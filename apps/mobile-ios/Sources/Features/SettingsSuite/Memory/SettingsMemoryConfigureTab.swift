@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsMemoryConfigureTab: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var model: SettingsMemoryV2ViewModel
+    var legacySections: SettingsMemoryConfigureSectionsView? = nil
 
     var body: some View {
         if let snapshot = model.snapshot {
@@ -14,6 +15,9 @@ struct SettingsMemoryConfigureTab: View {
             syncSection(snapshot: snapshot)
             botIsolationSection(snapshot: snapshot)
             storageHealthSection(snapshot: snapshot)
+            if let legacySections {
+                legacySections
+            }
         }
     }
 
