@@ -10,6 +10,14 @@ import * as Schema from "effect/Schema";
 
 import { formatComposerContextReference } from "./composerContextReferences.ts";
 import { matchReviewCommentFences } from "@goat2/client/fence-opener";
+import { trimEndChars } from "@goat2/client/linear-text";
+import {
+  findContextBlocks,
+  findReviewAttributes,
+  findTrailingContext,
+  ReviewOrContextScanner,
+  type LegacyContextTag,
+} from "./composerContextLegacyScans.ts";
 
 /** Converts in memory on read; never rewrites event history. */
 
@@ -19,15 +27,6 @@ export interface UpgradedLegacyContext {
 }
 
 const PLACEHOLDER = "￼";
-const TRAILING_TERMINAL =
-  /\n*<terminal_context>\n((?:(?!\n<\/terminal_context>)[\s\S])*)\n<\/terminal_context>\s*$/;
-const TRAILING_ELEMENT =
-  /\n*<element_context>\n((?:(?!\n<\/element_context>)[\s\S])*)\n<\/element_context>\s*$/;
-const TRAILING_PREVIEW =
-  /\n*<preview_annotation>\n((?:(?!\n<\/preview_annotation>)[\s\S])*)\n<\/preview_annotation>\s*$/;
-const REVIEW_OR_CONTEXT_BLOCK =
-  /<review_comment\b([^>]*)>|^<(terminal_context|element_context|preview_annotation)>\n[\s\S]*?\n<\/\2>/gm;
-const REVIEW_ATTRIBUTE = /([a-zA-Z][a-zA-Z0-9_-]*)="([^"]*)"/g;
 const REVIEW_TOKEN = "\uE000";
 const LEGACY_MARKERS =
   /<(?:terminal_context|element_context|preview_annotation|review_comment)\b|￼/;
@@ -181,8 +180,8 @@ function previewRecord(body: string, index: number): PreviewAnnotationContextRec
   const page = read("Page: ");
   const pageIsUrl = /^https?:\/\//i.test(page);
   const elements: NonNullable<PreviewAnnotationContextRecord["elements"]>[number][] = [];
-  for (const match of body.matchAll(/<element_context>\n([\s\S]*?)\n<\/element_context>/g)) {
-    const entries = parseEntries(match[1] ?? "");
+  for (const match of findContextBlocks(body, "element_context")) {
+    const entries = parseEntries(match.body);
     if (entries === null) return null;
     for (const entry of entries) {
       const record = elementRecord(entry, elements.length + 1);
@@ -226,8 +225,8 @@ function reviewRecord(
   index: number,
 ): ReviewCommentContextRecord | null {
   const attributes: Record<string, string> = {};
-  for (const match of rawAttributes.matchAll(REVIEW_ATTRIBUTE)) {
-    attributes[match[1]!] = unescapeAttribute(match[2] ?? "");
+  for (const match of findReviewAttributes(rawAttributes)) {
+    attributes[match.name] = unescapeAttribute(match.value);
   }
   const filePath = attributes.filePath;
   const sectionId = attributes.sectionId;
@@ -258,11 +257,11 @@ function reviewRecord(
 
 function stripTrailing(
   text: string,
-  pattern: RegExp,
-): { text: string; match: RegExpExecArray } | null {
-  const match = pattern.exec(text);
+  tag: LegacyContextTag,
+): { text: string; body: string } | null {
+  const match = findTrailingContext(text, tag);
   if (!match) return null;
-  return { text: text.slice(0, match.index).replace(/\n+$/, ""), match };
+  return { text: trimEndChars(text.slice(0, match.index), "\n"), body: match.body };
 }
 
 /** Review source can contain literal closing tags inside its dynamically sized code fence. */
@@ -271,12 +270,14 @@ function replaceReviewBlocks(
   replace: (whole: string, attributes: string, body: string) => string,
 ): string {
   const parts: string[] = [];
-  const openings = new RegExp(REVIEW_OR_CONTEXT_BLOCK);
+  const openings = new ReviewOrContextScanner(text);
   let consumed = 0;
-  for (let opening = openings.exec(text); opening; opening = openings.exec(text)) {
+  let openingFrom = 0;
+  for (let opening = openings.next(openingFrom); opening; opening = openings.next(openingFrom)) {
+    openingFrom = opening.end;
     // Other context blocks own their payload, including any review-shaped source text.
-    if (opening[2]) continue;
-    const bodyStart = openings.lastIndex;
+    if (opening.tag !== undefined) continue;
+    const bodyStart = opening.end;
     const boundaries = /^(`{3,})([^\n]*)$|<\/review_comment>/gm;
     boundaries.lastIndex = bodyStart;
     let fenceLength = 0;
@@ -290,11 +291,11 @@ function replaceReviewBlocks(
         parts.push(
           replace(
             text.slice(opening.index, consumed),
-            opening[1]!,
+            opening.attributes ?? "",
             text.slice(bodyStart, boundary.index),
           ),
         );
-        openings.lastIndex = consumed;
+        openingFrom = consumed;
         break;
       }
     }
@@ -336,9 +337,9 @@ export function upgradeLegacyContextMessage(text: string): UpgradedLegacyContext
   if (tokens && tokens[0].length > 0) {
     const preceding = rest.slice(0, tokens.index);
     if (
-      TRAILING_PREVIEW.test(preceding) ||
-      TRAILING_ELEMENT.test(preceding) ||
-      TRAILING_TERMINAL.test(preceding)
+      findTrailingContext(preceding, "preview_annotation") !== null ||
+      findTrailingContext(preceding, "element_context") !== null ||
+      findTrailingContext(preceding, "terminal_context") !== null
     ) {
       trailingReviewTokens.push(
         ...Array.from(tokens[0].matchAll(reviewTokenPattern), (m) => Number(m[1])),
@@ -347,24 +348,24 @@ export function upgradeLegacyContextMessage(text: string): UpgradedLegacyContext
     }
   }
   for (;;) {
-    const preview = stripTrailing(rest, TRAILING_PREVIEW);
+    const preview = stripTrailing(rest, "preview_annotation");
     if (preview) {
       rest = preview.text;
-      previewBodies.unshift(preview.match[1] ?? "");
+      previewBodies.unshift(preview.body);
       continue;
     }
-    const element = stripTrailing(rest, TRAILING_ELEMENT);
+    const element = stripTrailing(rest, "element_context");
     if (element) {
-      const entries = parseEntries(element.match[1] ?? "");
+      const entries = parseEntries(element.body);
       if (!entries?.length || entries.some((entry) => elementRecord(entry, 1) === null))
         return { text, records: [] };
       rest = element.text;
       elementEntries.unshift(...entries);
       continue;
     }
-    const terminal = stripTrailing(rest, TRAILING_TERMINAL);
+    const terminal = stripTrailing(rest, "terminal_context");
     if (terminal) {
-      const entries = parseEntries(terminal.match[1] ?? "");
+      const entries = parseEntries(terminal.body);
       if (!entries?.length || entries.some((entry) => terminalRecord(entry, 1) === null))
         return { text, records: [] };
       rest = terminal.text;
