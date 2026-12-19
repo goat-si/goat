@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_queue_pending">%1$d pendentes</string>
+    <string name="inbox_queue_history">Histórico de decisões</string>
+    <string name="inbox_queue_approval">Aprovação</string>
+    <string name="inbox_queue_approvals">Aprovações</string>
+    <string name="inbox_queue_question">Pergunta</string>
+    <string name="inbox_queue_questions">Perguntas</string>
+    <string name="inbox_queue_decision">Decisão</string>
+    <string name="inbox_queue_decisions">Decisões</string>
+    <string name="inbox_queue_handoff">Transferência</string>
+    <string name="inbox_queue_handoffs">Transferências</string>
+    <string name="inbox_queue_secret">Segredo</string>
+    <string name="inbox_queue_secrets">Segredos</string>
+    <string name="inbox_queue_all">Todos</string>
+    <string name="inbox_queue_grouped">Agrupado</string>
+    <string name="inbox_queue_focus">Foco</string>
+    <string name="inbox_queue_need_you">%1$d precisam de você</string>
+    <string name="inbox_queue_loaded">%1$d carregados</string>
+    <string name="inbox_queue_with_agents">%1$d com agentes</string>
+    <string name="inbox_queue_empty">Nada precisa de você</string>
+    <string name="inbox_queue_empty_detail">Aprovações, perguntas e códigos de login de todas as máquinas chegam aqui.</string>
+    <string name="inbox_queue_no_match">Nenhuma solicitação correspondente</string>
+    <string name="inbox_queue_no_match_detail">Limpe o filtro de máquina ou tipo para ver todas as solicitações pendentes.</string>
+    <string name="inbox_queue_loading">Carregando solicitações…</string>
+    <string name="inbox_queue_checking">Verificando mais solicitações…</string>
+    <string name="inbox_queue_one_unreachable">1 máquina inacessível · Ver</string>
+    <string name="inbox_queue_unreachable">%1$d máquinas inacessíveis · Ver</string>
+    <string name="inbox_queue_unreachable_detail">Não foi possível alcançar algumas máquinas.</string>
+    <string name="inbox_queue_collapsed">Fechada</string>
+    <string name="inbox_queue_expanded">Aberta</string>
+</resources>

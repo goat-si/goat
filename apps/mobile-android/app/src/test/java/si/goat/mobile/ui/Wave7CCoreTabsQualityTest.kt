@@ -21,10 +21,7 @@ import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricOutcome
 import si.goat.mobile.ui.features.inbox.InboxViewModel
-import si.goat.mobile.ui.features.inbox.inboxKindBadgeSpec
 import si.goat.mobile.ui.features.inbox.requiresBiometricProtection
-import si.goat.mobile.ui.features.inbox.resolveInboxConnectionBanner
-import si.goat.mobile.ui.features.inbox.resolveInboxEmptyPresentation
 import si.goat.mobile.ui.features.library.LibraryViewModel
 import si.goat.mobile.ui.features.threads.ThreadGroupingMode
 import si.goat.mobile.ui.features.threads.ThreadStatusFilter
@@ -48,23 +45,19 @@ class Wave7CCoreTabsQualityTest {
     fun p0_4_workspaceHeaderHasNoDuplicatePairingTriggers() {
         assertEquals(
             WorkspaceHeaderActionKind.NONE,
-            resolveWorkspaceHeaderActionKind(WorkspaceTab.BOTS, hasUnreadInboxDone = false),
+            resolveWorkspaceHeaderActionKind(WorkspaceTab.BOTS),
         )
         assertEquals(
             WorkspaceHeaderActionKind.TOGGLE_THREAD_GROUPING,
-            resolveWorkspaceHeaderActionKind(WorkspaceTab.THREADS, hasUnreadInboxDone = false),
-        )
-        assertEquals(
-            WorkspaceHeaderActionKind.MARK_ALL_INBOX_READ,
-            resolveWorkspaceHeaderActionKind(WorkspaceTab.INBOX, hasUnreadInboxDone = true),
+            resolveWorkspaceHeaderActionKind(WorkspaceTab.THREADS),
         )
         assertEquals(
             WorkspaceHeaderActionKind.NONE,
-            resolveWorkspaceHeaderActionKind(WorkspaceTab.INBOX, hasUnreadInboxDone = false),
+            resolveWorkspaceHeaderActionKind(WorkspaceTab.INBOX),
         )
         assertEquals(
             WorkspaceHeaderActionKind.NONE,
-            resolveWorkspaceHeaderActionKind(WorkspaceTab.LIBRARY, hasUnreadInboxDone = true),
+            resolveWorkspaceHeaderActionKind(WorkspaceTab.LIBRARY),
         )
         val shell = source("ui/workspace/WorkspaceShell.kt")
         val headerCalls = Regex("""WorkspaceTabHeader\s*\([\s\S]*?\n\s*\)""").findAll(shell).toList()
@@ -200,12 +193,12 @@ class Wave7CCoreTabsQualityTest {
             )
             val vmSrc = source("ui/features/inbox/InboxViewModel.kt")
             val uiStateSrc = source("ui/features/inbox/InboxUiState.kt")
-            val componentsSrc = source("ui/features/inbox/InboxComponents.kt")
+            val componentsSrc = source("ui/features/inbox/InboxScreen.kt")
             assertTrue("P0-5: InboxUiState must expose inFlightItemIds", uiStateSrc.contains("inFlightItemIds"))
             assertTrue("P0-5: InboxViewModel must maintain inFlightItemIds", vmSrc.contains("inFlightItemIds"))
             assertTrue("P0-5: InboxViewModel must default to FailClosedInboxBiometricAuthorizer", vmSrc.contains("FailClosedInboxBiometricAuthorizer"))
             assertTrue("P0-5: InboxViewModel must revalidate live inboxItems", vmSrc.contains("refreshWorkspace()") && vmSrc.contains("inboxItems"))
-            assertTrue("P0-5: InboxItemCard must disable controls while in flight", componentsSrc.contains("isInFlight") && componentsSrc.contains("enabled = !isInFlight"))
+            assertFalse("Inbox does not expose legacy approval controls", componentsSrc.contains("respondApproval("))
         }
     @Test
     fun p0_5_cgate_staleUnprotectedMetadataCannotBypassBiometricAuth() =
@@ -291,35 +284,6 @@ class Wave7CCoreTabsQualityTest {
     @Test
     fun p0_6_inboxAndThreadsEmptyStatesExposeErrorsAndRetryCallsRefreshWorkspace() =
         runTest(UnconfinedTestDispatcher()) {
-            // Inbox empty state must never swallow Error / AuthExpired / Disconnected as "All caught up".
-            val inboxErr = resolveInboxEmptyPresentation(
-                CoreConnectionState.Error("Relay TLS handshake failed"),
-                isLoading = false,
-            )
-            assertTrue(inboxErr.isError)
-            assertTrue(inboxErr.showRetry)
-            assertNotEquals("All caught up", inboxErr.headline)
-            assertEquals("Relay TLS handshake failed", inboxErr.detail)
-            val inboxAuth = resolveInboxEmptyPresentation(
-                CoreConnectionState.AuthExpired("Mac Studio", "Token revoked"),
-                isLoading = false,
-            )
-            assertTrue(inboxAuth.isError)
-            assertTrue(inboxAuth.showRetry)
-            assertTrue(inboxAuth.showPairing)
-            assertNotEquals("All caught up", inboxAuth.headline)
-            val inboxDisconnected = resolveInboxEmptyPresentation(
-                CoreConnectionState.Disconnected,
-                isLoading = false,
-            )
-            assertNotEquals("All caught up", inboxDisconnected.headline)
-            assertTrue(inboxDisconnected.showRetry)
-            val inboxConnected = resolveInboxEmptyPresentation(
-                CoreConnectionState.Connected("h1", "Mac Studio", "LAN"),
-                isLoading = false,
-            )
-            assertEquals("All caught up", inboxConnected.headline)
-            assertFalse(inboxConnected.isError)
             // Threads empty state exposes Error & AuthExpired with explicit Retry.
             val threadsErr = resolveThreadsEmptyPresentation(
                 CoreConnectionState.Error("Socket timed out"),
@@ -351,24 +315,16 @@ class Wave7CCoreTabsQualityTest {
             assertNotNull(threadsVm.uiState.value.feedbackMessage)
             val inboxScreen = source("ui/features/inbox/InboxScreen.kt")
             val threadsScreen = source("ui/features/threads/ThreadsScreen.kt")
-            assertTrue("P0-6: InboxScreen must wire Retry", inboxScreen.contains("onRetry") && inboxScreen.contains("\"Retry\""))
+            assertTrue("RN Inbox shows unreachable machine coverage", inboxScreen.contains("queue.unreachable"))
             assertTrue("P0-6: ThreadsScreen must wire Retry", threadsScreen.contains("onRetry") && threadsScreen.contains("\"Retry\""))
-            assertTrue("P0-6/C-Gate: InboxScreen must surface cached-data connection banner", inboxScreen.contains("resolveInboxConnectionBanner"))
+            assertFalse("RN Inbox has no cached-data banner", inboxScreen.contains("resolveInboxConnectionBanner"))
             assertTrue("P0-6/C-Gate: ThreadsScreen must surface cached-data connection banner", threadsScreen.contains("resolveThreadsConnectionBanner"))
 
             // C-Gate P1: Error/AuthExpired keep Retry visible even while isLoading == true, and
             // cached non-empty lists show connection warning banner + Retry independently.
             assertTrue(
-                resolveInboxEmptyPresentation(CoreConnectionState.Error("Timeout"), isLoading = true).showRetry,
-            )
-            assertTrue(
                 resolveThreadsEmptyPresentation(CoreConnectionState.AuthExpired("Mac", "Expired"), isLoading = true).showRetry,
             )
-            assertNotNull(resolveInboxConnectionBanner(CoreConnectionState.Error("Relay down")))
-            assertNotNull(resolveInboxConnectionBanner(CoreConnectionState.AuthExpired("Mac", "Revoked")))
-            assertNotNull(resolveInboxConnectionBanner(CoreConnectionState.Disconnected))
-            assertNull(resolveInboxConnectionBanner(CoreConnectionState.Connected("h1", "Mac", "LAN")))
-
             assertNotNull(resolveThreadsConnectionBanner(CoreConnectionState.Error("Relay down")))
             assertNotNull(resolveThreadsConnectionBanner(CoreConnectionState.AuthExpired("Mac", "Revoked")))
             assertNotNull(resolveThreadsConnectionBanner(CoreConnectionState.Disconnected))
@@ -451,7 +407,7 @@ class Wave7CCoreTabsQualityTest {
             "ui/features/threads/ThreadsScreen.kt",
             "ui/features/threads/ThreadsComponents.kt",
             "ui/features/inbox/InboxScreen.kt",
-            "ui/features/inbox/InboxComponents.kt",
+            "ui/components/GoatInboxGroup.kt",
             "ui/features/library/LibraryScreen.kt",
             "ui/features/library/LibraryComponents.kt",
         )
@@ -471,37 +427,20 @@ class Wave7CCoreTabsQualityTest {
 
     @Test
     fun p1_defaultIsSilentAndMonochromeRunningAndCompletedRows() {
-        listOf(GoatTokens.LightColors, GoatTokens.DarkColors).forEach { palette ->
-            // PHIL-02: Default / healthy / completed states are silent (null badge).
-            assertNull(inboxKindBadgeSpec(InboxItemKind.RUN_DONE, palette))
-
-            // PHIL-03: Running states stay monochrome (never chromatic green statusOnline).
-            val runningInbox = inboxKindBadgeSpec(InboxItemKind.RUN_ACTIVE, palette)!!
-            assertNotEquals(palette.statusOnline, runningInbox.contentColor)
-
-            // Live signals & genuine failures still surface clearly.
-
-            // C-Gate P2: Resolved approvals/decisions mute to neutral monochrome (no stale attention tint).
-            assertEquals(
-                palette.foregroundMuted,
-                inboxKindBadgeSpec(InboxItemKind.APPROVAL, palette, isResolved = true)!!.contentColor,
-            )
-        }
-
         // RN BotsTabScreen.rosterStatus.ts:105-133: settled bots show purpose, without an Idle badge.
         val bot = si.goat.mobile.core.BotRosterEntry("member", "Helper", purpose = "Support")
         assertEquals("Support", si.goat.mobile.core.botStatusLine(bot, "Mac", 0).subtitle)
 
         val botsComponents = source("ui/features/bots/BotsRosterContent.kt")
         val threadsComponents = source("ui/features/threads/ThreadsComponents.kt")
-        val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
+        val inboxComponents = source("ui/components/GoatInboxGroup.kt")
         val libraryComponents = source("ui/features/library/LibraryComponents.kt")
 
         assertFalse("P1/PHIL-02: BotsComponents must not render 'Online' badge", botsComponents.contains("\"Online\""))
         assertFalse("P1/PHIL-02: BotsComponents must not render 'Idle' badge", botsComponents.contains("\"Idle\""))
         assertFalse("P1/PHIL-02: BotsComponents must not render 'OK' badge", botsComponents.contains("\"OK\""))
         assertFalse("P1/PHIL-02: InboxComponents must not render 'Completed' badge", inboxComponents.contains("\"Completed\""))
-        assertTrue("P1: Unread finished inbox row must emphasize title with SemiBold 600", inboxComponents.contains("isUnreadFinished") && inboxComponents.contains("FontWeight.SemiBold"))
+        assertFalse("RN Inbox has no unread-finished bucket", inboxComponents.contains("isUnreadFinished"))
 
         assertFalse("P1/PHIL-03: BotsComponents must not use green statusOnline", botsComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: ThreadsComponents must not use green statusOnline", threadsComponents.contains("statusOnline"))
@@ -516,19 +455,16 @@ class Wave7CCoreTabsQualityTest {
     @Test
     fun p1_noNestedCardBordersOrTripleMarkedSelectionsAndAccessibilityIntact() {
         val libraryComponents = source("ui/features/library/LibraryComponents.kt")
-        val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
+        val inboxComponents = source("ui/components/GoatInboxGroup.kt")
         val header = source("ui/workspace/WorkspaceTabHeader.kt")
 
         // ConnectedMachineRow: flat divider-separated row, no nested bordered Surface.
         val machineRowBlock = functionBody(libraryComponents, "private fun ConnectedMachineRow(")
         assertFalse("P1/PHIL-01: ConnectedMachineRow must not wrap each row in a nested Surface", machineRowBlock.contains("Surface("))
 
-        // InboxItemCard commandPreview: recessed well without nested BorderStroke.
-        val inboxCardBlock = functionBody(inboxComponents, "internal fun InboxItemCard(")
-        val cmdIdx = inboxCardBlock.indexOf("commandPreview")
-        assertTrue("expected commandPreview in InboxItemCard", cmdIdx >= 0)
-        val cmdSection = inboxCardBlock.substring(cmdIdx, minOf(inboxCardBlock.length, cmdIdx + 500))
-        assertFalse("P1/PHIL-01: commandPreview inside InboxItemCard must not add nested BorderStroke", cmdSection.contains("BorderStroke"))
+        // A grouped row stays flat within the machine card.
+        val inboxRow = functionBody(inboxComponents, "fun GoatInboxRow(")
+        assertFalse("Inbox rows must not add a nested border", inboxRow.contains("BorderStroke"))
 
         // Topbar icon buttons stay borderless with 48dp hit target and TalkBack contentDescription.
         assertFalse("DESIGN.md §3.4 NO 5: WorkspaceTabHeader icons stay borderless", header.contains(".border("))

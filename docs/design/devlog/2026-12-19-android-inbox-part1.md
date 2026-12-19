@@ -6,4 +6,12 @@ Plan: replace the fabricated bucket screen with the RN decision queue presentati
 
 Queue rule proof: isolated Kotlin compiler and JUnitCore ran `InboxQueueRulesTest`: 5 tests, 0 failures. The pre-implementation compilation failed on missing queue rule symbols; it did not execute behavior assertions, so behavioral red-first is not proved. The locked Gradle test was started separately.
 
-NOT RUN: Android unit and assemble gates, discipline check, and headless captures.
+At `992f3977f4`, `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD` reported 0 findings. This is an interim result; rerun on the final head.
+
+The locked `:app:testPreviewDebugUnitTest --tests si.goat.mobile.ui.features.inbox.InboxQueueRulesTest` compiled the Android debug app and passed 5 tests with no skips or failures. Later UI and localization changes require the full gate to run on the final work. The Inbox copy comes from the nine RN catalogs; accessibility expansion states use Android SDK translations. A separate test checks format-argument parity.
+
+Part 1 deliberately shows read-only expanded summaries and a minimal single-item Focus view. Approval and question operations, live queue binding, and the Decisions route are deferred to the next slice. Legacy Inbox client methods remain for their existing consumers and security tests; the fabricated bucket presentation and cached banners are removed from the screen.
+
+The locked `:app:testPreviewDebugUnitTest :app:testPreviewReleaseUnitTest :app:assemblePreviewDebug` completed successfully. Each unit task reported 705 tests, zero failures and one skip (`Wave12GHeadlessRenderTest.rendersEveryWave12GScreenInLightAndDark`). The Inbox contact-sheet task is separate from the regular debug unit suite.
+
+NOT RUN: final-head discipline check and headless capture review.

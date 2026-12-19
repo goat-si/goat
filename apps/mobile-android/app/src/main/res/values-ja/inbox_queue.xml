@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_queue_pending">%1$d件保留中</string>
+    <string name="inbox_queue_history">決定履歴</string>
+    <string name="inbox_queue_approval">承認</string>
+    <string name="inbox_queue_approvals">承認</string>
+    <string name="inbox_queue_question">質問</string>
+    <string name="inbox_queue_questions">質問</string>
+    <string name="inbox_queue_decision">判断</string>
+    <string name="inbox_queue_decisions">決定</string>
+    <string name="inbox_queue_handoff">引き継ぎ</string>
+    <string name="inbox_queue_handoffs">引き継ぎ</string>
+    <string name="inbox_queue_secret">シークレット</string>
+    <string name="inbox_queue_secrets">シークレット</string>
+    <string name="inbox_queue_all">すべて</string>
+    <string name="inbox_queue_grouped">グループ表示</string>
+    <string name="inbox_queue_focus">フォーカス</string>
+    <string name="inbox_queue_need_you">%1$d件の確認が必要</string>
+    <string name="inbox_queue_loaded">%1$d件読み込み済み</string>
+    <string name="inbox_queue_with_agents">%1$d件をエージェントが対応中</string>
+    <string name="inbox_queue_empty">対応が必要な項目はありません</string>
+    <string name="inbox_queue_empty_detail">すべてのマシンからの承認、質問、サインインコードがここに届きます。</string>
+    <string name="inbox_queue_no_match">一致するリクエストがありません</string>
+    <string name="inbox_queue_no_match_detail">マシンまたは種類のフィルターを解除すると、保留中のすべてのリクエストが表示されます。</string>
+    <string name="inbox_queue_loading">リクエストを読み込んでいます…</string>
+    <string name="inbox_queue_checking">他のリクエストを確認しています…</string>
+    <string name="inbox_queue_one_unreachable">1台のマシンに接続できません · 表示</string>
+    <string name="inbox_queue_unreachable">%1$d台のマシンに接続できません · 表示</string>
+    <string name="inbox_queue_unreachable_detail">一部のマシンに接続できませんでした。</string>
+    <string name="inbox_queue_collapsed">閉じた状態です</string>
+    <string name="inbox_queue_expanded">開いた状態です</string>
+</resources>

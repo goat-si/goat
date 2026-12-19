@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_queue_pending">%1$d en attente</string>
+    <string name="inbox_queue_history">Historique des décisions</string>
+    <string name="inbox_queue_approval">Approbation</string>
+    <string name="inbox_queue_approvals">Approbations</string>
+    <string name="inbox_queue_question">Question</string>
+    <string name="inbox_queue_questions">Questions</string>
+    <string name="inbox_queue_decision">Décision</string>
+    <string name="inbox_queue_decisions">Décisions</string>
+    <string name="inbox_queue_handoff">Passation</string>
+    <string name="inbox_queue_handoffs">Passations</string>
+    <string name="inbox_queue_secret">Secret</string>
+    <string name="inbox_queue_secrets">Secrets</string>
+    <string name="inbox_queue_all">Tous</string>
+    <string name="inbox_queue_grouped">Groupé</string>
+    <string name="inbox_queue_focus">Focus</string>
+    <string name="inbox_queue_need_you">%1$d vous attendent</string>
+    <string name="inbox_queue_loaded">%1$d chargés</string>
+    <string name="inbox_queue_with_agents">%1$d avec des agents</string>
+    <string name="inbox_queue_empty">Rien ne requiert votre attention</string>
+    <string name="inbox_queue_empty_detail">Les approbations, questions et codes de connexion de chaque machine arrivent ici.</string>
+    <string name="inbox_queue_no_match">Aucune demande correspondante</string>
+    <string name="inbox_queue_no_match_detail">Effacez le filtre de machine ou de type pour voir toutes les demandes en attente.</string>
+    <string name="inbox_queue_loading">Chargement des demandes…</string>
+    <string name="inbox_queue_checking">Vérification d\'autres demandes…</string>
+    <string name="inbox_queue_one_unreachable">1 machine inaccessible · Voir</string>
+    <string name="inbox_queue_unreachable">%1$d machines inaccessibles · Voir</string>
+    <string name="inbox_queue_unreachable_detail">Certaines machines n\'ont pas pu être jointes.</string>
+    <string name="inbox_queue_collapsed">Réduit</string>
+    <string name="inbox_queue_expanded">Développé</string>
+</resources>

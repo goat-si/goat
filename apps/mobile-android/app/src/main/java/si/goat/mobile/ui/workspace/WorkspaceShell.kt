@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
-import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Scaffold
@@ -65,6 +64,7 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatNavigatorEffects
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.components.GoatFeedbackBanner
@@ -73,6 +73,10 @@ import si.goat.mobile.ui.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.inbox.InboxViewModel
+import si.goat.mobile.ui.features.inbox.InboxTabHeaderTitle
+import si.goat.mobile.ui.features.inbox.InboxTabHeaderTrailing
+import si.goat.mobile.core.InboxQueueClient
+import si.goat.mobile.core.InboxQueueSnapshot
 import si.goat.mobile.ui.features.library.DEFAULT_NAVIGABLE_LIBRARY_SECTIONS
 import si.goat.mobile.ui.features.library.LibraryScreen
 import si.goat.mobile.ui.features.library.LibraryViewModel
@@ -88,7 +92,6 @@ import si.goat.mobile.ui.theme.GoatTokens
 
 internal enum class WorkspaceHeaderActionKind {
     TOGGLE_THREAD_GROUPING,
-    MARK_ALL_INBOX_READ,
     NONE,
 }
 
@@ -100,15 +103,10 @@ internal enum class WorkspaceHeaderActionKind {
  */
 internal fun resolveWorkspaceHeaderActionKind(
     selectedTab: WorkspaceTab,
-    hasUnreadInboxDone: Boolean,
 ): WorkspaceHeaderActionKind = when (selectedTab) {
     WorkspaceTab.BOTS -> WorkspaceHeaderActionKind.NONE
     WorkspaceTab.THREADS -> WorkspaceHeaderActionKind.TOGGLE_THREAD_GROUPING
-    WorkspaceTab.INBOX -> if (hasUnreadInboxDone) {
-        WorkspaceHeaderActionKind.MARK_ALL_INBOX_READ
-    } else {
-        WorkspaceHeaderActionKind.NONE
-    }
+    WorkspaceTab.INBOX -> WorkspaceHeaderActionKind.NONE
     WorkspaceTab.LIBRARY -> WorkspaceHeaderActionKind.NONE
 }
 
@@ -206,7 +204,6 @@ fun GoatWorkspaceApp(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
-    val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
     GoatNavigationHost(navigator = navigator, modifier = modifier) {
         val botsNavigator = si.goat.mobile.navigation.LocalGoatNavigator.current
@@ -276,12 +273,15 @@ fun GoatWorkspaceApp(
 
             val headerTrailingAction: (@Composable () -> Unit)? = if (selectedTab == WorkspaceTab.BOTS) {
                 if (snapshot.hosts.isEmpty() && !botsState.canPair()) null else { { BotsTabHeaderTrailing { botsState.openNewBot(snapshot, (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()) } } }
+            } else if (selectedTab == WorkspaceTab.INBOX) {
+                // RN SettingsDecisionInbox is owned by the settings lane.
+                if (navigator.canOpen(GoatRouteName.Settings) && navigator.canOpen(GoatRouteName.SettingsDecisionInbox)) {
+                    { InboxTabHeaderTrailing { navigator.openSettings(requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsDecisionInbox))) } }
+                } else null
             } else buildHeaderTrailingAction(
                 selectedTab = selectedTab,
                 threadsGroupingMode = threadsState.groupingMode,
-                hasUnreadInboxDone = inboxState.hasUnreadDone,
                 onToggleThreadsGrouping = tabViewModels.threads::toggleGroupingMode,
-                onMarkAllInboxRead = tabViewModels.inbox::markAllRead,
             )
 
             if (windowLayout.usesNavigationRail) {
@@ -346,10 +346,8 @@ private fun threadRefFor(threadId: String, snapshot: WorkspaceSnapshot): GoatThr
 internal fun buildHeaderTrailingAction(
     selectedTab: WorkspaceTab,
     threadsGroupingMode: ThreadGroupingMode,
-    hasUnreadInboxDone: Boolean,
     onToggleThreadsGrouping: () -> Unit,
-    onMarkAllInboxRead: () -> Unit,
-): (@Composable () -> Unit)? = when (resolveWorkspaceHeaderActionKind(selectedTab, hasUnreadInboxDone)) {
+): (@Composable () -> Unit)? = when (resolveWorkspaceHeaderActionKind(selectedTab)) {
     WorkspaceHeaderActionKind.TOGGLE_THREAD_GROUPING -> {
         {
             val showingProjects = threadsGroupingMode == ThreadGroupingMode.BY_PROJECT
@@ -361,15 +359,6 @@ internal fun buildHeaderTrailingAction(
                 },
                 contentDescription = if (showingProjects) "Switch to flat list" else "Group by project",
                 onClick = onToggleThreadsGrouping,
-            )
-        }
-    }
-    WorkspaceHeaderActionKind.MARK_ALL_INBOX_READ -> {
-        {
-            WorkspaceHeaderIconButton(
-                imageVector = Icons.Outlined.DoneAll,
-                contentDescription = "Mark all read",
-                onClick = onMarkAllInboxRead,
             )
         }
     }
@@ -413,6 +402,10 @@ private fun CompactBottomBarWorkspace(
                         machines.count { it.status == si.goat.mobile.core.FleetStatus.ONLINE }, machines.size,
                         machines.sumOf { it.waitingCount }, botsState.fleetState.selectedMachineId != null,
                         if (machines.isEmpty() && !botsState.canPair()) null else { { botsState.openFleet(snapshot) } })
+                }} else if (selectedTab == WorkspaceTab.INBOX) {{
+                    val empty = remember { mutableStateOf(InboxQueueSnapshot()) }
+                    val queue by ((coreClient as? InboxQueueClient)?.inboxQueue?.collectAsStateWithLifecycle() ?: empty)
+                    InboxTabHeaderTitle(queue.items.count { !it.routedToAgent })
                 }} else null,
                 subRow = if (showTopCutoverAlert || workspaceNotice != null) {
                     {

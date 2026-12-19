@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_queue_pending">%1$d pendientes</string>
+    <string name="inbox_queue_history">Historial de decisiones</string>
+    <string name="inbox_queue_approval">Aprobación</string>
+    <string name="inbox_queue_approvals">Aprobaciones</string>
+    <string name="inbox_queue_question">Pregunta</string>
+    <string name="inbox_queue_questions">Preguntas</string>
+    <string name="inbox_queue_decision">Decisión</string>
+    <string name="inbox_queue_decisions">Decisiones</string>
+    <string name="inbox_queue_handoff">Traspaso</string>
+    <string name="inbox_queue_handoffs">Traspasos</string>
+    <string name="inbox_queue_secret">Secreto</string>
+    <string name="inbox_queue_secrets">Secretos</string>
+    <string name="inbox_queue_all">Todo</string>
+    <string name="inbox_queue_grouped">Agrupado</string>
+    <string name="inbox_queue_focus">Enfoque</string>
+    <string name="inbox_queue_need_you">%1$d te necesitan</string>
+    <string name="inbox_queue_loaded">%1$d cargados</string>
+    <string name="inbox_queue_with_agents">%1$d con agentes</string>
+    <string name="inbox_queue_empty">Nada requiere tu atención</string>
+    <string name="inbox_queue_empty_detail">Las aprobaciones, preguntas y códigos de inicio de sesión de todos los equipos llegan aquí.</string>
+    <string name="inbox_queue_no_match">No hay solicitudes coincidentes</string>
+    <string name="inbox_queue_no_match_detail">Borra el filtro de equipo o de tipo para ver todas las solicitudes pendientes.</string>
+    <string name="inbox_queue_loading">Cargando solicitudes…</string>
+    <string name="inbox_queue_checking">Comprobando más solicitudes…</string>
+    <string name="inbox_queue_one_unreachable">1 equipo inaccesible · Ver</string>
+    <string name="inbox_queue_unreachable">%1$d equipos inaccesibles · Ver</string>
+    <string name="inbox_queue_unreachable_detail">No se pudo conectar con algunas máquinas.</string>
+    <string name="inbox_queue_collapsed">Contraída</string>
+    <string name="inbox_queue_expanded">Desplegada</string>
+</resources>

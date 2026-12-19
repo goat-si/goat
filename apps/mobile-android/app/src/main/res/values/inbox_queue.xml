@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_queue_pending">%1$d pending</string>
+    <string name="inbox_queue_history">Decision history</string>
+    <string name="inbox_queue_approval">Approval</string>
+    <string name="inbox_queue_approvals">Approvals</string>
+    <string name="inbox_queue_question">Question</string>
+    <string name="inbox_queue_questions">Questions</string>
+    <string name="inbox_queue_decision">Decision</string>
+    <string name="inbox_queue_decisions">Decisions</string>
+    <string name="inbox_queue_handoff">Handoff</string>
+    <string name="inbox_queue_handoffs">Handoffs</string>
+    <string name="inbox_queue_secret">Secret</string>
+    <string name="inbox_queue_secrets">Secrets</string>
+    <string name="inbox_queue_all">All</string>
+    <string name="inbox_queue_grouped">Grouped</string>
+    <string name="inbox_queue_focus">Focus</string>
+    <string name="inbox_queue_need_you">%1$d need you</string>
+    <string name="inbox_queue_loaded">%1$d loaded</string>
+    <string name="inbox_queue_with_agents">%1$d with agents</string>
+    <string name="inbox_queue_empty">Nothing needs you</string>
+    <string name="inbox_queue_empty_detail">Approvals, questions and sign-in codes from every machine land here.</string>
+    <string name="inbox_queue_no_match">No matching requests</string>
+    <string name="inbox_queue_no_match_detail">Clear the machine or type filter to see all pending requests.</string>
+    <string name="inbox_queue_loading">Loading requests…</string>
+    <string name="inbox_queue_checking">Checking more requests…</string>
+    <string name="inbox_queue_one_unreachable">1 machine unreachable · View</string>
+    <string name="inbox_queue_unreachable">%1$d machines unreachable · View</string>
+    <string name="inbox_queue_unreachable_detail">Some machines could not be reached.</string>
+    <string name="inbox_queue_collapsed">Collapsed</string>
+    <string name="inbox_queue_expanded">Expanded</string>
+</resources>

@@ -14,6 +14,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.GoatCoreClient
@@ -86,6 +87,10 @@ internal fun AdaptiveRailWorkspace(
                         machines.count { it.status == si.goat.mobile.core.FleetStatus.ONLINE }, machines.size,
                         machines.sumOf { it.waitingCount }, botsState.fleetState.selectedMachineId != null,
                         if (machines.isEmpty() && !botsState.canPair()) null else { { botsState.openFleet(snapshot) } })
+                }} else if (selectedTab == WorkspaceTab.INBOX) {{
+                    val empty = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(si.goat.mobile.core.InboxQueueSnapshot()) }
+                    val queue = ((coreClient as? si.goat.mobile.core.InboxQueueClient)?.inboxQueue?.collectAsStateWithLifecycle() ?: empty).value
+                    si.goat.mobile.ui.features.inbox.InboxTabHeaderTitle(queue.items.count { !it.routedToAgent })
                 }} else null,
                 subRow = if (showTopCutoverAlert || workspaceNotice != null) {
                     {

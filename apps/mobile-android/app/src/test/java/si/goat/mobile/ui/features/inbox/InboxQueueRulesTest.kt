@@ -35,8 +35,10 @@ class InboxQueueRulesTest {
     }
 
     @Test fun countLineTracksLoadingAndAgentState() {
-        assertEquals("2 need you", InboxQueueState(items = listOf(approval, question)).countLine)
-        assertEquals("2 loaded", InboxQueueState(items = listOf(approval, question), isLoading = true).countLine)
-        assertEquals("2 with agents", InboxQueueState(items = listOf(approval, question), waitingCount = 0).countLine)
+        assertEquals(null, InboxQueueState().count)
+        assertEquals(InboxCountKind.NEED_YOU to 2, InboxQueueState().copy(items = listOf(approval, question)).count)
+        assertEquals(InboxCountKind.NEED_YOU to 2, InboxQueueState(items = listOf(approval, question)).count)
+        assertEquals(InboxCountKind.LOADED to 2, InboxQueueState(items = listOf(approval, question), isLoading = true).count)
+        assertEquals(InboxCountKind.WITH_AGENTS to 2, InboxQueueState(items = listOf(approval, question), waitingCount = 0).count)
     }
 }

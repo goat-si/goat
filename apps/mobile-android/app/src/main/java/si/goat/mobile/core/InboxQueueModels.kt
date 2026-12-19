@@ -3,13 +3,7 @@ package si.goat.mobile.core
 import kotlinx.coroutines.flow.StateFlow
 
 /** RN state/threads/decisionInbox, presented by features/workspace/InboxTabScreen.tsx:745-768. */
-enum class InboxQueueKind(val label: String, val plural: String) {
-    APPROVAL("Approval", "Approvals"),
-    QUESTION("Question", "Questions"),
-    DECISION("Decision", "Decisions"),
-    HANDOFF("Handoff", "Handoffs"),
-    SECRET("Secret", "Secrets"),
-}
+enum class InboxQueueKind { APPROVAL, QUESTION, DECISION, HANDOFF, SECRET }
 
 data class InboxApprovalOption(val decision: String, val label: String)
 data class InboxQuestion(val id: String, val text: String, val options: List<String> = emptyList())
