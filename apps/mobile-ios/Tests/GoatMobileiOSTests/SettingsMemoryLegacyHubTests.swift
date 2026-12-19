@@ -1,0 +1,47 @@
+import Foundation
+import Testing
+@testable import GoatMobileiOSCore
+
+@Suite("Settings Memory legacy hub sharing")
+struct SettingsMemoryLegacyHubTests {
+    private let hub = "synthetic-selected-tunnel"
+    private let device = "synthetic-device"
+    private let space = "00000000-0000-4000-8000-000000000001"
+    @Test func provisionInstallAndAcknowledgeUseVersionFences() async throws {
+        let client = PreviewGoatCoreClient()
+        let initial = try await client.loadLegacyMemoryHubSettings(environmentID: hub)
+        #expect(initial.settings == .hub(memorySpaceId: space) && initial.version == 1 && initial.members.isEmpty)
+        let provision = GoatCoreLegacyMemoryHubUpdateInput(requestId: "00000000-0000-4000-8000-000000000071", expectedVersion: initial.version,
+            action: .provisionMember(environmentId: device))
+        let provisioned = try await client.updateLegacyMemoryHubSettings(environmentID: hub, input: provision)
+        let credential = try #require(provisioned.credential)
+        #expect(provisioned.view.version == 2 && provisioned.view.members.first?.status == .pendingAck)
+        #expect(!String(reflecting: credential).contains(credential.credential))
+        #expect(try await client.updateLegacyMemoryHubSettings(environmentID: hub, input: provision) == provisioned)
+        let target = try await client.loadLegacyMemoryHubSettings(environmentID: device)
+        let install = GoatCoreLegacyMemoryHubUpdateInput(requestId: "00000000-0000-4000-8000-000000000072", expectedVersion: target.version,
+            action: .installCredential(hubEnvironmentId: hub, endpoint: "https://hub.example.test", memorySpaceId: space, credential: credential.credential))
+        let installed = try await client.updateLegacyMemoryHubSettings(environmentID: device, input: install)
+        #expect(installed.credential == nil)
+        let acknowledge = GoatCoreLegacyMemoryHubUpdateInput(requestId: "00000000-0000-4000-8000-000000000073", expectedVersion: provisioned.view.version,
+            action: .acknowledgeCredential(credentialRequestId: provision.requestId))
+        let acknowledged = try await client.updateLegacyMemoryHubSettings(environmentID: hub, input: acknowledge)
+        #expect(acknowledged.view.members.first?.status == .active)
+        #expect(acknowledged.credential == nil)
+    }
+    @Test func sharingRequiresSettingsWriteAndRejectsStaleUpdates() async throws {
+        let client = PreviewGoatCoreClient()
+        let stale = GoatCoreLegacyMemoryHubUpdateInput(requestId: "00000000-0000-4000-8000-000000000074", expectedVersion: 0,
+            action: .configure(.disabled))
+        do {
+            _ = try await client.updateLegacyMemoryHubSettings(environmentID: hub, input: stale)
+            Issue.record("Stale sharing update must fail")
+        } catch let error as GoatCoreLegacyMemoryError { #expect(error.code == .revisionChanged) }
+        try client.setPreviewLegacyMemoryAccess(environmentID: device,
+            snapshot: .init(authenticated: true, permissions: ["memory:read"], proxiedByHub: false, isGoat2Pen: false))
+        do {
+            _ = try await client.loadLegacyMemoryHubSettings(environmentID: device)
+            Issue.record("Sharing settings must require settings:write")
+        } catch let error as GoatCoreLegacyMemoryAuthorizationError { #expect(error.requiredPermission == "settings:write") }
+    }
+}
