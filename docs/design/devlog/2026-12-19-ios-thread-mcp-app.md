@@ -229,3 +229,9 @@ Implementation through `7129262b8a3` (the documentation commit follows it):
   executed 76 tests with 0 failures. The render test produced 14 PNGs in Light and Dark.
 - NOT RUN: iOS-target build, simulator, actual WKWebView/relay/navigation and share-sheet interaction (explicitly
   excluded from this lane); a paired live client pass (FFI binding not present); independent C4 review and CI.
+
+Follow-up `918d931d56d` routes `ui/notifications/request-teardown` through the host teardown before closing.
+The warnings-as-errors build and the same 76 filtered tests passed again on that source.
+Residual: view disappearance and WebView pool eviction currently dispose immediately; unlike RN's best-effort
+unmount, they do not send `ui/resource-teardown`. This lifecycle difference needs a follow-up before claiming
+full teardown parity. NOT RUN: live WebKit teardown reply and timeout behavior.
