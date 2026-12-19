@@ -68,12 +68,15 @@ enum ThreadsListDisplayItems {
         }
 
         let showsThreadsDivider = !priorityRows.isEmpty && !activeRows.isEmpty
-        if !pending.isEmpty {
+        if !pending.isEmpty || pendingError != nil {
             result.append(.unsentHeader)
             for (index, draft) in pending.enumerated() {
-                let nextIsPending = index + 1 < pending.count
+                let nextIsPending = index + 1 < pending.count || pendingError != nil
                 let nextIsDirectThreadRow = !showsThreadsDivider && !activeRows.isEmpty
                 result.append(.pending(draft, showTrailingDivider: nextIsPending || nextIsDirectThreadRow))
+            }
+            if let pendingError {
+                result.append(.pendingLoadError(pendingError))
             }
         }
 

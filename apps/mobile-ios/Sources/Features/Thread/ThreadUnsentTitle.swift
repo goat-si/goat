@@ -22,8 +22,11 @@ public enum ThreadUnsentTitle {
         }
         let collapsed = trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ").precomposedStringWithCanonicalMapping
         let title = collapsed.isEmpty ? "New thread" : collapsed
-        guard title.count > 72 else { return title }
-        return String(title.prefix(69)).trimmingCharacters(in: .whitespaces) + "..."
+        // RN counts UTF-16 units and never splits a surrogate pair (projectThreadStartTurn.ts:91-96).
+        let units = Array(title.utf16)
+        guard units.count > 72 else { return title }
+        let end = UTF16.isLeadSurrogate(units[68]) && UTF16.isTrailSurrogate(units[69]) ? 68 : 69
+        return String(decoding: units[..<end], as: UTF16.self).trimmingCharacters(in: .whitespaces) + "..."
     }
 }
 

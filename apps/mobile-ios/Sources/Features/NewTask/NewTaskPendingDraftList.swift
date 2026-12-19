@@ -140,18 +140,19 @@ public final class NewTaskPendingDraftList {
     /// (`isSubmitting`, fleet upload failure), and reconciles any legacy/unattached pending submission records.
     public func refreshSubmissionStates() async {
         var usesOutboxListing = false
-        if let client {
+        // A client that does not serve the listing keeps Unsent as before it existed (drafts only, no note); one that
+        // serves it and fails shows the failure with a retry and keeps the rows it last listed.
+        if let client, client.servesPendingNewThreadCreations {
+            usesOutboxListing = true
             do {
                 pendingCreations = try await client.pendingNewThreadCreations()
-                usesOutboxListing = true
-            } catch GoatCoreError.coreBindingNotAttached {
-                pendingCreations = []
-                usesOutboxListing = false
+                pendingCreationsError = nil
             } catch {
-                // Keep last known pending creations on transient read failure rather than dropping rows.
+                pendingCreationsError = error.localizedDescription
             }
         } else {
             pendingCreations = []
+            pendingCreationsError = nil
         }
 
         let outboxMessageIDs = Set(pendingCreations.map(\.messageId))
