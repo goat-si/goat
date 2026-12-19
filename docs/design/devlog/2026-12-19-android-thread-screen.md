@@ -44,7 +44,17 @@ Three pull requests against `goat2_native_android_trunk`:
 | goat2_nt_android_a3_thread_composer | A3 | PR 3 composer | in progress |
 
 ## Verification Proofs
-(filled per PR head)
+- PR 1 at 4b8248f77a (trunk 3c84d376a0 merged), observed on the lane machine, serial Gradle runs (a parallel four-variant
+  run ran the Kotlin compiler out of memory under load): testPreviewDebugUnitTest 1520 tests 0 failures 6 skipped,
+  testPreviewReleaseUnitTest 1518/0/6, testDevDebugUnitTest 1520/0/6, testProductionDebugUnitTest 1520/0/6;
+  check-discipline 0 findings. Independent review round 1 (codex gpt-6.1-terra xhigh): REQUEST-CHANGES, four P1 and one
+  P2 (promoted queued steers, live label and failure tint, command-action counting, pending edit, joined copy text),
+  all fixed red-first.
+- NOT RUN: emulator or device checks; evidence is headless Robolectric.
 
 ## Open Gaps
-(filled per PR)
+1. Feed model fields for lane A12's artifact chips and rich renderers (N9-304, N6-201 A3 half) and GenUI rows R14-A10..12
+   once A12 lands its renderer.
+2. Question attachments (U3-18, N8-308) with lane A8's picker; answered-question summary row with history (N13-312).
+3. Header (PR 2) and composer (PR 3) branches; composer context items for lane A6.
+4. Floating working control and its sheets are lane 12G's; the scroll-to-end circle stays until then.
