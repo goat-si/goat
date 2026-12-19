@@ -97,7 +97,7 @@ class ThreadsRenderTest {
      */
     @Test
     fun threadsHeaderSearchFiltersPersistenceAndCaptures() {
-        outputDir.deleteRecursively()
+        outputDir.mkdirs()
         verifyGatingAndSearchBackOrder()
         for (theme in listOf(AppThemeMode.LIGHT, AppThemeMode.DARK)) {
             captureAppShellStates(theme)

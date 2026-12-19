@@ -32,9 +32,11 @@ import si.goat.mobile.ui.features.inbox.requiresBiometricProtection
 import si.goat.mobile.ui.features.inbox.resolveInboxConnectionBanner
 import si.goat.mobile.ui.features.inbox.resolveInboxEmptyPresentation
 import si.goat.mobile.ui.features.library.LibraryViewModel
+import si.goat.mobile.ui.features.threads.ThreadsCatalogEmptyInput
+import si.goat.mobile.ui.features.threads.ThreadsEmptyActionKind
 import si.goat.mobile.ui.features.threads.ThreadsViewModel
-import si.goat.mobile.ui.features.threads.resolveThreadsConnectionBanner
-import si.goat.mobile.ui.features.threads.resolveThreadsEmptyPresentation
+import si.goat.mobile.ui.features.threads.deriveThreadsEmptyState
+import si.goat.mobile.ui.features.threads.toThreadsCatalogEmptyInput
 import si.goat.mobile.ui.theme.GoatTokens
 import si.goat.mobile.ui.workspace.WorkspaceHeaderActionKind
 import si.goat.mobile.ui.workspace.WorkspaceTab
@@ -358,22 +360,35 @@ class Wave7CCoreTabsQualityTest {
             assertEquals("All caught up", inboxConnected.headline)
             assertFalse(inboxConnected.isError)
 
-            // Threads empty state exposes Error & AuthExpired with explicit Retry.
-            val threadsErr = resolveThreadsEmptyPresentation(
-                CoreConnectionState.Error("Socket timed out"),
-                isLoading = false,
+            // Threads empty state follows RN home-empty-state.ts: Error & AuthExpired expose
+            // "Environment unavailable" with explicit Retry (never swallowed as "No threads yet").
+            val threadsErr = deriveThreadsEmptyState(
+                toThreadsCatalogEmptyInput(
+                    connectionState = CoreConnectionState.Error("Socket timed out"),
+                    isOffline = false,
+                    isLoading = false,
+                    hasConnections = true,
+                    hasLoadedShellSnapshot = false,
+                ),
+                projectCount = 0,
             )
-            assertTrue(threadsErr.isError)
-            assertTrue(threadsErr.showRetry)
+            assertEquals("Environment unavailable", threadsErr.title)
+            assertEquals(ThreadsEmptyActionKind.RETRY, threadsErr.actionKind)
             assertEquals("Socket timed out", threadsErr.detail)
 
-            val threadsAuth = resolveThreadsEmptyPresentation(
-                CoreConnectionState.AuthExpired("Mac Studio", "Re-authenticate host"),
-                isLoading = false,
+            val threadsAuth = deriveThreadsEmptyState(
+                toThreadsCatalogEmptyInput(
+                    connectionState = CoreConnectionState.AuthExpired("Mac Studio", "Re-authenticate host"),
+                    isOffline = false,
+                    isLoading = false,
+                    hasConnections = true,
+                    hasLoadedShellSnapshot = false,
+                ),
+                projectCount = 0,
             )
-            assertTrue(threadsAuth.isError)
-            assertTrue(threadsAuth.showRetry)
-            assertTrue(threadsAuth.showPairing)
+            assertEquals("Environment unavailable", threadsAuth.title)
+            assertEquals(ThreadsEmptyActionKind.RETRY, threadsAuth.actionKind)
+            assertEquals("Re-authenticate host", threadsAuth.detail)
 
             // Refresh wiring on both InboxViewModel and ThreadsViewModel calls coreClient.refreshWorkspace().
             val countingClient = RefreshCountingCoreClient(PreviewGoatCoreClient())
@@ -394,28 +409,43 @@ class Wave7CCoreTabsQualityTest {
 
             val inboxScreen = source("ui/features/inbox/InboxScreen.kt")
             val threadsScreen = source("ui/features/threads/ThreadsScreen.kt")
+            val threadsEmptyBody = source("ui/features/threads/ThreadsEmptyBody.kt")
             assertTrue("P0-6: InboxScreen must wire Retry", inboxScreen.contains("onRetry") && inboxScreen.contains("\"Retry\""))
-            assertTrue("P0-6: ThreadsScreen must wire Retry", threadsScreen.contains("onRetry") && threadsScreen.contains("\"Retry\""))
+            assertTrue("P0-6: ThreadsScreen must wire Retry", threadsScreen.contains("onRetry = activeViewModel::refresh") && threadsEmptyBody.contains("threads_empty_action_retry"))
             assertTrue("P0-6/C-Gate: InboxScreen must surface cached-data connection banner", inboxScreen.contains("resolveInboxConnectionBanner"))
-            assertTrue("P0-6/C-Gate: ThreadsScreen must surface cached-data connection banner", threadsScreen.contains("resolveThreadsConnectionBanner"))
+            // TICKET-09 / U2-19: RN Threads has no invented cached-connection banner; it mounts OfflineHubRecoveryBanner instead.
+            assertFalse("TICKET-09: ThreadsScreen must not render fabricated cached-thread banner", threadsScreen.contains("resolveThreadsConnectionBanner"))
+            assertTrue("U1-33: ThreadsScreen must mount RN OfflineHubRecoveryBanner", threadsScreen.contains("OfflineHubRecoveryBanner"))
 
-            // C-Gate P1: Error/AuthExpired keep Retry visible even while isLoading == true, and
-            // cached non-empty lists show connection warning banner + Retry independently.
+            // C-Gate P1: Error/AuthExpired keep Retry visible even while isLoading == true (without snapshot).
             assertTrue(
                 resolveInboxEmptyPresentation(CoreConnectionState.Error("Timeout"), isLoading = true).showRetry,
             )
-            assertTrue(
-                resolveThreadsEmptyPresentation(CoreConnectionState.AuthExpired("Mac", "Expired"), isLoading = true).showRetry,
+            assertEquals(
+                ThreadsEmptyActionKind.RETRY,
+                deriveThreadsEmptyState(
+                    toThreadsCatalogEmptyInput(
+                        connectionState = CoreConnectionState.AuthExpired("Mac", "Expired"),
+                        isOffline = false,
+                        isLoading = true,
+                        hasConnections = true,
+                        hasLoadedShellSnapshot = false,
+                    ),
+                    projectCount = 0,
+                ).actionKind,
             )
             assertNotNull(resolveInboxConnectionBanner(CoreConnectionState.Error("Relay down")))
             assertNotNull(resolveInboxConnectionBanner(CoreConnectionState.AuthExpired("Mac", "Revoked")))
             assertNotNull(resolveInboxConnectionBanner(CoreConnectionState.Disconnected))
             assertNull(resolveInboxConnectionBanner(CoreConnectionState.Connected("h1", "Mac", "LAN")))
 
-            assertNotNull(resolveThreadsConnectionBanner(CoreConnectionState.Error("Relay down")))
-            assertNotNull(resolveThreadsConnectionBanner(CoreConnectionState.AuthExpired("Mac", "Revoked")))
-            assertNotNull(resolveThreadsConnectionBanner(CoreConnectionState.Disconnected))
-            assertNull(resolveThreadsConnectionBanner(CoreConnectionState.Connected("h1", "Mac", "LAN")))
+            // RN Connect your hub when no saved environments exist.
+            val noConnections = deriveThreadsEmptyState(
+                ThreadsCatalogEmptyInput(hasConnections = false),
+                projectCount = 0,
+            )
+            assertEquals("Connect your hub", noConnections.title)
+            assertEquals(ThreadsEmptyActionKind.PAIR, noConnections.actionKind)
         }
 
     // ---- P0-7: Hoisted tab ViewModels & no dead Library disclosure rows ----
@@ -494,7 +524,11 @@ class Wave7CCoreTabsQualityTest {
             "ui/features/threads/ThreadsTabHeader.kt",
             "ui/features/threads/ThreadsFilterRow.kt",
             "ui/features/threads/ThreadsComponents.kt",
+            "ui/features/threads/ThreadsTerminalsView.kt",
+            "ui/features/threads/ThreadsEmptyBody.kt",
+            "ui/features/threads/OfflineHubRecoveryBanner.kt",
             "ui/components/GoatWorkspaceControls.kt",
+            "ui/components/GoatEmptyAndRosterComponents.kt",
             "ui/features/inbox/InboxScreen.kt",
             "ui/features/inbox/InboxComponents.kt",
             "ui/features/library/LibraryScreen.kt",
