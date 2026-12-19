@@ -197,8 +197,12 @@ pub(super) async fn start_fresh(
     // turn spawns in the new worktree instead of reusing an engine in the old directory.
     stop_idle_session(host, thread_id).await?;
 
-    let git = Git::default();
     let data_dir = host.options().data_dir.clone();
+    let git = goat2_host_worktree::managed_repo::git_for_verified_root(
+        &Git::default(),
+        &data_dir,
+        &loaded.project_root,
+    );
 
     // Carry the thread's commits along: its branch, else its pushed copy, else the project base.
     let local_rev = format!("refs/heads/{expected_branch}");

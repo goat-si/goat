@@ -488,6 +488,15 @@ class PreviewMemoryClient(
         entryId: String,
         expectedRevision: String,
     ): MemoryEntry {
+        val existingPending = mutationsById.values.firstOrNull {
+            it.entryId == entryId && it.status.isPending
+        }
+        if (existingPending != null) {
+            throw MemoryDomainError.InvalidMutationTransition(
+                mutationId = existingPending.mutationId,
+                reason = "entry \"$entryId\" already has a pending mutation; undo or flush it first",
+            )
+        }
         val entry = entriesById[entryId] ?: throw MemoryDomainError.NotFound(entryId = entryId)
         if (entry.readOnly) {
             throw MemoryDomainError.ReadOnlyEntry(entryId = entryId)

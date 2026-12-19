@@ -173,10 +173,17 @@
     var mo = null;
     var poll = null;
     var timer = null;
+    var tickTimer = null;
+    var rafId = null;
+    function clearScheduled() {
+      if (tickTimer !== null) { clearTimeout(tickTimer); tickTimer = null; }
+      if (rafId !== null && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(rafId); rafId = null; }
+    }
     function finish(r) {
       if (done) return;
       done = true;
       if (mo) mo.disconnect();
+      clearScheduled();
       clearInterval(poll);
       clearTimeout(timer);
       resolve(fin(r));
@@ -184,6 +191,7 @@
     function run(t) {
       if (done || t <= ran) return;
       ran = t;
+      clearScheduled();
       var r = check();
       if (r.met || r.final) finish(r);
     }
@@ -191,8 +199,11 @@
       if (done || token > ran) return;
       token += 1;
       var t = token;
-      if (typeof requestAnimationFrame === "function" && document.visibilityState === "visible") requestAnimationFrame(function () { run(t); });
-      setTimeout(function () { run(t); }, 16);
+      clearScheduled();
+      if (typeof requestAnimationFrame === "function" && document.visibilityState === "visible") {
+        rafId = requestAnimationFrame(function () { rafId = null; run(t); });
+      }
+      tickTimer = setTimeout(function () { tickTimer = null; run(t); }, 16);
     }
     mo = new MutationObserver(schedule);
     mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });

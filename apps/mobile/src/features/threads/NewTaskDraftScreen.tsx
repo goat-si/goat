@@ -56,6 +56,7 @@ import {
   composerAttachmentUploadBlockReason,
   composerAttachmentsStillUploading,
   composerAttachmentUploadsAtom,
+  prepareFleetStartAttachments,
 } from "../../state/composer-attachment-uploads";
 
 import { NewTaskWorkspaceIcon } from "./NewTaskWorkspaceIcon";
@@ -84,6 +85,7 @@ import {
   isModelSelectionUnavailable,
   resolveSelectableModelSelection,
 } from "../../lib/modelOptions";
+import { extractThreadOutboxConflictCode } from "../../state/thread-outbox-model";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import {
   useRemoteConnections,
@@ -131,7 +133,7 @@ export function NewTaskDraftScreen(props: {
   readonly draftId?: string;
   readonly incomingShareId?: string;
 }) {
-  const [creationMetadata] = useState(makeTurnCommandMetadata);
+  const [creationMetadata, setCreationMetadata] = useState(makeTurnCommandMetadata);
   const loadedProjects = useNewTaskProjects();
   const initialLocation =
     props.initialProjectRef?.environmentId && props.initialProjectRef.projectId
@@ -246,9 +248,10 @@ export function NewTaskDraftScreen(props: {
     }
   };
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
-  const attachmentBlockReason = selectedProject
+  const uploadEnvironmentId = selectedProject ? machineTransportId(selectedProject.environmentId) : null;
+  const attachmentBlockReason = uploadEnvironmentId
     ? composerAttachmentUploadBlockReason({
-        environmentId: selectedProject.environmentId,
+        environmentId: uploadEnvironmentId,
         attachments: flow.attachments,
         connected: environmentConnected,
         serverConfig: selectedEnvironmentServerConfig,
@@ -257,9 +260,9 @@ export function NewTaskDraftScreen(props: {
     : null;
   const attachmentsUploading =
     environmentConnected &&
-    selectedProject !== null &&
+    uploadEnvironmentId !== null &&
     composerAttachmentsStillUploading({
-      environmentId: selectedProject.environmentId,
+      environmentId: uploadEnvironmentId,
       attachments: flow.attachments,
       serverConfig: selectedEnvironmentServerConfig,
       states: uploadStates,
@@ -795,16 +798,6 @@ export function NewTaskDraftScreen(props: {
     }
     const draft = getComposerDraftSnapshot(draftKey);
     if (appAtomRegistry.get(composerContextImportsAtom)[draftKey]) return null;
-    if (fleetTarget !== null && draft.attachments.length > 0) {
-      // The relayed start carries no attachments (execute_remote_start refuses them): say so before anything is sent.
-      Dialog.alert(
-        gt("Attachments can't go to {machine} yet", { machine: fleetTarget.label }),
-        gt("Remove the attachments to start the thread on {machine}.", {
-          machine: fleetTarget.label,
-        }),
-      );
-      return null;
-    }
     const modelSelection =
       resolveSelectableModelSelection(
         selectedEnvironmentServerConfig,
@@ -942,54 +935,56 @@ export function NewTaskDraftScreen(props: {
     return message.messageId;
   }
 
-  /**
-   * Starts the thread on New Thread's fleet machine through the paired host that relays it, then opens it. The host
-   * answers once that machine has the thread, so nothing is queued: a refusal (the machine went offline, an older
-   * GOAT 2 there) keeps the draft and says why.
-   */
-  async function startOnFleetMachine(
-    draftKey: string,
-  ): Promise<import("@goat2/contracts").MessageId | null> {
-    const start = flow.buildFleetThreadStart(creationMetadata);
-    if (start === null) return null;
+  async function startOnFleetMachine(draftKey: string): Promise<import("@goat2/contracts").MessageId | null> {
+    if (!fleetTarget) return null;
+    const draft = getComposerDraftSnapshot(draftKey);
+    const alertFailure = (machine: string, error: unknown) =>
+      Dialog.alert(
+        gt("Could not start the thread on {machine}", { machine }),
+        error instanceof Error && error.message.trim().length > 0 ? error.message : gt("{machine} did not answer. Try again.", { machine }),
+      );
     flow.setSubmitting(true);
-    const result = await startFleetThread({
-      environmentId: start.transportEnvironmentId,
-      input: start.input,
-    });
+    let uploadedAttachments: Awaited<ReturnType<typeof prepareFleetStartAttachments>> = [];
+    if (draft.attachments.length > 0) {
+      const uploaded = await settlePromise(() =>
+        prepareFleetStartAttachments({
+          environmentId: fleetTarget.transportEnvironmentId,
+          draftKey,
+          attachments: draft.attachments,
+          supportsImageUploads: selectedEnvironmentServerConfig?.environment.capabilities.attachmentUploads !== false,
+        }),
+      );
+      if (AsyncResult.isFailure(uploaded)) {
+        flow.setSubmitting(false);
+        alertFailure(fleetTarget.label, squashAtomCommandFailure(uploaded));
+        return null;
+      }
+      uploadedAttachments = uploaded.value;
+    }
+    const start = flow.buildFleetThreadStart(creationMetadata, uploadedAttachments, draft);
+    if (start === null) {
+      flow.setSubmitting(false);
+      return null;
+    }
+    const result = await startFleetThread({ environmentId: start.transportEnvironmentId, input: start.input });
     flow.setSubmitting(false);
     if (!AsyncResult.isSuccess(result)) {
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
-        Dialog.alert(
-          gt("Could not start the thread on {machine}", { machine: start.machineLabel }),
-          error instanceof Error && error.message.trim().length > 0
-            ? error.message
-            : gt("{machine} did not answer. Try again.", { machine: start.machineLabel }),
-        );
+        // Rotate commandId on definite refusal so editing the draft (e.g. removing an oversized file) retries cleanly without idempotency_conflict.
+        if (extractThreadOutboxConflictCode(error) !== "unknown_outcome") setCreationMetadata(makeTurnCommandMetadata());
+        alertFailure(start.machineLabel, error);
       }
       return null;
     }
-    if (fleetTarget)
-      rememberExecutionMachine(
-        props.primaryHost ?? start.transportEnvironmentId,
-        fleetTarget.environmentId,
-      );
-    const created =
-      "threadId" in result.value && typeof result.value.threadId === "string"
-        ? result.value.threadId
-        : start.threadId;
+    rememberExecutionMachine(props.primaryHost ?? start.transportEnvironmentId, fleetTarget.environmentId);
+    const created = "threadId" in result.value && typeof result.value.threadId === "string" ? result.value.threadId : start.threadId;
     promptInputRef.current?.blur();
-    navigation.dispatch(
-      CommonActions.setParams(
-        submittedThreadParams(String(start.transportEnvironmentId), String(created)),
-      ),
-    );
+    navigation.dispatch(CommonActions.setParams(submittedThreadParams(String(start.transportEnvironmentId), String(created))));
     abortComposerDraftOperations(draftKey);
-    clearComposerDraftContent(draftKey, {
-      clearModelSelection: true,
-      clearWorkspaceSelection: true,
-    });
+    const draftSnapshot = getComposerDraftSnapshot(draftKey);
+    clearComposerDraftContent(draftKey, { clearModelSelection: true, clearWorkspaceSelection: true });
+    if (draftSnapshot.attachments.length > 0) scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
     return start.input.message.messageId;
   }
 

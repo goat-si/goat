@@ -188,6 +188,7 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "schedule.delete",
             "schedule.run",
             "schedule.delivery_list",
+            "schedule.test_filter",
             "scheduler.status",
         ],
     },

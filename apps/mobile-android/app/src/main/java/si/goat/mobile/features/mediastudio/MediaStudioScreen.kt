@@ -1,6 +1,5 @@
 package si.goat.mobile.features.mediastudio
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,14 +10,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -32,19 +33,18 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatSearchField
@@ -54,7 +54,7 @@ import si.goat.mobile.ui.theme.GoatTokens
 
 /**
  * Primary Media Studio surface with active jobs progress, 2-column gallery grid,
- * preview detail sheet, export feedback, delete confirmation, and generate sheet.
+ * preview detail sheet, export feedback, asset-ID-bound delete confirmation, and generate sheet.
  */
 @Composable
 fun MediaStudioScreen(
@@ -62,21 +62,47 @@ fun MediaStudioScreen(
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val viewModel = remember(client) { MediaStudioViewModel(client = client) }
+    val owner = LocalViewModelStoreOwner.current
+    val viewModel = if (owner != null) {
+        val providerKey = "m4b_media_studio_${client::class.java.name}_${System.identityHashCode(client)}"
+        remember(owner, client) {
+            ViewModelProvider(owner, MediaStudioViewModel.factory(client))[
+                providerKey,
+                MediaStudioViewModel::class.java,
+            ]
+        }
+    } else {
+        remember(client) { MediaStudioViewModel(client = client) }
+    }
+    MediaStudioScreen(
+        viewModel = viewModel,
+        onBack = onBack,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun MediaStudioScreen(
+    viewModel: MediaStudioViewModel,
+    onBack: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     val colors = GoatTheme.colors
 
     LaunchedEffect(viewModel) {
         if (viewModel.uiState.value.loadState is MediaStudioLoadState.Idle) {
-            viewModel.load()
+            viewModel.launchLoad()
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.screen),
+            .background(colors.screen)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         MediaStudioHeaderBar(
             cacheStats = state.cacheStats,
@@ -86,15 +112,11 @@ fun MediaStudioScreen(
 
         MediaStudioFilterBar(
             filter = state.filter,
-            onQueryChange = { query ->
-                scope.launch { viewModel.setSearchQuery(query) }
-            },
-            onKindSelect = { kind ->
-                scope.launch { viewModel.setKindFilter(kind) }
-            },
+            onQueryChange = { query -> viewModel.launchSetSearchQuery(query) },
+            onKindSelect = { kind -> viewModel.launchSetKindFilter(kind) },
             onSourceToggle = { source ->
                 val next = if (state.filter.source == source) null else source
-                scope.launch { viewModel.setSourceFilter(next) }
+                viewModel.launchSetSourceFilter(next)
             },
         )
 
@@ -142,7 +164,7 @@ fun MediaStudioScreen(
                             headline = "Media Studio offline",
                             detail = loadState.reason,
                             primaryLabel = "Retry",
-                            onPrimaryClick = { scope.launch { viewModel.load() } },
+                            onPrimaryClick = { viewModel.launchLoad() },
                         )
                     }
                 }
@@ -159,7 +181,7 @@ fun MediaStudioScreen(
                             headline = "Could not load Media Studio",
                             detail = loadState.message,
                             primaryLabel = "Retry",
-                            onPrimaryClick = { scope.launch { viewModel.load() } },
+                            onPrimaryClick = { viewModel.launchLoad() },
                         )
                     }
                 }
@@ -188,7 +210,7 @@ fun MediaStudioScreen(
                                     if (isDefault) {
                                         viewModel.openGenerateSheet()
                                     } else {
-                                        scope.launch { viewModel.clearFilters() }
+                                        viewModel.launchClearFilters()
                                     }
                                 },
                             )
@@ -208,9 +230,7 @@ fun MediaStudioScreen(
                                 ) {
                                     MediaActiveJobsSection(
                                         jobs = activeJobs,
-                                        onCancelJob = { jobId ->
-                                            scope.launch { viewModel.cancelJob(jobId) }
-                                        },
+                                        onCancelJob = { jobId -> viewModel.launchCancelJob(jobId) },
                                     )
                                 }
                             }
@@ -262,17 +282,16 @@ fun MediaStudioScreen(
         MediaAssetPreviewSheet(
             asset = previewAsset,
             isDeleting = isDeleting,
-            onExport = {
-                scope.launch { viewModel.exportAsset(previewAsset.assetId) }
-            },
-            onRequestDelete = {
-                viewModel.requestDeleteConfirmation(previewAsset)
-            },
+            onExport = { viewModel.launchExportAsset(previewAsset.assetId) },
+            onRequestDelete = { viewModel.requestDeleteConfirmation(previewAsset) },
             onClose = viewModel::closePreview,
         )
     }
 
-    if (state.deleteConfirmation.pendingAsset != null) {
+    val pendingDeleteAsset = state.deleteConfirmation.pendingAsset
+    if (pendingDeleteAsset != null) {
+        val targetAssetId = pendingDeleteAsset.assetId
+        val targetLabel = pendingDeleteAsset.prompt?.take(80)?.takeIf { it.isNotBlank() } ?: targetAssetId
         AlertDialog(
             onDismissRequest = viewModel::cancelDeleteConfirmation,
             containerColor = colors.card,
@@ -286,14 +305,14 @@ fun MediaStudioScreen(
             },
             text = {
                 Text(
-                    text = "This removes the asset from Media Studio and evicts its local preview cache.",
+                    text = "Remove \"$targetLabel\" ($targetAssetId · ${pendingDeleteAsset.kind.label} · ${pendingDeleteAsset.formattedResolution}) from Media Studio and evict its local preview cache?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
             },
             confirmButton = {
                 TextButton(
-                    onClick = { scope.launch { viewModel.confirmDeleteAsset() } },
+                    onClick = { viewModel.launchConfirmDeleteAsset(expectedAssetId = targetAssetId) },
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
@@ -318,7 +337,7 @@ fun MediaStudioScreen(
             isSubmitting = state.isSubmittingJob,
             errorMessage = state.generationErrorMessage,
             onDraftChange = { viewModel.updateGenerationDraft(it) },
-            onSubmit = { scope.launch { viewModel.enqueueGeneration() } },
+            onSubmit = { viewModel.launchEnqueueGeneration() },
             onCancel = viewModel::closeGenerateSheet,
         )
     }
@@ -369,21 +388,12 @@ private fun MediaStudioHeaderBar(
             onClick = onOpenGenerate,
             modifier = Modifier.size(GoatTokens.MinTouchTarget),
         ) {
-            Surface(
-                shape = CircleShape,
-                color = colors.groupedCard,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                modifier = Modifier.size(36.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Generate media",
-                        tint = colors.foreground,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Generate media",
+                tint = colors.foreground,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }

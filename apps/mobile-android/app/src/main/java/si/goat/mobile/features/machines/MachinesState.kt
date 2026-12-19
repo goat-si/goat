@@ -1,5 +1,6 @@
 package si.goat.mobile.features.machines
 
+import androidx.compose.runtime.Immutable
 import si.goat.mobile.core.ConnectionRouteKind
 
 enum class MachineConnectionStatus(val label: String) {
@@ -10,6 +11,7 @@ enum class MachineConnectionStatus(val label: String) {
     AUTH_EXPIRED("Auth Expired"),
 }
 
+@Immutable
 data class MachineHostItem(
     val id: String,
     val name: String,
@@ -25,6 +27,7 @@ data class MachineHostItem(
     val lastSeenLabel: String,
 )
 
+@Immutable
 data class MachinesSnapshot(
     val hosts: List<MachineHostItem>,
     val forgottenHosts: List<MachineHostItem> = emptyList(),
@@ -38,6 +41,12 @@ data class MachinesSnapshot(
 
     val selectedHost: MachineHostItem?
         get() = hosts.firstOrNull { it.isSelected }
+
+    val totalActiveBotCount: Int
+        get() = hosts.sumOf { it.activeBotCount }
+
+    val totalActiveThreadCount: Int
+        get() = hosts.sumOf { it.activeThreadCount }
 }
 
 enum class MachinesFilterOption(val label: String) {
@@ -47,18 +56,23 @@ enum class MachinesFilterOption(val label: String) {
     RELAY("Relay"),
 }
 
+@Immutable
 sealed interface MachinesLoadState {
     data object Idle : MachinesLoadState
     data object Loading : MachinesLoadState
+    @Immutable
     data class Loaded(val snapshot: MachinesSnapshot) : MachinesLoadState
+    @Immutable
     data class Failed(val message: String) : MachinesLoadState
 }
 
+@Immutable
 sealed interface PendingMachineConfirmation {
     val title: String
     val message: String
     val confirmButtonTitle: String
 
+    @Immutable
     data class ForgetHost(
         val id: String,
         val name: String,
@@ -76,6 +90,7 @@ sealed interface PendingMachineConfirmation {
     }
 }
 
+@Immutable
 data class MachinesUiState(
     val filter: MachinesFilterOption = MachinesFilterOption.ALL,
     val searchQuery: String = "",

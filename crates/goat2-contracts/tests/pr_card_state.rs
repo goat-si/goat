@@ -289,6 +289,8 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
     let status = HostFrame::HostStatus {
         contracts_version: 0,
         bot_tools: false,
+        bot_turn_economy: false,
+        bot_cache_keepwarm: false,
         sub_id: "hs".into(),
         pressure: HostPressure {
             level: HostPressureLevel::Ok,
@@ -364,6 +366,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         keep_awake_while_agents_work: false,
         artifacts: false,
         lan_connections: None,
+        pen_impl: None,
         pool_owner: None,
         pool_main: None,
         pool_brain: None,
@@ -382,6 +385,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         secrets: false,
         slack_channel: false,
         bot_channels: false,
+        sidecars: false,
         remote_thread_context: false,
         ssh_connect: false,
         machine_invite: false,

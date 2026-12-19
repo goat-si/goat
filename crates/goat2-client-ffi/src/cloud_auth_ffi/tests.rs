@@ -526,3 +526,121 @@ fn generated_kotlin_and_swift_bindings_have_no_message_collision_or_secret_data_
     assert!(!swift.contains(" async "));
     assert!(!kotlin.contains("suspend fun"));
 }
+
+#[test]
+fn dropping_cloud_auth_handle_releases_foreign_bridges_without_pinning() {
+    let env = test_env("test.bridge_drop_eviction");
+    let store = Arc::new(MockSecretBridge::default());
+    let signer = Arc::new(MockDpopBridge::default());
+    let weak_store = Arc::downgrade(&store);
+    let weak_signer = Arc::downgrade(&signer);
+
+    let mgr = CloudAuthManagerHandle::new(
+        store as Arc<dyn SecretStoreBridge>,
+        signer as Arc<dyn DpopSignerBridge>,
+        env.config.clone(),
+    )
+    .unwrap();
+    assert!(weak_store.upgrade().is_some());
+    assert!(weak_signer.upgrade().is_some());
+
+    drop(mgr);
+    assert!(
+        weak_store.upgrade().is_none(),
+        "static vault registry must not permanently pin SecretStoreBridge after handle drop"
+    );
+    assert!(
+        weak_signer.upgrade().is_none(),
+        "static vault registry must not permanently pin DpopSignerBridge after handle drop"
+    );
+}
+
+#[test]
+fn refresh_tickets_are_incarnation_fenced_across_drop_and_recreate() {
+    let env = test_env("test.ticket_incarnation_fence");
+    let store = Arc::new(MockSecretBridge::default());
+    let signer = Arc::new(MockDpopBridge::default());
+
+    let mgr1 = CloudAuthManagerHandle::new(
+        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
+        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+        env.config.clone(),
+    )
+    .unwrap();
+    mgr1.sign_in(
+        FfiCloudTokensInput::new(
+            "acct-inc".into(),
+            SENTINEL_ACCESS.into(),
+            None,
+            100_000,
+            None,
+        ),
+        1_000,
+    )
+    .unwrap();
+    let old_ticket = match mgr1.begin_refresh(90_000, false).unwrap() {
+        FfiRefreshStartOutcome::Proceed {
+            session_generation,
+            refresh_epoch,
+        } => FfiRefreshTicket {
+            session_generation,
+            refresh_epoch,
+        },
+        other => panic!("expected Proceed on incarnation 0, got {other:?}"),
+    };
+    drop(mgr1);
+
+    // Recreate handle for the same namespace -> new incarnation MUST issue a distinct ticket and
+    // reject old_ticket in both abort_refresh and commit_refresh.
+    let mgr2 = CloudAuthManagerHandle::new(
+        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
+        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+        env.config.clone(),
+    )
+    .unwrap();
+    mgr2.sign_in(
+        FfiCloudTokensInput::new(
+            "acct-inc".into(),
+            SENTINEL_ACCESS.into(),
+            None,
+            100_000,
+            None,
+        ),
+        2_000,
+    )
+    .unwrap();
+    let new_ticket = match mgr2.begin_refresh(91_000, false).unwrap() {
+        FfiRefreshStartOutcome::Proceed {
+            session_generation,
+            refresh_epoch,
+        } => FfiRefreshTicket {
+            session_generation,
+            refresh_epoch,
+        },
+        other => panic!("expected Proceed on incarnation 1, got {other:?}"),
+    };
+    assert_ne!(
+        old_ticket, new_ticket,
+        "recreated vault incarnation must not reissue equal refresh tickets"
+    );
+    assert!(
+        !mgr2.abort_refresh(old_ticket).unwrap(),
+        "stale ticket from prior incarnation must NOT abort active refresh"
+    );
+    assert!(matches!(
+        mgr2.commit_refresh(
+            old_ticket,
+            FfiCloudTokensInput::new(
+                "acct-inc".into(),
+                "goat_at_stale".into(),
+                None,
+                200_000,
+                None
+            ),
+            91_500,
+        ),
+        Err(FfiCloudAuthError::Conflict { .. })
+    ));
+    // Active refresh on new_ticket must still succeed cleanly.
+    assert!(mgr2.abort_refresh(new_ticket).unwrap());
+}

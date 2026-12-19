@@ -14,7 +14,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.SmartToy
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,23 +46,11 @@ fun BotsScreen(
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
     onSelectBot: (BotSummary) -> Unit = { bot -> onOpenThread("bot:${bot.id}") },
+    viewModel: BotsViewModel? = null,
     modifier: Modifier = Modifier,
 ) {
-    val latestOpenThread by rememberUpdatedState(onOpenThread)
-    val vmScope = remember(coreClient) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    }
-    DisposableEffect(vmScope) {
-        onDispose { vmScope.cancel() }
-    }
-    val viewModel = remember(coreClient, vmScope) {
-        BotsViewModel(
-            coreClient = coreClient,
-            scope = vmScope,
-            onOpenThread = { threadId -> latestOpenThread(threadId) },
-        )
-    }
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val activeViewModel = viewModel ?: rememberLocalBotsViewModel(coreClient, onOpenThread)
+    val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
 
     val quickPromptBot = state.quickPromptBot
@@ -73,9 +60,9 @@ fun BotsScreen(
             promptText = state.quickPromptText,
             isLaunching = state.isLaunchingPrompt,
             errorMessage = state.feedbackMessage,
-            onPromptChange = viewModel::updateQuickPromptText,
-            onLaunch = viewModel::submitQuickPrompt,
-            onDismiss = viewModel::dismissQuickPrompt,
+            onPromptChange = activeViewModel::updateQuickPromptText,
+            onLaunch = activeViewModel::submitQuickPrompt,
+            onDismiss = activeViewModel::dismissQuickPrompt,
         )
     }
 
@@ -100,8 +87,10 @@ fun BotsScreen(
     if (state.allBots.isEmpty()) {
         BotsEmptyOrErrorState(
             connectionState = state.connectionState,
+            feedbackMessage = state.feedbackMessage,
+            onDismissFeedback = activeViewModel::dismissFeedback,
             onOpenPairing = onOpenPairing,
-            onRetry = viewModel::refresh,
+            onRetry = activeViewModel::refresh,
             modifier = modifier,
         )
         return
@@ -119,7 +108,7 @@ fun BotsScreen(
                 GoatSearchField(
                     query = state.searchQuery,
                     placeholder = "Search bots or routines",
-                    onQueryChange = viewModel::updateSearchQuery,
+                    onQueryChange = activeViewModel::updateSearchQuery,
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -129,7 +118,7 @@ fun BotsScreen(
                     GoatFilterPill(
                         label = "Owned agents only",
                         selected = state.ownedAgentsOnly,
-                        onClick = viewModel::toggleOwnedAgentsOnly,
+                        onClick = activeViewModel::toggleOwnedAgentsOnly,
                     )
                     Text(
                         text = "${state.activeRunningCount} running · ${state.totalScheduleCount} routines",
@@ -145,7 +134,7 @@ fun BotsScreen(
                 GoatFeedbackBanner(
                     message = state.feedbackMessage.orEmpty(),
                     isWarning = true,
-                    onDismiss = viewModel::dismissFeedback,
+                    onDismiss = activeViewModel::dismissFeedback,
                 )
             }
         }
@@ -157,7 +146,7 @@ fun BotsScreen(
                     headline = "No matching bots",
                     detail = "No bots match your current search or ownership filter.",
                     primaryLabel = "Reset filters",
-                    onPrimaryClick = viewModel::clearFilters,
+                    onPrimaryClick = activeViewModel::clearFilters,
                 )
             }
         } else {
@@ -169,7 +158,7 @@ fun BotsScreen(
                 BotRosterCard(
                     bot = bot,
                     onOpenThread = { onSelectBot(bot) },
-                    onQuickPrompt = { viewModel.openQuickPrompt(bot) },
+                    onQuickPrompt = { activeViewModel.openQuickPrompt(bot) },
                 )
             }
         }
@@ -177,8 +166,31 @@ fun BotsScreen(
 }
 
 @Composable
+private fun rememberLocalBotsViewModel(
+    coreClient: GoatCoreClient,
+    onOpenThread: (String) -> Unit,
+): BotsViewModel {
+    val latestOpenThread by rememberUpdatedState(onOpenThread)
+    val vmScope = remember(coreClient) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    DisposableEffect(vmScope) {
+        onDispose { vmScope.cancel() }
+    }
+    return remember(coreClient, vmScope) {
+        BotsViewModel(
+            coreClient = coreClient,
+            scope = vmScope,
+            onOpenThread = { threadId -> latestOpenThread(threadId) },
+        )
+    }
+}
+
+@Composable
 private fun BotsEmptyOrErrorState(
     connectionState: CoreConnectionState,
+    feedbackMessage: String?,
+    onDismissFeedback: () -> Unit,
     onOpenPairing: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
@@ -209,14 +221,23 @@ private fun BotsEmptyOrErrorState(
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        GoatStateCard(
-            icon = if (isError) Icons.Outlined.ErrorOutline else Icons.Outlined.SmartToy,
-            headline = headline,
-            detail = detail,
-            primaryLabel = stringResource(R.string.action_pair_machine),
-            onPrimaryClick = onOpenPairing,
-            secondaryLabel = if (isError) "Retry" else null,
-            onSecondaryClick = if (isError) onRetry else null,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (feedbackMessage != null) {
+                GoatFeedbackBanner(
+                    message = feedbackMessage,
+                    isWarning = true,
+                    onDismiss = onDismissFeedback,
+                )
+            }
+            GoatStateCard(
+                icon = if (isError) Icons.Outlined.ErrorOutline else Icons.Outlined.SmartToy,
+                headline = headline,
+                detail = detail,
+                primaryLabel = stringResource(R.string.action_pair_machine),
+                onPrimaryClick = onOpenPairing,
+                secondaryLabel = if (isError) "Retry" else null,
+                onSecondaryClick = if (isError) onRetry else null,
+            )
+        }
     }
 }

@@ -1,0 +1,135 @@
+import Foundation
+import SwiftUI
+import XCTest
+@testable import GoatMobileiOSCore
+
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// What VoiceOver can reach in the workspace shell: the dock on every tab and the account popover's rows.
+/// Walks the UIKit accessibility tree of the hosted shell the way VoiceOver does, including the rule that a
+/// modal element hides its siblings. Runs on the iOS Simulator; SwiftPM on macOS skips it.
+@MainActor
+final class S1ShellAccessibilityTests: XCTestCase {
+    private static let dockLabels = ["Bots", "Threads", "Library"]
+
+    /// The preview client is what `-goat-preview-demo` runs on, where the gap was seen.
+    private func workspace() async -> WorkspaceViewModel {
+        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { _ in })
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
+        await workspace.refresh()
+        for item in AccountMenuItem.allCases {
+            navigator.registry.register(item.routeName) { _ in EmptyView() }
+        }
+        return workspace
+    }
+
+    func testDockIsReachableOnEveryTab() async throws {
+        #if canImport(UIKit)
+        // One shell, visited tab by tab like a person would, so retained slots pile up behind the active one.
+        let model = await workspace()
+        let host = try host(WorkspaceShellView(viewModel: model))
+        for tab in WorkspaceTab.allCases + WorkspaceTab.allCases.reversed() {
+            model.selectedTab = tab
+            let labels = reachableLabels(host)
+            for dock in Self.dockLabels {
+                XCTAssertTrue(labels.contains(dock), "\(tab.title): dock item \(dock) is not reachable. Reachable: \(labels)")
+            }
+            XCTAssertTrue(labels.contains { $0.hasPrefix("Inbox") }, "\(tab.title): dock Inbox is not reachable. Reachable: \(labels)")
+        }
+        #else
+        throw XCTSkip("Needs UIKit accessibility (iOS Simulator)")
+        #endif
+    }
+
+    func testAccountPopoverRowsAreReachable() async throws {
+        #if canImport(UIKit)
+        let model = await workspace()
+        model.selectedTab = .threads
+        model.presentAccountMenu()
+        let labels = reachableLabels(try host(WorkspaceShellView(viewModel: model)))
+        for row in ["Account", "Paired hosts", "Pull requests", "Media Studio", "Usage", "Settings", "Pair a machine", "Close account menu"] {
+            XCTAssertTrue(labels.contains(row), "Popover item \(row) is not reachable. Reachable: \(labels)")
+        }
+        XCTAssertFalse(labels.contains("Bots"), "The popover is modal: the dock behind it must not be reachable")
+        #else
+        throw XCTSkip("Needs UIKit accessibility (iOS Simulator)")
+        #endif
+    }
+
+    #if canImport(UIKit)
+    private var windows: [UIWindow] = []
+
+    /// SwiftUI builds its accessibility tree only while an assistive technology is on. Turn application
+    /// accessibility on for the test process, as accessibility snapshot tools do.
+    private static let enableAccessibility: Void = {
+        guard let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(handle, "_AXSApplicationAccessibilitySetEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Bool) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(true)
+    }()
+
+    override func setUp() async throws {
+        try await super.setUp()
+        _ = Self.enableAccessibility
+    }
+
+    override func tearDown() async throws {
+        for window in windows { window.isHidden = true }
+        windows = []
+        try await super.tearDown()
+    }
+
+    private func host<V: View>(_ view: V) throws -> UIViewController {
+        let palette = GoatColorPalette.resolved(for: .light)
+        let controller = UIHostingController(rootView: view.environment(\.goatPalette, palette))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        windows.append(window)
+        controller.view.layoutIfNeeded()
+        return controller
+    }
+
+    private func reachableLabels(_ controller: UIViewController) -> [String] {
+        // Let SwiftUI finish layout and the snapshot-driven body before reading the tree.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+        controller.view.layoutIfNeeded()
+        var labels: [String] = []
+        if let root = controller.view {
+            collect(root, into: &labels, depth: 0)
+        }
+        return labels
+    }
+
+    /// VoiceOver order: an element contributes its label; a container contributes its children. When one child
+    /// of a container is modal, its siblings are not reachable.
+    private func collect(_ node: Any, into labels: inout [String], depth: Int) {
+        guard depth < 80, let object = node as? NSObject else { return }
+        if object.accessibilityElementsHidden { return }
+        if let view = object as? UIView, view.isHidden || view.alpha < 0.01 { return }
+        if object.isAccessibilityElement {
+            if let label = object.accessibilityLabel, !label.isEmpty { labels.append(label) }
+            return
+        }
+        var children: [Any] = []
+        if let elements = object.accessibilityElements, !elements.isEmpty {
+            children = elements
+        } else {
+            let count = object.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                children = (0..<count).compactMap { object.accessibilityElement(at: $0) }
+            } else if let view = object as? UIView {
+                children = view.subviews
+            }
+        }
+        if let modal = children.last(where: { ($0 as? NSObject)?.accessibilityViewIsModal == true }) {
+            children = [modal]
+        }
+        for child in children {
+            collect(child, into: &labels, depth: depth + 1)
+        }
+    }
+    #endif
+}

@@ -506,7 +506,11 @@ pub(super) async fn handle_logout(
     remote: MachineRef,
 ) -> SurfaceResult {
     const PATH: &str = "provider.logout";
-    let gate_target = crate::control::remote_settings::gate_target(&remote);
+    let gate_target = format!(
+        "instance:{}|{}",
+        args.instance_id,
+        crate::control::remote_settings::gate_target(&remote)
+    );
     let _fenced = match crate::control::gate::fence_and_authorize_write(
         host,
         caller,

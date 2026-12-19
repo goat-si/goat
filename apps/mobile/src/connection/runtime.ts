@@ -31,8 +31,10 @@ import type { FoundationHotModule } from "../lib/foundation-fast-refresh";
 import { hotSwappableAtomRuntime } from "../lib/hot-swappable-atom-runtime";
 import * as Runtime from "../lib/runtime";
 import {
+  closeLegacyHotShellSqliteHandle,
   defaultHotShellKvStore,
   readStoredHubEnvironmentIdSync,
+  registerRustHotShellBootstrap,
   utf8ByteLength,
   type HotShellKvStore,
 } from "../persistence/hot-shell-store";
@@ -57,6 +59,7 @@ import {
 import {
   clearActiveRustShellEnvironment,
   createLazyLaunchRustShellPersistence,
+  retryPendingLegacyHotShellMigration,
 } from "./rust-shell-persistence";
 import {
   defaultCoalescedCursorKvStore,
@@ -681,26 +684,28 @@ export function clearMobileResumeData(environmentId: string) {
 
 registerAppBackgroundFlushHook(flushGoat2PendingPersistence);
 
-setDefaultGoat2ShellCursorPersistence(
-  createLazyLaunchRustShellPersistence({
-    fallback: mobileGoat2ShellCursorPersistence,
-    kv: defaultCoalescedCursorKvStore,
-    validateCursor: validatePersistedCardCursor,
-    appState: () => AppState.currentState ?? "unknown",
-    onSelected: (store) => {
-      const resumeFlush = createResumeDeferredRunner(() => {
-        void store.cardSync.flushPending().catch(() => undefined);
-        void store.kvAdapter.flushPending().catch(() => undefined);
-      });
-      AppState.addEventListener("change", resumeFlush.onAppStateChange);
-      registerAppBackgroundFlushHook(() => {
-        void store.cardSync.flushPending().catch(() => undefined);
-        void store.kvAdapter.flushPending().catch(() => undefined);
-      });
-    },
-    onError: (op, cause) => console.warn(`Rust shell store: ${op} failed`, cause),
-  }),
-);
+const lazyLaunchRustShellPersistence = createLazyLaunchRustShellPersistence({
+  fallback: mobileGoat2ShellCursorPersistence,
+  kv: defaultCoalescedCursorKvStore,
+  validateCursor: validatePersistedCardCursor,
+  appState: () => AppState.currentState ?? "unknown",
+  onSelected: (store) => {
+    const resumeFlush = createResumeDeferredRunner(() => {
+      void retryPendingLegacyHotShellMigration().catch(() => undefined);
+      void store.cardSync.flushPending().catch(() => undefined);
+      void store.kvAdapter.flushPending().catch(() => undefined);
+    });
+    AppState.addEventListener("change", resumeFlush.onAppStateChange);
+    registerAppBackgroundFlushHook(() => {
+      closeLegacyHotShellSqliteHandle();
+      void store.cardSync.flushPending().catch(() => undefined);
+      void store.kvAdapter.flushPending().catch(() => undefined);
+    });
+  },
+  onError: (op, cause) => console.warn(`Rust shell store: ${op} failed`, cause),
+});
+setDefaultGoat2ShellCursorPersistence(lazyLaunchRustShellPersistence);
+registerRustHotShellBootstrap(lazyLaunchRustShellPersistence.ensureRustHotShellReady);
 setGoat2BotRosterListWaitMs(MOBILE_BOT_ROSTER_WAIT_MS);
 /** The KV path's encoding and per-thread cap, shared with the conversation cache. */
 const mobileThreadBaselineCodec: ThreadBaselineCodec<PersistedThreadBaseline> = {

@@ -5,214 +5,346 @@ import UIKit
 import AppKit
 #endif
 
-/// Renders parsed markdown blocks (headings, paragraphs, bullet lists, blockquotes,
-/// and fenced code blocks with clipboard copy) in flat neutral surfaces.
+private struct GoatOpenThreadReferenceKey: EnvironmentKey {
+    static let defaultValue: (@Sendable (String) -> Void)? = nil
+}
+
+private struct GoatOpenFeedFileKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (String, Int?) -> Void)? = nil
+}
+
+public extension EnvironmentValues {
+    var goatOpenFeedFile: (@MainActor @Sendable (String, Int?) -> Void)? {
+        get { self[GoatOpenFeedFileKey.self] }
+        set { self[GoatOpenFeedFileKey.self] = newValue }
+    }
+    /// Internal router hook for `goat-thread://` inline thread reference chips (`INLINE-THREAD-REF-01`).
+    var goatOpenThreadReference: (@Sendable (String) -> Void)? {
+        get { self[GoatOpenThreadReferenceKey.self] }
+        set { self[GoatOpenThreadReferenceKey.self] = newValue }
+    }
+}
+
+/// Deterministic link dispatch classification for markdown URLs (`goat-thread://` vs web vs unsafe).
+public enum ThreadOpenURLResolution: Sendable, Equatable {
+    case handledInternally(threadID: String)
+    case fallbackToSystemURL(URL)
+    case discarded
+}
+
+
+/// Renders parsed markdown blocks (headings H1–H6, paragraphs, bullet/nested/ordered lists,
+/// blockquotes, bounded pipe tables, horizontal rules, and fenced code blocks) on flat neutral surfaces.
 public struct ThreadMarkdownRendererView: View {
     @Environment(\.goatPalette) private var palette
     public let markdown: String
+    private let precomputedBlocks: [MarkdownBlock]?
+    private let isMutedProse: Bool
+    private let insideBorderedSurface: Bool
+    private let onOpenThreadReference: ((String) -> Void)?
+    /// The streaming tail ends inside an open fence; its last code block has not closed yet.
+    private let trailingFenceOpen: Bool
+    /// False joins a paragraph's single line breaks with a space (RN FileMarkdownPreview); the feed keeps them.
+    private var preserveSoftBreaks = true
 
     public init(markdown: String) {
         self.markdown = markdown
+        self.precomputedBlocks = nil
+        self.isMutedProse = false
+        self.insideBorderedSurface = false
+        self.onOpenThreadReference = nil
+        self.trailingFenceOpen = false
+    }
+
+    /// Markdown outside the feed, e.g. the Files preview, which joins soft breaks as RN's FileMarkdownPreview does.
+    public init(markdown: String, preserveSoftBreaks: Bool) {
+        self.init(markdown: markdown)
+        self.preserveSoftBreaks = preserveSoftBreaks
+    }
+
+    public init(
+        markdown: String,
+        isMutedProse: Bool,
+        insideBorderedSurface: Bool = false,
+        onOpenThreadReference: ((String) -> Void)? = nil
+    ) {
+        self.markdown = markdown
+        self.precomputedBlocks = nil
+        self.isMutedProse = isMutedProse
+        self.insideBorderedSurface = insideBorderedSurface
+        self.onOpenThreadReference = onOpenThreadReference
+        self.trailingFenceOpen = false
+    }
+
+    /// Accepts pre-computed blocks (e.g. from incremental streaming tail) to avoid reparsing on `@MainActor`.
+    public init(
+        blocks: [MarkdownBlock],
+        isMutedProse: Bool = false,
+        insideBorderedSurface: Bool = false,
+        onOpenThreadReference: ((String) -> Void)? = nil,
+        trailingFenceOpen: Bool = false
+    ) {
+        self.markdown = ""
+        self.precomputedBlocks = blocks
+        self.isMutedProse = isMutedProse
+        self.insideBorderedSurface = insideBorderedSurface
+        self.onOpenThreadReference = onOpenThreadReference
+        self.trailingFenceOpen = trailingFenceOpen
     }
 
     public var body: some View {
-        let blocks = MarkdownBlockParser.parse(markdown)
+        let blocks = precomputedBlocks ?? MarkdownBlockParser.parseCached(markdown, preserveSoftBreaks: preserveSoftBreaks)
+        let lastFenceOpen = precomputedBlocks == nil ? ThreadRichFenceRoute.endsInsideOpenFence(markdown) : trailingFenceOpen
+        let lastBlockID = blocks.last?.id
+        let proseColor = isMutedProse ? palette.foregroundMuted.color : palette.foreground.color
+
         VStack(alignment: .leading, spacing: 8) {
             ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let text):
-                    Text(text)
-                        .font(level == 1 ? GoatTokens.Typography.headerTitle : GoatTokens.Typography.sectionTitle)
-                        .foregroundStyle(palette.foreground.color)
+                    let font = ThreadInlineMarkdownRenderer.headingFont(for: level)
+                    ThreadInlineProseView(
+                        source: text,
+                        baseFont: font,
+                        baseColor: proseColor,
+                        lineSpacing: 3,
+                        insideBorderedSurface: insideBorderedSurface,
+                        onOpenThreadReference: onOpenThreadReference
+                    )
+                    .padding(.top, level <= 2 ? 4 : 2)
+                    .accessibilityAddTraits(.isHeader)
+
                 case .paragraph(_, let text):
-                    Text(text)
-                        .font(GoatTokens.Typography.body)
-                        .foregroundStyle(palette.foreground.color)
-                        .textSelection(.enabled)
+                    if let images = ThreadMarkdownImage.imagesOnly(in: text) {
+                        ThreadMarkdownImageGallery(images: images)
+                    } else if let segments = ThreadArtifactTemplate.segments(in: text) {
+                        // RN splits artifact templates out as cards (AssistantMarkdownBlocks.tsx:186-196).
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                                switch segment {
+                                case .template(let template):
+                                    ThreadArtifactTemplateCard(template: template)
+                                case .markdown(let markdown):
+                                    ThreadInlineProseView(
+                                        source: markdown, baseFont: ThreadRNFeedStyle.bodyFont, baseColor: proseColor,
+                                        lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, insideBorderedSurface: insideBorderedSurface,
+                                        onOpenThreadReference: onOpenThreadReference
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        ThreadInlineProseView(
+                            source: text,
+                            baseFont: ThreadRNFeedStyle.bodyFont,
+                            baseColor: proseColor,
+                            lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                            insideBorderedSurface: insideBorderedSurface,
+                            onOpenThreadReference: onOpenThreadReference
+                        )
+                    }
+
                 case .bulletList(_, let items):
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                             HStack(alignment: .top, spacing: 6) {
                                 Text("•")
-                                    .font(GoatTokens.Typography.body)
+                                    .font(ThreadRNFeedStyle.bodyFont)
                                     .foregroundStyle(palette.foregroundMuted.color)
-                                Text(item)
-                                    .font(GoatTokens.Typography.body)
-                                    .foregroundStyle(palette.foreground.color)
-                                    .textSelection(.enabled)
+                                ThreadInlineProseView(
+                                    source: item,
+                                    baseFont: ThreadRNFeedStyle.bodyFont,
+                                    baseColor: proseColor,
+                                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                                    insideBorderedSurface: insideBorderedSurface,
+                                    onOpenThreadReference: onOpenThreadReference
+                                )
                             }
                         }
                     }
-                case .blockquote(_, let text):
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "quote.opening")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.iconMuted.color)
-                            .padding(.top, 2)
-                        Text(text)
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .textSelection(.enabled)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.groupedCard.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                    )
-                case .codeBlock(_, let language, let code):
-                    ThreadCodeBlockView(language: language, code: code)
-                }
-            }
-        }
-    }
-}
 
-public struct ThreadCodeBlockView: View {
-    @Environment(\.goatPalette) private var palette
-    public let language: String?
-    public let code: String
-    @State private var didCopy: Bool = false
-
-    public init(language: String?, code: String) {
-        self.language = language
-        self.code = code
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(language ?? "code")
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                Spacer()
-                Button {
-                    copyToClipboard(code)
-                    didCopy = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(didCopy ? "Copied" : "Copy")
-                            .font(GoatTokens.Typography.badge)
-                    }
-                    .foregroundStyle(palette.foreground.color)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Copy code block")
-            }
-            .padding(.leading, 12)
-            .padding(.trailing, 4)
-            .background(palette.groupedCard.color)
-
-            Divider().overlay(palette.border.color)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
-                    .font(GoatTokens.Typography.mono)
-                    .foregroundStyle(palette.foreground.color)
-                    .textSelection(.enabled)
-                    .padding(12)
-            }
-        }
-        .background(palette.screen.color)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
-    }
-
-    private func copyToClipboard(_ value: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = value
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        #endif
-    }
-}
-
-/// Renders a unified diff card with semantic addition/deletion highlighting and tabular line stats.
-public struct ThreadDiffPreviewCard: View {
-    @Environment(\.goatPalette) private var palette
-    public let diff: ThreadDiffPreview
-    @State private var isExpanded: Bool = true
-
-    public init(diff: ThreadDiffPreview) {
-        self.diff = diff
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                isExpanded.toggle()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.iconMuted.color)
-                    Text(diff.filePath)
-                        .font(GoatTokens.Typography.mono)
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    Text("+\(diff.additions)")
-                        .font(GoatTokens.Typography.badge)
-                        .foregroundStyle(palette.statusOnline.color)
-                        .goatTabularDigits()
-                    Text("-\(diff.deletions)")
-                        .font(GoatTokens.Typography.badge)
-                        .foregroundStyle(palette.danger.color)
-                        .goatTabularDigits()
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                Divider().overlay(palette.border.color)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        let diffLines = diff.unifiedDiff.components(separatedBy: .newlines)
-                        ForEach(Array(diffLines.enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(GoatTokens.Typography.mono)
-                                .foregroundStyle(lineColor(for: line))
+                case .nestedBulletList(_, let items):
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(item.indentLevel % 2 == 0 ? "•" : "◦")
+                                    .font(ThreadRNFeedStyle.bodyFont)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                ThreadInlineProseView(
+                                    source: item.text,
+                                    baseFont: ThreadRNFeedStyle.bodyFont,
+                                    baseColor: proseColor,
+                                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                                    insideBorderedSurface: insideBorderedSurface,
+                                    onOpenThreadReference: onOpenThreadReference
+                                )
+                            }
+                            .padding(.leading, CGFloat(min(item.indentLevel, 4)) * 14)
                         }
                     }
-                    .padding(10)
+
+                case .orderedList(_, let startIndex, let items):
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text("\(startIndex + offset).")
+                                    .font(ThreadRNFeedStyle.bodyFont)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .goatTabularDigits()
+                                ThreadInlineProseView(
+                                    source: item,
+                                    baseFont: ThreadRNFeedStyle.bodyFont,
+                                    baseColor: proseColor,
+                                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                                    insideBorderedSurface: insideBorderedSurface,
+                                    onOpenThreadReference: onOpenThreadReference
+                                )
+                            }
+                        }
+                    }
+
+                case .nestedOrderedList(_, let items):
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text("\(item.number).")
+                                    .font(ThreadRNFeedStyle.bodyFont)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .goatTabularDigits()
+                                ThreadInlineProseView(
+                                    source: item.text,
+                                    baseFont: ThreadRNFeedStyle.bodyFont,
+                                    baseColor: proseColor,
+                                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                                    insideBorderedSurface: insideBorderedSurface,
+                                    onOpenThreadReference: onOpenThreadReference
+                                )
+                            }
+                            .padding(.leading, CGFloat(min(item.indentLevel, 4)) * 14)
+                        }
+                    }
+
+                case .blockquote(_, let text):
+                    // 1:1 RN FeedTextView.setQuoteStyle: 8pt radius, subtle 1pt uniform border/fill, 8pt x 10pt inset (zero left bar)
+                    ThreadInlineProseView(
+                        source: text,
+                        baseFont: ThreadRNFeedStyle.bodyFont,
+                        baseColor: palette.foregroundMuted.color,
+                        lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                        insideBorderedSurface: true,
+                        onOpenThreadReference: onOpenThreadReference
+                    )
+                    .padding(.vertical, ThreadRNFeedStyle.blockquoteVerticalPadding)
+                    .padding(.horizontal, ThreadRNFeedStyle.blockquoteHorizontalPadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        insideBorderedSurface
+                            ? palette.card.color
+                            : ThreadRNFeedStyle.blockquoteBg(for: palette).color
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: ThreadRNFeedStyle.blockquoteCornerRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: ThreadRNFeedStyle.blockquoteCornerRadius, style: .continuous)
+                            .strokeBorder(
+                                insideBorderedSurface ? Color.clear : ThreadRNFeedStyle.subtleBorder(for: palette).color,
+                                lineWidth: ThreadRNFeedStyle.blockquoteBorderWidth
+                            )
+                    )
+
+                case .codeBlock(let id, let language, let code):
+                    ThreadFencedBlockView(
+                        language: language,
+                        code: code,
+                        isClosed: !(lastFenceOpen && id == lastBlockID),
+                        insideBorderedSurface: insideBorderedSurface
+                    )
+
+                case .table(_, let headers, let rows):
+                    ThreadMarkdownTableView(
+                        headers: headers,
+                        rows: rows,
+                        insideBorderedSurface: insideBorderedSurface
+                    )
+
+                case .horizontalRule(_):
+                    Divider()
+                        .overlay(palette.border.color)
+                        .padding(.vertical, 4)
                 }
             }
         }
-        .background(palette.screen.color)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
     }
+}
 
-    private func lineColor(for line: String) -> Color {
-        if line.hasPrefix("+") {
-            return palette.statusOnline.color
+/// Horizontally scrollable bounded GFM table (`DESIGN.md §9`, `>= 12pt` reading floor, sparse rows, `LazyVStack`).
+private struct ThreadMarkdownTableView: View {
+    @Environment(\.goatPalette) private var palette
+    let headers: [String]
+    let rows: [[String]]
+    let insideBorderedSurface: Bool
+
+    var body: some View {
+        let totalCells = headers.count * (rows.count + 1)
+        if headers.count > MarkdownBlockParser.maxTableColumns
+            || rows.count > MarkdownBlockParser.maxTableRows
+            || totalCells > MarkdownBlockParser.maxTableTotalCells
+        {
+            Text((["| " + headers.joined(separator: " | ") + " |"] + rows.map { "| " + $0.joined(separator: " | ") + " |" }).joined(separator: "\n"))
+                .font(GoatTokens.Typography.mono)
+                .foregroundStyle(palette.foreground.color)
+                .textSelection(.enabled)
+        } else {
+            let cornerRadius: CGFloat = insideBorderedSurface ? 8 : 10
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                            Text(
+                                ThreadInlineMarkdownRenderer.attributedString(
+                                    for: header,
+                                    palette: palette,
+                                    baseFont: Font.system(size: 13, weight: .semibold),
+                                    baseColor: palette.foreground.color
+                                )
+                            )
+                            .frame(minWidth: 96, maxWidth: 220, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                        }
+                    }
+                    .background(insideBorderedSurface ? palette.screen.color : palette.groupedCard.color)
+
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        Divider().overlay(palette.border.color)
+                        HStack(alignment: .top, spacing: 0) {
+                            ForEach(0..<headers.count, id: \.self) { colIndex in
+                                let cell = colIndex < row.count ? row[colIndex] : ""
+                                Text(
+                                    ThreadInlineMarkdownRenderer.attributedString(
+                                        for: cell,
+                                        palette: palette,
+                                        baseFont: GoatTokens.Typography.caption,
+                                        baseColor: palette.foreground.color
+                                    )
+                                )
+                                .frame(minWidth: 96, maxWidth: 220, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+            }
+            .background(palette.card.color)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        insideBorderedSurface ? Color.clear : palette.border.color,
+                        lineWidth: GoatTokens.Layout.borderWidth
+                    )
+            )
         }
-        if line.hasPrefix("-") {
-            return palette.danger.color
-        }
-        if line.hasPrefix("@@") {
-            return palette.focus.color
-        }
-        return palette.foregroundMuted.color
     }
 }

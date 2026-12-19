@@ -1,133 +1,287 @@
 import SwiftUI
 
+/// RN BotsTabScreen: header, pinned faces, rows, pair card, offline strip, pending, new-bot sheet.
 public struct BotsTabView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable public var workspace: WorkspaceViewModel
-    @State private var viewModel = BotsViewModel()
+    @State private var viewModel: BotsViewModel
+    @State private var routes: BotsTabRoutes
+    @State private var sheet: NewBotSheetModel?
+    @State private var scheduler = TaskBotsRecoveryScheduler()
+    @State private var tabMounted = false
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
+        _viewModel = State(initialValue: BotsViewModel())
+        _routes = State(initialValue: BotsTabRoutes.attached(to: workspace))
     }
 
     public var body: some View {
         VStack(spacing: 0) {
-            WorkspaceTabHeader(
-                accountInitials: workspace.accountInitials,
-                trailingSymbol: "plus",
-                trailingAccessibilityLabel: "Pair machine or launch bot",
-                onAccountTap: { workspace.isMachinePickerPresented = true },
-                onTrailingTap: { workspace.presentPairing() }
-            ) {
-                WorkspaceMachinePill(machine: workspace.snapshot?.activeMachine) {
-                    workspace.isMachinePickerPresented = true
-                }
+            header
+            ScrollView {
+                content
+                    .padding(.bottom, 24)
             }
-
-            filterBar
-            Divider().overlay(palette.border.color)
-
-            content
+            .scrollIndicators(.hidden)
         }
         .background(palette.screen.color)
-        .sheet(item: $viewModel.launchingBot) { bot in
-            BotQuickPromptSheetView(bot: bot, viewModel: viewModel) {
-                Task {
-                    if let created = await viewModel.submitQuickLaunch(using: workspace.client) {
-                        await workspace.refresh()
-                        workspace.openThread(id: created.id)
-                    }
-                }
+        .onAppear {
+            tabMounted = true
+            syncComputer()
+            armRecovery()
+        }
+        .onDisappear { tabMounted = false }
+        .onChange(of: workspace.pendingBotsComposeNonce) { _, _ in
+            consumePendingCompose()
+        }
+        .task { consumePendingCompose() }
+        .onChange(of: workspace.snapshot?.activeMachine?.id) { _, machineID in
+            viewModel.computerID = machineID ?? ""
+            if let sheet, sheet.openedOnMachineID != viewModel.computerID {
+                self.sheet = nil
+            }
+            armRecovery()
+        }
+        .onChange(of: recoveryOffer) { _, _ in
+            armRecovery()
+        }
+        .sheet(item: $sheet) { model in
+            NewBotSheet(model: model, onCancel: { sheet = nil }) {
+                Task { await submit(model) }
             }
             .environment(\.goatPalette, palette)
         }
+        .alert(
+            newBotAlert?.title ?? "New bot",
+            isPresented: Binding(
+                get: { newBotAlert != nil },
+                set: { if !$0 { newBotAlert = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(newBotAlert?.message ?? "")
+        }
     }
 
-    private var filterBar: some View {
-        VStack(spacing: 8) {
-            GoatSearchField("Search bots or schedules", text: $viewModel.searchQuery)
-
-            HStack(spacing: 8) {
-                GoatFilterChip(
-                    "Owned only",
-                    isSelected: viewModel.ownedAgentsOnly
-                ) {
-                    viewModel.ownedAgentsOnly.toggle()
+    private var header: some View {
+        let machines = workspace.snapshot?.machines ?? []
+        return WorkspaceTabHeader(
+            accountInitials: workspace.accountInitials,
+            trailingSymbol: "plus",
+            trailingAccessibilityLabel: "New bot",
+            // P5A2-03: with no machine the plus leads only to Add Environment; hidden until that route is registered.
+            trailingVisible: BotsNewBotGate.plusVisible(newBotContext, addEnvironmentAvailable: routes.addEnvironmentAvailable()),
+            onAccountTap: { workspace.presentAccountMenu() },
+            onTrailingTap: openNewBot
+        ) {
+            // With no machine the pill leads only to Add Environment (BotsTabScreen.tsx:768-771): it is hidden until
+            // that screen is registered, and the empty centre keeps the account and New bot buttons at the edges.
+            if machines.isEmpty && !routes.addEnvironmentAvailable() {
+                Spacer(minLength: 0)
+            } else {
+            WorkspaceMachinePill(
+                machine: workspace.snapshot?.activeMachine,
+                machines: machines,
+                needsYouCount: workspace.needsYouCount
+            ) {
+                if machines.isEmpty {
+                    routes.openAddEnvironment()
+                } else {
+                    routes.openMachines()
                 }
-                if let bots = workspace.snapshot?.bots {
-                    Text("\(viewModel.activeWorkingCount(in: bots)) running · \(viewModel.scheduledCount(in: bots)) scheduled")
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .goatTabularDigits()
-                }
-                Spacer()
+            }
             }
         }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.bottom, 10)
     }
 
     @ViewBuilder
     private var content: some View {
-        switch workspace.loadState {
-        case .idle, .loading:
-            GoatLoadingSkeletonView(label: "Loading bots", rowCount: 3)
-        case .failed(let message):
-            GoatErrorStateView(
-                title: "Bots unavailable",
-                message: message,
-                onRetry: { Task { await workspace.refresh() } },
-                secondaryTitle: "Pair machine",
-                onSecondary: { workspace.presentPairing() }
+        switch bodyState {
+        case .pending(let pending):
+            BotsPendingSkeleton(
+                bodyState: pending,
+                showRecovery: viewModel.recoveryVisible,
+                onRecover: recoveryAction(pending.recovery)
             )
-        case .loaded(let snapshot):
-            let bots = viewModel.filteredBots(from: snapshot.bots)
-            if bots.isEmpty {
-                GoatEmptyStateView(
-                    symbolName: "cpu",
-                    title: viewModel.searchQuery.isEmpty && !viewModel.ownedAgentsOnly
-                        ? "No bots on this machine"
-                        : "No matching bots",
-                    subtitle: viewModel.searchQuery.isEmpty && !viewModel.ownedAgentsOnly
-                        ? "Pair a GOAT 2 host to see active bots, routines, and quick-launch prompts."
-                        : "Clear the search or OwnedAgentsOnly filter to see all bots.",
-                    actionTitle: viewModel.searchQuery.isEmpty && !viewModel.ownedAgentsOnly
-                        ? "Pair a machine"
-                        : "Clear filters",
-                    onAction: {
-                        if viewModel.searchQuery.isEmpty && !viewModel.ownedAgentsOnly {
-                            workspace.presentPairing()
-                        } else {
-                            viewModel.searchQuery = ""
-                            viewModel.ownedAgentsOnly = false
-                        }
-                    }
+        case .pairCard:
+            BotsPairCard(onScan: routes.addEnvironmentAvailable() ? { routes.openAddEnvironment() } : nil)
+        case .roster(let strip):
+            if let bots = workspace.snapshot?.bots {
+                let entries = BotRosterEntry.entries(from: bots)
+                let sections = viewModel.sections(for: bots)
+                BotsRosterColumn(
+                    botsByID: Dictionary(uniqueKeysWithValues: entries.compactMap { entry in
+                        bots.first { $0.id == entry.id }.map { (entry.id, $0) }
+                    }),
+                    sections: sections,
+                    onlyBot: bots.count == 1,
+                    showAll: viewModel.showAllUnpinned,
+                    onOpen: { open($0) },
+                    onPin: { viewModel.pin(botID: $0.id, in: bots) },
+                    onUnpin: { viewModel.unpin(botID: $0.id, in: bots) },
+                    onToggleMore: { viewModel.toggleShowAll() }
                 )
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: GoatTokens.Layout.sectionSpacing) {
-                        ForEach(bots) { bot in
-                            BotRosterRowCard(
-                                bot: bot,
-                                onOpenThread: {
-                                    if let threadID = bot.activeThreadID {
-                                        workspace.openThread(id: threadID, machineID: bot.machineName)
-                                    } else {
-                                        viewModel.beginQuickLaunch(for: bot)
-                                    }
-                                },
-                                onQuickPrompt: {
-                                    viewModel.beginQuickLaunch(for: bot)
-                                }
-                            )
-                        }
-                    }
-                    .padding(GoatTokens.Layout.screenHorizontalPadding)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .refreshable {
-                    await workspace.refresh()
-                }
+            }
+            if let strip {
+                BotsConnectionCard(strip: strip, onRecover: recoveryAction(strip.recovery))
             }
         }
     }
+
+    var bodyState: BotsBodyState {
+        let snapshot = workspace.snapshot
+        let machines = snapshot?.machines ?? []
+        let online = machines.onlineCount
+        let active = snapshot?.activeMachine
+        let phase: BotsBodyInput.Phase
+        let hasSnapshot: Bool
+        switch workspace.loadState {
+        case .idle:
+            phase = .idle
+            hasSnapshot = false
+        case .loading:
+            phase = .loading
+            hasSnapshot = snapshot != nil
+        case .loaded:
+            phase = .loaded
+            hasSnapshot = true
+        case .failed(let message):
+            phase = .failed(message)
+            hasSnapshot = snapshot != nil
+        }
+        return BotsBodyState.resolve(
+            BotsBodyInput(
+                phase: phase,
+                hasSnapshot: hasSnapshot,
+                machineCount: machines.count,
+                onlineCount: online,
+                activeMachineName: active?.name,
+                activeMachineOnline: active?.status.countsAsOnline == true,
+                retryPossible: false
+            )
+        )
+    }
+
+    private var recoveryOffer: BotsRecoveryControl? {
+        if case .pending(let pending) = bodyState { return pending.recovery }
+        return nil
+    }
+
+    private func armRecovery() {
+        viewModel.armRecovery(delaySeconds: recoveryOffer?.delaySeconds, using: scheduler)
+    }
+
+    private func syncComputer() {
+        viewModel.computerID = workspace.snapshot?.activeMachine?.id ?? ""
+    }
+
+    private func consumePendingCompose() {
+        guard workspace.consumePendingBotsComposeRequest() else { return }
+        // RN Message GOAT pushes GoatBot with no member id (WorkspaceMuseDock.tsx:158-163).
+        routes.openGoatBot(BotsDockRoute.goatBotID)
+    }
+
+    private var newBotContext: BotsNewBotContext {
+        let machines = workspace.snapshot?.machines ?? []
+        let active = workspace.snapshot?.activeMachine
+        let loadingCatalog: Bool
+        switch workspace.loadState {
+        case .idle, .loading:
+            loadingCatalog = workspace.snapshot == nil && machines.isEmpty
+        default:
+            loadingCatalog = false
+        }
+        let syncing: Bool
+        if case .pending = bodyState { syncing = true } else { syncing = false }
+        return BotsNewBotContext(
+            loadingCatalog: loadingCatalog,
+            hasMachine: !machines.isEmpty,
+            syncing: syncing,
+            activeMachineID: active?.id,
+            activeMachineName: active?.name,
+            activeMachineOnline: active?.status.countsAsOnline == true
+        )
+    }
+
+    private func openNewBot() {
+        let machines = workspace.snapshot?.machines ?? []
+        let active = workspace.snapshot?.activeMachine
+        switch BotsNewBotGate.evaluate(newBotContext) {
+        case .ignore:
+            break
+        case .openAddEnvironment:
+            routes.openAddEnvironment()
+        case .alert(let title, let message):
+            newBotAlert = NewBotAlert(title: title, message: message)
+        case .present(let machineID):
+            let online = machines.filter { $0.status.countsAsOnline }.map {
+                NewBotSheetModel.MachineChoice(id: $0.id, name: $0.name)
+            }
+            sheet = NewBotSheetModel(
+                openedOnMachineID: machineID,
+                machineName: active?.name ?? machineID,
+                onlineMachines: online,
+                takenNames: (workspace.snapshot?.bots ?? []).map(\.name),
+                canCreate: routes.createBot != nil
+            )
+        }
+    }
+
+    @State private var newBotAlert: NewBotAlert?
+
+    private func open(_ entry: BotRosterEntry) {
+        // RN selects GoatBot for every bot: no member id for the main bot (BotsTabScreen.tsx:495-510).
+        routes.openGoatBot(entry.kind == .main ? nil : entry.id)
+    }
+
+    private func recover(_ recovery: BotsRecoveryControl?) {
+        guard let recovery else { return }
+        switch recovery.kind {
+        case .retry:
+            Task { await routes.refresh() }
+        case .manageMachines:
+            routes.openMachinesSettings?()
+        }
+    }
+
+    /// The action for a recovery control, or nil to hide it: Manage machines needs a registered Machines page.
+    private func recoveryAction(_ recovery: BotsRecoveryControl?) -> (() -> Void)? {
+        guard let recovery else { return nil }
+        if recovery.kind == .manageMachines, !routes.machinesSettingsAvailable() { return nil }
+        return { recover(recovery) }
+    }
+
+    private func submit(_ model: NewBotSheetModel) async {
+        let openedOn = model.openedOnMachineID
+        let tapped = BotsScreenLocation(workspace.navigator)
+        guard let create = routes.createBot,
+              let outcome = await model.submit(using: create) else { return }
+        guard case .success(let result) = outcome else { return }
+        // A sheet closes only itself: a late answer for an older sheet leaves a newer one open
+        // (BotsTabScreen.tsx:976-977).
+        if sheet === model { sheet = nil }
+        switch NewBotCreateRouting.open(
+            tabMounted: tabMounted && BotsScreenLocation(workspace.navigator) == tapped,
+            activeMachineID: workspace.snapshot?.activeMachine?.id,
+            openedOnMachineID: openedOn,
+            resultMachineID: result.machineID,
+            botID: result.botID,
+            sessionThreadID: result.sessionThreadID
+        ) {
+        case .goatBot(let botID):
+            routes.openGoatBot(botID)
+        case .thread(let threadID, let machineID):
+            routes.openThread(threadID, machineID)
+        case .none:
+            break
+        }
+    }
+}
+
+private struct NewBotAlert: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
 }

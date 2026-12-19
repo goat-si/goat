@@ -16,8 +16,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,24 +46,20 @@ fun LibraryScreen(
     onTogglePreviewDemo: (() -> Unit)? = null,
     selectedSectionOverride: LibrarySectionId? = null,
     onSelectSectionCallback: ((LibrarySectionId?) -> Unit)? = null,
+    navigableSections: Set<LibrarySectionId> = DEFAULT_NAVIGABLE_LIBRARY_SECTIONS,
+    viewModel: LibraryViewModel? = null,
     modifier: Modifier = Modifier,
 ) {
-    val vmScope = remember(coreClient, cutoverStateFlow, isPreviewDemoActive) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val activeViewModel = viewModel ?: rememberLocalLibraryViewModel(
+        coreClient = coreClient,
+        cutoverStateFlow = cutoverStateFlow,
+        onRetryCutover = onRetryCutover,
+        isPreviewDemoActive = isPreviewDemoActive,
+    )
+    LaunchedEffect(activeViewModel, isPreviewDemoActive) {
+        activeViewModel.setPreviewDemoActive(isPreviewDemoActive)
     }
-    DisposableEffect(vmScope) {
-        onDispose { vmScope.cancel() }
-    }
-    val viewModel = remember(coreClient, cutoverStateFlow, isPreviewDemoActive, vmScope) {
-        LibraryViewModel(
-            coreClient = coreClient,
-            cutoverStateFlow = cutoverStateFlow,
-            onRetryCutover = onRetryCutover,
-            isPreviewDemoActive = isPreviewDemoActive,
-            scope = vmScope,
-        )
-    }
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     val effectiveSelectedSection = if (onSelectSectionCallback != null) {
         selectedSectionOverride
@@ -71,8 +69,8 @@ fun LibraryScreen(
 
     if (state.confirmClearCacheVisible) {
         ConfirmClearCacheDialog(
-            onConfirm = viewModel::confirmClearVolatileCache,
-            onDismiss = viewModel::dismissClearVolatileCache,
+            onConfirm = activeViewModel::confirmClearVolatileCache,
+            onDismiss = activeViewModel::dismissClearVolatileCache,
         )
     }
 
@@ -87,7 +85,7 @@ fun LibraryScreen(
             item(key = "library-feedback", contentType = "feedback") {
                 GoatFeedbackBanner(
                     message = state.feedbackMessage.orEmpty(),
-                    onDismiss = viewModel::dismissFeedback,
+                    onDismiss = activeViewModel::dismissFeedback,
                 )
             }
         }
@@ -129,16 +127,15 @@ fun LibraryScreen(
             key = { section -> "library:${section.id.name}" },
             contentType = { "library-section" },
         ) { section ->
+            val isNavigable = onSelectSectionCallback != null && section.id in navigableSections
             LibrarySectionCard(
                 section = section,
-                selected = section.id == effectiveSelectedSection,
-                onClick = {
-                    val next = if (effectiveSelectedSection == section.id) null else section.id
-                    if (onSelectSectionCallback != null) {
-                        onSelectSectionCallback(next)
-                    } else {
-                        viewModel.selectSection(section.id)
-                    }
+                selected = isNavigable && section.id == effectiveSelectedSection,
+                navigable = isNavigable,
+                onClick = if (isNavigable) {
+                    { onSelectSectionCallback?.invoke(section.id) }
+                } else {
+                    null
                 },
             )
         }
@@ -149,9 +146,9 @@ fun LibraryScreen(
         item(key = "card-machines", contentType = "machines-card") {
             ConnectedMachinesCard(
                 hosts = state.hosts,
-                onSwitchHost = viewModel::switchHost,
-                onDisconnectHost = viewModel::disconnectHost,
-                onRemoveHost = viewModel::removeHost,
+                onSwitchHost = activeViewModel::switchHost,
+                onDisconnectHost = activeViewModel::disconnectHost,
+                onRemoveHost = activeViewModel::removeHost,
                 onOpenPairing = onOpenPairing,
             )
         }
@@ -162,7 +159,7 @@ fun LibraryScreen(
         item(key = "card-privacy", contentType = "privacy-card") {
             NotificationPrivacyCard(
                 selectedMode = state.preferences.notificationPrivacy,
-                onSelectMode = viewModel::setNotificationPrivacy,
+                onSelectMode = activeViewModel::setNotificationPrivacy,
             )
         }
 
@@ -173,8 +170,8 @@ fun LibraryScreen(
             AppearanceCard(
                 themeMode = state.preferences.themeMode,
                 dynamicColorEnabled = state.preferences.dynamicColorEnabled,
-                onSelectTheme = viewModel::setThemeMode,
-                onToggleDynamicColor = viewModel::setDynamicColor,
+                onSelectTheme = activeViewModel::setThemeMode,
+                onToggleDynamicColor = activeViewModel::setDynamicColor,
             )
         }
 
@@ -184,10 +181,40 @@ fun LibraryScreen(
         item(key = "card-diagnostics", contentType = "diagnostics-card") {
             StorageAndDiagnosticsCard(
                 state = state,
-                onRequestClearCache = viewModel::requestClearVolatileCache,
-                onRetryCutover = viewModel::retryCutover,
+                onRequestClearCache = activeViewModel::requestClearVolatileCache,
+                onRetryCutover = activeViewModel::retryCutover,
                 onTogglePreviewDemo = onTogglePreviewDemo,
             )
         }
+    }
+}
+
+internal val DEFAULT_NAVIGABLE_LIBRARY_SECTIONS: Set<LibrarySectionId> = setOf(
+    LibrarySectionId.PULL_REQUESTS,
+    LibrarySectionId.ARCHIVE,
+)
+
+@Composable
+private fun rememberLocalLibraryViewModel(
+    coreClient: GoatCoreClient,
+    cutoverStateFlow: StateFlow<CutoverMigrationState>,
+    onRetryCutover: () -> Unit,
+    isPreviewDemoActive: Boolean,
+): LibraryViewModel {
+    val latestRetryCutover by rememberUpdatedState(onRetryCutover)
+    val vmScope = remember(coreClient, cutoverStateFlow) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    DisposableEffect(vmScope) {
+        onDispose { vmScope.cancel() }
+    }
+    return remember(coreClient, cutoverStateFlow, vmScope) {
+        LibraryViewModel(
+            coreClient = coreClient,
+            cutoverStateFlow = cutoverStateFlow,
+            onRetryCutover = { latestRetryCutover() },
+            isPreviewDemoActive = isPreviewDemoActive,
+            scope = vmScope,
+        )
     }
 }

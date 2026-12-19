@@ -2,7 +2,6 @@ package si.goat.mobile.features.notifications
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,13 +22,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.ui.theme.GoatTheme
@@ -51,18 +51,26 @@ internal fun NotificationInboxCard(
         NotificationCategory.RUN_ALERT -> Icons.Rounded.Warning
         NotificationCategory.SYSTEM -> Icons.Rounded.Notifications
     }
+    // PHIL-03: Tactile monochrome by default; semantic hue reserved for needs-you approval and alerts.
     val categoryColor = when (item.category) {
-        NotificationCategory.APPROVAL -> colors.attention
-        NotificationCategory.MENTION -> colors.focus
+        NotificationCategory.APPROVAL -> colors.focus
         NotificationCategory.RUN_ALERT -> colors.warning
-        NotificationCategory.SYSTEM -> colors.foregroundMuted
+        NotificationCategory.MENTION, NotificationCategory.SYSTEM -> colors.foreground
     }
 
     Surface(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics {
+                stateDescription = buildString {
+                    append(if (item.isRead) "Read" else "Unread")
+                    if (item.isMuted) append(", Muted")
+                    if (item.requiresBiometricApproval) append(", Biometric approval required")
+                }
+            },
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -82,7 +90,7 @@ internal fun NotificationInboxCard(
                 ) {
                     Icon(
                         imageVector = icon,
-                        contentDescription = null,
+                        contentDescription = item.category.label,
                         tint = categoryColor,
                         modifier = Modifier.size(18.dp),
                     )
@@ -98,7 +106,8 @@ internal fun NotificationInboxCard(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(colors.attention),
+                                    .background(colors.focus)
+                                    .semantics { contentDescription = "Unread" },
                             )
                         }
                         Text(
@@ -147,47 +156,84 @@ internal fun NotificationInboxCard(
                 }
             }
 
+            // PHIL-01 & PHIL-04: Equal-weight borderless tonal action bar — zero nested borders and
+            // invariant button widths across Read/Unread and Mute/Unmute transitions.
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val labelColor = if (!isBusy) colors.foreground else colors.foreground.copy(alpha = 0.45f)
                 Button(
                     onClick = onOpen,
                     enabled = !isBusy,
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.primary,
                         contentColor = colors.onPrimary,
+                        disabledContainerColor = colors.groupedCard,
+                        disabledContentColor = colors.foregroundMuted,
                     ),
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .semantics { contentDescription = "Open ${item.title}" },
                 ) {
-                    Text("Open", style = MaterialTheme.typography.labelLarge)
+                    Text("Open", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
-                OutlinedButton(
+                Button(
                     onClick = onToggleRead,
                     enabled = !isBusy,
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.groupedCard,
+                        contentColor = colors.foreground,
+                        disabledContainerColor = colors.groupedCard,
+                        disabledContentColor = colors.foregroundMuted,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .semantics {
+                            contentDescription = if (item.isRead) {
+                                "Mark ${item.title} as unread"
+                            } else {
+                                "Mark ${item.title} as read"
+                            }
+                        },
                 ) {
                     Text(
-                        text = if (item.isRead) "Mark Unread" else "Mark Read",
+                        text = if (item.isRead) "Unread" else "Read",
                         style = MaterialTheme.typography.labelLarge,
-                        color = labelColor,
+                        maxLines = 1,
                     )
                 }
-                OutlinedButton(
+                Button(
                     onClick = onToggleMute,
                     enabled = !isBusy,
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.groupedCard,
+                        contentColor = colors.foreground,
+                        disabledContainerColor = colors.groupedCard,
+                        disabledContentColor = colors.foregroundMuted,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .semantics {
+                            contentDescription = if (item.isMuted) {
+                                "Unmute alerts from ${item.sourceLabel}"
+                            } else {
+                                "Mute alerts from ${item.sourceLabel}"
+                            }
+                        },
                 ) {
                     Text(
                         text = if (item.isMuted) "Unmute" else "Mute",
                         style = MaterialTheme.typography.labelLarge,
-                        color = labelColor,
+                        maxLines = 1,
                     )
                 }
             }

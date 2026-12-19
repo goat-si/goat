@@ -24,6 +24,8 @@ it("sends the entire native catalog at startup and on language changes", async (
   await act(async () => root.render(<Bridge />));
   for (const [locale, catalog] of [["ko", ko], ["ja", ja]] as const) {
     if (locale === "ja") await act(async () => setWebLocaleForTest("ja"));
+    // The list of desktop strings is its own chunk (useDesktopStrings.ts), so the send follows the render by a module load.
+    await vi.waitFor(() => expect((send.mock.lastCall?.[0] as { locale?: string } | undefined)?.locale).toBe(locale));
     const payload = send.mock.lastCall?.[0] as { locale: string; strings: Record<string, string> };
     expect(payload.locale).toBe(locale);
     for (const id of Object.keys(DESKTOP_TEXT_EN)) {
@@ -48,6 +50,7 @@ it("names the PC in the quit and update text a Windows app sends to its native m
   document.body.append(host);
   const root = createRoot(host);
   await act(async () => root.render(<Bridge />));
+  await vi.waitFor(() => expect(send).toHaveBeenCalled());
   const payload = send.mock.lastCall?.[0] as { strings: Record<string, string> };
   expect(payload.strings.quitCountOne).toBe("이 PC에서 실행 중인 스레드 {count}개가 중단돼요");
   expect(payload.strings.quitUnknown).not.toMatch(/Mac/);

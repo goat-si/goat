@@ -1,0 +1,287 @@
+import SwiftUI
+
+/// The pushed Artifact screen (RN `ArtifactViewerScreen.tsx:62-146` gate and nav title, body from
+/// `ArtifactsBrowser.tsx:559-754`): meta line, version strip, pin row, content card and the bottom bar
+/// Preview | Source, Versions, Share, More. The sheets live in `ArtifactViewerSheets.swift`.
+public struct ArtifactViewerView: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var model: ArtifactViewerModel
+    let connected: Bool
+    let connecting: Bool
+    /// Called after a delete; the opener pops this screen and shows "Artifact deleted".
+    let onDeleted: () -> Void
+
+    public init(
+        model: ArtifactViewerModel,
+        connected: Bool,
+        connecting: Bool,
+        onDeleted: @escaping () -> Void
+    ) {
+        self.model = model
+        self.connected = connected
+        self.connecting = connecting
+        self.onDeleted = onDeleted
+    }
+
+    private struct ConnectionKey: Equatable {
+        let connected: Bool
+        let connecting: Bool
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            if model.closedMessage != nil {
+                gateScroll { closedCard }
+            } else if model.artifact == nil {
+                gateScroll { gate }
+            } else {
+                viewerScroll
+                bottomBar
+            }
+        }
+        .background(palette.screen.color)
+        .navigationTitle(model.title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(model.title).font(.headline).lineLimit(1)
+                    Text(model.route.machineLabel)
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .sheet(item: $model.sheet) { sheet in
+            ArtifactViewerSheet(model: model, sheet: sheet, onDeleted: onDeleted)
+                .environment(\.goatPalette, palette)
+        }
+        .task(id: ConnectionKey(connected: connected, connecting: connecting)) {
+            await model.start(connected: connected, connecting: connecting)
+        }
+    }
+
+    private func gateScroll<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) { content() }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// RN gate (`ArtifactViewerScreen.tsx:106-128`).
+    @ViewBuilder
+    private var gate: some View {
+        if model.gateStatus == .waiting {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Waiting for connection…")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+        } else {
+            Text(model.gateStatus == .failed ? "Could not load artifacts" : "Opening artifact...")
+                .foregroundStyle(palette.foreground.color)
+        }
+        if model.gateStatus == .failed, model.offersRetry(connected: connected) {
+            LibraryCapsuleButton("Retry") {
+                Task { await model.start(connected: connected, connecting: connecting) }
+            }
+        }
+    }
+
+    /// The browser's list error after a denial or a missing artifact (`ArtifactsBrowser.tsx:847-872`).
+    private var closedCard: some View {
+        LibraryMessageCard(
+            title: connected ? "Could not load artifacts" : "Connect to \(model.route.machineLabel) to browse artifacts",
+            message: connected ? "Try again in a moment." : "Artifacts you open while connected stay readable here offline."
+        ) {
+            if model.offersRetry(connected: connected) {
+                LibraryCapsuleButton("Retry", accessibilityLabel: "Retry loading artifacts", isPrimary: true) {
+                    Task { await model.start(connected: connected, connecting: connecting) }
+                }
+            }
+        }
+    }
+
+    private var viewerScroll: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                metaRow
+                if !model.versions.isEmpty { versionStrip }
+                pinRow
+                contentCard
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityIdentifier("artifact-viewer-scroll")
+    }
+
+    private var metaRow: some View {
+        LibraryFlowLayout(spacing: 8) {
+            Text(ArtifactsModel.kindLabel(model.artifact?.kind ?? ""))
+                .font(.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(palette.groupedCard.color)
+                .clipShape(Capsule())
+            Text(model.versionLine)
+                .font(.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+            if case .ready(_, let source) = model.text {
+                ArtifactSourceBadge(source: source)
+            }
+        }
+    }
+
+    private var versionStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(model.versions) { version in
+                    let active = version.version == model.version
+                    Button {
+                        Task { await model.selectVersion(version.version) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if version.pinned {
+                                Image(systemName: "pin")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(active ? palette.primaryForeground.color : palette.iconMuted.color)
+                            }
+                            Text("v\(version.version)")
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(active ? palette.primaryForeground.color : palette.foreground.color)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .background(active ? palette.primary.color : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Version \(version.version)")
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+            .padding(4)
+            .background(palette.groupedCard.color)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .accessibilityIdentifier("artifact-versions")
+    }
+
+    @ViewBuilder
+    private var pinRow: some View {
+        if let current = model.currentVersion, let toggle = model.currentPinToggle {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("Version \(current.version) · \(current.change) · \(current.createdAt.formatted(date: .numeric, time: .standard))")
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        Task { await model.togglePin(version: current.version, pinned: toggle.action == .pin) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: toggle.action == .pin ? "pin" : "pin.slash")
+                                .font(.system(size: 13))
+                            Text(toggle.action == .pin ? "Pin" : "Unpin")
+                                .font(.footnote.weight(.medium))
+                        }
+                        .foregroundStyle(palette.foreground.color)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                        .background(palette.groupedCard.color)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(toggle.disabled || model.pinBusy)
+                    .opacity(toggle.disabled || model.pinBusy ? 0.45 : 1)
+                    .accessibilityLabel(toggle.action == .pin ? "Pin this version" : "Unpin this version")
+                }
+                if toggle.disabled {
+                    Text(toggle.reason == .limit
+                        ? "\(ArtifactsModel.maxPinnedVersions) versions are pinned, the most an artifact keeps. Unpin one to pin this one."
+                        : "Connect to \(model.route.machineLabel) to change pins.")
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+                if let message = model.pinMessage {
+                    Text(message).font(.caption).foregroundStyle(palette.foreground.color)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var contentCard: some View {
+        let isBareChart = model.mode == .chart && !model.showSource
+        ArtifactContentView(model: model, connected: connected, connecting: connecting)
+            .padding(isBareChart ? EdgeInsets(top: 16, leading: 0, bottom: 16, trailing: 0) : EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isBareChart ? Color.clear : palette.card.color)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    /// RN bottom bar (`ArtifactsBrowser.tsx:740-754`).
+    private var bottomBar: some View {
+        let textReady: Bool = { if case .ready = model.text { return true }; return false }()
+        return HStack {
+            Button {
+                model.showSource.toggle()
+            } label: {
+                HStack(spacing: 0) {
+                    segment("Preview", active: !model.showSource)
+                    segment("Source", active: model.showSource)
+                }
+                .padding(4)
+                .background(palette.groupedCard.color)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.showSource ? "Preview" : "Source")
+            Spacer()
+            barButton("Versions", symbol: "list.bullet") { model.actionError = nil; model.sheet = .versions }
+            Spacer()
+            barButton("Share", symbol: "square.and.arrow.up") { model.actionError = nil; model.sheet = .share }
+                .disabled(!textReady)
+                .opacity(textReady ? 1 : 0.45)
+            Spacer()
+            barButton("More", symbol: "ellipsis") { model.actionError = nil; model.sheet = .more }
+        }
+        .padding(12)
+        .background(palette.screen.color)
+        .overlay(alignment: .top) { Rectangle().fill(palette.border.color).frame(height: GoatTokens.Layout.hairlineWidth) }
+    }
+
+    private func segment(_ title: String, active: Bool) -> some View {
+        Text(title)
+            .font(.caption)
+            .foregroundStyle(active ? palette.primaryForeground.color : palette.foregroundMuted.color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .background(active ? palette.primary.color : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func barButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 16))
+                Text(title).font(.caption)
+            }
+            .foregroundStyle(palette.foregroundMuted.color)
+            .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}

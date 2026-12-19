@@ -1,0 +1,359 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_bots">Bots</string>
+    <string name="tab_threads">Conversations</string>
+    <string name="tab_inbox">Boîte de réception</string>
+    <string name="tab_library">Bibliothèque</string>
+    <string name="action_new_thread">Nouveau fil</string>
+    <string name="action_pair_machine">Appairer une machine</string>
+    <string name="action_open_account">Compte et connexions</string>
+    <string name="action_back">Retour</string>
+
+    <!-- Common Actions -->
+    <string name="action_send">Envoyer</string>
+    <string name="action_cancel">Annuler</string>
+    <string name="action_save">Enregistrer</string>
+    <string name="action_delete">Supprimer</string>
+    <string name="action_retry">Réessayer</string>
+    <string name="action_refresh">Actualiser</string>
+    <string name="action_search">Rechercher</string>
+    <string name="action_copy">Copier</string>
+    <string name="action_share">Partager</string>
+    <string name="action_close">Fermer</string>
+    <string name="action_done">Fait</string>
+    <string name="action_edit">Modifier</string>
+    <string name="action_add">Ajouter</string>
+    <string name="action_remove">Retirer</string>
+    <string name="action_confirm">Confirmer</string>
+    <string name="action_continue">Continuer</string>
+    <string name="action_connect">Connecter</string>
+    <string name="action_disconnect">Déconnecter</string>
+    <string name="action_dismiss">Masquer</string>
+    <string name="action_undo">Annuler</string>
+    <string name="action_open">Ouvrir</string>
+    <string name="action_apply">Appliquer</string>
+
+    <!-- Common States & Errors -->
+    <string name="common_loading">Chargement</string>
+    <string name="common_offline">Hors ligne</string>
+    <string name="common_online">En ligne</string>
+    <string name="common_error">Erreur</string>
+    <string name="common_copied">Copié</string>
+    <string name="common_saved">Enregistrés</string>
+    <string name="common_all">Tous</string>
+    <string name="common_none">Aucune</string>
+    <string name="common_unknown">Inconnu</string>
+    <string name="common_today">Aujourd\'hui</string>
+    <string name="common_yesterday">Hier</string>
+    <string name="common_just_now">à l\'instant</string>
+    <string name="common_active">Actif</string>
+    <string name="common_current">Actuel</string>
+    <string name="error_generic">Une erreur s’est produite.</string>
+    <string name="error_with_message">Erreur : %1$s</string>
+    <string name="error_access_denied">Accès refusé</string>
+    <string name="error_expired">Expiré</string>
+    <string name="error_failed">Échec</string>
+    <string name="error_computer_offline">Ordinateur hors ligne</string>
+    <string name="error_host_unreachable">Ordinateur injoignable ou en veille</string>
+    <string name="error_check_connection">Vérifiez la connexion à l\'hôte et réessayez.</string>
+    <string name="error_request_timed_out">La requête a expiré.</string>
+    <string name="error_not_found">Introuvable</string>
+
+    <!-- Threads -->
+    <string name="threads_title">Conversations</string>
+    <string name="threads_search_placeholder">Rechercher des fils</string>
+    <string name="threads_all_hosts">Tous les hôtes</string>
+    <string name="threads_pinned">Épinglés</string>
+    <string name="threads_archived">Archivé</string>
+    <string name="threads_archived_title">Conversations archivées</string>
+    <string name="threads_archived_count">Archivés (%1$d)</string>
+    <string name="threads_unread">Non lu</string>
+    <string name="threads_empty">Aucun fil pour l’instant</string>
+    <string name="threads_open">Ouvrir le fil</string>
+    <string name="threads_archive">Archives</string>
+    <string name="threads_unarchive">Désarchiver</string>
+    <string name="threads_pin">Épingler</string>
+    <string name="threads_unpin">Désépingler</string>
+    <string name="threads_load_more">Charger plus</string>
+    <string name="threads_latest">La plus récente</string>
+    <string name="threads_on_host">Fil sur %1$s</string>
+    <string name="threads_streaming_response">Réponse en cours de diffusion</string>
+
+    <!-- Bots -->
+    <string name="bots_title">Bots</string>
+    <string name="bots_all">Tous les bots</string>
+    <string name="bots_shared">Partagé</string>
+    <string name="bots_new">Nouveau bot</string>
+    <string name="bots_add_custom">Ajouter un bot personnalisé</string>
+    <string name="bots_activity">Activité des bots</string>
+    <string name="bots_name_label">Bot : %1$s</string>
+    <string name="bots_bindings_count">Liaisons de bot (%1$d)</string>
+    <string name="bots_alerts_on_host">Alertes de bot sur %1$s</string>
+    <string name="bots_quick_prompt">Prompt rapide</string>
+    <string name="bots_quick_starters">Démarrages rapides</string>
+    <string name="bots_status_idle">Inactif</string>
+    <string name="bots_status_running">En cours</string>
+
+    <!-- Inbox -->
+    <string name="inbox_title">Boîte de réception</string>
+    <string name="inbox_needs_you">À traiter</string>
+    <string name="inbox_snoozed">En veille</string>
+    <string name="inbox_approve">Approuver</string>
+    <string name="inbox_deny">Refuser</string>
+    <string name="inbox_answer">Répondre</string>
+    <string name="inbox_answer_to_continue">Répondez pour continuer</string>
+    <string name="inbox_snooze">Reporter</string>
+    <string name="inbox_unsnooze">Ne plus reporter</string>
+    <string name="inbox_mark_read">Marquer comme lu</string>
+    <string name="inbox_mark_all_read">Tout marquer comme lu</string>
+    <string name="inbox_approval_needed">Approbation requise</string>
+    <string name="inbox_approval_needed_on_host">Approbation requise sur %1$s.</string>
+    <string name="inbox_awaiting_approval">En attente d’approbation</string>
+    <string name="inbox_write_answer_placeholder">Écrire une réponse…</string>
+    <string name="inbox_inspect_live_run">Inspecter l\'exécution en direct</string>
+    <string name="inbox_requires_biometric">Face ID requis</string>
+
+    <!-- Library -->
+    <string name="library_title">Bibliothèque</string>
+    <string name="library_workspace_title">Bibliothèque de l\'espace de travail</string>
+    <string name="library_connected_machines">Machines connectées</string>
+    <string name="library_connected">Connecté</string>
+    <string name="library_clear_cache">Effacer le cache</string>
+    <string name="library_clear_caches">Effacer les caches</string>
+    <string name="library_clear_cached_data_size">Effacer %1$s de données en cache</string>
+    <string name="library_switch_manage">Changer / Gérer</string>
+    <string name="library_no_paired_machines">Aucune machine associée pour le moment. Associez un ordinateur pour synchroniser bots et fils.</string>
+
+    <!-- Pairing -->
+    <string name="pairing_title">Associer un hôte GOAT 2</string>
+    <string name="pairing_add_host">Ajouter un hôte</string>
+    <string name="pairing_scan_qr">Scanner le code QR</string>
+    <string name="pairing_paste_link">Coller le lien de jumelage</string>
+    <string name="pairing_code_label">Code d’appairage</string>
+    <string name="pairing_code_value">Code : %1$s</string>
+    <string name="pairing_expired">Lien ou code d\'appairage expiré</string>
+    <string name="pairing_checking_status">Vérification de l\'état de l\'appairage…</string>
+    <string name="pairing_cancel">Annuler le jumelage</string>
+    <string name="pairing_connect_via_link">Connecter via le lien</string>
+    <string name="pairing_connect_with_code">Connecter avec le code</string>
+    <string name="pairing_remove_host">Supprimer l\'hôte</string>
+    <string name="pairing_retry_migration">Réessayer la migration</string>
+
+    <!-- Composer -->
+    <string name="composer_placeholder">Répondre, @mention ou /commande</string>
+    <string name="composer_stop">Arrêter</string>
+    <string name="composer_attachments">Pièces jointes</string>
+    <string name="composer_attach_file">Joindre un fichier</string>
+    <string name="composer_settings_title">Paramètres de rédaction</string>
+    <string name="composer_offline_outbox">Hors ligne · Boîte d\'envoi</string>
+    <string name="composer_cancel_queued">Annuler le message en file d\'attente</string>
+    <string name="composer_copy_code_block">Copier le bloc de code</string>
+    <string name="composer_queued_notice">Votre message attend et part à la fin du tour en cours.</string>
+    <string name="composer_queue_failed">Impossible de mettre le message en file d\'attente. Réessayez.</string>
+
+    <!-- Model Picker -->
+    <string name="model_picker_model">Modèle</string>
+    <string name="model_picker_choose_model">Choisir un modèle</string>
+    <string name="model_picker_effort">Effort</string>
+    <string name="model_picker_reasoning_effort">Effort de raisonnement</string>
+    <string name="model_picker_execution_mode">Mode d\'exécution</string>
+    <string name="model_picker_runtime_mode">Mode d’exécution</string>
+    <string name="model_picker_provider">Fournisseur</string>
+    <string name="model_picker_all_providers">Tous les fournisseurs</string>
+    <string name="model_picker_default">Par défaut</string>
+    <string name="model_picker_backup_models">Modèles de secours</string>
+    <string name="model_picker_effort_low">Faible</string>
+    <string name="model_picker_effort_medium">Moyen</string>
+    <string name="model_picker_effort_high">Élevé</string>
+
+    <!-- Usage -->
+    <string name="usage_title">Utilisation</string>
+    <string name="usage_tokens">Jetons</string>
+    <string name="usage_cached_input">Entrée en cache</string>
+    <string name="usage_cache_read">Lecture cache</string>
+    <string name="usage_cache_write">Écriture cache</string>
+    <string name="usage_cache_savings">Économies de cache</string>
+    <string name="usage_cost">Coût</string>
+    <string name="usage_session">Session</string>
+    <string name="usage_across_sessions">Sur %1$d sessions</string>
+    <string name="usage_cached_copy_time">Copie en cache · %1$s</string>
+    <string name="usage_resets_time">Réinitialisation le %1$s</string>
+    <string name="usage_context_window">Fenêtre de contexte</string>
+
+    <!-- Diff Viewer -->
+    <string name="diff_title">Visionneuse de diff</string>
+    <string name="diff_copy_hunk">Copier le bloc</string>
+    <string name="diff_refresh">Actualiser le diff</string>
+    <string name="diff_no_changes">Aucune modification</string>
+    <string name="diff_binary_badge">Binaire</string>
+    <string name="diff_unified">Unifié</string>
+    <string name="diff_split">Côte à côte</string>
+    <string name="diff_files_changed_count">Fichiers modifiés : %1$d</string>
+
+    <!-- Files Browser -->
+    <string name="files_title">Fichiers</string>
+    <string name="files_refresh">Actualiser les fichiers</string>
+    <string name="files_search_placeholder">Rechercher des fichiers</string>
+    <string name="files_copy_path">Copier le chemin</string>
+    <string name="files_too_large_preview">L’original conservé est trop volumineux pour être prévisualisé.</string>
+    <string name="files_close_preview">Fermer l\'aperçu du fichier</string>
+    <string name="files_empty_directory">Dossier vide</string>
+
+    <!-- Terminal -->
+    <string name="terminal_title">Terminal</string>
+    <string name="terminal_command">Commande</string>
+    <string name="terminal_new_session">Nouvelle session de terminal</string>
+    <string name="terminal_clear_scrollback">Effacer l\'historique</string>
+    <string name="terminal_scrollback_cleared">Historique effacé. Saisissez une commande ci-dessous.</string>
+    <string name="terminal_kill_session">Terminer la session</string>
+    <string name="terminal_run_command_placeholder">Exécuter une commande shell…</string>
+    <string name="terminal_run">Exécuter</string>
+
+    <!-- Pull Requests -->
+    <string name="pr_title">Pull requests</string>
+    <string name="pr_status_open">Ouvrir</string>
+    <string name="pr_status_merged">Fusionné</string>
+    <string name="pr_status_closed">Fermé</string>
+    <string name="pr_status_draft">Brouillon</string>
+    <string name="pr_checks_passed">Vérifications réussies</string>
+    <string name="pr_checks_failed">Vérifications échouées</string>
+    <string name="pr_merge">Fusionner</string>
+    <string name="pr_actions">Actions</string>
+    <string name="pr_approve_and_send">Approuver et envoyer</string>
+    <string name="pr_refresh_before_merge">Actualisez la pile avant de fusionner.</string>
+    <string name="pr_request_changes">Demander des modifications</string>
+    <string name="pr_no_checks">Aucune vérification signalée pour le moment.</string>
+    <string name="pr_no_comments">Aucun commentaire de revue pour le moment.</string>
+
+    <!-- Git Write -->
+    <string name="gitwrite_title">Écriture Git</string>
+    <string name="gitwrite_branch">Branche</string>
+    <string name="gitwrite_worktree">Worktree</string>
+    <string name="gitwrite_create_worktree">Créer le worktree</string>
+    <string name="gitwrite_commit">Enregistrer</string>
+    <string name="gitwrite_commit_message">Message de validation</string>
+    <string name="gitwrite_discard_changes">Abandonner les modifications</string>
+    <string name="gitwrite_branches_worktrees">Branches et worktrees</string>
+    <string name="gitwrite_switch_branch">Changer de branche</string>
+    <string name="gitwrite_create_branch">Créer une branche</string>
+    <string name="gitwrite_amend_commit">Modifier le commit précédent</string>
+    <string name="gitwrite_staged_changes">Modifications indexées</string>
+    <string name="gitwrite_working_tree">Copie de travail</string>
+    <string name="gitwrite_applying_change">Application de la modification Git…</string>
+
+    <!-- Notes -->
+    <string name="notes_title">Notes</string>
+    <string name="notes_preview">Aperçu</string>
+    <string name="notes_delete">Supprimer la note</string>
+    <string name="notes_empty">Aucune note pour le moment</string>
+    <string name="notes_new">Nouvelle note</string>
+    <string name="notes_title_placeholder">Titre de la note</string>
+    <string name="notes_body_placeholder">Contenu Markdown</string>
+    <string name="notes_add_tag">Ajouter un tag</string>
+    <string name="notes_revision_conflict">Conflit de révision détecté</string>
+    <string name="notes_nothing_to_preview">Rien à prévisualiser pour le moment.</string>
+
+    <!-- Memory -->
+    <string name="memory_title">Mémoire</string>
+    <string name="memory_plural">Mémoires</string>
+    <string name="memory_refresh">Actualiser la mémoire</string>
+    <string name="memory_read_only">Lecture seule</string>
+    <string name="memory_edit">Modifier la mémoire</string>
+    <string name="memory_field_title">Titre</string>
+    <string name="memory_search_placeholder">Rechercher dans la mémoire</string>
+    <string name="memory_incomplete_search">Recherche mémoire incomplète</string>
+    <string name="memory_retry_scan">Relancer l\'analyse</string>
+    <string name="memory_tags_label">Tags</string>
+
+    <!-- Media Studio -->
+    <string name="media_studio_title">Studio média</string>
+    <string name="media_studio_prompt">Prompt</string>
+    <string name="media_studio_generate">Générer</string>
+    <string name="media_studio_kind_image">Image</string>
+    <string name="media_studio_kind_video">Vidéo</string>
+    <string name="media_studio_kind_audio">Audio</string>
+    <string name="media_studio_aspect_ratio">Format</string>
+    <string name="media_studio_generating">Génération…</string>
+    <string name="media_studio_gallery">Galerie</string>
+    <string name="media_studio_active_jobs">Tâches actives</string>
+    <string name="media_studio_asset_preview">Aperçu de la ressource</string>
+    <string name="media_studio_delete_asset">Supprimer la ressource</string>
+
+    <!-- Live View -->
+    <string name="live_view_title">Vue en direct</string>
+    <string name="live_view_badge_live">En direct</string>
+    <string name="live_view_take_control">Prendre le contrôle</string>
+    <string name="live_view_emergency_stop">Arrêt d\'urgence</string>
+    <string name="live_view_forward">Suivant</string>
+    <string name="live_view_access_on_machine">Accès en direct à %1$s</string>
+    <string name="live_view_controlling_target">Contrôle de %1$s</string>
+    <string name="live_view_not_enabled">Le contrôle en direct n’est pas activé sur cet hôte.</string>
+    <string name="live_view_release">Relâcher</string>
+    <string name="live_view_redacted_input">Saisie masquée</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Réglages</string>
+    <string name="settings_appearance">Apparence</string>
+    <string name="settings_theme_light">Clair</string>
+    <string name="settings_theme_dark">Sombre</string>
+    <string name="settings_theme_system">Système</string>
+    <string name="settings_language">Langue</string>
+    <string name="settings_privacy">Confidentialité</string>
+    <string name="settings_account">Compte</string>
+    <string name="settings_sign_out">Se déconnecter</string>
+    <string name="settings_sign_in">Se connecter</string>
+    <string name="settings_interface">Interface</string>
+    <string name="settings_options">Options</string>
+    <string name="settings_decisions">Décisions</string>
+    <string name="settings_lock_screen_privacy">Confidentialité sur l\'écran verrouillé</string>
+    <string name="settings_protected_apps">Applications protégées</string>
+    <string name="settings_privacy_and_security">Confidentialité et sécurité</string>
+
+    <!-- Machines -->
+    <string name="machines_title">Machines</string>
+    <string name="machines_all">Toutes les machines</string>
+    <string name="machines_choose">Choisir une machine</string>
+    <string name="machines_home">Accueil</string>
+    <string name="machines_reconnect">Reconnecter</string>
+    <string name="machines_forget">Oublier</string>
+    <string name="machines_connecting">Connexion…</string>
+    <string name="machines_connections_title">Machines et connexions</string>
+    <string name="machines_set_home">Définir comme principal</string>
+    <string name="machines_re_add">Ajouter à nouveau</string>
+    <string name="machines_recently_forgotten">Récemment oubliées</string>
+
+    <!-- Fleet Control -->
+    <string name="fleet_title">Flotte</string>
+    <string name="fleet_control_title">Contrôle des bots et de la flotte</string>
+    <string name="fleet_run_now">Exécuter maintenant</string>
+    <string name="fleet_pause">Mettre en pause</string>
+    <string name="fleet_resume">Reprendre</string>
+    <string name="fleet_schedule">Planification</string>
+    <string name="fleet_scheduled_tasks">Tâches planifiées</string>
+    <string name="fleet_load_tasks_failed">Impossible de charger les tâches planifiées.</string>
+    <string name="fleet_last_run">Dernière exécution</string>
+    <string name="fleet_active_bots">Bots actifs</string>
+    <string name="fleet_scheduled_runs">Exécutions planifiées</string>
+
+    <!-- Notifications -->
+    <string name="notifications_title">Notifications</string>
+    <string name="notifications_allow">Autoriser les notifications</string>
+    <string name="notifications_enable">Activer les notifications</string>
+    <string name="notifications_system_settings_hint">Autorisez les notifications pour GOAT dans les réglages système.</string>
+    <string name="notifications_quiet_hours">Heures calmes</string>
+    <string name="notifications_bypass_quiet_hours">Les demandes urgentes ignorent les heures calmes</string>
+    <string name="notifications_delivery_quiet_hours">Livraison et heures calmes</string>
+    <string name="notifications_empty">Aucune notification</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_copy">Copier le diagnostic</string>
+    <string name="diagnostics_crash_log_unavailable">Journal de plantage indisponible</string>
+    <string name="diagnostics_version">Version</string>
+    <string name="diagnostics_delete_versions_confirm">Supprimer %1$s et ses %2$d versions ?</string>
+    <string name="diagnostics_runtime_health">Santé d\'exécution et de connexion</string>
+    <string name="diagnostics_volatile_cache">Cache volatil et stockage</string>
+    <string name="diagnostics_clear_volatile_cache">Vider le cache volatil</string>
+    <string name="diagnostics_export_bundle">Exporter le pack</string>
+    <string name="diagnostics_no_recent_logs">Aucune entrée de journal de diagnostic récente.</string>
+</resources>

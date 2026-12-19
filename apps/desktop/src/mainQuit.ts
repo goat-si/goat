@@ -1,5 +1,6 @@
 import { app, dialog, type BrowserWindow } from "electron";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
+import { createQuitTrace, type QuitTrace, type QuitTraceTrigger } from "./app/quitTrace.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
@@ -44,6 +45,13 @@ export function createMainQuit(ctx: MainQuitContext): {
   let hostStopped = false;
   let quitting = false;
   let quitFromSignal = false;
+  let activeTrace: QuitTrace | null = null;
+  const ensureTrace = (trigger: QuitTraceTrigger): QuitTrace => {
+    if (activeTrace === null) {
+      activeTrace = createQuitTrace({ trigger, log: ctx.log });
+    }
+    return activeTrace;
+  };
 
   async function confirmQuit(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
     for (;;) {
@@ -76,10 +84,13 @@ export function createMainQuit(ctx: MainQuitContext): {
   }
 
   function finishWillQuit(event: Electron.Event): void {
+    const trace = ensureTrace("user");
+    trace.mark("will-quit", `${ctx.isInstalled()}:${previewClosedForQuit}`);
     if (!ctx.isInstalled()) {
       ctx.abandonSubsystems();
       ctx.backgroundThrottling.releaseAll();
       ctx.powerGuard.releaseAll();
+      trace.mark("will-quit-done");
       return;
     }
     const updater = ctx.updater();
@@ -116,19 +127,30 @@ export function createMainQuit(ctx: MainQuitContext): {
       ]);
       clearTimeout(timer);
       if (outcome === "timeout") ctx.log(`browser or passkey close on quit took over ${PREVIEW_CLOSE_ON_QUIT_MS} ms; quitting anyway`);
+      trace.mark("preview-destroy", outcome);
       try {
         await updater.installOnQuit();
+        trace.mark("update-install", "ok");
       } catch (error) {
         ctx.log(`update install on quit failed: ${String(error)}`);
+        trace.mark("update-install", "error");
       }
       updater.dispose();
       previewClosedForQuit = true;
+      trace.mark("app-exit", "code=0");
       app.exit(0);
     })();
   }
 
   function registerBeforeQuit(): void {
     app.on("before-quit", (event) => {
+      const trigger: QuitTraceTrigger = quitFromSignal
+        ? "signal"
+        : ctx.isInstalled() && ctx.updater().isQuittingForUpdate()
+          ? "update"
+          : "user";
+      const trace = ensureTrace(trigger);
+      trace.mark("before-quit", `${ctx.supervisor.state.phase}`);
       if (hostStopped) return;
       event.preventDefault();
       if (!ctx.isInstalled()) ctx.abandonSubsystems();
@@ -138,9 +160,11 @@ export function createMainQuit(ctx: MainQuitContext): {
       quitFromSignal = false;
       void (async () => {
         const answer = await confirmQuit(ask);
+        trace.mark("confirm-quit", answer);
         if (answer === "cancel") {
           ctx.log("quit: cancelled, work keeps running");
           quitting = false;
+          activeTrace = null;
           // A swap helper may already wait for this app to exit: it must not swap under the app that keeps running.
           if (ctx.isInstalled()) await ctx.updater().cancelHandOff();
           quitFromSignal = false;
@@ -157,6 +181,7 @@ export function createMainQuit(ctx: MainQuitContext): {
           };
           await (win ? dialog.showMessageBox(win, failed) : dialog.showMessageBox(failed));
           quitting = false;
+          activeTrace = null;
           if (ctx.isInstalled()) await ctx.updater().cancelHandOff();
           quitFromSignal = false;
           return;
@@ -170,6 +195,7 @@ export function createMainQuit(ctx: MainQuitContext): {
           ...(ctx.isInstalled() ? [ctx.shell().stop(), ...(pid !== null && ctx.updater().isQuittingForUpdate() ? [ctx.updater().stopOwnedEngineGroups?.(ctx.dataDir, pid)] : [])] : []),
         ]);
         hostStopped = true;
+        trace.mark("host-stop", "done");
         ctx.log("quit: host stopped or disconnected");
         app.quit();
       })();

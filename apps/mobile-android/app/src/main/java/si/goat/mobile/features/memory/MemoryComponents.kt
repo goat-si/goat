@@ -13,28 +13,35 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Rule
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Rule
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,25 +52,28 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.ui.components.GoatFilterPill
-import si.goat.mobile.ui.components.GoatSemanticBadge
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 internal fun MemoryEntryKind.iconVector(): ImageVector = when (this) {
     MemoryEntryKind.FACT -> Icons.Rounded.Lightbulb
-    MemoryEntryKind.RULE -> Icons.Rounded.Rule
+    MemoryEntryKind.RULE -> Icons.AutoMirrored.Rounded.Rule
     MemoryEntryKind.PREFERENCE -> Icons.Rounded.Tune
     MemoryEntryKind.EPISODE -> Icons.Rounded.History
 }
@@ -75,7 +85,12 @@ private fun MemoryPrimaryButton(label: String, enabled: Boolean = true, onClick:
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.primary,
+            contentColor = colors.onPrimary,
+            disabledContainerColor = colors.groupedCard,
+            disabledContentColor = colors.foregroundTertiary,
+        ),
         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
     ) { Text(label) }
 }
@@ -85,13 +100,23 @@ private fun MemorySecondaryButton(
     label: String,
     icon: ImageVector? = null,
     isDestructive: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val tint = if (isDestructive) colors.danger else colors.foreground
-    val borderColor = if (isDestructive) colors.dangerBorder else colors.border
+    val tint = when {
+        !enabled -> colors.foregroundTertiary
+        isDestructive -> colors.danger
+        else -> colors.foreground
+    }
+    val borderColor = when {
+        !enabled -> colors.border
+        isDestructive -> colors.dangerBorder
+        else -> colors.border
+    }
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(GoatTokens.BorderWidth, borderColor),
         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
@@ -114,7 +139,7 @@ private fun memoryFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedTextColor = GoatTheme.colors.foreground,
 )
 
-/** Fixed 52dp header for the Memory v2 surface. */
+/** Fixed 52dp header for the Memory v2 surface with borderless monochrome actions. */
 @Composable
 fun MemoryHeaderBar(
     entryCount: Int,
@@ -138,34 +163,27 @@ fun MemoryHeaderBar(
             }
         }
         Text("Memory", style = MaterialTheme.typography.titleLarge, color = colors.foreground, maxLines = 1)
-        Surface(shape = CircleShape, color = colors.groupedCard) {
-            Text(
-                text = entryCount.toString(),
-                style = GoatTokens.TabularNumericStyle,
-                color = colors.foregroundMuted,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            )
-        }
+        Text(
+            text = entryCount.toString(),
+            style = GoatTokens.TabularNumericStyle,
+            color = colors.foregroundMuted,
+        )
         Spacer(modifier = Modifier.weight(1f))
         IconButton(onClick = onRefresh, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-            Surface(
-                shape = CircleShape,
-                color = colors.groupedCard,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh memory",
-                    tint = colors.foreground,
-                    modifier = Modifier.padding(8.dp),
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = "Refresh memory",
+                tint = colors.foreground,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
 
-/** Neutral-ink `Shared` vs `Bot` segmented tab selector with bot selector chips when `Bot` is active. */
+/**
+ * Primary neutral-ink `Shared` vs `Bot` bucket switcher (`PHIL-05`: one primary control per surface).
+ * Secondary Bot selection lives in the unified dropdown bar below.
+ */
 @Composable
 fun MemoryBucketSegmentedControl(
     selectedTab: MemoryBucketTab,
@@ -176,45 +194,174 @@ fun MemoryBucketSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Surface(
-            shape = CircleShape,
-            color = colors.groupedCard,
-            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(modifier = Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                MemoryBucketTab.entries.forEach { tab ->
-                    val isSelected = selectedTab == tab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = GoatTokens.MinTouchTarget)
-                            .clip(CircleShape)
-                            .background(if (isSelected) colors.primary else Color.Transparent)
-                            .semantics { this.selected = isSelected }
-                            .clickable(role = Role.Tab) { onSelectTab(tab) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = tab.displayTitle,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (isSelected) colors.onPrimary else colors.foreground,
-                            maxLines = 1,
-                        )
-                    }
+    // Retain signature parameters for backward compatibility; bot selection is unified in MemoryFilterDropdownBar.
+    @Suppress("UNUSED_EXPRESSION")
+    knownBotIds
+    @Suppress("UNUSED_EXPRESSION")
+    selectedBotId
+    @Suppress("UNUSED_EXPRESSION")
+    onSelectBot
+
+    Surface(
+        shape = CircleShape,
+        color = colors.groupedCard,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            MemoryBucketTab.entries.forEach { tab ->
+                val isSelected = selectedTab == tab
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .clip(CircleShape)
+                        .background(if (isSelected) colors.primary else Color.Transparent)
+                        .semantics { this.selected = isSelected }
+                        .clickable(role = Role.Tab) { onSelectTab(tab) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = tab.displayTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isSelected) colors.onPrimary else colors.foreground,
+                        maxLines = 1,
+                    )
                 }
             }
         }
+    }
+}
+
+/**
+ * Unified secondary filter bar (`PHIL-05`: one secondary control grammar — monochrome `▾` dropdowns;
+ * `PHIL-02`: quiet resting styling at default, monochrome ink fill when deviated from default).
+ */
+@Composable
+fun MemoryFilterDropdownBar(
+    selectedTab: MemoryBucketTab,
+    knownBotIds: List<String>,
+    selectedBotId: String?,
+    selectedScope: MemoryScope,
+    selectedKind: MemoryEntryKind?,
+    onSelectBot: (String?) -> Unit,
+    onSelectScope: (MemoryScope) -> Unit,
+    onSelectKind: (MemoryEntryKind?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         if (selectedTab == MemoryBucketTab.BOT && knownBotIds.isNotEmpty()) {
+            MemoryDropdownControl(
+                label = selectedBotId ?: "All Bots",
+                isActive = selectedBotId != null,
+                accessibilityPrefix = "Filter by bot",
+                options = listOf(null to "All Bots") + knownBotIds.map { it to it },
+                selectedValue = selectedBotId,
+                onSelect = onSelectBot,
+            )
+        }
+
+        MemoryDropdownControl(
+            label = selectedScope.displayTitle,
+            isActive = selectedScope != MemoryScope.ALL,
+            accessibilityPrefix = "Filter by scope",
+            options = MemoryScope.entries.map { it to it.displayTitle },
+            selectedValue = selectedScope,
+            onSelect = onSelectScope,
+        )
+
+        MemoryDropdownControl(
+            label = selectedKind?.displayTitle ?: "All Types",
+            isActive = selectedKind != null,
+            accessibilityPrefix = "Filter by entry type",
+            options = listOf<Pair<MemoryEntryKind?, String>>(null to "All Types") +
+                MemoryEntryKind.entries.map { it to it.displayTitle },
+            selectedValue = selectedKind,
+            onSelect = onSelectKind,
+        )
+    }
+}
+
+@Composable
+private fun <T> MemoryDropdownControl(
+    label: String,
+    isActive: Boolean,
+    accessibilityPrefix: String,
+    options: List<Pair<T, String>>,
+    selectedValue: T,
+    onSelect: (T) -> Unit,
+) {
+    val colors = GoatTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+
+    Box {
+        Surface(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(12.dp),
+            color = if (isActive) colors.primary else colors.card,
+            border = BorderStroke(GoatTokens.BorderWidth, if (isActive) colors.primary else colors.border),
+            modifier = Modifier
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .semantics { contentDescription = "$accessibilityPrefix: $label" },
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                GoatFilterPill("All Bots", selectedBotId == null, onClick = { onSelectBot(null) })
-                knownBotIds.forEach { botId ->
-                    GoatFilterPill(botId, selectedBotId == botId, onClick = { onSelectBot(botId) })
-                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isActive) colors.onPrimary else colors.foreground,
+                    maxLines = 1,
+                )
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = if (isActive) colors.onPrimary else colors.foregroundMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = colors.card,
+        ) {
+            options.forEach { (value, optionLabel) ->
+                val isSelected = value == selectedValue
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = optionLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foreground,
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = colors.foreground,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    },
+                )
             }
         }
     }
@@ -247,7 +394,7 @@ fun MemoryIncompleteScanBanner(
     }
 }
 
-/** Flat card displaying one memory entry with revision, kind, scope, read-only guard, and Edit/Delete actions. */
+/** Flat card displaying one memory entry with revision, kind, scope, read-only guard, and Edit/Delete actions (`>= 12sp`). */
 @Composable
 fun MemoryEntryCardView(
     entry: MemoryEntry,
@@ -257,6 +404,8 @@ fun MemoryEntryCardView(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val hasActivePending = pendingMutation?.status?.isPending == true
+
     Surface(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
@@ -275,15 +424,12 @@ fun MemoryEntryCardView(
                 Text(entry.scope.displayTitle, style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
                 Spacer(modifier = Modifier.weight(1f))
                 if (entry.readOnly) {
-                    Surface(shape = CircleShape, color = colors.groupedCard) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(Icons.Rounded.Lock, null, tint = colors.foregroundMuted, modifier = Modifier.size(11.dp))
-                            Text("Read-only", style = MaterialTheme.typography.labelSmall, color = colors.foregroundMuted)
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(Icons.Rounded.Lock, "Read-only", tint = colors.foregroundMuted, modifier = Modifier.size(12.dp))
+                        Text("Read-only", style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
                     }
                 }
                 Text(
@@ -297,18 +443,22 @@ fun MemoryEntryCardView(
             if (entry.tags.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     entry.tags.take(5).forEach { tag ->
-                        GoatSemanticBadge("#$tag", colors.groupedCard, colors.foregroundMuted)
+                        Text(
+                            text = "#$tag",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.foregroundMuted,
+                        )
                     }
                 }
             }
             pendingMutation?.let { MemoryMutationStatusLabel(it) }
             if (!entry.readOnly) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    MemorySecondaryButton("Edit", icon = Icons.Rounded.Edit, onClick = onEdit)
-                    MemorySecondaryButton("Delete", icon = Icons.Rounded.DeleteOutline, isDestructive = true, onClick = onDelete)
+                    MemorySecondaryButton("Edit", icon = Icons.Rounded.Edit, enabled = !hasActivePending, onClick = onEdit)
+                    MemorySecondaryButton("Delete", icon = Icons.Rounded.DeleteOutline, isDestructive = true, enabled = !hasActivePending, onClick = onDelete)
                 }
             }
         }
@@ -384,7 +534,7 @@ fun MemoryPendingQueueStrip(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    MemorySecondaryButton("Undo") { onCancel(mutation.mutationId) }
+                    MemorySecondaryButton("Undo", enabled = !isFlushing) { onCancel(mutation.mutationId) }
                 }
             }
             conflictedMutations.forEach { mutation ->
@@ -421,13 +571,20 @@ fun MemoryEditSheetView(
 ) {
     val colors = GoatTheme.colors
     val fieldColors = memoryFieldColors()
-    Column(modifier = modifier.fillMaxSize().background(colors.screen)) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.screen)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = GoatTokens.HeaderEdgePadding, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            MemorySecondaryButton("Cancel", onClick = onCancel)
+            MemorySecondaryButton("Cancel", enabled = !draft.isSubmitting, onClick = onCancel)
             Text("Edit memory", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             MemoryPrimaryButton(if (draft.isSubmitting) "Queueing..." else "Queue Edit", !draft.isSubmitting, onSubmit)
         }
@@ -442,9 +599,11 @@ fun MemoryEditSheetView(
                 color = colors.foregroundMuted,
             )
             draft.validationError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
+            val editable = !draft.isSubmitting
             OutlinedTextField(
                 value = draft.title,
                 onValueChange = onTitleChange,
+                enabled = editable,
                 placeholder = { Text("Title", color = colors.foregroundTertiary) },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.titleMedium,
@@ -455,6 +614,7 @@ fun MemoryEditSheetView(
             OutlinedTextField(
                 value = draft.content,
                 onValueChange = onContentChange,
+                enabled = editable,
                 placeholder = { Text("Memory content", color = colors.foregroundTertiary) },
                 textStyle = MaterialTheme.typography.bodyMedium,
                 shape = RoundedCornerShape(12.dp),
@@ -464,6 +624,7 @@ fun MemoryEditSheetView(
             OutlinedTextField(
                 value = draft.tagsText,
                 onValueChange = onTagsTextChange,
+                enabled = editable,
                 placeholder = { Text("Tags (comma separated)", color = colors.foregroundTertiary) },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium,

@@ -1,22 +1,38 @@
 package si.goat.mobile.features.mediastudio
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import java.util.Locale
+import kotlinx.coroutines.launch
 
 /**
- * StateFlow ViewModel for the GOAT 2 Native Android Media Studio surface,
- * mirroring iOS `MediaStudioViewModel` 1:1.
+ * Lifecycle-aware StateFlow ViewModel for the GOAT 2 Native Android Media Studio surface.
+ * Cancels superseded in-flight search/filter loads and binds delete confirmations to immutable
+ * asset IDs with match verification so stale dialogs can never delete the wrong asset.
  */
 class MediaStudioViewModel(
     val client: MediaStudioClient,
     private val nowProvider: () -> Long = { System.currentTimeMillis() },
-) {
+    private val externalScope: CoroutineScope? = null,
+) : ViewModel() {
     private val _uiState = MutableStateFlow(MediaStudioUiState())
     val uiState: StateFlow<MediaStudioUiState> = _uiState.asStateFlow()
+
+    private val workScope: CoroutineScope
+        get() = externalScope ?: viewModelScope
+
+    private val loadRequestSeq = AtomicLong(0L)
+    private var activeLoadJob: Job? = null
+    private val loadJobLock = Any()
 
     val activeJobs: List<MediaGenerationJob>
         get() = _uiState.value.activeJobs
@@ -27,11 +43,54 @@ class MediaStudioViewModel(
     val isEmptyAfterLoad: Boolean
         get() = _uiState.value.isEmptyAfterLoad
 
+    // ViewModelScope launchers for UI events (survive configuration changes & cancel stale loads)
+
+    fun launchLoad(): Job = replaceActiveLoadJob { load() }
+
+    fun launchSetSearchQuery(query: String): Job {
+        _uiState.update { it.copy(filter = it.filter.copy(query = query)) }
+        return replaceActiveLoadJob { load() }
+    }
+
+    fun launchSetKindFilter(kind: MediaAssetKind?): Job {
+        _uiState.update { it.copy(filter = it.filter.copy(kind = kind)) }
+        return replaceActiveLoadJob { load() }
+    }
+
+    fun launchSetSourceFilter(source: MediaAssetSource?): Job {
+        _uiState.update { it.copy(filter = it.filter.copy(source = source)) }
+        return replaceActiveLoadJob { load() }
+    }
+
+    fun launchClearFilters(): Job {
+        _uiState.update { it.copy(filter = MediaGalleryFilter()) }
+        return replaceActiveLoadJob { load() }
+    }
+
+    fun launchEnqueueGeneration(): Job = workScope.launch { enqueueGeneration() }
+
+    fun launchCancelJob(jobId: String): Job = workScope.launch { cancelJob(jobId) }
+
+    fun launchExportAsset(assetId: String, destination: String = "Photos Library"): Job =
+        workScope.launch { exportAsset(assetId, destination) }
+
+    fun launchConfirmDeleteAsset(expectedAssetId: String): Job =
+        workScope.launch { confirmDeleteAsset(expectedAssetId = expectedAssetId) }
+
     suspend fun load() {
-        _uiState.update { it.copy(loadState = MediaStudioLoadState.Loading, lastError = null) }
+        val requestId = loadRequestSeq.incrementAndGet()
+        val requestedFilter = _uiState.value.filter
+        _uiState.update { state ->
+            val nextLoad = if (state.loadState is MediaStudioLoadState.Loaded) {
+                state.loadState
+            } else {
+                MediaStudioLoadState.Loading
+            }
+            state.copy(loadState = nextLoad, lastError = null)
+        }
         try {
-            val currentFilter = _uiState.value.filter
-            val snapshot = client.loadSnapshot(currentFilter)
+            val snapshot = client.loadSnapshot(requestedFilter)
+            if (loadRequestSeq.get() != requestId) return
             _uiState.update { state ->
                 val openId = state.selectedAssetForPreview?.assetId
                 val updatedPreview = if (openId != null) {
@@ -39,19 +98,32 @@ class MediaStudioViewModel(
                 } else {
                     null
                 }
+                val currentDelete = state.deleteConfirmation
+                val nextDelete = if (
+                    currentDelete is MediaDeleteConfirmationState.Pending &&
+                    state.filter.isDefault &&
+                    snapshot.assets.none { it.assetId == currentDelete.asset.assetId }
+                ) {
+                    MediaDeleteConfirmationState.None
+                } else {
+                    currentDelete
+                }
                 state.copy(
                     assets = snapshot.assets,
                     jobs = snapshot.jobs,
                     cacheStats = snapshot.cacheStats,
                     selectedAssetForPreview = updatedPreview,
+                    deleteConfirmation = nextDelete,
                     loadState = MediaStudioLoadState.Loaded,
                 )
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (error: MediaStudioDomainError) {
+            if (loadRequestSeq.get() != requestId) return
             handleDomainError(error, updateLoadState = true)
         } catch (error: Exception) {
+            if (loadRequestSeq.get() != requestId) return
             _uiState.update {
                 it.copy(
                     loadState = MediaStudioLoadState.Failed(
@@ -91,10 +163,18 @@ class MediaStudioViewModel(
 
     fun openPreview(asset: MediaAsset) {
         _uiState.update { state ->
-            val nextDeleteState = if (state.deleteConfirmation is MediaDeleteConfirmationState.Deleted) {
-                MediaDeleteConfirmationState.None
-            } else {
-                state.deleteConfirmation
+            val currentDelete = state.deleteConfirmation
+            val nextDeleteState = when (currentDelete) {
+                is MediaDeleteConfirmationState.Deleted -> MediaDeleteConfirmationState.None
+                is MediaDeleteConfirmationState.Pending ->
+                    if (currentDelete.asset.assetId == asset.assetId) {
+                        currentDelete
+                    } else {
+                        MediaDeleteConfirmationState.None
+                    }
+                is MediaDeleteConfirmationState.Deleting,
+                MediaDeleteConfirmationState.None,
+                -> currentDelete
             }
             state.copy(
                 selectedAssetForPreview = asset,
@@ -138,6 +218,7 @@ class MediaStudioViewModel(
     }
 
     suspend fun enqueueGeneration(): MediaGenerationJob? {
+        if (_uiState.value.isSubmittingJob) return null
         _uiState.update {
             it.copy(generationErrorMessage = null, lastError = null, isSubmittingJob = true)
         }
@@ -151,6 +232,7 @@ class MediaStudioViewModel(
                 prompt = draft.prompt,
                 nowMs = nowProvider(),
             )
+            invalidatePendingLoads()
             _uiState.update { state ->
                 state.copy(
                     jobs = upsertSortedJob(state.jobs, job),
@@ -265,6 +347,7 @@ class MediaStudioViewModel(
         }
         return try {
             val updated = client.exportAsset(assetId = assetId, destination = destination)
+            invalidatePendingLoads()
             _uiState.update { state ->
                 val banner = when (val exportState = updated.exportState) {
                     is MediaExportState.Exported -> MediaStudioActionBanner(
@@ -311,7 +394,13 @@ class MediaStudioViewModel(
     }
 
     fun requestDeleteConfirmation(asset: MediaAsset) {
-        _uiState.update { it.copy(deleteConfirmation = MediaDeleteConfirmationState.Pending(asset)) }
+        _uiState.update { state ->
+            if (state.deleteConfirmation is MediaDeleteConfirmationState.Deleting) {
+                state
+            } else {
+                state.copy(deleteConfirmation = MediaDeleteConfirmationState.Pending(asset))
+            }
+        }
     }
 
     fun cancelDeleteConfirmation() {
@@ -324,17 +413,27 @@ class MediaStudioViewModel(
         }
     }
 
-    suspend fun confirmDeleteAsset(): MediaDeletePlan? {
-        val pending = _uiState.value.deleteConfirmation.pendingAsset ?: return null
-        _uiState.update {
-            it.copy(
-                lastError = null,
-                deleteConfirmation = MediaDeleteConfirmationState.Deleting(pending.assetId),
-            )
-        }
+    /**
+     * Atomically verifies that the pending delete confirmation matches [expectedAssetId] (when supplied)
+     * using an explicit compare-and-set loop before transitioning to [MediaDeleteConfirmationState.Deleting]
+     * and issuing the delete RPC. Invalidates outstanding loads on commit so stale snapshots cannot restore
+     * the deleted asset.
+     */
+    suspend fun confirmDeleteAsset(expectedAssetId: String? = null): MediaDeletePlan? {
+        val targetAssetId = claimPendingDeleteAtomically(expectedAssetId) ?: return null
+
         return try {
-            val plan = client.deleteAsset(pending.assetId)
-            val stats = client.previewCacheStats()
+            val plan = client.deleteAsset(targetAssetId)
+            // Invalidate pending loads & remove deleted asset immediately so a fallible cache-stats
+            // lookup can NEVER leave a deleted asset visible or allow stale loads to restore it.
+            invalidatePendingLoads()
+            val stats = try {
+                client.previewCacheStats()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                _uiState.value.cacheStats
+            }
             val suffix = if (plan.evictedLocalPath != null) {
                 " and cleared local preview cache."
             } else {
@@ -342,8 +441,8 @@ class MediaStudioViewModel(
             }
             _uiState.update { state ->
                 state.copy(
-                    assets = state.assets.filterNot { it.assetId == pending.assetId },
-                    selectedAssetForPreview = if (state.selectedAssetForPreview?.assetId == pending.assetId) {
+                    assets = state.assets.filterNot { it.assetId == targetAssetId },
+                    selectedAssetForPreview = if (state.selectedAssetForPreview?.assetId == targetAssetId) {
                         null
                     } else {
                         state.selectedAssetForPreview
@@ -352,13 +451,14 @@ class MediaStudioViewModel(
                     lastDeletePlan = plan,
                     deleteConfirmation = MediaDeleteConfirmationState.Deleted(plan),
                     actionBanner = MediaStudioActionBanner(
-                        message = "Deleted asset ${pending.assetId}$suffix",
+                        message = "Deleted asset $targetAssetId$suffix",
                         tone = MediaStudioActionBanner.Tone.NEUTRAL,
                     ),
                 )
             }
             plan
         } catch (ce: CancellationException) {
+            _uiState.update { it.copy(deleteConfirmation = MediaDeleteConfirmationState.None) }
             throw ce
         } catch (error: MediaStudioDomainError) {
             _uiState.update { it.copy(deleteConfirmation = MediaDeleteConfirmationState.None) }
@@ -378,8 +478,49 @@ class MediaStudioViewModel(
         }
     }
 
+    private fun claimPendingDeleteAtomically(expectedAssetId: String?): String? {
+        while (true) {
+            val current = _uiState.value
+            val pending = (current.deleteConfirmation as? MediaDeleteConfirmationState.Pending)?.asset
+                ?: return null
+            if (expectedAssetId != null && pending.assetId != expectedAssetId) {
+                val cleared = current.copy(deleteConfirmation = MediaDeleteConfirmationState.None)
+                if (_uiState.compareAndSet(current, cleared)) {
+                    return null
+                }
+                continue
+            }
+            val claimed = current.copy(
+                lastError = null,
+                deleteConfirmation = MediaDeleteConfirmationState.Deleting(pending.assetId),
+            )
+            if (_uiState.compareAndSet(current, claimed)) {
+                return pending.assetId
+            }
+        }
+    }
+
+    private fun invalidatePendingLoads() {
+        // Only invalidate when already Loaded so a concurrent mutation never strands an initial load in Loading.
+        if (_uiState.value.loadState !is MediaStudioLoadState.Loaded) return
+        loadRequestSeq.incrementAndGet()
+        synchronized(loadJobLock) {
+            activeLoadJob?.cancel()
+            activeLoadJob = null
+        }
+    }
+
     fun dismissBanner() {
         _uiState.update { it.copy(actionBanner = null) }
+    }
+
+    private fun replaceActiveLoadJob(block: suspend () -> Unit): Job {
+        val nextJob = workScope.launch { block() }
+        synchronized(loadJobLock) {
+            activeLoadJob?.cancel()
+            activeLoadJob = nextJob
+        }
+        return nextJob
     }
 
     private fun upsertSortedJob(
@@ -426,6 +567,21 @@ class MediaStudioViewModel(
                         tone = MediaStudioActionBanner.Tone.DANGER,
                     ),
                 )
+            }
+        }
+    }
+
+    companion object {
+        fun factory(
+            client: MediaStudioClient,
+            nowProvider: () -> Long = { System.currentTimeMillis() },
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass.isAssignableFrom(MediaStudioViewModel::class.java)) {
+                    "Unsupported ViewModel class: ${modelClass.name}"
+                }
+                return MediaStudioViewModel(client = client, nowProvider = nowProvider) as T
             }
         }
     }

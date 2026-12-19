@@ -1,27 +1,43 @@
 import Foundation
 
-public struct InboxBucketSection: Identifiable, Sendable, Equatable {
-    public let bucket: InboxPriorityBucket
-    public let items: [InboxDecisionItem]
+/// RN `InboxTabScreen` view mode (`grouped` | `focus`).
+public enum InboxViewMode: String, CaseIterable, Identifiable, Sendable {
+    case grouped = "Grouped"
+    case focus = "Focus"
 
-    public var id: InboxPriorityBucket { bucket }
-
-    public init(bucket: InboxPriorityBucket, items: [InboxDecisionItem]) {
-        self.bucket = bucket
-        self.items = items
-    }
+    public var id: String { rawValue }
 }
 
-public enum InboxFilterSelection: Hashable, Sendable {
-    case allBuckets
-    case bucket(InboxPriorityBucket)
+/// RN request-kind filter. Labels are All, Approvals, Questions, Decisions, Handoffs, Secrets.
+public enum InboxKindFilter: String, CaseIterable, Identifiable, Sendable {
+    case all = "All"
+    case approval = "Approvals"
+    case userInput = "Questions"
+    case decision = "Decisions"
+    case handoff = "Handoffs"
+    case secret = "Secrets"
 
-    public var title: String {
+    public var id: String { rawValue }
+
+    public var chipID: String {
         switch self {
-        case .allBuckets:
-            return "All"
-        case .bucket(let bucket):
-            return bucket.rawValue
+        case .all: return "all"
+        case .approval: return "approval"
+        case .userInput: return "userInput"
+        case .decision: return "decision"
+        case .handoff: return "handoff"
+        case .secret: return "secret"
+        }
+    }
+
+    public func matches(_ kind: InboxDecisionKind) -> Bool {
+        switch self {
+        case .all: return true
+        case .approval: return kind == .approval
+        case .userInput: return kind == .userInput
+        case .decision: return kind == .decision
+        case .handoff: return kind == .handoff
+        case .secret: return kind == .secret
         }
     }
 }

@@ -1,264 +1,266 @@
 import SwiftUI
 
-public struct BotRosterRowCard: View {
+/// Pinned faces and rows from BotsTabScreen.tsx PinnedBotFace and BotRow.
+/// Roster profiles have no face shape on BotRosterItem, so the shared goat glyph stands in.
+struct BotsRosterColumn: View {
     @Environment(\.goatPalette) private var palette
-    public let bot: BotRosterItem
-    public let onOpenThread: () -> Void
-    public let onQuickPrompt: () -> Void
+    let botsByID: [String: BotRosterItem]
+    let sections: BotRosterSections
+    let onlyBot: Bool
+    let showAll: Bool
+    let onOpen: (BotRosterEntry) -> Void
+    let onPin: (BotRosterEntry) -> Void
+    let onUnpin: (BotRosterEntry) -> Void
+    let onToggleMore: () -> Void
 
-    public init(
-        bot: BotRosterItem,
-        onOpenThread: @escaping () -> Void,
-        onQuickPrompt: @escaping () -> Void
-    ) {
-        self.bot = bot
-        self.onOpenThread = onOpenThread
-        self.onQuickPrompt = onQuickPrompt
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button(action: onOpenThread) {
-                HStack(alignment: .top, spacing: 12) {
-                    ZStack(alignment: .topTrailing) {
-                        GoatBotGlyphView(
-                            size: 36,
-                            inkColor: palette.icon.color,
-                            eyeColor: palette.card.color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !sections.pinned.isEmpty {
+                pinned
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
+            }
+            if !sections.unpinned.isEmpty {
+                Text("Bots")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 4)
+                ForEach(sections.visibleUnpinned) { entry in
+                    if let bot = botsByID[entry.id] {
+                        BotRosterRow(
+                            bot: bot,
+                            status: BotStatusLine.resolve(bot, isMain: entry.kind == .main),
+                            canPin: sections.canPinMore && entry.kind == .member,
+                            showsPin: entry.kind == .member,
+                            onOpen: { onOpen(entry) },
+                            onPin: { onPin(entry) }
                         )
-                        .padding(6)
-                        .background(palette.groupedCard.color)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                        if bot.needsYou {
-                            Circle()
-                                .fill(palette.attention.color)
-                                .frame(
-                                    width: GoatTokens.Layout.attentionDotSize,
-                                    height: GoatTokens.Layout.attentionDotSize
-                                )
-                                .offset(x: 2, y: -2)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(bot.name)
-                                .font(GoatTokens.Typography.rowTitle)
-                                .foregroundStyle(palette.foreground.color)
-                                .lineLimit(1)
-                            Circle()
-                                .fill(activityColor)
-                                .frame(width: 7, height: 7)
-                            Text(activityLabel)
-                                .font(GoatTokens.Typography.badge)
-                                .foregroundStyle(activityColor)
-                        }
-                        Text(bot.roleSummary)
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(2)
-                        HStack(spacing: 8) {
-                            Text(bot.machineName)
-                                .font(GoatTokens.Typography.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                            if !bot.isOwnedAgent {
-                                Text("Shared")
-                                    .font(GoatTokens.Typography.badge)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(palette.groupedCard.color)
-                                    .clipShape(Capsule())
-                            }
-                        }
-                    }
-
-                    Spacer(minLength: 8)
-
-                    if bot.unreadCount > 0 {
-                        Text("\(bot.unreadCount)")
-                            .font(GoatTokens.Typography.badge)
-                            .foregroundStyle(palette.primaryForeground.color)
-                            .goatTabularDigits()
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(palette.primary.color)
-                            .clipShape(Capsule())
                     }
                 }
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if let schedule = bot.scheduleSummary {
-                HStack(spacing: 8) {
-                    Image(systemName: schedule.isEnabled ? "clock" : "pause.circle")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(schedule.isEnabled ? palette.iconMuted.color : palette.warning.color)
-                    Text("\(schedule.cadenceLabel) · \(schedule.nextRunLabel)")
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .goatTabularDigits()
-                        .lineLimit(1)
-                    Spacer()
-                    Text(schedule.lastOutcomeLabel)
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
+                if sections.collapsible {
+                    ShowMoreChip(showAll: showAll, hiddenCount: sections.hiddenCount, action: onToggleMore)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 8)
+                        .padding(.bottom, 16)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(palette.groupedCard.color)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-
-            HStack(spacing: 8) {
-                GoatSecondaryButton("Quick prompt", systemImage: "bolt.horizontal", action: onQuickPrompt)
-                if bot.activeThreadID != nil {
-                    GoatSecondaryButton("Open thread", systemImage: "arrow.up.right", action: onOpenThread)
-                }
-                Spacer()
-            }
-        }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
-    }
-
-    private var activityColor: Color {
-        switch bot.activityState {
-        case .working:
-            return palette.statusOnline.color
-        case .needsAttention:
-            return palette.attention.color
-        case .idle:
-            return palette.iconMuted.color
-        case .offline:
-            return palette.danger.color
         }
     }
 
-    private var activityLabel: String {
-        switch bot.activityState {
-        case .working:
-            return "Working"
-        case .needsAttention:
-            return "Needs you"
-        case .idle:
-            return "Idle"
-        case .offline:
-            return "Offline"
+    @ViewBuilder
+    private var pinned: some View {
+        if onlyBot, let entry = sections.pinned.first, let bot = botsByID[entry.id] {
+            HStack {
+                Spacer(minLength: 0)
+                PinnedBotFace(
+                    bot: bot,
+                    status: BotStatusLine.resolve(bot, isMain: true),
+                    showsStatus: true,
+                    onUnpin: nil,
+                    onOpen: { onOpen(entry) }
+                )
+                .frame(maxWidth: 280)
+                Spacer(minLength: 0)
+            }
+        } else {
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 3)
+            LazyVGrid(columns: columns, alignment: .center, spacing: 16) {
+                ForEach(sections.pinned) { entry in
+                    if let bot = botsByID[entry.id] {
+                        PinnedBotFace(
+                            bot: bot,
+                            status: BotStatusLine.resolve(bot, isMain: entry.kind == .main),
+                            showsStatus: false,
+                            onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
+                            onOpen: { onOpen(entry) }
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
-public struct BotQuickPromptSheetView: View {
-    @Environment(\.dismiss) private var dismiss
+struct PinnedBotFace: View {
     @Environment(\.goatPalette) private var palette
-    public let bot: BotRosterItem
-    @Bindable public var viewModel: BotsViewModel
-    public let onSubmit: () -> Void
+    let bot: BotRosterItem
+    let status: BotStatusLine
+    let showsStatus: Bool
+    let onUnpin: (() -> Void)?
+    let onOpen: () -> Void
 
-    private let starterPrompts = [
-        "Summarize open pull requests and CI failures",
-        "Check git status and run changed-scope tests",
-        "Review pending approvals on this machine",
-    ]
-
-    public init(
-        bot: BotRosterItem,
-        viewModel: BotsViewModel,
-        onSubmit: @escaping () -> Void
-    ) {
-        self.bot = bot
-        self.viewModel = viewModel
-        self.onSubmit = onSubmit
-    }
-
-    public var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        GoatBotGlyphView(size: 26, inkColor: palette.icon.color, eyeColor: palette.card.color)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Launch \(bot.name)")
-                                .font(GoatTokens.Typography.sectionTitle)
-                                .foregroundStyle(palette.foreground.color)
-                            Text("\(bot.machineName) · \(bot.defaultModelLabel)")
-                                .font(GoatTokens.Typography.caption)
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: onOpen) {
+                VStack(spacing: 10) {
+                    BotFaceMark(bot: bot, status: status, size: 66, dot: 12)
+                    VStack(spacing: 2) {
+                        Text(bot.name)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .lineLimit(1)
+                        if showsStatus {
+                            Text(status.subtitle)
+                                .font(.system(size: 13))
                                 .foregroundStyle(palette.foregroundMuted.color)
+                                .goatTabularDigits()
+                                .lineLimit(1)
                         }
-                    }
-
-                    TextField("Describe the task for \(bot.name)...", text: $viewModel.quickPromptText, axis: .vertical)
-                        .lineLimit(3...8)
-                        .font(GoatTokens.Typography.body)
-                        .foregroundStyle(palette.foreground.color)
-                        .padding(12)
-                        .background(palette.groupedCard.color)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                        )
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Quick starters")
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                        ForEach(starterPrompts, id: \.self) { prompt in
-                            Button {
-                                viewModel.quickPromptText = prompt
-                            } label: {
-                                HStack {
-                                    Text(prompt)
-                                        .font(GoatTokens.Typography.caption)
-                                        .foregroundStyle(palette.foreground.color)
-                                        .multilineTextAlignment(.leading)
-                                    Spacer()
-                                    Image(systemName: "arrow.up.left")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(palette.iconMuted.color)
-                                }
-                                .padding(10)
-                                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                                .background(palette.groupedCard.color)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    if case .failed(let error) = viewModel.quickLaunchState {
-                        Text(error)
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.danger.color)
-                    }
-
-                    GoatPrimaryButton(
-                        viewModel.quickLaunchState == .launching ? "Launching..." : "Start thread",
-                        systemImage: "arrow.up",
-                        isFullWidth: true,
-                        isDisabled: viewModel.quickLaunchState == .launching
-                    ) {
-                        onSubmit()
                     }
                 }
-                .padding(GoatTokens.Layout.screenHorizontalPadding)
+                .frame(maxWidth: .infinity)
             }
-            .background(palette.screen.color.ignoresSafeArea())
-            .navigationTitle("Quick Prompt")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .foregroundStyle(palette.foreground.color)
+            .buttonStyle(.plain)
+            .accessibilityLabel(openLabel)
+            if let onUnpin {
+                Button(action: onUnpin) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pin")
+                            .font(.system(size: 14))
+                        Text("Unpin")
+                            .font(.system(size: 12))
+                    }
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 36)
+                    .background(palette.groupedCard.color, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: 1))
+                    .frame(minWidth: 48, minHeight: 48)
                 }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .accessibilityLabel("Unpin " + bot.name)
             }
         }
+        .frame(minWidth: showsStatus ? nil : 96, maxWidth: showsStatus ? 280 : 112)
+    }
+
+    private var openLabel: String {
+        if showsStatus {
+            return "Open " + bot.name + ". " + status.subtitle
+        }
+        if status.needsYou {
+            return "Open " + bot.name + ", needs you"
+        }
+        return "Open " + bot.name
+    }
+}
+
+struct BotRosterRow: View {
+    @Environment(\.goatPalette) private var palette
+    let bot: BotRosterItem
+    let status: BotStatusLine
+    let canPin: Bool
+    let showsPin: Bool
+    let onOpen: () -> Void
+    let onPin: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onOpen) {
+                HStack(spacing: 14) {
+                    BotFaceMark(bot: bot, status: status, size: 34, dot: 10)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(bot.name)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.foreground.color)
+                            .lineLimit(1)
+                        statusLine
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                }
+                .padding(.leading, 20)
+                .padding(.trailing, 8)
+                .padding(.vertical, 12)
+                .frame(minHeight: 64)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open " + bot.name + ". " + status.subtitle)
+            if showsPin {
+                Button(action: onPin) {
+                    Image(systemName: "pin")
+                        .font(.system(size: 15))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .frame(width: 48, height: 48)
+                        .opacity(canPin ? 1 : 0.4)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canPin)
+                .padding(.trailing, 12)
+                .accessibilityLabel("Pin " + bot.name)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusLine: some View {
+        if status.needsYou || status.working {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(status.needsYou ? palette.attention.color : palette.statusOnline.color)
+                    .frame(width: 8, height: 8)
+                Text(status.subtitle)
+                    .font(.system(size: 12, weight: status.needsYou ? .medium : .regular))
+                    .foregroundStyle(status.needsYou ? palette.foreground.color : palette.foregroundMuted.color)
+                    .lineLimit(1)
+            }
+        } else {
+            Text(status.subtitle)
+                .font(.system(size: 13))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .goatTabularDigits()
+                .lineLimit(1)
+        }
+    }
+}
+
+struct ShowMoreChip: View {
+    @Environment(\.goatPalette) private var palette
+    let showAll: Bool
+    let hiddenCount: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.foreground.color)
+                .frame(maxWidth: .infinity, minHeight: 48)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private var label: String {
+        showAll ? "Show less" : "Show more (" + String(hiddenCount) + ")"
+    }
+}
+
+struct BotFaceMark: View {
+    @Environment(\.goatPalette) private var palette
+    let bot: BotRosterItem
+    let status: BotStatusLine
+    let size: CGFloat
+    let dot: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            GoatBotGlyphView(size: size, inkColor: palette.icon.color, eyeColor: palette.screen.color)
+            if status.needsYou {
+                Circle()
+                    .fill(palette.attention.color)
+                    .frame(width: dot, height: dot)
+                    .overlay(Circle().strokeBorder(palette.screen.color, lineWidth: 2))
+                    .offset(x: 2, y: -2)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }

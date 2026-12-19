@@ -83,6 +83,7 @@ fn interval_and_webhook_next_run_computation() {
                 dedupe: None,
                 filters: None,
                 allow_checks_without_pull_request: None,
+                capture_mode: None,
             },
             now
         ),
@@ -206,6 +207,7 @@ fn sqlite_persistence_survives_drop_and_reopen_without_leaking_secret() {
         let req2 = CreateTaskRequest {
             gate_script: None,
             gate_timeout_ms: None,
+            webhook_routing: None,
             project_id: "proj_a".to_owned(),
             title: "GitHub PR hook".to_owned(),
             prompt: "Review PR payload".to_owned(),
@@ -220,6 +222,7 @@ fn sqlite_persistence_survives_drop_and_reopen_without_leaking_secret() {
                     required: Some(true),
                     secret_set: false,
                     secret_ref: None,
+                    scheme: None,
                 }),
                 max_delivery_age_minutes: Some(15),
                 dedupe: None,
@@ -229,6 +232,7 @@ fn sqlite_persistence_survives_drop_and_reopen_without_leaking_secret() {
                     value: Some(serde_json::json!("opened")),
                 }]),
                 allow_checks_without_pull_request: Some(false),
+                capture_mode: None,
             },
             notification_policy: StoredNotificationPolicy::FailedRunsOnly,
             webhook_secret: Some(raw_secret.to_owned()),
@@ -392,6 +396,7 @@ fn create_list_update_pause_resume_unbind_filters_token_rotation_and_delete() {
                 dedupe: None,
                 filters: Some(vec![filter.clone()]),
                 allow_checks_without_pull_request: None,
+                capture_mode: None,
             }),
             ..Default::default()
         })
@@ -469,6 +474,7 @@ fn create_list_update_pause_resume_unbind_filters_token_rotation_and_delete() {
             dedupe: None,
             filters: None,
             allow_checks_without_pull_request: None,
+            capture_mode: None,
         }),
         ..Default::default()
     })
@@ -506,6 +512,7 @@ fn webhook_deliveries_ordered_newest_first_and_cascade_deleted() {
         .create_task(CreateTaskRequest {
             gate_script: None,
             gate_timeout_ms: None,
+            webhook_routing: None,
             project_id: "proj_wh".to_owned(),
             title: "Webhook Listener".to_owned(),
             prompt: "Handle event".to_owned(),
@@ -518,6 +525,7 @@ fn webhook_deliveries_ordered_newest_first_and_cascade_deleted() {
                 dedupe: None,
                 filters: None,
                 allow_checks_without_pull_request: None,
+                capture_mode: None,
             },
             notification_policy: StoredNotificationPolicy::AllRuns,
             webhook_secret: None,

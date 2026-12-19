@@ -169,6 +169,7 @@ pub(super) async fn open_scoped_peer_rpc(
         supports_remote_resend: has(MESH_CAP_REMOTE_RESEND),
         supports_remote_decisions: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS),
         supports_remote_diagnostics: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DIAGNOSTICS),
+        supports_remote_repo_bootstrap: has(goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP),
         supports_ui_start,
         supports_ui_start_interaction: has(MESH_CAP_UI_START_INTERACTION),
         supports_opencodex_child_sync: has(goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC),

@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.features.bots
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -140,11 +141,18 @@ class BotsViewModel(
 
     fun refresh() {
         scope.launch {
-            when (val result = coreClient.refreshWorkspace()) {
-                CoreActionResult.Accepted -> local.update { it.copy(feedbackMessage = null) }
-                is CoreActionResult.Unavailable -> local.update { it.copy(feedbackMessage = result.reason) }
-                is CoreActionResult.Rejected -> local.update { it.copy(feedbackMessage = result.message) }
-                is CoreActionResult.QueuedOffline -> Unit
+            try {
+                when (val result = coreClient.refreshWorkspace()) {
+                    CoreActionResult.Accepted -> local.update { it.copy(feedbackMessage = null) }
+                    is CoreActionResult.Unavailable -> local.update { it.copy(feedbackMessage = result.reason) }
+                    is CoreActionResult.Rejected -> local.update { it.copy(feedbackMessage = result.message) }
+                    is CoreActionResult.QueuedOffline -> local.update { it.copy(feedbackMessage = result.message) }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val detail = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Unable to refresh bots."
+                local.update { it.copy(feedbackMessage = detail) }
             }
         }
     }

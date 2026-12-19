@@ -1,22 +1,52 @@
 package si.goat.mobile.features.memory
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 /**
- * Presentation ViewModel for the Memory v2 surface: `Shared` vs `Bot` bucket tabs,
- * scope/kind/query filtering, honest `incomplete` scan banner state, edit/delete mutation queue
- * with Undo Toast cancellation, and revision-checked queue flushing.
+ * Lifecycle-aware Presentation ViewModel for the Memory v2 surface: `Shared` vs `Bot` bucket tabs,
+ * unified scope/kind/bot dropdown filtering, honest `incomplete` scan banner state, duplicate-guarded
+ * edit/delete mutation queue with explicit delete/flush confirmations, Undo Toast cancellation, and
+ * revision-checked queue flushing.
  */
 class MemoryViewModel(
     private val client: MemoryClient,
     private val nowProvider: () -> Long = { System.currentTimeMillis() },
-) {
+    private val externalScope: CoroutineScope? = null,
+) : ViewModel() {
     private val _uiState = MutableStateFlow(MemoryUiState())
     val uiState: StateFlow<MemoryUiState> = _uiState.asStateFlow()
+
+    private val workScope: CoroutineScope
+        get() = externalScope ?: viewModelScope
+
+    private val inFlightMutationEntryIds = ConcurrentHashMap.newKeySet<String>()
+
+    // ViewModelScope launchers for UI events (survive configuration changes)
+
+    fun launchLoad(): Job = workScope.launch { load() }
+
+    fun launchRefresh(): Job = workScope.launch { refresh() }
+
+    fun launchSubmitActiveEdit(): Job = workScope.launch { submitActiveEdit() }
+
+    fun launchConfirmQueueDelete(): Job = workScope.launch { confirmQueueDelete() }
+
+    fun launchConfirmFlushPendingMutations(): Job = workScope.launch { confirmFlushPendingMutations() }
+
+    fun launchUndoLastMutation(): Job = workScope.launch { undoLastMutation() }
+
+    fun launchCancelMutation(mutationId: String): Job = workScope.launch { cancelMutation(mutationId) }
 
     // MARK: - Loading & Filtering
 
@@ -38,6 +68,38 @@ class MemoryViewModel(
             _uiState.update {
                 it.copy(
                     loadState = MemoryLoadState.Failed(error.message ?: "Could not load memory."),
+                )
+            }
+        }
+    }
+
+    /** Pull-to-refresh inside [viewModelScope] so rotation mid-refresh never strands Loading. */
+    suspend fun refresh() {
+        if (_uiState.value.isRefreshing) return
+        _uiState.update { it.copy(isRefreshing = true, actionErrorMessage = null) }
+        try {
+            val snapshot = client.loadSnapshot()
+            _uiState.update {
+                applySnapshot(it, snapshot).copy(
+                    loadState = MemoryLoadState.Loaded,
+                    isRefreshing = false,
+                )
+            }
+        } catch (ce: CancellationException) {
+            _uiState.update { it.copy(isRefreshing = false) }
+            throw ce
+        } catch (error: MemoryDomainError) {
+            val nextLoad = if (error is MemoryDomainError.Offline) {
+                MemoryLoadState.Offline(error.errorDescription)
+            } else {
+                MemoryLoadState.Failed(error.errorDescription)
+            }
+            _uiState.update { it.copy(loadState = nextLoad, isRefreshing = false) }
+        } catch (error: Exception) {
+            _uiState.update {
+                it.copy(
+                    loadState = MemoryLoadState.Failed(error.message ?: "Could not load memory."),
+                    isRefreshing = false,
                 )
             }
         }
@@ -126,6 +188,53 @@ class MemoryViewModel(
         _uiState.update { it.copy(actionErrorMessage = null) }
     }
 
+    // MARK: - Explicit Delete & Flush Confirmations
+
+    fun requestDeleteConfirmation(entry: MemoryEntry) {
+        if (entry.readOnly) {
+            _uiState.update {
+                it.copy(
+                    actionErrorMessage = MemoryDomainError.ReadOnlyEntry(entryId = entry.entryId).errorDescription,
+                )
+            }
+            return
+        }
+        if (hasActivePendingMutation(entry.entryId)) {
+            _uiState.update {
+                it.copy(
+                    actionErrorMessage = "Entry \"${entry.title}\" already has a pending change in the queue. Undo or flush it first.",
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(actionErrorMessage = null, pendingDeleteEntry = entry) }
+    }
+
+    fun cancelDeleteConfirmation() {
+        _uiState.update { it.copy(pendingDeleteEntry = null) }
+    }
+
+    suspend fun confirmQueueDelete(reason: String? = null): PendingMemoryMutation? {
+        val entry = _uiState.value.pendingDeleteEntry ?: return null
+        _uiState.update { it.copy(pendingDeleteEntry = null) }
+        return queueDelete(entry = entry, reason = reason)
+    }
+
+    fun requestFlushConfirmation() {
+        if (_uiState.value.pendingMutations.isEmpty() || _uiState.value.isFlushingQueue) return
+        _uiState.update { it.copy(showFlushConfirmation = true) }
+    }
+
+    fun cancelFlushConfirmation() {
+        _uiState.update { it.copy(showFlushConfirmation = false) }
+    }
+
+    suspend fun confirmFlushPendingMutations(): Int {
+        if (!_uiState.value.showFlushConfirmation) return 0
+        _uiState.update { it.copy(showFlushConfirmation = false) }
+        return flushPendingMutations()
+    }
+
     // MARK: - Edit & Delete Queue + Undo Toast
 
     fun beginEdit(entry: MemoryEntry) {
@@ -133,6 +242,14 @@ class MemoryViewModel(
             _uiState.update {
                 it.copy(
                     actionErrorMessage = MemoryDomainError.ReadOnlyEntry(entryId = entry.entryId).errorDescription,
+                )
+            }
+            return
+        }
+        if (hasActivePendingMutation(entry.entryId)) {
+            _uiState.update {
+                it.copy(
+                    actionErrorMessage = "Entry \"${entry.title}\" already has a pending change in the queue. Undo or flush it first.",
                 )
             }
             return
@@ -160,6 +277,7 @@ class MemoryViewModel(
     ) {
         _uiState.update { state ->
             val draft = state.activeEditDraft ?: return@update state
+            if (draft.isSubmitting) return@update state
             state.copy(
                 activeEditDraft = draft.copy(
                     title = title ?: draft.title,
@@ -172,7 +290,9 @@ class MemoryViewModel(
     }
 
     fun cancelEditDraft() {
-        _uiState.update { it.copy(activeEditDraft = null) }
+        _uiState.update { state ->
+            if (state.activeEditDraft?.isSubmitting == true) state else state.copy(activeEditDraft = null)
+        }
     }
 
     suspend fun submitActiveEdit(): Boolean {
@@ -199,16 +319,30 @@ class MemoryViewModel(
             tags = parsedTags,
         )
         return if (queued != null) {
-            _uiState.update { it.copy(activeEditDraft = null) }
+            _uiState.update { state ->
+                val active = state.activeEditDraft
+                val sameDraft = active != null &&
+                    active.entryId == draft.entryId &&
+                    active.expectedRevision == draft.expectedRevision
+                if (sameDraft) state.copy(activeEditDraft = null) else state
+            }
             true
         } else {
             _uiState.update { state ->
-                state.copy(
-                    activeEditDraft = state.activeEditDraft?.copy(
-                        isSubmitting = false,
-                        validationError = state.actionErrorMessage,
-                    ),
-                )
+                val active = state.activeEditDraft
+                val sameDraft = active != null &&
+                    active.entryId == draft.entryId &&
+                    active.expectedRevision == draft.expectedRevision
+                if (sameDraft) {
+                    state.copy(
+                        activeEditDraft = active.copy(
+                            isSubmitting = false,
+                            validationError = state.actionErrorMessage,
+                        ),
+                    )
+                } else {
+                    state
+                }
             }
             false
         }
@@ -221,6 +355,15 @@ class MemoryViewModel(
         content: String,
         tags: List<String>,
     ): PendingMemoryMutation? {
+        if (hasActivePendingMutation(entryId)) {
+            _uiState.update {
+                it.copy(
+                    actionErrorMessage = "Entry \"$entryId\" already has a pending mutation in the queue. Undo or flush it first.",
+                )
+            }
+            return null
+        }
+        if (!inFlightMutationEntryIds.add(entryId)) return null
         _uiState.update { it.copy(actionErrorMessage = null) }
         return try {
             val mutation = client.queueEdit(
@@ -234,7 +377,7 @@ class MemoryViewModel(
             val displayName = title.trim().ifEmpty { entryId }
             _uiState.update { state ->
                 state.copy(
-                    pendingMutations = state.pendingMutations + mutation,
+                    pendingMutations = state.pendingMutations.filterNot { it.mutationId == mutation.mutationId } + mutation,
                     undoToast = MemoryUndoToastState(
                         mutationId = mutation.mutationId,
                         entryId = entryId,
@@ -263,6 +406,8 @@ class MemoryViewModel(
                 it.copy(actionErrorMessage = error.message ?: "Failed to queue edit.")
             }
             null
+        } finally {
+            inFlightMutationEntryIds.remove(entryId)
         }
     }
 
@@ -270,6 +415,15 @@ class MemoryViewModel(
         entry: MemoryEntry,
         reason: String? = null,
     ): PendingMemoryMutation? {
+        if (hasActivePendingMutation(entry.entryId)) {
+            _uiState.update {
+                it.copy(
+                    actionErrorMessage = "Entry \"${entry.title}\" already has a pending mutation in the queue. Undo or flush it first.",
+                )
+            }
+            return null
+        }
+        if (!inFlightMutationEntryIds.add(entry.entryId)) return null
         _uiState.update { it.copy(actionErrorMessage = null) }
         return try {
             val mutation = client.queueDelete(
@@ -280,7 +434,7 @@ class MemoryViewModel(
             )
             _uiState.update { state ->
                 state.copy(
-                    pendingMutations = state.pendingMutations + mutation,
+                    pendingMutations = state.pendingMutations.filterNot { it.mutationId == mutation.mutationId } + mutation,
                     undoToast = MemoryUndoToastState(
                         mutationId = mutation.mutationId,
                         entryId = entry.entryId,
@@ -309,6 +463,8 @@ class MemoryViewModel(
                 it.copy(actionErrorMessage = error.message ?: "Failed to queue delete.")
             }
             null
+        } finally {
+            inFlightMutationEntryIds.remove(entry.entryId)
         }
     }
 
@@ -358,7 +514,7 @@ class MemoryViewModel(
     /** Flushes all pending queued mutations in FIFO order, reporting committed count and surfacing conflicts. */
     suspend fun flushPendingMutations(): Int {
         if (_uiState.value.isFlushingQueue) return 0
-        _uiState.update { it.copy(isFlushingQueue = true) }
+        _uiState.update { it.copy(isFlushingQueue = true, showFlushConfirmation = false) }
 
         val toFlush = _uiState.value.pendingMutations.toList()
         var committedCount = 0
@@ -436,6 +592,9 @@ class MemoryViewModel(
         }
     }
 
+    private fun hasActivePendingMutation(entryId: String): Boolean =
+        _uiState.value.pendingMutations.any { it.entryId == entryId && it.status.isPending }
+
     private suspend fun safeLoadSnapshot(): MemorySnapshot? = try {
         client.loadSnapshot()
     } catch (ce: CancellationException) {
@@ -444,13 +603,33 @@ class MemoryViewModel(
         null
     }
 
-    private fun applySnapshot(state: MemoryUiState, snapshot: MemorySnapshot): MemoryUiState =
-        state.copy(
+    private fun applySnapshot(state: MemoryUiState, snapshot: MemorySnapshot): MemoryUiState {
+        val dedupedPending = LinkedHashMap<String, PendingMemoryMutation>()
+        for (mutation in snapshot.pendingMutations) {
+            dedupedPending[mutation.mutationId] = mutation
+        }
+        return state.copy(
             entries = snapshot.entries,
-            pendingMutations = snapshot.pendingMutations,
+            pendingMutations = dedupedPending.values.toList(),
             searchState = state.searchState.copy(
                 incomplete = snapshot.incomplete,
                 incompleteReason = snapshot.incompleteReason,
             ),
         )
+    }
+
+    companion object {
+        fun factory(
+            client: MemoryClient,
+            nowProvider: () -> Long = { System.currentTimeMillis() },
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass.isAssignableFrom(MemoryViewModel::class.java)) {
+                    "Unsupported ViewModel class: ${modelClass.name}"
+                }
+                return MemoryViewModel(client = client, nowProvider = nowProvider) as T
+            }
+        }
+    }
 }

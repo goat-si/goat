@@ -308,6 +308,11 @@ impl SidecarTransport {
         self.stderr_ring.snapshot()
     }
 
+    /// The person's Phone Use guard choices this transport and its sidecar follow.
+    pub fn guard_toggles(&self) -> Arc<PhoneGuardToggles> {
+        Arc::clone(&self.config.guard_toggles)
+    }
+
     fn peer_state(&self) -> std::sync::MutexGuard<'_, PeerState> {
         self.peer.lock().unwrap_or_else(|e| e.into_inner())
     }

@@ -2,7 +2,8 @@
 // when the host advertises `host_status.botChannels`. Supports connecting multiple Slack workspaces,
 // focus reconciliation via `channelOAuth`, manual handoff fallback, and per-workspace controls.
 import { useState } from "react";
-import type { ChannelConnectionConfig, ChannelOAuthStartResult } from "@goat2/contracts-rs";
+import type { ChannelConnectionConfig } from "@goat2/client/bot-channels";
+import type { ChannelOAuthStartResult } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { ErrorLine, FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { resolveWebOAuthCallbackOrigin, type BotChannelHostPort } from "./botChannelHostAdapter.ts";

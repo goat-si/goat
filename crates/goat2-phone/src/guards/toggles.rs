@@ -1,17 +1,14 @@
-//! Opt-in Phone Use guards (owner 2026-12-19). The sensitive-app denylist and the Android
+//! Opt-in Phone Use guards (owner 2026-12-19). The Tier A sensitive-app denylist and the Android
 //! `FLAG_SECURE` privacy curtain stay off until a person turns them on in Settings > Devices
 //! (`blockSensitiveApps`, `phoneSecureScreenCurtain`). Turned on, each is enforced exactly as before.
+//! The immutable Tier-0 floor ([super::IMMUTABLE_PROTECTED_PHONE_BUNDLES]) is denied either way
+//! ([super::DenylistPolicyGuard::gated_by]).
 //! Lock screens, password fields, secret fills, taint and the host curtain (pause, emergency stop,
 //! protected steps) are never relaxed here.
 
-use std::ops::Deref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value};
-
-use super::{DenylistPolicyGuard, NeutralPolicyGuard};
-use crate::protocol::{PolicyContext, PolicyDecision, PolicyGuard};
 
 /// The `agent-iphone serve` switch that turns the sidecar's own Tier A sensitive-app denylist off.
 pub const ALLOW_SENSITIVE_APPS_ARG: &str = "--allow-sensitive-apps";
@@ -143,69 +140,6 @@ fn top_level_blocks(receipt: &Value) -> bool {
         || obj
             .get("banners")
             .is_some_and(|b| b.as_array().is_none_or(|items| !items.is_empty()))
-}
-
-/// The adapter's sensitive-app policy: the Tier A denylist while `blockSensitiveApps` is on,
-/// otherwise a denylist that denies no app ([DenylistPolicyGuard::empty]). Control grants, secret
-/// routing and the known-foreground check apply either way.
-pub struct ToggledPolicyGuard {
-    denylist: ToggledDenylist,
-}
-
-impl ToggledPolicyGuard {
-    pub fn new(toggles: Arc<PhoneGuardToggles>) -> Self {
-        Self {
-            denylist: ToggledDenylist::new(toggles),
-        }
-    }
-}
-
-impl PolicyGuard for ToggledPolicyGuard {
-    fn profile_name(&self) -> &str {
-        if self.denylist.toggles().block_sensitive_apps() {
-            self.denylist.profile_name()
-        } else {
-            NeutralPolicyGuard.profile_name()
-        }
-    }
-
-    fn evaluate(&self, ctx: &PolicyContext) -> PolicyDecision {
-        self.denylist.evaluate(ctx)
-    }
-}
-
-/// The denylist secondary surfaces (Recents, split screen, notification shade) are screened with:
-/// the Tier A list while `blockSensitiveApps` is on, a list that denies nothing otherwise.
-pub struct ToggledDenylist {
-    toggles: Arc<PhoneGuardToggles>,
-    on: DenylistPolicyGuard,
-    off: DenylistPolicyGuard,
-}
-
-impl ToggledDenylist {
-    pub fn new(toggles: Arc<PhoneGuardToggles>) -> Self {
-        Self {
-            toggles,
-            on: DenylistPolicyGuard::default_sensitive(),
-            off: DenylistPolicyGuard::empty(),
-        }
-    }
-
-    pub fn toggles(&self) -> &Arc<PhoneGuardToggles> {
-        &self.toggles
-    }
-}
-
-impl Deref for ToggledDenylist {
-    type Target = DenylistPolicyGuard;
-
-    fn deref(&self) -> &DenylistPolicyGuard {
-        if self.toggles.block_sensitive_apps() {
-            &self.on
-        } else {
-            &self.off
-        }
-    }
 }
 
 /// Rewrites one observation-shaped detail in place when its only security finding is Android

@@ -11,7 +11,10 @@ use goat2_host_ports::core::mcp_ops::{
     convert_notification_policy, convert_schedule_trigger, normalize_runtime_mode,
     runtime_mode_rank, schedule_error_to_surface,
 };
-pub use goat2_host_ports::core::mcp_ops::{schedule_create_refusal, schedule_update_refusal};
+pub use goat2_host_ports::core::mcp_ops::{
+    peer_schedule_webhook_refusal, schedule_create_refusal, schedule_update_refusal,
+};
+use goat2_host_ports::core::mcp_ops::{schedule_update_trigger, webhook_routing_patch};
 use goat2_host_ports::scheduled_tasks::derive_schedule_title;
 
 impl Host {
@@ -145,7 +148,9 @@ impl Host {
                     Ok(a) => a,
                     Err(e) => return invalid(e),
                 };
-                if let Some(refused) = schedule_create_refusal(&a) {
+                if let Some(refused) = schedule_create_refusal(&a)
+                    .or_else(|| peer_schedule_webhook_refusal(Some(&a.schedule)))
+                {
                     return refused;
                 }
                 let id = a
@@ -179,7 +184,9 @@ impl Host {
                 }
             }
             "schedule.update" => match serde_json::from_value::<s::ScheduleUpdateArgs>(args) {
-                Ok(a) => match schedule_update_refusal(&a) {
+                Ok(a) => match schedule_update_refusal(&a)
+                    .or_else(|| peer_schedule_webhook_refusal(a.schedule.as_ref()))
+                {
                     Some(refused) => refused,
                     None => {
                         self.peer_schedule_effect(&a.scheduled_task_id.clone(), async {
@@ -234,6 +241,7 @@ impl Host {
             .unwrap_or_else(|| derive_schedule_title(&args.prompt));
         let (schedule, webhook_secret, webhook_signature_secret_ref) =
             convert_schedule_trigger(&args.schedule);
+        let webhook_routing = webhook_routing_patch(&args.schedule).and_then(|p| p.apply(None));
         let policy = args
             .notification_policy
             .map(convert_notification_policy)
@@ -253,6 +261,7 @@ impl Host {
             creator_cwd,
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
+            webhook_routing,
             ..Default::default()
         };
         let thread = req.bound_thread_id.as_deref().map(ThreadId::new);
@@ -368,42 +377,7 @@ impl Host {
             None
         };
 
-        let (
-            schedule,
-            preserve_webhook_filters,
-            preserve_webhook_dedupe,
-            webhook_secret,
-            webhook_signature_secret_ref,
-        ) = match &args.schedule {
-            None => (None, false, false, None, None),
-            Some(trigger) => {
-                let (sched, secret, secret_ref) = convert_schedule_trigger(trigger);
-                let is_wh = matches!(
-                    trigger.kind,
-                    goat2_host_ports::mcp::schedule::ScheduleTriggerKind::Webhook
-                );
-                let preserve_filters = is_wh && trigger.filters.is_none();
-                let preserve_dedupe = is_wh && trigger.dedupe.is_none();
-                let sig_cleared = is_wh
-                    && match &trigger.signature {
-                        None | Some(None) => true,
-                        Some(Some(_)) => false,
-                    };
-                let (wh_secret, wh_secret_ref) = if sig_cleared {
-                    (Some(None), Some(None))
-                } else {
-                    (secret.map(Some), secret_ref.map(Some))
-                };
-                (
-                    Some(sched),
-                    preserve_filters,
-                    preserve_dedupe,
-                    wh_secret,
-                    wh_secret_ref,
-                )
-            }
-        };
-
+        let trigger = schedule_update_trigger(args.schedule.as_ref());
         let req = crate::scheduled_tasks::UpdateTaskRequest {
             id: args.scheduled_task_id,
             caller_project_id: Some(caller_project_id),
@@ -412,15 +386,16 @@ impl Host {
             enabled: args.enabled,
             bound_thread_id,
             fresh_session: args.fresh_session,
-            schedule,
+            schedule: trigger.schedule,
             notification_policy: args.notification_policy.map(convert_notification_policy),
-            preserve_webhook_filters,
-            preserve_webhook_dedupe,
-            webhook_secret,
-            webhook_signature_secret_ref,
+            preserve_webhook_filters: trigger.preserve_webhook_filters,
+            preserve_webhook_dedupe: trigger.preserve_webhook_dedupe,
+            webhook_secret: trigger.webhook_secret,
+            webhook_signature_secret_ref: trigger.webhook_signature_secret_ref,
             creator_runtime_mode: updated_creator_runtime_mode,
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
+            webhook_routing_patch: trigger.webhook_routing_patch,
             ..Default::default()
         };
         let protected = self.bot_binding(existing.bound_thread_id.as_deref())

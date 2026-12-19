@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,29 +19,32 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import si.goat.mobile.features.settings.rememberM4CRetainedViewModel
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatSearchField
@@ -55,12 +59,11 @@ fun FleetControlScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val vmScope = remember(service) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    }
-    DisposableEffect(vmScope) { onDispose { vmScope.cancel() } }
-    val viewModel = remember(service, vmScope) {
-        FleetControlViewModel(service = service, scope = vmScope)
+    val viewModel = rememberM4CRetainedViewModel(
+        storeKey = "m4c:fleetcontrol",
+        serviceKey = service,
+    ) { scope ->
+        FleetControlViewModel(service = service, scope = scope)
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -68,6 +71,35 @@ fun FleetControlScreen(
         if (state.loadState is FleetControlLoadState.Idle) {
             viewModel.load()
         }
+    }
+
+    state.pendingConfirmation?.let { pending ->
+        AlertDialog(
+            onDismissRequest = viewModel::cancelConfirmation,
+            title = { Text(pending.title, color = colors.foreground) },
+            text = { Text(pending.message, color = colors.foregroundMuted) },
+            containerColor = colors.card,
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::confirmPendingAction,
+                    enabled = state.busyItemId == null,
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text(
+                        text = pending.confirmButtonTitle,
+                        color = if (pending.isDestructive) colors.danger else colors.foreground,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::cancelConfirmation,
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text("Cancel", color = colors.foreground)
+                }
+            },
+        )
     }
 
     Column(
@@ -93,7 +125,10 @@ fun FleetControlScreen(
                 text = "Bot & Fleet Control",
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .semantics { heading() },
             )
             IconButton(onClick = { viewModel.load() }, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "Refresh fleet", tint = colors.foreground)
@@ -130,15 +165,40 @@ fun FleetControlScreen(
                         placeholder = "Search bots, routines, or hosts",
                         onQueryChange = viewModel::updateSearchQuery,
                     )
+                    // PHIL-05: Keep boolean toggle grammar separate from single-select status filter pills.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = GoatTokens.MinTouchTarget)
+                            .toggleable(
+                                value = state.onlyMyAgents,
+                                role = Role.Switch,
+                                onValueChange = { viewModel.toggleOnlyMyAgents() },
+                            )
+                            .semantics(mergeDescendants = true) {},
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Only my agents",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.foreground,
+                        )
+                        Switch(
+                            checked = state.onlyMyAgents,
+                            onCheckedChange = null,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colors.switchActiveThumb,
+                                checkedTrackColor = colors.switchActiveTrack,
+                                uncheckedThumbColor = colors.switchInactiveThumb,
+                                uncheckedTrackColor = colors.switchInactiveTrack,
+                            ),
+                        )
+                    }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        GoatFilterPill(
-                            label = "Only my agents",
-                            selected = state.onlyMyAgents,
-                            onClick = viewModel::toggleOnlyMyAgents,
-                        )
                         FleetStatusFilterOption.entries.forEach { option ->
                             GoatFilterPill(
                                 label = option.label,
@@ -156,7 +216,7 @@ fun FleetControlScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (snapshot.isOffline) {
-                        item(key = "offline") {
+                        item(key = "offline", contentType = "banner") {
                             GoatFeedbackBanner(
                                 message = "Fleet telemetry is offline — showing last synced bot states.",
                                 isWarning = true,
@@ -164,11 +224,11 @@ fun FleetControlScreen(
                         }
                     }
                     state.actionErrorMessage?.let { err ->
-                        item(key = "error") { GoatFeedbackBanner(message = err, isDanger = true) }
+                        item(key = "error", contentType = "banner") { GoatFeedbackBanner(message = err, isDanger = true) }
                     } ?: state.statusBannerMessage?.let { msg ->
-                        item(key = "banner") { GoatFeedbackBanner(message = msg) }
+                        item(key = "banner", contentType = "banner") { GoatFeedbackBanner(message = msg) }
                     }
-                    item(key = "summary") {
+                    item(key = "summary", contentType = "summary") {
                         FleetSummaryMetricsCard(snapshot = snapshot)
                     }
 
@@ -178,7 +238,7 @@ fun FleetControlScreen(
                         val hasActiveFilter = state.onlyMyAgents ||
                             state.statusFilter != FleetStatusFilterOption.ALL ||
                             state.searchQuery.trim().isNotEmpty()
-                        item(key = "empty") {
+                        item(key = "empty", contentType = "empty") {
                             GoatStateCard(
                                 icon = Icons.Rounded.Memory,
                                 headline = if (hasActiveFilter) {
@@ -197,32 +257,39 @@ fun FleetControlScreen(
                         }
                     } else {
                         if (agents.isNotEmpty()) {
-                            item(key = "agents-header") {
-                                Text("Active Bots", style = MaterialTheme.typography.titleMedium, color = colors.foregroundMuted)
+                            item(key = "agents-header", contentType = "header") {
+                                Text(
+                                    text = "Active Bots",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.foregroundMuted,
+                                    modifier = Modifier.semantics { heading() },
+                                )
                             }
-                            items(agents, key = { it.id }) { agent ->
+                            items(agents, key = { it.id }, contentType = { "agent" }) { agent ->
                                 FleetAgentCard(
                                     agent = agent,
-                                    isBusy = state.busyItemId == agent.id,
-                                    onTogglePause = { viewModel.toggleAgentPaused(agent.id) },
+                                    isBusy = state.busyItemId != null,
+                                    onTogglePause = { viewModel.requestAgentPauseToggle(agent.id) },
                                 )
                             }
                         }
                         if (routines.isNotEmpty()) {
-                            item(key = "routines-header") {
+                            item(key = "routines-header", contentType = "header") {
                                 Text(
                                     text = "Scheduled Runs",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = colors.foregroundMuted,
-                                    modifier = Modifier.padding(top = 4.dp),
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .semantics { heading() },
                                 )
                             }
-                            items(routines, key = { it.id }) { routine ->
+                            items(routines, key = { it.id }, contentType = { "routine" }) { routine ->
                                 FleetRoutineCard(
                                     routine = routine,
-                                    isBusy = state.busyItemId == routine.id,
+                                    isBusy = state.busyItemId != null,
                                     onTogglePause = { viewModel.toggleRoutinePaused(routine.id) },
-                                    onTriggerNow = { viewModel.triggerRoutineNow(routine.id) },
+                                    onTriggerNow = { viewModel.requestTriggerRoutineNowConfirmation(routine.id) },
                                 )
                             }
                         }

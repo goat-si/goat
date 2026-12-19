@@ -2,8 +2,9 @@ package si.goat.mobile.ui.features.pairing
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,13 +26,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -41,7 +43,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
@@ -55,8 +62,6 @@ import si.goat.mobile.R
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.PairingInputMode
 import si.goat.mobile.core.PairingState
-import si.goat.mobile.ui.components.GoatFeedbackBanner
-import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -215,18 +220,34 @@ private fun PairingEntryCard(
                 )
             }
 
+            // Recessed borderless monochrome segmented track (PHIL-01: zero nested pill borders).
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.groupedCard)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 PairingInputMode.entries.forEach { mode ->
-                    GoatFilterPill(
-                        label = mode.label,
-                        selected = state.inputMode == mode,
-                        onClick = { onSelectMode(mode) },
-                    )
+                    val isSelected = state.inputMode == mode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = GoatTokens.MinTouchTarget)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isSelected) colors.primary else Color.Transparent)
+                            .semantics { selected = isSelected }
+                            .clickable(role = Role.Tab, onClick = { onSelectMode(mode) }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isSelected) colors.onPrimary else colors.foregroundMuted,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
 
@@ -283,13 +304,43 @@ private fun PairingEntryCard(
                 PairingState.Ready -> null
             }
             if (statusText != null) {
-                GoatFeedbackBanner(
-                    message = statusText,
-                    isDanger = state.feedbackIsError ||
-                        state.pairingState is PairingState.Failed ||
-                        state.pairingState is PairingState.AuthExpired,
-                    onDismiss = if (state.feedbackMessage != null) onDismissFeedback else null,
-                )
+                val isErrorStatus = state.feedbackIsError ||
+                    state.pairingState is PairingState.Failed ||
+                    state.pairingState is PairingState.AuthExpired
+                val statusContainer = if (isErrorStatus) colors.dangerSurface else colors.groupedCard
+                val statusContent = if (isErrorStatus) colors.danger else colors.foreground
+                // Borderless recessed inline status strip inside PairingEntryCard (PHIL-01).
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = statusContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = statusContent,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (state.feedbackMessage != null) {
+                            IconButton(
+                                onClick = onDismissFeedback,
+                                modifier = Modifier.size(GoatTokens.MinTouchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = statusContent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -320,13 +371,17 @@ private fun BuildIdentityCard(
             IdentityRow("Package", BuildConfig.APPLICATION_ID)
             IdentityRow("Channel", BuildConfig.GOAT_APP_CHANNEL)
             IdentityRow("Pen relay", penChannelName)
-            IdentityRow("Runtime", if (isPreviewDemoActive) "Interactive Preview Demo" else "Unbound core (M1-INT pending)")
+            IdentityRow("Runtime", if (isPreviewDemoActive) "Interactive Preview Demo" else "Unbound core")
 
             if (onTogglePreviewDemo != null) {
-                OutlinedButton(
+                Button(
                     onClick = onTogglePreviewDemo,
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.card,
+                        contentColor = colors.foreground,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(GoatTokens.MinTouchTarget),

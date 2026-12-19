@@ -20,7 +20,9 @@ import {
   CATALOG_METADATA_KEY,
   defaultHotShellKvStore,
   isDurableHotShellStorageAvailable,
+  isRustHotShellBackendActive,
   readStoredHubEnvironmentIdSync,
+  waitForRustHotShellReady,
   type HotShellKvStore,
 } from "../persistence/hot-shell-store";
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
@@ -221,12 +223,65 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
 
   const requireDurableLocalStore = Effect.fn("mobile.connectionStorage.requireDurableLocalStore")(
     function* () {
-      if (usingDefaultLocalStore && !isTestRuntime() && !isDurableHotShellStorageAvailable()) {
+      if (usingDefaultLocalStore) {
+        // Ensure any one-time legacy `goat-hot-shell.db` -> Rust `kv_entries` import and L0
+        // hydration have settled so steady-state catalog reads/writes hit Rust SQLite directly.
+        yield* Effect.promise(() => waitForRustHotShellReady());
+      }
+      if (
+        usingDefaultLocalStore &&
+        !isTestRuntime() &&
+        !isDurableHotShellStorageAvailable() &&
+        !isRustHotShellBackendActive()
+      ) {
         return yield* catalogError(
           "open",
           "Durable local catalog storage is unavailable; refusing ephemeral in-memory fallback.",
         );
       }
+    },
+  );
+
+  const readLocalMetadataRaw = Effect.fn("mobile.connectionStorage.readLocalMetadataRaw")(
+    function* () {
+      if (localStore.getStringAsync !== undefined) {
+        const readAsync = localStore.getStringAsync;
+        return yield* Effect.tryPromise({
+          try: () => readAsync(CATALOG_METADATA_KEY),
+          catch: (cause) => catalogError("load", cause),
+        });
+      }
+      return yield* Effect.try({
+        try: () => localStore.getStringSync(CATALOG_METADATA_KEY),
+        catch: (cause) => catalogError("load", cause),
+      });
+    },
+  );
+
+  const writeLocalMetadataRaw = Effect.fn("mobile.connectionStorage.writeLocalMetadataRaw")(
+    function* (encoded: string) {
+      if (localStore.setStringAsync !== undefined) {
+        const writeAsync = localStore.setStringAsync;
+        yield* Effect.tryPromise({
+          try: () => writeAsync(CATALOG_METADATA_KEY, encoded),
+          catch: (cause) => catalogError("save", cause),
+        });
+        return;
+      }
+      if (localStore.flushBatchAsync !== undefined) {
+        const flushAsync = localStore.flushBatchAsync;
+        yield* Effect.tryPromise({
+          try: () => flushAsync([[CATALOG_METADATA_KEY, encoded]]),
+          catch: (cause) => catalogError("save", cause),
+        });
+        return;
+      }
+      yield* Effect.try({
+        try: () => {
+          localStore.setStringSync(CATALOG_METADATA_KEY, encoded);
+        },
+        catch: (cause) => catalogError("save", cause),
+      });
     },
   );
 
@@ -272,12 +327,7 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
       remoteDpopEnvironmentIds: catalog.remoteDpopTokens.map((entry) => entry.environmentId),
       lastSeenByEnvironmentId: { ...lastSeenMap },
     };
-    yield* Effect.try({
-      try: () => {
-        localStore.setStringSync(CATALOG_METADATA_KEY, JSON.stringify(envelope));
-      },
-      catch: (cause) => catalogError("save", cause),
-    });
+    yield* writeLocalMetadataRaw(JSON.stringify(envelope));
   });
 
   const persistAllShardedSecrets = Effect.fn("mobile.connectionStorage.persistAllShardedSecrets")(
@@ -423,10 +473,7 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
       return cached.value;
     }
 
-    const localMetaRaw = yield* Effect.try({
-      try: () => localStore.getStringSync(CATALOG_METADATA_KEY),
-      catch: (cause) => catalogError("load", cause),
-    });
+    const localMetaRaw = yield* readLocalMetadataRaw();
     if (localMetaRaw !== null && localMetaRaw.trim() !== "") {
       const localEnvelope = parseMetadataEnvelope(localMetaRaw);
       if (localEnvelope === null) {
@@ -635,10 +682,7 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
           yield* syncDpopShards(previous.remoteDpopTokens, next.remoteDpopTokens);
 
           // Persist non-secret roster/routes/profiles/hub to fast local storage without touching Keychain.
-          const hasLocalMetadata = yield* Effect.try({
-            try: () => localStore.getStringSync(CATALOG_METADATA_KEY) !== null,
-            catch: (cause) => catalogError("load", cause),
-          });
+          const hasLocalMetadata = (yield* readLocalMetadataRaw()) !== null;
           if (metadataChanged(previous, next) || !hasLocalMetadata) {
             yield* persistLocalMetadata(next);
           }

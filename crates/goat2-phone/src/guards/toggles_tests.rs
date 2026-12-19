@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::guards::{DenylistPolicyGuard, ProtectedAppsConfig};
 use crate::protocol::{Platform, PolicyContext, PolicyDecision, PolicyGuard};
 
 fn android_flag_secure() -> Value {
@@ -49,13 +50,35 @@ fn toggles_default_off_and_follow_the_person() {
 }
 
 #[test]
-fn sensitive_app_policy_is_neutral_by_default_and_denylist_when_opted_in() {
+fn tier_a_denylist_follows_the_toggle_and_the_tier0_floor_never_does() {
     let toggles = Arc::new(PhoneGuardToggles::default());
-    let guard = ToggledPolicyGuard::new(Arc::clone(&toggles));
-    let wallet = ctx(Some("com.1password.android"), true);
-    assert_eq!(guard.evaluate(&wallet), PolicyDecision::Allow);
-    assert_eq!(guard.profile_name(), "neutral");
-    // Control grants and the known-foreground check still apply with the denylist off.
+    let mut owner = ProtectedAppsConfig::default();
+    owner.added.insert("com.example.mybank".to_owned());
+    let guard = DenylistPolicyGuard::with_owner_config(owner).gated_by(Arc::clone(&toggles));
+    // Built-in Tier A: Korean banking and an app #6466 added (Alipay).
+    let tier_a = ["viva.republica.toss", "com.eg.android.alipaygphone"];
+    // Tier 0 (password managers, authenticators, OS wallets) and the person's own additions stay
+    // denied either way.
+    let tier0 = [
+        "com.1password.android",
+        "com.apple.passwords",
+        "com.google.android.apps.authenticator2",
+        "com.example.mybank",
+    ];
+    for bundle in tier_a {
+        assert!(
+            !guard.is_denied(bundle),
+            "{bundle} allowed while blocking is off"
+        );
+        assert_eq!(
+            guard.evaluate(&ctx(Some(bundle), true)),
+            PolicyDecision::Allow
+        );
+    }
+    for bundle in tier0 {
+        assert!(guard.is_denied(bundle), "{bundle} is Tier 0");
+    }
+    // Control grants and the known-foreground check still apply with Tier A off.
     assert!(matches!(
         guard.evaluate(&ctx(Some("com.example.notes"), false)),
         PolicyDecision::Deny { code, .. } if code == "control_disabled"
@@ -65,24 +88,20 @@ fn sensitive_app_policy_is_neutral_by_default_and_denylist_when_opted_in() {
         PolicyDecision::Deny { code, .. } if code == "foreground_app_unknown"
     ));
     toggles.set_block_sensitive_apps(true);
-    assert!(matches!(
-        guard.evaluate(&wallet),
-        PolicyDecision::Deny { code, .. } if code == "hard_denied_app"
-    ));
-    assert!(matches!(
-        guard.evaluate(&ctx(None, true)),
-        PolicyDecision::Deny { code, .. } if code == "foreground_app_unknown"
-    ));
-    assert_eq!(guard.profile_name(), "denylist_sensitive");
+    for bundle in tier_a.iter().chain(tier0.iter()) {
+        assert!(
+            matches!(
+                guard.evaluate(&ctx(Some(bundle), true)),
+                PolicyDecision::Deny { code, .. } if code == "hard_denied_app"
+            ),
+            "{bundle} denied once opted in"
+        );
+    }
 }
 
 #[test]
-fn secondary_surface_denylist_follows_the_toggle() {
-    let toggles = Arc::new(PhoneGuardToggles::default());
-    let denylist = ToggledDenylist::new(Arc::clone(&toggles));
-    assert!(!denylist.is_denied("com.1password.android"));
-    toggles.set_block_sensitive_apps(true);
-    assert!(denylist.is_denied("com.1password.android"));
+fn an_ungated_denylist_keeps_tier_a_on() {
+    assert!(DenylistPolicyGuard::default_sensitive().is_denied("viva.republica.toss"));
 }
 
 #[test]

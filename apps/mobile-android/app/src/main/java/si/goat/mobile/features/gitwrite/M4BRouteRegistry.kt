@@ -44,8 +44,8 @@ enum class M4BRoute(
         domainKey = "memory",
         title = "Memory",
         subtitle = "Shared & bot memory, honest scan status & undo queue",
-        sfSymbol = "brain.head.profile",
-        androidIconToken = "Psychology",
+        sfSymbol = "archivebox",
+        androidIconToken = "Inventory2",
     ),
     MEDIA_STUDIO(
         routePath = "m4b/media-studio",

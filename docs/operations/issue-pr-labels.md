@@ -8,7 +8,7 @@ the taxonomy in `.github/scripts/triage-labels.cjs`.
 |---|---|---|
 | `issue-triage.yml` | issue opened, edited or reopened | type, area, OS and a priority hint |
 | `pr-labeler.yml` | `pull_request_target` (opened, edited, synchronize, reopened, ready, labeled, unlabeled) | type, area and OS |
-| `triage-rules.yml` | PRs that change the rules | runs the unit tests in `.github/scripts/*triage*.test.cjs` and `pr-labeler.test.cjs` |
+| `triage-rules.yml` | PRs that change the rules | runs the unit tests in `.github/scripts/*triage*.test.cjs`, `pr-labeler.test.cjs` and `pr-evidence.test.cjs` (`pr-evidence.yml` runs the default branch's rules through `pull_request_target`) |
 
 ## Taxonomy
 

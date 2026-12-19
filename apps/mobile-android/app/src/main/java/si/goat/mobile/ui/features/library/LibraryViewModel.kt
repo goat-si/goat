@@ -24,11 +24,14 @@ class LibraryViewModel(
 ) {
     private data class LocalLibraryState(
         val selectedSection: LibrarySectionId? = null,
+        val isPreviewDemoActive: Boolean = false,
         val confirmClearCacheVisible: Boolean = false,
         val feedbackMessage: String? = null,
     )
 
-    private val local = MutableStateFlow(LocalLibraryState())
+    private val local = MutableStateFlow(
+        LocalLibraryState(isPreviewDemoActive = isPreviewDemoActive),
+    )
 
     val uiState: StateFlow<LibraryUiState> = combine(
         coreClient.workspace,
@@ -45,7 +48,7 @@ class LibraryViewModel(
             preferences = prefs,
             cacheSummary = workspace.cacheSummary,
             cutoverState = cutover,
-            isPreviewDemoActive = isPreviewDemoActive,
+            isPreviewDemoActive = localState.isPreviewDemoActive,
             confirmClearCacheVisible = localState.confirmClearCacheVisible,
             feedbackMessage = localState.feedbackMessage,
         )
@@ -63,6 +66,10 @@ class LibraryViewModel(
             isPreviewDemoActive = isPreviewDemoActive,
         ),
     )
+
+    fun setPreviewDemoActive(active: Boolean) {
+        local.update { it.copy(isPreviewDemoActive = active) }
+    }
 
     fun selectSection(sectionId: LibrarySectionId) {
         local.update {

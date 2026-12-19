@@ -3,12 +3,14 @@ package si.goat.mobile.ui.features.threads
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,25 +37,21 @@ fun ThreadsScreen(
     coreClient: GoatCoreClient,
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
+    viewModel: ThreadsViewModel? = null,
     modifier: Modifier = Modifier,
 ) {
-    val vmScope = remember(coreClient) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    }
-    DisposableEffect(vmScope) {
-        onDispose { vmScope.cancel() }
-    }
-    val viewModel = remember(coreClient, vmScope) {
-        ThreadsViewModel(coreClient = coreClient, scope = vmScope)
-    }
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val activeViewModel = viewModel ?: rememberLocalThreadsViewModel(coreClient)
+    val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
 
     if (state.allThreads.isEmpty()) {
         ThreadsEmptyState(
             connectionState = state.connectionState,
             isLoading = state.isLoading,
+            feedbackMessage = state.feedbackMessage,
+            onDismissFeedback = activeViewModel::dismissFeedback,
             onOpenPairing = onOpenPairing,
+            onRetry = activeViewModel::refresh,
             modifier = modifier,
         )
         return
@@ -69,12 +67,25 @@ fun ThreadsScreen(
         item(key = "threads-filters", contentType = "filters") {
             ThreadsFilterHeader(
                 state = state,
-                onSearchChange = viewModel::updateSearchQuery,
-                onSelectGrouping = viewModel::setGroupingMode,
-                onSelectStatus = viewModel::setStatusFilter,
-                onSelectMachine = viewModel::selectMachine,
-                onToggleOwnedOnly = viewModel::toggleOwnedAgentsOnly,
+                onSearchChange = activeViewModel::updateSearchQuery,
+                onSelectGrouping = activeViewModel::setGroupingMode,
+                onSelectStatus = activeViewModel::setStatusFilter,
+                onSelectMachine = activeViewModel::selectMachine,
+                onToggleOwnedOnly = activeViewModel::toggleOwnedAgentsOnly,
             )
+        }
+
+        val connectionBanner = resolveThreadsConnectionBanner(state.connectionState)
+        if (connectionBanner != null) {
+            item(key = "threads-connection-banner", contentType = "connection-banner") {
+                GoatFeedbackBanner(
+                    message = connectionBanner.message,
+                    isWarning = connectionBanner.isWarning,
+                    isDanger = connectionBanner.isDanger,
+                    actionLabel = connectionBanner.actionLabel,
+                    onAction = activeViewModel::refresh,
+                )
+            }
         }
 
         val undo = state.undoArchive
@@ -84,8 +95,8 @@ fun ThreadsScreen(
                 GoatFeedbackBanner(
                     message = "$verb \"${undo.title}\".",
                     actionLabel = "Undo",
-                    onAction = viewModel::undoLastArchiveChange,
-                    onDismiss = viewModel::dismissUndoArchive,
+                    onAction = activeViewModel::undoLastArchiveChange,
+                    onDismiss = activeViewModel::dismissUndoArchive,
                 )
             }
         }
@@ -95,7 +106,7 @@ fun ThreadsScreen(
                 GoatFeedbackBanner(
                     message = state.feedbackMessage.orEmpty(),
                     isWarning = true,
-                    onDismiss = viewModel::dismissFeedback,
+                    onDismiss = activeViewModel::dismissFeedback,
                 )
             }
         }
@@ -111,7 +122,7 @@ fun ThreadsScreen(
                     },
                     detail = "Adjust search terms, machine selection, or status filters to see other threads.",
                     primaryLabel = if (state.hasActiveFilters) "Reset filters" else null,
-                    onPrimaryClick = if (state.hasActiveFilters) viewModel::resetFilters else null,
+                    onPrimaryClick = if (state.hasActiveFilters) activeViewModel::resetFilters else null,
                 )
             }
         } else if (state.groupingMode == ThreadGroupingMode.BY_PROJECT) {
@@ -130,8 +141,8 @@ fun ThreadsScreen(
                     ThreadRowCard(
                         thread = thread,
                         onClick = { onOpenThread(thread.id) },
-                        onTogglePin = { viewModel.togglePin(thread.id) },
-                        onSetArchived = { archived -> viewModel.setArchived(thread, archived) },
+                        onTogglePin = { activeViewModel.togglePin(thread.id) },
+                        onSetArchived = { archived -> activeViewModel.setArchived(thread, archived) },
                     )
                 }
             }
@@ -144,8 +155,8 @@ fun ThreadsScreen(
                 ThreadRowCard(
                     thread = thread,
                     onClick = { onOpenThread(thread.id) },
-                    onTogglePin = { viewModel.togglePin(thread.id) },
-                    onSetArchived = { archived -> viewModel.setArchived(thread, archived) },
+                    onTogglePin = { activeViewModel.togglePin(thread.id) },
+                    onSetArchived = { archived -> activeViewModel.setArchived(thread, archived) },
                 )
             }
         }
@@ -154,7 +165,7 @@ fun ThreadsScreen(
             item(key = "threads-load-more", contentType = "load-more") {
                 LoadMoreThreadsButton(
                     isLoading = state.isLoadingMore,
-                    onClick = viewModel::loadMore,
+                    onClick = activeViewModel::loadMore,
                 )
             }
         }
@@ -162,27 +173,44 @@ fun ThreadsScreen(
 }
 
 @Composable
+private fun rememberLocalThreadsViewModel(coreClient: GoatCoreClient): ThreadsViewModel {
+    val vmScope = remember(coreClient) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    DisposableEffect(vmScope) {
+        onDispose { vmScope.cancel() }
+    }
+    return remember(coreClient, vmScope) {
+        ThreadsViewModel(coreClient = coreClient, scope = vmScope)
+    }
+}
+
+@Composable
 private fun ThreadsEmptyState(
     connectionState: CoreConnectionState,
     isLoading: Boolean,
+    feedbackMessage: String?,
+    onDismissFeedback: () -> Unit,
     onOpenPairing: () -> Unit,
+    onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val headline = when {
-        isLoading -> "Loading threads"
-        connectionState is CoreConnectionState.Unbound -> "Threads ready for M1-INT core"
-        connectionState is CoreConnectionState.Connected -> "No threads in ${connectionState.environmentName}"
-        connectionState is CoreConnectionState.AuthExpired -> "Session expired"
-        connectionState is CoreConnectionState.Error -> "Connection interrupted"
-        else -> "Connect a host to view threads"
-    }
-    val body = when {
-        isLoading -> "Fetching recent conversations across paired environments."
-        connectionState is CoreConnectionState.Unbound -> connectionState.reason
-        connectionState is CoreConnectionState.AuthExpired -> connectionState.message
-        connectionState is CoreConnectionState.Error -> connectionState.message
-        else -> "Pair a desktop machine or sign in to resume recent conversations and queued runs."
+    val presentation = resolveThreadsEmptyPresentation(
+        connectionState = connectionState,
+        isLoading = isLoading,
+    )
+    val pairLabel = stringResource(R.string.action_pair_machine)
+    val (primaryLabel, onPrimaryClick, secondaryLabel, onSecondaryClick) = when {
+        presentation.showRetry && presentation.showPairing && presentation.retryIsPrimary ->
+            ThreadsActionSlots("Retry", onRetry, pairLabel, onOpenPairing)
+        presentation.showRetry && presentation.showPairing ->
+            ThreadsActionSlots(pairLabel, onOpenPairing, "Retry", onRetry)
+        presentation.showRetry ->
+            ThreadsActionSlots("Retry", onRetry, null, null)
+        presentation.showPairing ->
+            ThreadsActionSlots(pairLabel, onOpenPairing, null, null)
+        else -> ThreadsActionSlots(null, null, null, null)
     }
 
     Box(
@@ -192,13 +220,31 @@ private fun ThreadsEmptyState(
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        GoatStateCard(
-            icon = Icons.Outlined.Forum,
-            headline = headline,
-            detail = body,
-            primaryLabel = if (isLoading) null else stringResource(R.string.action_pair_machine),
-            onPrimaryClick = if (isLoading) null else onOpenPairing,
-            isLoading = isLoading,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (feedbackMessage != null) {
+                GoatFeedbackBanner(
+                    message = feedbackMessage,
+                    isWarning = true,
+                    onDismiss = onDismissFeedback,
+                )
+            }
+            GoatStateCard(
+                icon = if (presentation.isError) Icons.Outlined.ErrorOutline else Icons.Outlined.Forum,
+                headline = presentation.headline,
+                detail = presentation.detail,
+                primaryLabel = primaryLabel,
+                onPrimaryClick = onPrimaryClick,
+                secondaryLabel = secondaryLabel,
+                onSecondaryClick = onSecondaryClick,
+                isLoading = presentation.isLoading,
+            )
+        }
     }
 }
+
+private data class ThreadsActionSlots(
+    val primaryLabel: String?,
+    val onPrimaryClick: (() -> Unit)?,
+    val secondaryLabel: String?,
+    val onSecondaryClick: (() -> Unit)?,
+)

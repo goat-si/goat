@@ -19,10 +19,15 @@ import androidx.compose.ui.unit.sp
  * Design invariants:
  * - Neutral chrome, semantic color only: primary CTAs, selected pills, tabs, and switches stay
  *   theme-relative ink (`#0D0D0D` light / `#ECECEC` dark).
- * - Hue is reserved strictly for focus/links (`#0169CC`/`#339CFF`), status (`attention`,
+ * - Hue is reserved strictly for focus/links (`#115EA6`/`#339CFF`), status (`attention`,
  *   `statusOnline`, `warning`, `danger`), and PR state badges.
- * - Flat opaque surfaces: zero gradients on cards, zero one-sided accent stripes, and zero pure
- *   `#000000` dark canvas (`#181818` screen, `#212121` card, `#2C2C2C` groupedCard, `#2F2F2F` border).
+ * - Recessed Precision surfaces (DESIGN.md §2.1, §10.2): the screen is the recessed well and cards
+ *   rest on it. Dark: `#0B0B0D` obsidian well, `#141418` card, `#1C1C22` subtle surface,
+ *   `#26262E` hairline. Light: `#F1F2F4` porcelain well, `#FFFFFF` card, `#E8EAEE` subtle
+ *   surface, `#D8DCE3` hairline. Never pure `#000000`.
+ * - Flat opaque surfaces: zero gradients on cards and zero one-sided accent stripes.
+ * - Every text token keeps WCAG AA (>= 4.5:1) on screen, card and groupedCard, and every control
+ *   token keeps >= 3:1 (RecessedPrecisionTokensTest).
  */
 @Immutable
 data class GoatColorTokens(
@@ -150,29 +155,37 @@ object GoatTokens {
     val LightPrimaryInk = Color(0xFF0D0D0D)
     val DarkPrimaryInk = Color(0xFFECECEC)
 
-    val DarkScreen = Color(0xFF181818)
-    val DarkCard = Color(0xFF212121)
-    val DarkGroupedCard = Color(0xFF2C2C2C)
-    val DarkBorder = Color(0xFF2F2F2F)
+    // Recessed Precision dark: obsidian well -> card -> subtle surface -> hairline.
+    val DarkScreen = Color(0xFF0B0B0D)
+    val DarkCard = Color(0xFF141418)
+    val DarkGroupedCard = Color(0xFF1C1C22)
+    val DarkBorder = Color(0xFF26262E)
 
-    val LightScreen = Color(0xFFFFFFFF)
-    val LightCard = Color(0xFFF7F7F7)
-    val LightGroupedCard = Color(0xFFF1F2F4)
-    val LightBorder = Color(0xFFE4E4E7)
+    // Recessed Precision light: porcelain well with pure white cards resting in it.
+    val LightScreen = Color(0xFFF1F2F4)
+    val LightCard = Color(0xFFFFFFFF)
+    val LightGroupedCard = Color(0xFFE8EAEE)
+    val LightBorder = Color(0xFFD8DCE3)
 
-    val LightFocus = Color(0xFF0169CC)
+    // DESIGN.md §2.2 --signal-needs (light) keeps >= 4.5:1 on the #E8EAEE subtle surface.
+    val LightFocus = Color(0xFF115EA6)
     val DarkFocus = Color(0xFF339CFF)
 
-    val LightAttention = Color(0xFFB45309)
+    // DESIGN.md §2.2 --signal-warning / --signal-success (light) for AA on the porcelain well.
+    val LightAttention = Color(0xFF9A4708)
     val DarkAttention = Color(0xFFFBBF24)
 
-    val LightStatusOnline = Color(0xFF059669)
+    val LightStatusOnline = Color(0xFF0F6D43)
     val DarkStatusOnline = Color(0xFF34D399)
 
     val LightDanger = Color(0xFFC10007)
     val LightPrMerged = Color(0xFF7C3AED)
-    val LightPrDraft = Color(0xFF6B7280)
+    val LightPrDraft = Color(0xFF555E6B)
     val DarkPrDraft = Color(0xFFA8A8A8)
+
+    // DESIGN.md §2.2 --fg-faint (light); dark tertiary stays neutral grey.
+    val LightTertiaryInk = Color(0xFF555E6B)
+    val DarkTertiaryInk = Color(0xFF8A8A93)
 
     val LightColors = GoatColorTokens(
         isDark = false,
@@ -180,47 +193,47 @@ object GoatTokens {
         card = LightCard,
         groupedCard = LightGroupedCard,
         border = LightBorder,
-        divider = Color(0xFFEAECEF),
-        navSurface = Color(0xFFF3F4F6),
-        navSelectedIndicator = Color(0xFFE4E6EB),
+        divider = Color(0xFFE2E5EA),
+        navSurface = Color(0xFFF6F6F8),
+        navSelectedIndicator = Color(0xFFE0E4EB),
         foreground = LightPrimaryInk,
         foregroundMuted = Color(0xFF4B5563),
-        foregroundTertiary = Color(0xFF6B7280),
+        foregroundTertiary = LightTertiaryInk,
         primary = LightPrimaryInk,
         onPrimary = Color(0xFFFFFFFF),
-        secondarySurface = Color(0xFFEDEEF1),
+        secondarySurface = LightGroupedCard,
         onSecondarySurface = LightPrimaryInk,
         switchActiveTrack = LightPrimaryInk,
         switchActiveThumb = Color(0xFFFFFFFF),
-        switchInactiveTrack = Color(0xFFE4E4E7),
+        switchInactiveTrack = LightBorder,
         switchInactiveThumb = Color(0xFF52525B),
         focus = LightFocus,
         link = LightFocus,
         attention = LightAttention,
-        attentionSurface = Color(0x1FB45309),
+        attentionSurface = Color(0x1F9A4708),
         statusOnline = LightStatusOnline,
-        statusOnlineSurface = Color(0x1A059669),
+        statusOnlineSurface = Color(0x1A0F6D43),
         warning = LightAttention,
         warningSurface = Color(0xFFFEF3E2),
-        warningBorder = Color(0x52B45309),
+        warningBorder = Color(0x529A4708),
         danger = LightDanger,
         dangerSurface = Color(0xFFFDECEC),
         dangerBorder = Color(0x52C10007),
         prOpen = LightStatusOnline,
-        prOpenSurface = Color(0x1A059669),
+        prOpenSurface = Color(0x1A0F6D43),
         prClosed = LightDanger,
         prClosedSurface = Color(0x1AC10007),
         prMerged = LightPrMerged,
         prMergedSurface = Color(0x1A7C3AED),
         prDraft = LightPrDraft,
-        prDraftSurface = Color(0x1A6B7280),
+        prDraftSurface = Color(0x1A555E6B),
         diffAddForeground = Color(0xFF047857),
         diffAddSurface = Color(0xFFECFDF5),
         diffRemoveForeground = Color(0xFFB91C1C),
         diffRemoveSurface = Color(0xFFFEF2F2),
         diffHunkForeground = Color(0xFF0169CC),
         diffHunkSurface = Color(0xFFEFF6FF),
-        terminalCanvas = Color(0xFF181818),
+        terminalCanvas = Color(0xFF16171A),
         terminalForeground = Color(0xFFECECEC),
         terminalMuted = Color(0xFFA3A3A3),
     )
@@ -231,12 +244,12 @@ object GoatTokens {
         card = DarkCard,
         groupedCard = DarkGroupedCard,
         border = DarkBorder,
-        divider = Color(0xFF282828),
-        navSurface = Color(0xFF1E1E1E),
-        navSelectedIndicator = Color(0xFF303030),
+        divider = Color(0xFF1F1F26),
+        navSurface = Color(0xFF101013),
+        navSelectedIndicator = Color(0xFF2A2A33),
         foreground = DarkPrimaryInk,
         foregroundMuted = Color(0xFFA8A8A8),
-        foregroundTertiary = Color(0xFF7D7D7D),
+        foregroundTertiary = DarkTertiaryInk,
         primary = DarkPrimaryInk,
         onPrimary = DarkScreen,
         secondarySurface = DarkGroupedCard,
@@ -271,7 +284,7 @@ object GoatTokens {
         diffRemoveSurface = Color(0xFF30181A),
         diffHunkForeground = Color(0xFF60A5FA),
         diffHunkSurface = Color(0xFF192433),
-        terminalCanvas = Color(0xFF141414),
+        terminalCanvas = Color(0xFF101013),
         terminalForeground = Color(0xFFECECEC),
         terminalMuted = Color(0xFFA3A3A3),
     )

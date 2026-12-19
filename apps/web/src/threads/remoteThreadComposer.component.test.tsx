@@ -4,8 +4,9 @@
 // uploads to this machine as a draft, and the send carries it to the thread's machine (the host forwards the bytes).
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { resetNewThreadWorkspace } from "../surfaces.ts";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "../surfaces.ts";
+import { selectCodexModel } from "./testSelectModel.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: { data: readonly unknown[]; renderItem: (info: { item: unknown; index: number }) => React.ReactNode }) => (
@@ -25,6 +26,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
+import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "../providers/wire.ts";
 
@@ -46,6 +48,7 @@ const origRAF = globalThis.requestAnimationFrame;
 const origRO = globalThis.ResizeObserver;
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
 const origMatchMedia = window.matchMedia;
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 beforeEach(() => {
   window.localStorage.clear();
   resetNewThreadWorkspace();
@@ -214,6 +217,70 @@ it("a remote thread's attach button uploads the file to this machine as a draft 
     expect(send.attachments).toEqual([{ type: "file", id: "att_draft1", name: "Report.pdf", mimeType: "application/pdf", sizeBytes: file.size }]);
     expect(toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
   } finally {
+    targetNewThreadMachine(null);
+    vi.unstubAllGlobals();
+    AcceptingXhr.posted = [];
+  }
+});
+
+it("starting a new thread on a remote machine uploads draft attachments and sends start_thread with machine and attachments (including attachments-only)", async () => {
+  vi.stubGlobal("XMLHttpRequest", AcceptingXhr);
+  try {
+    const transport = new ScriptedTransport();
+    transport.uploadHttpBase = "http://paired.test";
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const port = hostProviderPort(client);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    cleanup = () => { act(() => { targetNewThreadMachine(null); port.dispose(); root.unmount(); }); host.remove(); client.close(); };
+    act(() => root.render(
+      <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-04T00:01:00Z") }}>
+        <ProvidersProvider port={port}><ThreadColumn card={null} onStarted={vi.fn()} /></ProvidersProvider>
+      </HostProvider>,
+    ));
+    const providersSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_providers" }> => f.type === "subscribe_providers");
+    const entries = demoProviderEntries("2026-12-04T00:00:00Z");
+    act(() => transport.emit({ type: "providers", subId: providersSub!.subId, providers: entries }));
+    act(() => targetNewThreadMachine(MACHINE));
+    act(() => setRemoteNewThreadOptions(MACHINE, [], entries, []));
+    const options = transport.sent.find((f) => f.type === "get_machine_new_thread_options") as (ClientFrame & { reqId: string }) | undefined;
+    if (options) {
+      await act(async () => {
+        transport.emit({ type: "command_result", reqId: options.reqId, ok: true, value: { machineNewThreadOptions: { projects: [], providers: entries, worktreeProjectIds: [] } } } as unknown as HostFrame);
+        await Promise.resolve();
+      });
+    }
+    selectCodexModel(host);
+    const fileInput = host.querySelector<HTMLInputElement>('[data-composer-attach="true"] input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    const file = new File(["%PDF-1.7 first-turn"], "FirstTurn.pdf", { type: "application/pdf" });
+    Object.defineProperty(fileInput!, "files", { value: [file], configurable: true });
+    await act(async () => { fileInput!.dispatchEvent(new Event("change", { bubbles: true })); await Promise.resolve(); });
+    const create = await vi.waitFor(() => {
+      const frame = transport.sent.find((f) => f.type === "create_attachment_upload_url") as (ClientFrame & { reqId: string; threadId?: string }) | undefined;
+      if (!frame) throw new Error("no draft upload yet");
+      return frame;
+    });
+    expect(create.threadId).toBeUndefined();
+    await act(async () => {
+      transport.emit({ type: "command_result", reqId: create.reqId, ok: true, value: { attachmentUpload: { attachmentId: "att_start1", relativeUrl: "/api/attachments/upload/.draft.att_start1.tok", expiresAt: Date.now() + 600_000 } } } as unknown as HostFrame);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => { if (!AcceptingXhr.posted.includes("http://paired.test/api/attachments/upload/.draft.att_start1.tok")) throw new Error("not posted"); });
+    const textbox = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+    const startFrame = await vi.waitFor(async () => {
+      await act(async () => { textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+      const frame = transport.sent.find((f): f is Extract<ClientFrame, { type: "start_thread" }> => f.type === "start_thread");
+      if (!frame) throw new Error("start_thread not sent yet");
+      return frame;
+    });
+    expect(startFrame.machine).toEqual(MACHINE);
+    expect(startFrame.text).toBe("");
+    expect(startFrame.attachments).toEqual([{ type: "file", id: "att_start1", name: "FirstTurn.pdf", mimeType: "application/pdf", sizeBytes: file.size }]);
+    expect(toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+  } finally {
+    targetNewThreadMachine(null);
     vi.unstubAllGlobals();
     AcceptingXhr.posted = [];
   }

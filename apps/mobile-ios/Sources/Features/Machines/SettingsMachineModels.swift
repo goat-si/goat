@@ -1,0 +1,351 @@
+import Foundation
+
+/// A paired machine for the Machines page, mapped from MachineSummary.
+/// ConnectionEnvironmentRow shows the label, address, and status
+/// (apps/mobile/src/features/connection/ConnectionEnvironmentRow.tsx:155-199).
+public struct SettingsMachineRecord: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var label: String
+    public var hostAddress: String
+    public var status: MachineConnectionStatus
+
+    public init(id: String, label: String, hostAddress: String = "", status: MachineConnectionStatus) {
+        self.id = id
+        self.label = label
+        self.hostAddress = hostAddress
+        self.status = status
+    }
+
+    /// Online and degraded count as connected, matching SettingsHubMachine.init(summary:).
+    /// Auth expired is the connection error the hub already flags.
+    public init(summary: MachineSummary) {
+        self.init(id: summary.id, label: summary.name, hostAddress: summary.hostAddress, status: summary.status)
+    }
+
+    public var isOnline: Bool { status == .online || status == .degraded }
+
+    /// connectionStatusText (packages/client-runtime/src/connection/presentation.ts:193-214).
+    /// Degraded has no RN phase; the hub treats it as connected, so the row says Connected.
+    public var statusText: String {
+        switch status {
+        case .online, .degraded: "Connected"
+        case .connecting: "Connecting..."
+        case .offline: "Offline"
+        case .authExpired: "Connection failed"
+        }
+    }
+}
+
+public struct SettingsMachineRowModel: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var label: String
+    public var address: String
+    public var statusText: String
+    public var showsHubBadge: Bool
+    public var accessibilityLabel: String
+
+    public init(id: String, label: String, address: String, statusText: String, showsHubBadge: Bool, accessibilityLabel: String) {
+        self.id = id
+        self.label = label
+        self.address = address
+        self.statusText = statusText
+        self.showsHubBadge = showsHubBadge
+        self.accessibilityLabel = accessibilityLabel
+    }
+}
+
+public struct SettingsMachineRemovePrompt: Equatable, Sendable {
+    public var machineID: String
+    public var title: String
+    public var message: String
+    public var cancelTitle: String
+    public var confirmTitle: String
+
+    public init(machineID: String, title: String, message: String, cancelTitle: String, confirmTitle: String) {
+        self.machineID = machineID
+        self.title = title
+        self.message = message
+        self.cancelTitle = cancelTitle
+        self.confirmTitle = confirmTitle
+    }
+}
+
+public enum SettingsMachineRemoval {
+    /// Non-relay confirm (use-remote-environment-registry.ts:235-239).
+    /// Dependents text needs a catalog this client does not have, so that paragraph stays empty.
+    public static func prompt(for machine: SettingsMachineRecord) -> SettingsMachineRemovePrompt {
+        SettingsMachineRemovePrompt(
+            machineID: machine.id,
+            title: "Remove from this device?",
+            message: "Forget \(machine.label) and its cached threads on this device. Switch it off instead to keep it saved.",
+            cancelTitle: "Cancel",
+            confirmTitle: "Remove"
+        )
+    }
+}
+
+public enum SettingsMachineCopy {
+    public static let emptyTitle = "No machine paired"
+    public static let emptyDetail = "Pair this phone with a computer running GOAT to reach its bots, threads, and approvals here."
+    public static let pair = "Pair a machine"
+    public static let change = "Change machine"
+    public static let hubBadge = "Hub"
+    public static let hubCopy = "Always-on primary machine that coordinates your fleet, mobile sync, and bots."
+    public static let noHub = "No Hub selected"
+    public static let advanced = "Advanced"
+    public static let pairAnother = "Pair another machine"
+    public static let tryAgain = "Try again"
+    public static let missing = "This environment is no longer saved on this device."
+    public static let connectBeforeHub = "Connect this machine before setting it as Hub."
+    public static let manageWhenDisconnected = "Connect this environment to manage it."
+    public static let currentHub = "Current Hub"
+    public static let secondary = "Secondary machine"
+    public static let sleepNote = "Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server."
+    public static let routingTitle = "Pull request routing"
+    public static let routingFooter = "Choose environments you trust to share PR data and use each other's source control access. Enable both environments. This applies only to this client."
+    public static let routingSaveTitle = "Could not save pull request routing permission"
+    public static let routingSaveMessage = "Try again before leaving this screen."
+    public static let executionFailed = "The computer did not save the setting."
+    public static let resetLastUsed = "Reset to Last used"
+    public static let lastUsedID = "last"
+}
+
+enum SettingsSleepProne {
+    /// isSleepProneMachine with no machine kind (packages/goat2-client/src/hubPolicy.ts:9-41).
+    private static let pattern: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\b(macbook|laptop|notebook|thinkpad|xps|ultrabook|surface\s*laptop|chromebook|zenbook|gram)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    static func matches(_ label: String) -> Bool {
+        guard let pattern else { return false }
+        let range = NSRange(label.startIndex..., in: label)
+        return pattern.firstMatch(in: label, range: range) != nil
+    }
+}
+
+public struct SettingsHubRolePresentation: Equatable, Sendable {
+    public var heading: String
+    public var showsBadge: Bool
+    public var copy: String
+    public var sleepNote: String?
+    public var disabledReason: String?
+    /// There is no native hub store. The first machine stays the hub, so Set as Hub is not offered.
+    public var showsSetAsHubButton: Bool
+    public var canSetAsHub: Bool
+
+    public init(heading: String, showsBadge: Bool, copy: String, sleepNote: String?, disabledReason: String?, showsSetAsHubButton: Bool, canSetAsHub: Bool) {
+        self.heading = heading
+        self.showsBadge = showsBadge
+        self.copy = copy
+        self.sleepNote = sleepNote
+        self.disabledReason = disabledReason
+        self.showsSetAsHubButton = showsSetAsHubButton
+        self.canSetAsHub = canSetAsHub
+    }
+}
+
+public enum SettingsHubRoleDerivation {
+    /// evaluateMobileHubCandidate (packages/goat2-client/src/hubPolicy.ts:336-367) using only MachineSummary.
+    /// Enabled is assumed (no enabled flag). Outdated is assumed false (no server-update flag). Hub is the first machine.
+    public static func presentation(machine: SettingsMachineRecord, machines: [SettingsMachineRecord]) -> SettingsHubRolePresentation {
+        let isCurrent = machines.first?.id == machine.id
+        let canSet = !isCurrent && machine.isOnline
+        let reason: String? = isCurrent || canSet ? nil : SettingsMachineCopy.connectBeforeHub
+        let sleep = !isCurrent && canSet && SettingsSleepProne.matches(machine.label) ? SettingsMachineCopy.sleepNote : nil
+        return SettingsHubRolePresentation(
+            heading: isCurrent ? SettingsMachineCopy.currentHub : SettingsMachineCopy.secondary,
+            showsBadge: isCurrent,
+            copy: SettingsMachineCopy.hubCopy,
+            sleepNote: sleep,
+            disabledReason: reason,
+            showsSetAsHubButton: false,
+            canSetAsHub: canSet
+        )
+    }
+}
+
+public struct SettingsNotice: Equatable, Sendable {
+    public var title: String
+    public var message: String
+    public init(title: String, message: String) {
+        self.title = title
+        self.message = message
+    }
+}
+
+public enum SettingsPullRequestRoutingPermission: String, Equatable, Sendable, CaseIterable {
+    case off
+    case read
+    case readWrite = "read-write"
+
+    /// PullRequestRoutingSettings.tsx:48-64.
+    public var label: String {
+        switch self {
+        case .off: "Off"
+        case .read: "Read PRs"
+        case .readWrite: "Read and act"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .off: "Keep source control requests on this environment."
+        case .read: "Share PR data with other enabled environments."
+        case .readWrite: "Actions may use broader source control permissions than the original environment."
+        }
+    }
+}
+
+public struct SettingsPullRequestRoutingMachine: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var label: String
+    public var subtitle: String
+    public var permission: SettingsPullRequestRoutingPermission
+    public var canSave: Bool
+
+    public init(id: String, label: String, subtitle: String, permission: SettingsPullRequestRoutingPermission, canSave: Bool) {
+        self.id = id
+        self.label = label
+        self.subtitle = subtitle
+        self.permission = permission
+        self.canSave = canSave
+    }
+}
+
+public struct SettingsPullRequestRoutingOption: Equatable, Identifiable, Sendable {
+    public var id: SettingsPullRequestRoutingPermission
+    public var label: String
+    public var detail: String
+    public var selected: Bool
+    public var enabled: Bool
+
+    public init(id: SettingsPullRequestRoutingPermission, label: String, detail: String, selected: Bool, enabled: Bool) {
+        self.id = id
+        self.label = label
+        self.detail = detail
+        self.selected = selected
+        self.enabled = enabled
+    }
+}
+
+public struct SettingsPullRequestRoutingRow: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var label: String
+    public var subtitle: String
+    public var valueLabel: String
+    public var expanded: Bool
+    public var accessibilityLabel: String
+    public var options: [SettingsPullRequestRoutingOption]
+
+    public init(id: String, label: String, subtitle: String, valueLabel: String, expanded: Bool, accessibilityLabel: String, options: [SettingsPullRequestRoutingOption]) {
+        self.id = id
+        self.label = label
+        self.subtitle = subtitle
+        self.valueLabel = valueLabel
+        self.expanded = expanded
+        self.accessibilityLabel = accessibilityLabel
+        self.options = options
+    }
+}
+
+public struct SettingsPullRequestRoutingPresentation: Equatable, Sendable {
+    public var title: String
+    public var rows: [SettingsPullRequestRoutingRow]
+    public var footer: String
+
+    public init(title: String, rows: [SettingsPullRequestRoutingRow], footer: String) {
+        self.title = title
+        self.rows = rows
+        self.footer = footer
+    }
+}
+
+public struct SettingsHostExecutionChoice: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var label: String
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
+public struct SettingsHostExecutionSnapshot: Equatable, Sendable {
+    public var localName: String
+    public var canWrite: Bool
+    public var supportsChoice: Bool
+    public var selectedID: String?
+    public var choices: [SettingsHostExecutionChoice]
+
+    public init(localName: String, canWrite: Bool, supportsChoice: Bool, selectedID: String?, choices: [SettingsHostExecutionChoice]) {
+        self.localName = localName
+        self.canWrite = canWrite
+        self.supportsChoice = supportsChoice
+        self.selectedID = selectedID
+        self.choices = choices
+    }
+}
+
+public struct SettingsHostExecutionPresentation: Equatable, Sendable {
+    public var title: String
+    public var updateMessage: String?
+    public var selectedID: String?
+    public var choices: [SettingsHostExecutionChoice]
+    public var showsReset: Bool
+    public var resetTitle: String
+    public var failureMessage: String?
+    public var disabled: Bool
+
+    public init(title: String, updateMessage: String?, selectedID: String?, choices: [SettingsHostExecutionChoice], showsReset: Bool, resetTitle: String, failureMessage: String?, disabled: Bool) {
+        self.title = title
+        self.updateMessage = updateMessage
+        self.selectedID = selectedID
+        self.choices = choices
+        self.showsReset = showsReset
+        self.resetTitle = resetTitle
+        self.failureMessage = failureMessage
+        self.disabled = disabled
+    }
+}
+
+@MainActor
+public protocol SettingsMachinesClienting: AnyObject {
+    func loadMachines() async throws -> [SettingsMachineRecord]
+    func removeMachine(id: String) async throws
+    func reconnectMachine(id: String) async throws -> SettingsMachineRecord
+}
+
+@MainActor
+public protocol SettingsPullRequestRoutingServing: AnyObject {
+    func load() async throws -> [SettingsPullRequestRoutingMachine]
+    func save(environmentID: String, permission: SettingsPullRequestRoutingPermission) async throws
+}
+
+@MainActor
+public protocol SettingsHostExecutionMachineServing: AnyObject {
+    /// Nil hides the section, as HostExecutionMachineSetting returns null without primary settings (HostExecutionMachineSetting.tsx:14).
+    func load() async throws -> SettingsHostExecutionSnapshot?
+    func save(machineID: String) async throws -> Bool
+}
+
+/// Workspace snapshot machines. removeMachine and reconnectMachine are the client calls this page can make.
+@MainActor
+public final class GoatCoreMachinesClient: SettingsMachinesClienting {
+    private let client: any GoatCoreClientProtocol
+
+    public init(client: any GoatCoreClientProtocol) {
+        self.client = client
+    }
+
+    public func loadMachines() async throws -> [SettingsMachineRecord] {
+        try await client.loadWorkspaceSnapshot().machines.map(SettingsMachineRecord.init(summary:))
+    }
+
+    public func removeMachine(id: String) async throws {
+        _ = try await client.removeMachine(id: id)
+    }
+
+    public func reconnectMachine(id: String) async throws -> SettingsMachineRecord {
+        SettingsMachineRecord(summary: try await client.reconnectMachine(id: id))
+    }
+}

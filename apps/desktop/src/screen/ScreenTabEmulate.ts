@@ -57,7 +57,14 @@ function parseViewport(raw: unknown): EmulatedViewport | null {
   if (!isPlainObject(raw) || Object.keys(raw).some((key) => !VIEWPORT_KEYS.has(key))) return null;
   const { width, height, deviceScaleFactor, isMobile, hasTouch } = raw;
   if (!edge(width) || !edge(height)) return null;
-  if (deviceScaleFactor !== undefined && (typeof deviceScaleFactor !== "number" || !Number.isFinite(deviceScaleFactor) || deviceScaleFactor < 0.5 || deviceScaleFactor > 4)) return null;
+  if (
+    deviceScaleFactor !== undefined &&
+    (typeof deviceScaleFactor !== "number" ||
+      !Number.isFinite(deviceScaleFactor) ||
+      (deviceScaleFactor !== 0 && (deviceScaleFactor < 0.5 || deviceScaleFactor > 4)))
+  ) {
+    return null;
+  }
   if (!optionalBool(isMobile) || !optionalBool(hasTouch)) return null;
   return {
     width,

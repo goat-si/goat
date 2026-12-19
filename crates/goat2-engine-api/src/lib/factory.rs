@@ -31,6 +31,35 @@ pub trait EngineFactory: Send + Sync + 'static {
     }
 
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// B-13: whether [Self::cache_keepwarm_ping] and [Self::cache_expiry_compact] work for this
+    /// driver. The host offers the bot cache policy only when one engine says so. Default false.
+    fn supports_cache_keepwarm(&self) -> bool {
+        false
+    }
+    /// B-13 1-hour prompt-cache keepwarm: one request that re-reads the cached prompt prefix of
+    /// the conversation `engine_ref` names, with zero user text and zero tools, never added to
+    /// that conversation (a forked or side request), so the provider keeps its cache warm. The
+    /// host calls it only between turns, for a subscription sign-in with the 1-hour cache. A
+    /// driver must never start a turn, run a tool or change the conversation's history for it.
+    /// Default `EngineError::Unsupported` (the host then stops the window as
+    /// `engine_unsupported`).
+    async fn cache_keepwarm_ping(
+        &self,
+        engine_ref: &goat2_contracts::EngineRef,
+    ) -> Result<CacheKeepwarmUsage, EngineError> {
+        let _ = engine_ref;
+        Err(EngineError::Unsupported("cache keepwarm ping".into()))
+    }
+    /// B-13 expiry compaction: compacts the stored conversation `engine_ref` names once, outside
+    /// any turn and without a message in the thread, before its 1-hour cache expires. Called only
+    /// between turns. Default `EngineError::Unsupported`.
+    async fn cache_expiry_compact(
+        &self,
+        engine_ref: &goat2_contracts::EngineRef,
+    ) -> Result<(), EngineError> {
+        let _ = engine_ref;
+        Err(EngineError::Unsupported("cache expiry compaction".into()))
+    }
     /// Whether [Self::start_gated] passes the session's instructions through its gate. Default
     /// false: the gate would be ignored (fails open), so the host passes none and relies on its
     /// own check before the call. A driver flips this only together with its override.

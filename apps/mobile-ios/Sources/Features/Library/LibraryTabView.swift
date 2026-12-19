@@ -1,201 +1,229 @@
 import SwiftUI
 
+/// RN `LibraryTabScreen` (`apps/mobile/src/features/workspace/LibraryTabScreen.tsx`): header with the search
+/// toggle, inline search, Files | Memory | Artifacts, the path and machine row, then the segment. No pull
+/// to refresh (U1-35). The segment lives on the workspace model so it survives tab switches; it starts on
+/// Memory and is not written to disk (`:132`).
+///
+/// Destinations go through `workspace.navigator`: Project Files (`:559-566`), the Artifact screen
+/// (`:521-531`) and Add Environment (`openSettings(navigation, "SettingsEnvironmentNew")`). A control whose
+/// route has no registered screen is not offered, and nothing else opens in its place.
 public struct LibraryTabView: View {
+    private struct CapabilityKey: Equatable {
+        let machineID: String?
+        let connected: Bool
+    }
+
     @Environment(\.goatPalette) private var palette
     @Bindable public var workspace: WorkspaceViewModel
-    @State private var viewModel = LibraryViewModel()
-    @State private var activeDevSheet: ThreadDevSurfaceSheet?
-    @State private var pendingSheetAfterDismiss: ThreadDevSurfaceSheet?
+    @State private var model: LibraryTabModel
+    @State private var artifactRefreshKey = 0
+    private let notices = ArtifactNoticeCenter.shared
 
-    public init(workspace: WorkspaceViewModel) {
+    public init(
+        workspace: WorkspaceViewModel,
+        machineStore: any LibraryMachineStore = UserDefaultsLibraryMachineStore()
+    ) {
         self.workspace = workspace
+        _model = State(initialValue: LibraryTabModel(store: machineStore))
+    }
+
+    private var machines: [MachineSummary] { workspace.snapshot?.machines ?? [] }
+    private var activeMachine: MachineSummary? {
+        model.activeMachine(in: machines, sharedID: workspace.snapshot?.activeMachine?.id)
+    }
+    private var libraryClient: any GoatLibraryClientProtocol { GoatLibraryClientResolver.resolve(workspace.client) }
+    private var segment: LibrarySegment { workspace.librarySegment }
+    private var navigator: GoatNavigator { workspace.navigator }
+    private var canAddEnvironment: Bool { navigator.canOpen(.settingsEnvironmentNew) }
+    private var isArtifactOpen: Bool { navigator.path.contains { $0.name == .artifactViewer } }
+
+    private var projectAction: ((LibraryProject) -> Void)? {
+        guard navigator.canOpen(.projectFiles) else { return nil }
+        return { project in openProject(project) }
+    }
+
+    private var artifactAction: ((ArtifactViewerRoute) -> Void)? {
+        guard navigator.canOpen(.artifactViewer) else { return nil }
+        return { route in openArtifact(route) }
+    }
+
+    private var addEnvironmentAction: (() -> Void)? {
+        guard canAddEnvironment else { return nil }
+        return { addEnvironment() }
     }
 
     public var body: some View {
+        let machine = activeMachine
         VStack(spacing: 0) {
             WorkspaceTabHeader(
                 accountInitials: workspace.accountInitials,
-                trailingSymbol: "plus",
-                trailingAccessibilityLabel: "Pair new machine",
-                onAccountTap: { workspace.isMachinePickerPresented = true },
-                onTrailingTap: { workspace.presentPairing() }
+                trailingSymbol: model.isSearchOpen ? "xmark" : "magnifyingglass",
+                trailingAccessibilityLabel: "Filter library",
+                onAccountTap: { workspace.presentAccountMenu() },
+                onTrailingTap: { withAnimation(.snappy(duration: 0.2)) { model.toggleSearch() } }
             ) {
                 Text("Library")
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
             }
-
-            Divider().overlay(palette.border.color)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
-                    if let error = viewModel.actionErrorMessage {
-                        Text(error)
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.danger.color)
-                    }
-
-                    ConnectedMachinesSettingsCard(
-                        machines: workspace.snapshot?.machines ?? [],
-                        activeMachineID: workspace.snapshot?.activeMachine?.id,
-                        onManageHosts: { workspace.isMachinePickerPresented = true },
-                        onPairNew: { workspace.presentPairing() }
-                    )
-
-                    if let sections = workspace.snapshot?.librarySections, !sections.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Workspace library")
-                                .font(GoatTokens.Typography.sectionTitle)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .padding(.horizontal, 4)
-
-                            ForEach(sections) { section in
-                                libraryRow(section)
-                            }
-                        }
-                    }
-
-                    settingsContent
-                }
-                .padding(GoatTokens.Layout.screenHorizontalPadding)
+            if model.isSearchOpen {
+                LibrarySearchField(
+                    placeholder: LibraryTabModel.searchPlaceholder(for: segment),
+                    accessibilityLabel: LibraryTabModel.searchAccessibilityLabel(for: segment),
+                    text: $model.searchQuery
+                )
             }
-            .refreshable {
-                await workspace.refresh()
-                await viewModel.load(using: workspace.client, identity: workspace.identity)
-            }
+            segmentedControl
+            pathRow(machine: machine)
+            LibrarySegmentContent(
+                segment: segment,
+                machine: machine,
+                model: model,
+                libraryClient: libraryClient,
+                artifactsClient: GoatLibraryClientResolver.resolveArtifacts(workspace.client),
+                artifactRefreshKey: artifactRefreshKey,
+                onSelectSegment: select,
+                onOpenProject: projectAction,
+                onOpenArtifact: artifactAction,
+                onAddEnvironment: addEnvironmentAction
+            )
         }
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(palette.screen.color)
-        .sheet(
-            item: $activeDevSheet,
-            onDismiss: {
-                if let next = pendingSheetAfterDismiss {
-                    pendingSheetAfterDismiss = nil
-                    activeDevSheet = next
-                }
+        .overlay(alignment: .bottom) { noticeToast }
+        .onAppear {
+            let model = model
+            let owner = workspace
+            owner.libraryMachinePick = { [weak owner] id in
+                model.chooseMachine(id, sharedID: owner?.snapshot?.activeMachine?.id)
             }
-        ) { sheet in
-            Group {
-                switch sheet {
-                case .diff(let vm):
-                    DiffViewerView(viewModel: vm)
-                case .files(let vm):
-                    FilesBrowserView(viewModel: vm)
-                case .terminal(let vm):
-                    TerminalView(viewModel: vm)
-                case .pullRequests(let vm):
-                    PullRequestsView(
-                        viewModel: vm,
-                        onJumpToDiff: { _ in
-                            pendingSheetAfterDismiss = .diff(
-                                DiffViewerViewModel(
-                                    threadID: workspace.selectedThreadID,
-                                    initialScope: .branchBase,
-                                    client: workspace.client
-                                )
-                            )
-                        }
-                    )
-                }
-            }
-            .environment(\.goatPalette, palette)
-        }
-        .task {
-            if case .idle = viewModel.settingsState {
-                await viewModel.load(using: workspace.client, identity: workspace.identity)
-                if let savedAppearance = viewModel.settings?.appearance {
-                    workspace.applyAppearance(savedAppearance)
-                }
+            owner.librarySelectedMachineID = { [weak owner] in
+                model.activeMachine(in: owner?.snapshot?.machines ?? [], sharedID: owner?.snapshot?.activeMachine?.id)?.id
             }
         }
+        .onChange(of: isArtifactOpen) { wasOpen, isOpen in
+            // RN reloads the list when Library regains focus (`LibraryTabScreen.tsx:136-137`).
+            if wasOpen, !isOpen { artifactRefreshKey += 1 }
+        }
+        .task(id: machine?.id) {
+            guard let machine else { return }
+            await model.loadProjects(machineID: machine.id, client: libraryClient)
+        }
+        .task(id: CapabilityKey(machineID: machine?.id, connected: machine.map(LibraryTabModel.isConnected) ?? false)) {
+            guard let machine else { return }
+            await model.loadCapabilities(machineID: machine.id, connected: LibraryTabModel.isConnected(machine), client: libraryClient)
+        }
+        .task(id: notices.message) {
+            guard notices.message != nil else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { notices.message = nil }
+        }
+    }
+
+    private func select(_ segment: LibrarySegment) {
+        withAnimation(.snappy(duration: 0.18)) { workspace.librarySegment = segment }
+    }
+
+    /// RN segmented control (`LibraryTabScreen.tsx:376-416`).
+    private var segmentedControl: some View {
+        HStack(spacing: 4) {
+            ForEach(LibrarySegment.allCases) { item in
+                let isActive = segment == item
+                Button { select(item) } label: {
+                    Text(item.rawValue)
+                        .font(.subheadline.weight(isActive ? .semibold : .medium))
+                        .foregroundStyle(isActive ? palette.foreground.color : palette.foregroundMuted.color)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(isActive ? palette.card.color : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.rawValue)
+                .accessibilityAddTraits(isActive ? [.isSelected, .isButton] : .isButton)
+            }
+        }
+        .padding(4)
+        .background(palette.groupedCard.color)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.bottom, 12)
+    }
+
+    /// RN path and machine row (`LibraryTabScreen.tsx:418-449`).
+    private func pathRow(machine: MachineSummary?) -> some View {
+        let chip = LibraryTabModel.machineChip(machineCount: machines.count, chosenLabel: machine?.name)
+        return HStack(spacing: 8) {
+            Image(systemName: "folder")
+                .font(.system(size: 15))
+                .foregroundStyle(palette.iconMuted.color)
+                .accessibilityHidden(true)
+            Text(model.pathLabel(segment: segment, machine: machine))
+                .font(.footnote)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            switch chip {
+            case .label(let label):
+                RNCompactChip(label: label, isGlass: true)
+                    .accessibilityIdentifier("library-machine-pill")
+            case .opensMachines(let label):
+                Button { workspace.isMachinePickerPresented = true } label: {
+                    RNCompactChip(label: label, trailingSymbol: "chevron.down", isGlass: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Library machine, \(label). Double tap to change.")
+                .accessibilityIdentifier("library-machine-pill")
+            case .addEnvironment:
+                if canAddEnvironment {
+                    Button { addEnvironment() } label: {
+                        RNCompactChip(label: "Pair machine", trailingSymbol: "chevron.down", isGlass: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Pair machine")
+                    .accessibilityIdentifier("library-machine-pill")
+                }
+            }
+        }
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.bottom, 10)
     }
 
     @ViewBuilder
-    private var settingsContent: some View {
-        switch viewModel.settingsState {
-        case .idle, .loading:
-            GoatLoadingSkeletonView(label: "Loading device settings", rowCount: 2)
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Device settings offline")
-                    .font(GoatTokens.Typography.rowTitle)
-                    .foregroundStyle(palette.foreground.color)
+    private var noticeToast: some View {
+        if let message = notices.message {
+            Button { notices.message = nil } label: {
                 Text(message)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                GoatPrimaryButton("Retry") {
-                    Task { await viewModel.load(using: workspace.client, identity: workspace.identity) }
-                }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .workspaceFloatingGlass(palette, in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true, elevated: true)
             }
-            .padding(GoatTokens.Layout.cardPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .goatCardStyle(palette)
-        case .loaded(let settings):
-            NotificationPrivacySettingsCard(selectedMode: settings.notificationPrivacy) { mode in
-                Task { await viewModel.updateNotificationPrivacy(mode, using: workspace.client) }
-            }
-
-            AppearanceSettingsCard(selectedPreference: settings.appearance) { pref in
-                Task {
-                    if let saved = await viewModel.updateAppearance(pref, using: workspace.client) {
-                        workspace.applyAppearance(saved)
-                    }
-                }
-            }
-
-            StorageAndCacheCard(
-                storage: settings.storage,
-                clearState: viewModel.cacheClearState
-            ) {
-                Task { await viewModel.clearVolatileCache(using: workspace.client) }
-            }
-
-            DiagnosticsAndBuildCard(
-                diagnostics: settings.diagnostics,
-                cutoverState: workspace.cutoverState
-            ) {
-                Task { await workspace.retryCutoverMigration() }
-            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .padding(.bottom, 96)
+            .transition(.opacity)
+            .accessibilityAddTraits(.isStaticText)
         }
     }
 
-    private func libraryRow(_ section: LibrarySectionSummary) -> some View {
-        Button {
-            if section.id == "pull-requests" {
-                activeDevSheet = .pullRequests(PullRequestsViewModel(client: workspace.client))
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: section.sfSymbol)
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(palette.icon.color)
-                    .frame(width: 36, height: 36)
-                    .background(palette.groupedCard.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    // MARK: - Destinations
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(section.title)
-                        .font(GoatTokens.Typography.rowTitle)
-                        .foregroundStyle(palette.foreground.color)
-                    Text(section.subtitle)
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                }
+    private func openProject(_ project: LibraryProject) {
+        navigator.navigate(LibraryTabModel.projectFilesRoute(project))
+    }
 
-                Spacer(minLength: 8)
+    private func openArtifact(_ route: ArtifactViewerRoute) {
+        navigator.navigate(ArtifactViewerDestination.route(for: route))
+    }
 
-                Text("\(section.itemCount)")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
-            }
-            .padding(GoatTokens.Layout.cardPadding)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .goatCardStyle(palette)
+    private func addEnvironment() {
+        if let page = GoatRoute.settingsPageRoute(.settingsEnvironmentNew) {
+            navigator.openSettings(page)
         }
-        .buttonStyle(.plain)
     }
 }

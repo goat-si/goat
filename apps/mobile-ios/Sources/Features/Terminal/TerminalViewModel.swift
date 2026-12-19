@@ -1,24 +1,67 @@
 import Foundation
 import Observation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @Observable
 @MainActor
 public final class TerminalViewModel {
-    public let threadID: String?
-    public let client: any GoatCoreClientProtocol
+    private enum SessionOperationKind {
+        case input(payload: String)
+        case clearScrollback
+        case reconnect
+    }
 
-    public var commandInput: String = ""
-    public var pendingKillSessionID: String?
+    private struct QueuedSessionOperation {
+        let kind: SessionOperationKind
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
+    public let threadID: String?
+    public let environmentID: String?
+    public let routeTarget: GoatTerminalTarget?
+    public private(set) var access = TerminalAccess(canRead: false, canOperate: false, isMac: false)
+    public var browseMode = false
+    public var pendingModifier = TerminalPendingModifier()
+    public var closeFailed = false
+    public var textSize = TerminalTextSize().value
+    public let client: any GoatCoreClientProtocol
+    @ObservationIgnored var flushComposition: (() -> String)?
+
     public private(set) var loadState: TerminalLoadState = .idle
     public private(set) var isSendingInput: Bool = false
     public private(set) var isReconnecting: Bool = false
     public private(set) var bannerMessage: String?
+    public func showOutputError(_ message: String) { bannerMessage = message }
 
     private var loadGeneration: UInt64 = 0
+    private var pendingOperationsBySession: [String: [QueuedSessionOperation]] = [:]
+    private var reconnectingInputs: [String: [String]] = [:]
+    private var reconnectingSessionID: String?
+    private var drainingSessionIDs: Set<String> = []
+    private var activeInputOperations: Int = 0
 
-    public init(threadID: String? = nil, client: any GoatCoreClientProtocol) {
+    internal var pendingInputCount: Int {
+        reconnectingInputs.values.reduce(0) { $0 + $1.count } + pendingOperationsBySession.values.reduce(0) { partial, ops in
+            partial + ops.reduce(0) { count, op in
+                if case .input = op.kind { return count + 1 }
+                return count
+            }
+        }
+    }
+
+    var queuedReconnectInputCount: Int {
+        guard let id = activeSession?.sessionID else { return 0 }
+        return reconnectingInputs[id]?.count ?? 0
+    }
+
+    public init(threadID: String? = nil, client: any GoatCoreClientProtocol,
+                environmentID: String? = nil, target: GoatTerminalTarget? = nil) {
         self.threadID = threadID
         self.client = client
+        self.environmentID = environmentID
+        self.routeTarget = target
     }
 
     public var snapshot: TerminalSnapshot? {
@@ -39,9 +82,25 @@ public final class TerminalViewModel {
         return snap.sessions.first
     }
 
-    public var showsDisconnectedBanner: Bool {
-        guard let status = activeSession?.status else { return false }
-        return status == .reconnecting || status == .error || status == .exited || status == .closed
+    /// Set when the screen should leave: its terminal closed or exited and no other terminal of the thread is live.
+    public private(set) var exitRequested = false
+
+    /// RN `useTerminalExitNavigation`: a shell that exited moves the screen to the previous live terminal of the
+    /// thread, else the screen leaves (`ThreadTerminalRouteScreen.tsx:255-263,276`).
+    public func activeSessionExited() async {
+        guard let id = activeSession?.sessionID else { exitRequested = true; return }
+        await leave(exited: id)
+    }
+
+    /// A screen with no terminal to show leaves (RN never shows an empty terminal screen).
+    public func requestExit() { exitRequested = true }
+
+    private func leave(exited id: String) async {
+        if let next = previousLiveTerminalId(sessions: sessions, exited: id) {
+            await openSession(next)
+        } else {
+            exitRequested = true
+        }
     }
 
     public func load() async {
@@ -59,108 +118,275 @@ public final class TerminalViewModel {
         }
     }
 
-    public func selectSession(_ sessionID: String) async {
-        bannerMessage = nil
-        do {
-            let next = try await client.selectTerminalSession(sessionID: sessionID)
-            loadState = .loaded(Self.clampedSnapshot(next))
-        } catch {
-            bannerMessage = error.localizedDescription
+    /// RN ThreadTerminalRouteScreen.tsx:117-140 resolves a no-ID route from the first list.
+    public func loadRoute() async {
+        guard let environmentID, let target = routeTarget else {
+            await load()
+            guard let id = activeSession?.environmentID else { return }
+            do { access = try await client.terminalAccess(environmentID: id) }
+            catch { loadState = .failed(error.localizedDescription) }
+            return
         }
+        loadState = .loading
+        do {
+            access = try await client.terminalAccess(environmentID: environmentID)
+            guard access.canRead || access.canOperate else { loadState = .failed("Terminal access unavailable"); return }
+            let listed = access.canRead ? try await client.loadTerminalSnapshot(threadID: threadID)
+                : TerminalSnapshot(revision: 0, activeSessionID: nil, sessions: [])
+            let result: TerminalSnapshot
+            if case .projectScript(let id) = target {
+                guard access.canOperate else { loadState = .failed("Terminal operation unavailable"); return }
+                result = try await client.runTerminalProjectScript(threadID: threadID, scriptID: id)
+            } else if let id = terminalRouteID(target: target, sessions: listed.sessions, canOperate: access.canOperate) {
+                if access.canOperate {
+                    result = try await client.openTerminal(threadID: threadID, terminalID: id)
+                } else if listed.sessions.contains(where: { $0.sessionID == id }) {
+                    result = TerminalSnapshot(revision: listed.revision, activeSessionID: id,
+                                              resizeDebounceMs: listed.resizeDebounceMs, sessions: listed.sessions)
+                } else {
+                    loadState = .failed("Terminal access unavailable")
+                    return
+                }
+            } else { loadState = .failed("Terminal unavailable"); return }
+            loadState = .loaded(Self.clampedSnapshot(result))
+        } catch { loadState = .failed(error.localizedDescription) }
     }
 
-    public func createSession(cwd: String? = nil, title: String? = nil) async {
-        bannerMessage = nil
-        do {
-            _ = try await client.createTerminalSession(threadID: threadID, cwd: cwd, title: title)
-            let next = try await client.loadTerminalSnapshot(threadID: threadID)
-            loadState = .loaded(Self.clampedSnapshot(next))
-        } catch {
-            bannerMessage = error.localizedDescription
-        }
+    /// RN TerminalHeader.tsx:91-109,125-145 opens a named session.
+    public func openSession(_ id: String) async {
+        guard access.canOperate else { return }
+        do { loadState = .loaded(Self.clampedSnapshot(try await client.openTerminal(threadID: threadID, terminalID: id))) }
+        catch { bannerMessage = error.localizedDescription }
     }
 
-    public func submitCommand() async {
-        let trimmed = commandInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let session = activeSession, !isSendingInput else { return }
-        let draft = commandInput
-        commandInput = ""
-        isSendingInput = true
-        bannerMessage = nil
-        defer { isSendingInput = false }
-        do {
-            let updated = try await client.sendTerminalInput(sessionID: session.sessionID, input: trimmed)
-            replaceSession(updated)
-        } catch {
-            if commandInput.isEmpty {
-                commandInput = draft
+    @ObservationIgnored private var inputTail: Task<Void, Never>?
+    /// The most terminal actions that may wait behind a slow write. RN's action chain has no bound
+    /// (ThreadTerminalRouteScreen.tsx:489-509); this keeps a stalled host from collecting input without end.
+    static let inputQueueLimit = 256
+    @ObservationIgnored private var queuedInputCount = 0
+
+    /// Runs terminal writes one after another in the order they were asked for: keyboard text, toolbar keys and
+    /// compose share this queue (RN serializes toolbar actions, ThreadTerminalRouteScreen.tsx:739-742).
+    /// The work is tied to the terminal that was active when it was asked for; if another terminal is active by the
+    /// time it runs, it is dropped and `onDropped` runs instead (RN checks its target token,
+    /// ThreadTerminalRouteScreen.tsx:489-509). Past `inputQueueLimit` waiting actions, new work is refused with the
+    /// queue-full banner and `onDropped` runs.
+    public func enqueueInput(
+        onDropped: (@MainActor () -> Void)? = nil,
+        _ work: @escaping @MainActor () async -> Void
+    ) {
+        guard queuedInputCount < Self.inputQueueLimit else {
+            bannerMessage = "Terminal input queue is full."
+            onDropped?()
+            return
+        }
+        queuedInputCount += 1
+        let target = activeSession?.sessionID
+        let previous = inputTail
+        inputTail = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else {
+                onDropped?()
+                return
             }
-            bannerMessage = error.localizedDescription
+            defer { self.queuedInputCount -= 1 }
+            guard self.activeSession?.sessionID == target else {
+                onDropped?()
+                return
+            }
+            await work()
         }
     }
 
-    public func sendQuickKey(_ key: TerminalQuickKey) async {
-        guard let session = activeSession, !isSendingInput else { return }
-        isSendingInput = true
-        bannerMessage = nil
-        defer { isSendingInput = false }
+    /// Waits until every queued write has run (tests).
+    func drainInput() async {
+        await inputTail?.value
+    }
+
+    /// RN terminalInput.ts:52-74 applies a modifier to the next PTY write, including paste.
+    @discardableResult
+    public func writeTerminal(_ text: String) async -> Bool {
+        await writeTerminal(text, applyingModifier: true)
+    }
+
+    @discardableResult
+    func writeTerminal(_ text: String, applyingModifier: Bool) async -> Bool {
+        guard !text.isEmpty else { return false }
+        guard access.canOperate, let session = activeSession else {
+            bannerMessage = "Terminal input is unavailable while the session is disconnected."
+            return false
+        }
+        let payload: String
+        let pasteModifier: TerminalPendingModifier.Modifier = access.isMac ? .meta : .ctrl
+        if applyingModifier, pendingModifier.pending == pasteModifier, text.lowercased() == "v" {
+            pendingModifier = TerminalPendingModifier()
+            #if canImport(UIKit)
+            guard let clipboard = UIPasteboard.general.string, !clipboard.isEmpty else { return false }
+            payload = terminalPlainPaste(clipboard)
+            #else
+            bannerMessage = "Clipboard paste is unavailable."
+            return false
+            #endif
+        } else {
+            payload = applyingModifier ? pendingModifier.consume(text) : text
+        }
+        if session.status == .reconnecting || reconnectingSessionID == session.sessionID ||
+            !(reconnectingInputs[session.sessionID]?.isEmpty ?? true) {
+            let count = reconnectingInputs[session.sessionID, default: []].reduce(0) { $0 + $1.utf8.count }
+            guard count + payload.utf8.count <= 65536 else {
+                bannerMessage = "Terminal input queue is full."
+                return false
+            }
+            reconnectingInputs[session.sessionID, default: []].append(payload)
+            return true
+        }
+        guard session.status.isInteractive else {
+            bannerMessage = "Terminal input is unavailable while the session is disconnected."
+            return false
+        }
+        await enqueueSessionOperation(sessionID: session.sessionID, kind: .input(payload: payload))
+        return bannerMessage == nil
+    }
+
+    /// RN TerminalHeader.tsx:71-88 adjusts the persistent size in half-point steps.
+    public func adjustTextSize(_ amount: Double) {
+        let size = TerminalTextSize()
+        size.adjust(by: amount)
+        textSize = size.value
+    }
+
+    /// RN ThreadTerminalRouteScreen.tsx:600 fits the shared PTY to the phone.
+    public func fitTerminal(cols: Int, rows: Int) async {
+        guard access.canOperate, let id = activeSession?.sessionID else { return }
+        do { replaceSession(try await client.resizeTerminal(sessionID: id, cols: cols, rows: rows)) }
+        catch { bannerMessage = error.localizedDescription }
+    }
+
+    /// RN terminalClose.ts:38-57 reports close failures separately from input errors.
+    public func closeTerminal() async {
+        guard access.canOperate, let id = activeSession?.sessionID else { return }
         do {
-            let updated = try await client.sendTerminalInput(sessionID: session.sessionID, input: key.sequence)
-            replaceSession(updated)
-        } catch {
-            bannerMessage = error.localizedDescription
+            loadState = .loaded(Self.clampedSnapshot(try await client.closeTerminalSession(sessionID: id)))
+            reconnectingInputs.removeValue(forKey: id)
         }
+        catch { closeFailed = true; return }
+        // RN `onClosed: exitNavigation.exited` (ThreadTerminalRouteScreen.tsx:681).
+        await leave(exited: id)
     }
 
+    /// Serializes scrollback clears with input writes per session so a late clear never erases subsequent output
+    /// and a stale input never resurrects cleared lines.
     public func clearScrollback() async {
         guard let session = activeSession else { return }
-        bannerMessage = nil
-        do {
-            let updated = try await client.clearTerminalScrollback(sessionID: session.sessionID)
-            replaceSession(updated)
-            bannerMessage = "Cleared scrollback for \(updated.metadata.title)."
-        } catch {
-            bannerMessage = error.localizedDescription
-        }
+        await enqueueSessionOperation(sessionID: session.sessionID, kind: .clearScrollback)
     }
 
     public func reconnectActiveSession() async {
         guard let session = activeSession, !isReconnecting else { return }
         isReconnecting = true
-        bannerMessage = nil
-        defer { isReconnecting = false }
-        do {
-            let updated = try await client.reconnectTerminalSession(sessionID: session.sessionID)
-            replaceSession(updated)
-            bannerMessage = "Reconnected \(updated.metadata.title) (gen \(updated.reconnectGeneration))."
-        } catch {
-            bannerMessage = error.localizedDescription
+        reconnectingSessionID = session.sessionID
+        defer { isReconnecting = false; reconnectingSessionID = nil }
+        await enqueueSessionOperation(sessionID: session.sessionID, kind: .reconnect)
+    }
+
+    private func enqueueSessionOperation(sessionID: String, kind: SessionOperationKind) async {
+        if case .input = kind {
+            activeInputOperations += 1
+            isSendingInput = true
+        }
+        defer {
+            if case .input = kind {
+                activeInputOperations = max(0, activeInputOperations - 1)
+                isSendingInput = activeInputOperations > 0
+            }
+        }
+
+        if drainingSessionIDs.contains(sessionID) {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                pendingOperationsBySession[sessionID, default: []].append(
+                    QueuedSessionOperation(kind: kind, continuation: continuation)
+                )
+            }
+            return
+        }
+
+        drainingSessionIDs.insert(sessionID)
+        defer {
+            drainingSessionIDs.remove(sessionID)
+            if pendingOperationsBySession[sessionID]?.isEmpty == true {
+                pendingOperationsBySession.removeValue(forKey: sessionID)
+            }
+        }
+
+        await executeSessionOperation(sessionID: sessionID, kind: kind)
+
+        while var queue = pendingOperationsBySession[sessionID], !queue.isEmpty {
+            let next = queue.removeFirst()
+            pendingOperationsBySession[sessionID] = queue
+            await executeSessionOperation(sessionID: sessionID, kind: next.kind)
+            next.continuation.resume()
         }
     }
 
-    public func requestKillActiveSession() {
-        pendingKillSessionID = activeSession?.sessionID
-    }
+    private func executeSessionOperation(sessionID: String, kind: SessionOperationKind) async {
+        guard sessions.contains(where: { $0.sessionID == sessionID }) else { return }
+        switch kind {
+        case .input(let payload):
+            if activeSession?.sessionID == sessionID {
+                bannerMessage = nil
+            }
+            do {
+                let updated = try await client.sendTerminalInput(sessionID: sessionID, input: payload)
+                replaceSession(updated)
+            } catch {
+                if activeSession?.sessionID == sessionID {
+                    bannerMessage = error.localizedDescription
+                }
+            }
 
-    public func cancelKillSession() {
-        pendingKillSessionID = nil
-    }
+        case .clearScrollback:
+            if activeSession?.sessionID == sessionID {
+                bannerMessage = nil
+            }
+            do {
+                let updated = try await client.clearTerminalScrollback(sessionID: sessionID)
+                replaceSession(updated)
+                if activeSession?.sessionID == sessionID {
+                    bannerMessage = "Cleared scrollback for \(updated.metadata.title)."
+                }
+            } catch {
+                if activeSession?.sessionID == sessionID {
+                    bannerMessage = error.localizedDescription
+                }
+            }
 
-    public func confirmKillSession() async {
-        guard let targetID = pendingKillSessionID else { return }
-        pendingKillSessionID = nil
-        bannerMessage = nil
-        do {
-            let next = try await client.closeTerminalSession(sessionID: targetID)
-            loadState = .loaded(Self.clampedSnapshot(next))
-            bannerMessage = "Closed terminal session."
-        } catch {
-            bannerMessage = error.localizedDescription
+        case .reconnect:
+            if activeSession?.sessionID == sessionID {
+                bannerMessage = nil
+            }
+            do {
+                let updated = try await client.reconnectTerminalSession(sessionID: sessionID)
+                replaceSession(updated)
+                while let payload = reconnectingInputs[sessionID]?.first {
+                    let sent = try await client.sendTerminalInput(sessionID: sessionID, input: payload)
+                    reconnectingInputs[sessionID]?.removeFirst()
+                    replaceSession(sent)
+                }
+                reconnectingInputs.removeValue(forKey: sessionID)
+                if activeSession?.sessionID == sessionID {
+                    bannerMessage = "Reconnected \(updated.metadata.title) (gen \(updated.reconnectGeneration))."
+                }
+            } catch {
+                if activeSession?.sessionID == sessionID {
+                    bannerMessage = error.localizedDescription
+                }
+            }
         }
     }
 
     private func replaceSession(_ updated: TerminalSessionItem) {
         guard case .loaded(let snap) = loadState else { return }
+        guard snap.sessions.contains(where: { $0.sessionID == updated.sessionID }) else { return }
         let clamped = Self.clampedSession(updated)
         let replaced = snap.sessions.map { $0.sessionID == clamped.sessionID ? clamped : $0 }
         loadState = .loaded(

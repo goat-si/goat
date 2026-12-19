@@ -67,27 +67,21 @@ pub(super) async fn launch_on_remote_peer(
         Ok(c) => c,
         Err(err) => return err,
     };
-    if requires_session_caps && !client.supports_session_caps {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "capability_denied",
-            "The peer cannot enforce a restricted session capability surface.",
-            false,
-        );
-    }
-    if matches!(
+    let requests_plan = matches!(
         interaction_mode,
         goat2_contracts::ProviderInteractionMode::Plan
-    ) && !client.supports_interaction_mode
-    {
+    );
+    if let Err(refused) = check_remote_launch_peer_capabilities(
+        peer_host,
+        requires_session_caps,
+        client.supports_session_caps,
+        workspace_strategy.as_ref(),
+        client.supports_remote_repo_bootstrap,
+        requests_plan,
+        client.supports_interaction_mode,
+    ) {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "not_allowed",
-            format!("Peer '{peer_host}' does not support enforcing Plan mode."),
-            false,
-        );
+        return refused;
     }
     if !client.supports_interaction_mode
         && model_selection
@@ -308,23 +302,7 @@ pub(super) async fn launch_on_remote_peer(
     let fallback_model_selection = caller_card
         .map(|card| card.engine.model_selection.without_persistence())
         .or_else(|| resolve_outside_client_model_selection(host, None));
-    // Older Pen 2 peers require `baseRef` on the worktree strategy; normalizing omission to
-    // explicit `HEAD` when not explicitly requesting `startFromOrigin: true` keeps them working
-    // with zero behavior difference.
-    let outbound_workspace_strategy = workspace_strategy.map(|strategy| match strategy {
-        WorkspaceStrategy::Worktree {
-            base_ref: None,
-            branch,
-            start_from_origin,
-            submodules,
-        } if start_from_origin != Some(true) => WorkspaceStrategy::Worktree {
-            base_ref: goat2_contracts::GitRefName::parse("HEAD"),
-            branch,
-            start_from_origin,
-            submodules,
-        },
-        other => other,
-    });
+    let outbound_workspace_strategy = normalize_outbound_workspace_strategy(workspace_strategy);
     let body = PeerRpcBody::LaunchThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode,

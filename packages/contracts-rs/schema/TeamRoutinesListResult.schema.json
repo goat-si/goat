@@ -64,6 +64,14 @@
                 "null"
               ]
             },
+            "captureMode": {
+              "description": "Write-only: `true` stores the next request as a sample without running (0 LLM),\nthen turns itself off. The view reports it as `captureMode`.",
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "writeOnly": true
+            },
             "dedupe": {
               "anyOf": [
                 {
@@ -178,9 +186,34 @@
       ],
       "type": "string"
     },
+    "ScheduledTaskWebhookScheme": {
+      "description": "How a signed webhook proves its sender: the HMAC flavour a routine verifies.",
+      "oneOf": [
+        {
+          "const": "hmac",
+          "description": "HMAC-SHA256 over the raw body in `header` (with `prefix` and `encoding`), no timestamp.",
+          "type": "string"
+        },
+        {
+          "const": "github",
+          "description": "GitHub `X-Hub-Signature-256: sha256=<hex>`.",
+          "type": "string"
+        },
+        {
+          "const": "slack",
+          "description": "Slack `X-Slack-Signature` + `X-Slack-Request-Timestamp`.",
+          "type": "string"
+        },
+        {
+          "const": "standard_webhooks",
+          "description": "Standard Webhooks / Svix: `webhook-id`, `webhook-timestamp`, `webhook-signature`\n(or the `svix-*` names) and a `whsec_` base64 secret.",
+          "type": "string"
+        }
+      ]
+    },
     "ScheduledTaskWebhookSignature": {
       "additionalProperties": false,
-      "description": "Non-secret webhook signature verification metadata.",
+      "description": "Webhook signature verification metadata. `scheme` and `secret` are write-only: a host reads\nthem on create and update and never sends them back (the view carries `webhookAuth`).",
       "properties": {
         "encoding": {
           "type": [
@@ -205,6 +238,28 @@
             "boolean",
             "null"
           ]
+        },
+        "scheme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskWebhookScheme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Write-only. Omitted: `hmac`.",
+          "writeOnly": true
+        },
+        "secret": {
+          "description": "Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ],
+          "writeOnly": true
         },
         "secretRef": {
           "maxLength": 256,

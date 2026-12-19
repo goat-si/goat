@@ -1,6 +1,59 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+/// Single-pass SwiftUI `Layout` replicating RN `FeedUserCell` shrink-wrap + `82%` max-width cap
+/// without `GeometryReader` (safe inside `LazyVStack` and `ImageRenderer`).
+public struct UserBubbleShrinkWrapLayout: Layout {
+    public let maxWidthFraction: CGFloat
+    public let fallbackMaxWidth: CGFloat
+
+    public init(
+        maxWidthFraction: CGFloat = ThreadRNFeedStyle.userBubbleMaxWidthFraction,
+        fallbackMaxWidth: CGFloat = ThreadRNFeedStyle.userBubbleFallbackMaxWidth
+    ) {
+        self.maxWidthFraction = maxWidthFraction
+        self.fallbackMaxWidth = fallbackMaxWidth
+    }
+
+    public func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let bubble = subviews.first else { return .zero }
+        let containerWidth = proposal.width
+        let maxBubbleWidth = containerWidth.map { max(1, floor($0 * maxWidthFraction)) } ?? fallbackMaxWidth
+        let measured = bubble.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil))
+        let clampedBubbleWidth = min(maxBubbleWidth, measured.width)
+        return CGSize(width: containerWidth ?? clampedBubbleWidth, height: measured.height)
+    }
+
+    public func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let bubble = subviews.first else { return }
+        let maxBubbleWidth = max(1, floor(bounds.width * maxWidthFraction))
+        let measured = bubble.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil))
+        let bubbleWidth = min(maxBubbleWidth, measured.width)
+        let originX = bounds.maxX - bubbleWidth
+        bubble.place(
+            at: CGPoint(x: originX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bubbleWidth, height: measured.height)
+        )
+    }
+}
 
 /// Dedicated lightweight leaf view isolating streaming token text updates from ancestor feed layout.
+/// Consumes incrementally parsed blocks from `ThreadStreamingTailStore` so completed prefix blocks
+/// are never reparsed on `@MainActor` (`RENDER-STABILITY-01`, Audit-N2 P0-2).
 public struct StreamingMessageTailView: View {
     @Environment(\.goatPalette) private var palette
     public let messageID: String
@@ -21,119 +74,36 @@ public struct StreamingMessageTailView: View {
     }
 
     public var body: some View {
-        let activeText = (streamingTail.messageID == messageID && !streamingTail.text.isEmpty)
-            ? streamingTail.text
-            : fallbackText
+        let usesLiveTail = streamingTail.messageID == messageID && !streamingTail.text.isEmpty
         VStack(alignment: .leading, spacing: 6) {
-            ThreadMarkdownRendererView(markdown: activeText)
-            if isStreaming {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(palette.statusOnline.color)
-                        .frame(width: 7, height: 7)
-                    Text("Streaming response")
-                        .font(GoatTokens.Typography.badge)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                }
+            if usesLiveTail {
+                ThreadMarkdownRendererView(blocks: streamingTail.renderedBlocks, trailingFenceOpen: streamingTail.isInsideOpenFence)
+            } else if !fallbackText.isEmpty {
+                ThreadMarkdownRendererView(markdown: fallbackText)
             }
+            // RN streams the reply as plain markdown with no status label (`renderMessageEntry.tsx:617-632`).
         }
     }
 }
 
-/// Collapsible tool-call card displaying status, tabular duration, arguments, and output.
-public struct ThreadToolCallCardView: View {
-    @Environment(\.goatPalette) private var palette
-    public let toolCall: ThreadToolCallCard
-    @State private var isExpanded: Bool = false
-
-    public init(toolCall: ThreadToolCallCard) {
-        self.toolCall = toolCall
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                isExpanded.toggle()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: statusSymbol)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(statusColor)
-                    Text(toolCall.toolName)
-                        .font(GoatTokens.Typography.mono)
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
-                    Spacer()
-                    Text(toolCall.durationLabel)
-                        .font(GoatTokens.Typography.badge)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .goatTabularDigits()
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                Divider().overlay(palette.border.color)
-                VStack(alignment: .leading, spacing: 6) {
-                    if !toolCall.argumentsPreview.isEmpty {
-                        Text("Args: \(toolCall.argumentsPreview)")
-                            .font(GoatTokens.Typography.mono)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                    }
-                    if !toolCall.outputPreview.isEmpty {
-                        Text(toolCall.outputPreview)
-                            .font(GoatTokens.Typography.mono)
-                            .foregroundStyle(palette.foreground.color)
-                            .textSelection(.enabled)
-                    }
-                }
-                .padding(12)
-            }
-        }
-        .background(palette.groupedCard.color)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
-    }
-
-    private var statusSymbol: String {
-        switch toolCall.status {
-        case .running:
-            return "bolt.circle"
-        case .succeeded:
-            return "checkmark.circle"
-        case .failed:
-            return "xmark.circle"
-        }
-    }
-
-    private var statusColor: Color {
-        switch toolCall.status {
-        case .running:
-            return palette.attention.color
-        case .succeeded:
-            return palette.statusOnline.color
-        case .failed:
-            return palette.danger.color
-        }
-    }
-}
-
-/// Interactive thread message card hosting markdown/leaf stream, tool calls, diffs,
-/// inline approvals, and `request.ask` prompts.
+/// Thread message view implementing 1:1 RN `FeedUserCell` / `FeedAssistantCell` parity (`RN-Parity-Spec-2` §1.2–§1.5):
+/// - Zero author header rows (`"You"` / `"Assistant"` / `"Claude"`) and zero top-right timestamps.
+/// - `.user` renders as a trailing-aligned shrink-wrapped borderless bubble (`maxWidth: 82%`, `userBubble`
+///   `#EFF1F5` Light / `#24262C` Dark, `18pt` continuous radius, `10pt × 14pt` padding, `16pt / 23pt` body)
+///   with a `30pt` trailing footer below (quiet `13pt` icon-only Copy + `12pt` medium tabular timestamp).
+/// - `.assistant` / `.system` / `.tool` render directly on the open transparent `L1-Flat` canvas
+///   (zero outer card box/border), with `16pt / 23pt` prose, single-layer embedded cards, and a `30pt`
+///   leading footer below when not streaming.
 public struct ThreadMessageCardView: View {
     @Environment(\.goatPalette) private var palette
     public let message: ThreadMessageItem
     public let streamingTail: ThreadStreamingTailStore?
     @Binding public var askDraftText: String
+    public let isDecisionInFlight: Bool
+    /// Copy and time sit only under a settled turn's last reply (RN `renderMessageEntry.tsx:85-93`, `:650-683`).
+    public let showsAssistantMeta: Bool
+    /// A long settled reply also offers Read (RN `canReadResponse`, `thread-feed/assistantReader.ts:6-19`).
+    public let canReadResponse: Bool
     public let onResolveApproval: (String, InboxDecisionAction) -> Void
     public let onAnswerAsk: (String, String) -> Void
 
@@ -141,29 +111,80 @@ public struct ThreadMessageCardView: View {
         message: ThreadMessageItem,
         streamingTail: ThreadStreamingTailStore?,
         askDraftText: Binding<String>,
+        isDecisionInFlight: Bool = false,
+        showsAssistantMeta: Bool = true,
+        canReadResponse: Bool = false,
         onResolveApproval: @escaping (String, InboxDecisionAction) -> Void,
         onAnswerAsk: @escaping (String, String) -> Void
     ) {
         self.message = message
         self.streamingTail = streamingTail
         self._askDraftText = askDraftText
+        self.isDecisionInFlight = isDecisionInFlight
+        self.showsAssistantMeta = showsAssistantMeta
+        self.canReadResponse = canReadResponse
         self.onResolveApproval = onResolveApproval
         self.onAnswerAsk = onAnswerAsk
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(message.authorLabel)
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                Spacer()
-                Text(message.timestampLabel)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
+        switch ThreadMessageSurfaceTier.tier(for: message.role) {
+        case .l2UserBubble:
+            userBubbleBody
+        case .l1FlatCanvas:
+            flatCanvasBody
+        }
+    }
+
+    private var userBubbleBody: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            UserBubbleShrinkWrapLayout(
+                maxWidthFraction: ThreadRNFeedStyle.userBubbleMaxWidthFraction,
+                fallbackMaxWidth: ThreadRNFeedStyle.userBubbleFallbackMaxWidth
+            ) {
+                messageBodyContent(isMutedProse: false, insideBorderedSurface: true)
+                    .padding(.horizontal, ThreadRNFeedStyle.userBubbleHorizontalPadding)
+                    .padding(.vertical, ThreadRNFeedStyle.userBubbleVerticalPadding)
+                    .background(ThreadRNFeedStyle.userBubble(for: palette).color)
+                    .clipShape(
+                        RoundedRectangle(
+                            cornerRadius: ThreadRNFeedStyle.userBubbleCornerRadius,
+                            style: .continuous
+                        )
+                    )
             }
 
+            ThreadMessageFooterView(
+                alignment: .trailing,
+                copyText: message.body,
+                timestampLabel: message.timestampLabel
+            )
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var flatCanvasBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            messageBodyContent(isMutedProse: message.role == .system, insideBorderedSurface: false)
+
+            // Pending approvals and questions sit above the composer (ThreadPendingRequestsView), as in RN.
+            // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).
+            if !message.isStreaming, showsAssistantMeta {
+                ThreadMessageFooterView(
+                    alignment: .leading,
+                    copyText: message.body,
+                    timestampLabel: message.timestampLabel,
+                    readText: canReadResponse ? message.body : nil
+                )
+            }
+        }
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func messageBodyContent(isMutedProse: Bool, insideBorderedSurface: Bool) -> some View {
+        Group {
             if let streamingTail {
                 StreamingMessageTailView(
                     messageID: message.id,
@@ -171,134 +192,38 @@ public struct ThreadMessageCardView: View {
                     streamingTail: streamingTail,
                     isStreaming: message.isStreaming
                 )
-            } else {
-                ThreadMarkdownRendererView(markdown: message.body)
-            }
-
-            ForEach(message.toolCalls) { toolCall in
-                ThreadToolCallCardView(toolCall: toolCall)
-            }
-
-            if let diff = message.diffPreview {
-                ThreadDiffPreviewCard(diff: diff)
-            }
-
-            if let approval = message.inlineApproval {
-                inlineApprovalCard(approval)
-            }
-
-            if let ask = message.askRequest {
-                inlineAskCard(ask)
+            } else if !message.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ThreadMarkdownRendererView(
+                    markdown: message.body,
+                    isMutedProse: isMutedProse,
+                    insideBorderedSurface: insideBorderedSurface
+                )
             }
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(message.role == .user ? palette.groupedCard.color : palette.card.color)
-        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
+        // RN pages every image of the message in the viewer (MessageImageGalleryScope.tsx:17-40).
+        .environment(\.threadMessageImageGroup, message.isStreaming ? [] : ThreadMarkdownImage.all(in: message.body))
     }
 
-    private func inlineApprovalCard(_ approval: ThreadInlineApprovalCard) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.shield")
-                    .foregroundStyle(palette.attention.color)
-                Text(approval.title)
-                    .font(GoatTokens.Typography.sectionTitle)
-                    .foregroundStyle(palette.foreground.color)
-                if approval.requiresBiometricApproval {
-                    Image(systemName: "faceid")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.iconMuted.color)
-                }
-            }
-            Text(approval.summary)
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-
-            if let resolution = approval.resolutionLabel {
-                Text(resolution)
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.statusOnline.color)
-            } else {
-                HStack(spacing: 8) {
-                    GoatPrimaryButton("Approve", isFullWidth: true) {
-                        onResolveApproval(approval.decisionID, .approve)
-                    }
-                    GoatSecondaryButton("Deny", isFullWidth: true) {
-                        onResolveApproval(approval.decisionID, .deny)
-                    }
-                }
-            }
+    public nonisolated static func primaryActionColors(
+        palette: GoatColorPalette,
+        isDisabled: Bool
+    ) -> (foreground: GoatHexColor, background: GoatHexColor) {
+        if isDisabled {
+            return (foreground: palette.foregroundMuted, background: ThreadRNFeedStyle.cardTonalActionBg(for: palette))
         }
-        .padding(12)
-        .background(palette.screen.color)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
+        return (foreground: palette.primaryForeground, background: palette.primary)
     }
 
-    private func inlineAskCard(_ ask: ThreadAskRequestCard) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "questionmark.bubble")
-                    .foregroundStyle(palette.attention.color)
-                Text(ask.question)
-                    .font(GoatTokens.Typography.sectionTitle)
-                    .foregroundStyle(palette.foreground.color)
-            }
-
-            if let answered = ask.answeredText {
-                Text("Answered: \(answered)")
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.statusOnline.color)
-            } else {
-                if !ask.options.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(ask.options, id: \.self) { option in
-                                GoatSecondaryButton(option) {
-                                    onAnswerAsk(ask.decisionID, option)
-                                }
-                            }
-                        }
-                    }
-                }
-                if ask.allowCustomAnswer {
-                    HStack(spacing: 8) {
-                        TextField("Custom answer...", text: $askDraftText)
-                            .font(GoatTokens.Typography.body)
-                            .foregroundStyle(palette.foreground.color)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                            .background(palette.groupedCard.color)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                            )
-                        GoatPrimaryButton(
-                            "Send",
-                            isDisabled: askDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ) {
-                            onAnswerAsk(ask.decisionID, askDraftText)
-                        }
-                    }
-                }
-            }
+    /// Opaque accessible monochrome colors for secondary inline card actions (Deny / quick options).
+    public nonisolated static func secondaryActionColors(
+        palette: GoatColorPalette,
+        isDisabled: Bool
+    ) -> (foreground: GoatHexColor, background: GoatHexColor) {
+        let tonalBg = ThreadRNFeedStyle.cardTonalActionBg(for: palette)
+        if isDisabled {
+            return (foreground: palette.foregroundMuted, background: tonalBg)
         }
-        .padding(12)
-        .background(palette.screen.color)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
+        return (foreground: palette.foreground, background: tonalBg)
     }
 }
 

@@ -1,6 +1,5 @@
 package si.goat.mobile.features.liveview
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -10,10 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -25,21 +26,20 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatStateCard
@@ -56,26 +56,52 @@ fun LiveViewScreen(
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val viewModel = remember(client) { LiveViewViewModel(client = client) }
+    val owner = LocalViewModelStoreOwner.current
+    val viewModel = if (owner != null) {
+        val providerKey = "m4b_live_view_${client::class.java.name}_${System.identityHashCode(client)}"
+        remember(owner, client) {
+            ViewModelProvider(owner, LiveViewViewModel.factory(client))[
+                providerKey,
+                LiveViewViewModel::class.java,
+            ]
+        }
+    } else {
+        remember(client) { LiveViewViewModel(client = client) }
+    }
+    LiveViewScreen(
+        viewModel = viewModel,
+        onBack = onBack,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun LiveViewScreen(
+    viewModel: LiveViewViewModel,
+    onBack: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     val colors = GoatTheme.colors
 
     LaunchedEffect(viewModel) {
         if (viewModel.uiState.value.loadState is LiveViewLoadState.Idle) {
-            viewModel.load()
+            viewModel.launchLoad()
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.screen),
+            .background(colors.screen)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         LiveViewHeaderBar(
             session = state.selectedSession,
             onBack = onBack,
-            onRefresh = { scope.launch { viewModel.load() } },
+            onRefresh = { viewModel.launchLoad() },
         )
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
@@ -121,7 +147,7 @@ fun LiveViewScreen(
                             headline = "Live View offline",
                             detail = loadState.reason,
                             primaryLabel = "Retry",
-                            onPrimaryClick = { scope.launch { viewModel.load() } },
+                            onPrimaryClick = { viewModel.launchLoad() },
                         )
                     }
                 }
@@ -138,7 +164,7 @@ fun LiveViewScreen(
                             headline = "Live View unavailable",
                             detail = loadState.message,
                             primaryLabel = "Retry",
-                            onPrimaryClick = { scope.launch { viewModel.load() } },
+                            onPrimaryClick = { viewModel.launchLoad() },
                         )
                     }
                 }
@@ -193,15 +219,10 @@ fun LiveViewScreen(
                                 isCurtainVisible = isCurtainVisible,
                                 curtainReason = state.activeCurtainReason,
                                 hasLocalLease = hasLocalLease,
-                                onTap = { x, y ->
-                                    scope.launch { viewModel.dispatchTap(x, y) }
-                                },
-                                onScroll = { x, y, dx, dy ->
-                                    scope.launch { viewModel.dispatchScroll(x, y, dx, dy) }
-                                },
-                                onHistoryNavigate = { back ->
-                                    scope.launch { viewModel.navigateHistory(back) }
-                                },
+                                onTap = { x, y -> viewModel.launchDispatchTap(x, y) },
+                                onScroll = { x, y, dx, dy -> viewModel.launchDispatchScroll(x, y, dx, dy) },
+                                onHistoryNavigate = { back -> viewModel.launchNavigateHistory(back) },
+                                lastTouchIndicator = state.lastTouchIndicator,
                             )
 
                             LiveViewControlBar(
@@ -209,20 +230,20 @@ fun LiveViewScreen(
                                 isCurtainVisible = isCurtainVisible,
                                 hasLocalLease = hasLocalLease,
                                 remainingSeconds = remainingSeconds,
-                                onTakeControl = { scope.launch { viewModel.takeControl() } },
-                                onReleaseControl = { scope.launch { viewModel.releaseControl() } },
-                                onEmergencyStop = { scope.launch { viewModel.emergencyStop() } },
+                                onTakeControl = { viewModel.launchTakeControl() },
+                                onReleaseControl = { viewModel.launchReleaseControl() },
+                                onEmergencyStop = { viewModel.launchEmergencyStop() },
                             )
+
+                            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
                             LiveViewRedactedKeystrokeDock(
                                 secureText = state.pendingSecureText,
                                 keystrokeState = state.keystrokeState,
                                 isEnabled = hasLocalLease && !isCurtainVisible,
                                 onSecureTextChange = viewModel::updatePendingSecureText,
-                                onSendText = { scope.launch { viewModel.sendRedactedTextInput() } },
-                                onSendKey = { key ->
-                                    scope.launch { viewModel.sendRedactedKeyPress(key, down = true) }
-                                },
+                                onSendText = { viewModel.launchSendRedactedTextInput() },
+                                onSendKey = { key -> viewModel.launchSendRedactedKeyTap(key) },
                             )
                         }
                     } else {
@@ -237,7 +258,7 @@ fun LiveViewScreen(
                                 headline = "No active live view sessions",
                                 detail = "Start a browser, desktop, or phone live stream on a connected GOAT host.",
                                 primaryLabel = "Refresh",
-                                onPrimaryClick = { scope.launch { viewModel.load() } },
+                                onPrimaryClick = { viewModel.launchLoad() },
                             )
                         }
                     }
@@ -294,21 +315,12 @@ private fun LiveViewHeaderBar(
             onClick = onRefresh,
             modifier = Modifier.size(GoatTokens.MinTouchTarget),
         ) {
-            Surface(
-                shape = CircleShape,
-                color = colors.groupedCard,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                modifier = Modifier.size(36.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh live sessions",
-                        tint = colors.foreground,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = "Refresh live sessions",
+                tint = colors.foreground,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

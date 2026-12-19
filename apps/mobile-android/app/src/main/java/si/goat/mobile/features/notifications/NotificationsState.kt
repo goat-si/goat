@@ -1,5 +1,6 @@
 package si.goat.mobile.features.notifications
 
+import androidx.compose.runtime.Immutable
 import java.net.URI
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
@@ -11,25 +12,31 @@ enum class NotificationCategory(val label: String) {
     SYSTEM("System"),
 }
 
+@Immutable
 sealed interface NotificationDeepLinkTarget {
     val canonicalRouteDescription: String
 
+    @Immutable
     data class Thread(val threadId: String) : NotificationDeepLinkTarget {
         override val canonicalRouteDescription: String = "thread/$threadId"
     }
 
+    @Immutable
     data class Approval(val decisionId: String, val threadId: String) : NotificationDeepLinkTarget {
         override val canonicalRouteDescription: String = "approval/$decisionId?thread=$threadId"
     }
 
+    @Immutable
     data class PullRequest(val prId: String) : NotificationDeepLinkTarget {
         override val canonicalRouteDescription: String = "pr/$prId"
     }
 
+    @Immutable
     data class Machine(val hostId: String) : NotificationDeepLinkTarget {
         override val canonicalRouteDescription: String = "machine/$hostId"
     }
 
+    @Immutable
     data class FleetBot(val botId: String) : NotificationDeepLinkTarget {
         override val canonicalRouteDescription: String = "fleet/$botId"
     }
@@ -161,6 +168,7 @@ object NotificationDeepLinkResolver {
     }
 }
 
+@Immutable
 data class NotificationInboxItem(
     val id: String,
     val category: NotificationCategory,
@@ -175,6 +183,7 @@ data class NotificationInboxItem(
     val requiresBiometricApproval: Boolean = false,
 )
 
+@Immutable
 data class NotificationsSnapshot(
     val items: List<NotificationInboxItem>,
     val isOffline: Boolean = false,
@@ -194,13 +203,17 @@ enum class NotificationsFilterOption(val label: String) {
     MUTED("Muted"),
 }
 
+@Immutable
 sealed interface NotificationsLoadState {
     data object Idle : NotificationsLoadState
     data object Loading : NotificationsLoadState
+    @Immutable
     data class Loaded(val snapshot: NotificationsSnapshot) : NotificationsLoadState
+    @Immutable
     data class Failed(val message: String) : NotificationsLoadState
 }
 
+@Immutable
 data class NotificationsUiState(
     val filter: NotificationsFilterOption = NotificationsFilterOption.ALL,
     val searchQuery: String = "",

@@ -1,6 +1,6 @@
 # 2026-12-19: GOAT 2 user-facing guards default to off (opt-in)
 
-- **Base**: `origin/goat2` `65516bca12`
+- **Base**: `origin/goat2` `65516bca12`, then `ab2291cd87` merged in (brings #6466 `phone.openUrl`, `phone.clipboard` and the tiered protected-apps policy)
 - **Owner directive (2026-12-19)**: every user-facing safety, input and privacy-curtain guard in GOAT 2 starts off and is turned on by a person; turned on, it is enforced as before. Secret redaction, credential handoff (`handoff.create`, `fillSecret`/`fillLogin`), authentication, pairing, device trust and sandbox escape prevention are unchanged.
 - **Class**: C4 (permissions and public settings contracts).
 
@@ -10,14 +10,25 @@
 |---|---|---|---|
 | Computer use strict input guards (`cuaStrictInputGuards`) | on | off; `true` opts in | `crates/goat2-contracts/src/settings.rs`, `crates/goat2-host-cua/src/cua/engine/construct.rs`, `desktop/bound.rs`, `desktop/guards.rs`, `engine/launch.rs` (an unset per-window policy now reads as relaxed) |
 | Android `FLAG_SECURE` privacy curtain on the host (`phoneSecureScreenCurtain`, new) | always on | off; `true` opts in | `crates/goat2-phone/src/guards/toggles.rs` (`relax_flag_secure`, applied to every sidecar reply in `SidecarTransport`) |
-| Sensitive-app denylist (`blockSensitiveApps`) | contract said off, host and sidecar enforced it anyway | off in the host policy, the secondary-surface screen and the sidecar (`--allow-sensitive-apps`); `true` opts in | `ToggledPolicyGuard`, `ToggledDenylist`, `PhoneGuardToggles::serve_args`, `native_daemon_args.rs` |
+| Sensitive-app denylist (`blockSensitiveApps`) | contract said off, host and sidecar enforced it anyway | built-in Tier A list off in the host policy, the secondary-surface screen and the sidecar (`--allow-sensitive-apps`); `true` opts in | `DenylistPolicyGuard::gated_by`, `PhoneGuardToggles::serve_args`, `native_daemon_args.rs` |
 
 The two phone choices live in Settings > Devices (`device/config.json`, `DeviceSettingsRequest::Configure`, `POST /api/device/configure`). `DeviceService` hands every change to the shared `agent-iphone` daemon (at build) and to the phone engine (`server.rs`) through `follow_phone_guards`.
 
 ## What stays on
 
 - Lock screen, unknown lock state, biometric and PIN keypad findings, password fields (`hasPasswordField`, `isSecure` elements, masked regions), `secure_field_requires_fill_secret`, `fillSecret`/`fillLogin`, taint and `taint_abort`, the host curtain (pause, emergency stop, protected steps), incoming-call and banner guards, secure overlays in the surface-leak screen.
-- The known-foreground check: with the denylist off a mutation still needs a known foreground app (`DenylistPolicyGuard::empty` keeps `fail_closed_on_unknown`). The Home-escape path and the sidecar curtain read rely on it.
+- The known-foreground check: with the denylist off a mutation still needs a known foreground app (the gated `DenylistPolicyGuard` keeps `fail_closed_on_unknown`). The Home-escape path and the sidecar curtain read rely on it.
+
+## How this composes with #6466's protected apps
+
+#6466 split protected apps into an immutable Tier 0 floor (OS authentication, keychains, password managers, authenticators, OS wallets), a built-in Tier A list (banking, payments, brokerage and the apps it added, such as Alipay), and a per-person list of added and excluded apps. The adapter builds one `DenylistPolicyGuard` from that config and gates it with `gated_by(guard_toggles)`. The same guard is the default policy guard and the engine's secondary-surface denylist, so `phone.openUrl`, `phone.clipboard`, Recents, multi-window and the notification shade all see the same answer.
+
+| `blockSensitiveApps` | Tier 0 | Built-in Tier A (incl. #6466 additions) | Apps the person added | Apps the person excluded |
+|---|---|---|---|---|
+| `false` (default) | denied | allowed | denied | allowed |
+| `true` | denied | denied | denied | allowed (Tier 0 cannot be excluded) |
+
+An app the person adds to their own protected list is an explicit per-app opt-in, so it stays denied while the global switch is off.
 - Computer use: `open_file` secret-file and terminal-handler refusals, web app shim refusals and the `destructive: true` requirement for system chords (an agent sets it; no person prompt).
 - `finalConfirm` (already off), `remoteLiveAccess` (already `control`), `memoryDreamRequireL1Approval` (memory integrity, not an input guard), physical phone control grants (device trust).
 

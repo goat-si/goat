@@ -297,6 +297,8 @@ mod tests {
             cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
             lan_connections: Some(false),
             direct_mode: Some(goat2_contracts::DirectMode::Off),
+            // Left out of the JSON while go (its default).
+            pen_impl: goat2_contracts::PenImplChoice::Rust,
             memory_dream_authorized_providers: vec!["codex".to_owned()],
             // Left out of the JSON while true (its default).
             enable_computer_screen_capture: false,

@@ -16,7 +16,7 @@
     },
     "summary": "Schedule a recurring task",
     "description": "Create persistent recurring timer or webhook work in the host scheduler; runs continue without holding an active turn. Reconcile retries with schedule.list or pass clientRequestId.",
-    "guide": "Create a recurring scheduled task in the caller's project (or specified projectId). Schedule trigger types:\n- interval: {type:'interval', everyMs} with everyMs >= 60000.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday..6=Saturday, local wall clock).\n- webhook: schema accepted for GOAT 1 parity; returns not_available until the host webhook receiver lands.\n\nnotificationPolicy accepts all_runs (default), failed_runs_only, or important_updates (bound threads only). Runs in this thread's project post here by default; pass bindToCurrentThread:false for a fresh thread per run. freshSession:true returns not_available until per-run session reset lands. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh creates the task on that machine (a worker member is refused, not_authorized): projectId (a project there) is required and bindToCurrentThread cannot be true; each run is a fresh thread in that project's folder with its default model, at this thread's runtime mode. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
+    "guide": "Create a recurring task in the caller's project (or projectId). Triggers:\n- interval: {type:'interval', everyMs >= 60000}.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday, local time).\n- webhook: runs per request to /v1/hooks/<id>/<token> here (the owner's app shows the URL). No signature: the URL token authenticates. signature.scheme hmac (default), github, slack or standard_webhooks; secret via signature.secretRef (goat_handoff_create). captureMode:true stores the next request without a run. Not with host.\n\nRuns post here by default (bindToCurrentThread:false: a fresh thread per run). freshSession:true returns not_available. With host, a full peer creates the task on that machine (a worker member: not_authorized): projectId (a project there) is required, bindToCurrentThread cannot be true, and each run is a fresh thread in that project's folder with its default model at this thread's runtime mode. An older GOAT 2 answers remote_outdated, untouched; a lost answer is unknown_outcome: read schedule.list with host before retrying.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -35,7 +35,7 @@
         },
         "schedule": {
           "type": "object",
-          "description": "Trigger: {type:'interval',everyMs}, {type:'fixed_time',timeOfDay,weekdays?}, or {type:'webhook'}.",
+          "description": "Trigger; see guide.",
           "properties": {
             "type": {
               "type": "string",
@@ -43,13 +43,11 @@
             },
             "everyMs": {
               "type": "integer",
-              "minimum": 60000,
-              "description": "Interval cadence in milliseconds (minimum 60000). Required for type=interval."
+              "minimum": 60000
             },
             "timeOfDay": {
               "type": "string",
-              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
-              "description": "24-hour local HH:MM run time. Required for type=fixed_time."
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
             },
             "weekdays": {
               "type": ["array", "null"],
@@ -60,7 +58,7 @@
               },
               "minItems": 1,
               "maxItems": 7,
-              "description": "Optional days of week (0=Sunday..6=Saturday). Null or omitted: every day."
+              "description": "Null or omitted: every day."
             },
             "signature": {
               "type": ["object", "null"],
@@ -89,6 +87,10 @@
                 },
                 "secretRef": {
                   "type": ["string", "null"]
+                },
+                "scheme": {
+                  "type": ["string", "null"],
+                  "enum": ["hmac", "github", "slack", "standard_webhooks", null]
                 }
               },
               "required": ["header"],
@@ -140,6 +142,11 @@
               }
             },
             "allowChecksWithoutPullRequest": {
+              "type": ["boolean", "null"]
+            },
+            "semanticFilter": { "type": ["object", "null"] },
+            "deliveryMode": { "enum": ["run", "post", null] },
+            "captureMode": {
               "type": ["boolean", "null"]
             }
           },
@@ -333,7 +340,7 @@
     },
     "summary": "Update a scheduled task",
     "description": "Update a scheduled task, pause it with enabled=false, or change its schedule, prompt, or thread binding. Omitted top-level fields stay unchanged. Retry with the same clientRequestId.",
-    "guide": "Pass scheduledTaskId from schedule.list. Omit top-level fields to keep stored values. Set enabled=false to pause without deleting. Set bindToCurrentThread=true to bind to this thread, or false to unbind (when unbinding an important_updates task, explicitly set notificationPolicy to all_runs or failed_runs_only). Updating prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's effective runtime mode. freshSession:true and webhook triggers return not_available until per-run session reset and host webhook ingress land. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh changes a task on that machine in any project (a worker member is refused, not_authorized); changing what or when it runs is refused (not_allowed) when the task runs above this thread's runtime mode, and bindToCurrentThread cannot be true. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
+    "guide": "Pass scheduledTaskId from schedule.list. Omit top-level fields to keep stored values. Set enabled=false to pause without deleting. Set bindToCurrentThread=true to bind to this thread, or false to unbind (when unbinding an important_updates task, explicitly set notificationPolicy to all_runs or failed_runs_only). Updating prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's effective runtime mode. freshSession:true returns not_available until per-run session reset lands. A webhook schedule keeps its stored signature scheme and secret unless signature changes; changing the scheme needs the secret again (signature.secretRef). Webhook schedules cannot be changed with host. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh changes a task on that machine in any project (a worker member is refused, not_authorized); changing what or when it runs is refused (not_allowed) when the task runs above this thread's runtime mode, and bindToCurrentThread cannot be true. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -406,6 +413,10 @@
                 },
                 "secretRef": {
                   "type": ["string", "null"]
+                },
+                "scheme": {
+                  "type": ["string", "null"],
+                  "enum": ["hmac", "github", "slack", "standard_webhooks", null]
                 }
               },
               "required": ["header"],
@@ -457,6 +468,19 @@
               }
             },
             "allowChecksWithoutPullRequest": {
+              "type": ["boolean", "null"]
+            },
+            "semanticFilter": {
+              "type": ["object", "null"],
+              "properties": {
+                "instruction": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                "minConfidence": { "type": "number", "minimum": 0, "maximum": 1 }
+              },
+              "required": ["instruction"],
+              "additionalProperties": false
+            },
+            "deliveryMode": { "enum": ["run", "post", null] },
+            "captureMode": {
               "type": ["boolean", "null"]
             }
           },
@@ -614,7 +638,7 @@
     },
     "summary": "Run a scheduled task now through the existing scheduler.",
     "description": "Dispatch a manual run of a scheduled task immediately without waiting for the turn to complete. Retry with the same clientRequestId to reuse the first firing.",
-    "guide": "Requires a full-access caller. Webhook tasks refuse manual runs. Pass taskId from schedule.list. Returns taskId, threadId, link, lastRunStatus, lastRun, lastRunError, runCount, and nextRunAt. Reconcile with schedule.list.",
+    "guide": "Requires a full-access caller. Webhook tasks refuse manual runs (the owner's app and goat2 schedule run send them a test request instead). Pass taskId from schedule.list. Returns taskId, threadId, link, lastRunStatus, lastRun, lastRunError, runCount, and nextRunAt. Reconcile with schedule.list.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -818,6 +842,349 @@
         "title": "Inspect local scheduler status only",
         "args": {
           "local": true
+        }
+      }
+    ]
+  },
+  {
+    "path": "schedule.test_filter",
+    "name": "goat_schedule_test_filter",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Dry-run a webhook task's filters",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "summary": "Dry-run webhook filters, semantic classification, and rendering",
+    "description": "Evaluate JSON-path filters, an optional natural-language semantic filter, and the rendered prompt against a sample webhook payload. Nothing is recorded or fired.",
+    "guide": "Pass scheduledTaskId to start from a saved webhook task in the caller's project, or omit it and pass prompt for an inline preview. Supplied prompt, filters, semanticFilter and deliveryMode override the saved values. semanticFilter {instruction, minConfidence (0..1, default 0.7)} is a natural-language condition an LLM classifier checks after the JSON-path filters pass; it fails closed and runs only on a background text-generation model that proves a tool-free call. evaluateSemanticFilter:false skips that model call and makes wouldFire null. deliveryMode run (default) starts a turn with the framed prompt; post puts the rendered text, credentials redacted, on the bound thread as a notice without a turn (needs bindToCurrentThread:true). The report lists each filter result, the target, the rendered text and missing template fields. Nothing is recorded or fired.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scheduledTaskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Saved webhook task to preview; required when prompt is omitted."
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120000,
+          "description": "Template override. Required without scheduledTaskId."
+        },
+        "filters": {
+          "type": "array",
+          "maxItems": 16,
+          "description": "JSON-path predicates that must all pass.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "equals",
+                  "notEquals",
+                  "startsWith",
+                  "in",
+                  "exists"
+                ]
+              },
+              "value": {}
+            },
+            "required": [
+              "path",
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "semanticFilter": {
+          "type": "object",
+          "description": "Natural-language condition evaluated after filters.",
+          "properties": {
+            "instruction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "minConfidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "instruction"
+          ],
+          "additionalProperties": false
+        },
+        "deliveryMode": {
+          "type": "string",
+          "enum": [
+            "run",
+            "post"
+          ],
+          "description": "Preview a framed agent prompt (run) or the plain-text thread notice (post)."
+        },
+        "sample": {
+          "type": "object",
+          "description": "Webhook request to evaluate. A string body is sent raw; other JSON is serialized.",
+          "properties": {
+            "body": {},
+            "headers": {
+              "type": "object",
+              "maxProperties": 64,
+              "propertyNames": {
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "additionalProperties": {
+                "type": "string",
+                "maxLength": 8192
+              }
+            },
+            "query": {
+              "type": "string",
+              "maxLength": 8192
+            }
+          },
+          "additionalProperties": false
+        },
+        "signatureHeader": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Signature header scrubbed from the sample like a live delivery; default: the saved task's signature.header."
+        },
+        "evaluateSemanticFilter": {
+          "type": "boolean",
+          "description": "Call the classifier when configured (default true); false skips the model call."
+        }
+      },
+      "required": [
+        "sample"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "dryRun": {
+          "type": "boolean"
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "path": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "equals",
+                  "notEquals",
+                  "startsWith",
+                  "in",
+                  "exists"
+                ]
+              },
+              "value": {},
+              "passed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "index",
+              "path",
+              "op",
+              "passed"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "filtersPassed": {
+          "type": "boolean"
+        },
+        "semanticFilter": {
+          "type": "object",
+          "properties": {
+            "instruction": {
+              "type": "string"
+            },
+            "minConfidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "evaluated": {
+              "type": "boolean"
+            },
+            "skippedReason": {
+              "type": "string"
+            },
+            "decision": {
+              "type": "object",
+              "properties": {
+                "passed": {
+                  "type": "boolean"
+                },
+                "minConfidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "verdict": {
+                  "type": "object",
+                  "properties": {
+                    "matches": {
+                      "type": "boolean"
+                    },
+                    "confidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "matches",
+                    "confidence",
+                    "reason"
+                  ],
+                  "additionalProperties": false
+                },
+                "error": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "passed",
+                "minConfidence"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "instruction",
+            "minConfidence",
+            "evaluated"
+          ],
+          "additionalProperties": false
+        },
+        "wouldFire": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "deliveryMode": {
+          "type": "string",
+          "enum": [
+            "run",
+            "post"
+          ]
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "new_thread",
+                "bound_thread"
+              ]
+            },
+            "threadId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        "rendered": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "missingFields": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "text",
+            "missingFields"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "dryRun",
+        "filters",
+        "filtersPassed",
+        "wouldFire",
+        "deliveryMode",
+        "target",
+        "rendered"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Preview inline webhook filters and rendering",
+        "args": {
+          "prompt": "CI result: {{body.conclusion}}",
+          "filters": [
+            {
+              "path": "body.action",
+              "op": "equals",
+              "value": "completed"
+            }
+          ],
+          "sample": {
+            "body": {
+              "action": "completed",
+              "conclusion": "failure"
+            },
+            "headers": {
+              "x-github-event": "check_run"
+            },
+            "query": "repo=goat"
+          }
+        }
+      },
+      {
+        "title": "Preview a saved task without calling the classifier",
+        "args": {
+          "scheduledTaskId": "sched-webhook-1",
+          "evaluateSemanticFilter": false,
+          "sample": {
+            "body": {
+              "action": "completed",
+              "conclusion": "failure"
+            }
+          }
         }
       }
     ]

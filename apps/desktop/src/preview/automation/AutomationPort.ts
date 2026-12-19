@@ -409,6 +409,8 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   setSpecializedInputValue?(requestId: string, ref: AgentTabRef, backendNodeId: number, value: string, options?: { readonly frameId?: string; readonly deadlineAt?: number }): Promise<{ readonly status: "ok" | "not_specialized"; readonly inputKind?: "rich_editor" | "native_textarea" | "native_input"; readonly receipt?: AutomationReceipt } | AutomationReceipt>;
   /** Asks the person to take the tab (sign-in, a decision): a needs-you dock ask; the result arrives as state events. */
   requestHandoff(requestId: string, ref: AgentTabRef, ask: { readonly reason: string }): Promise<AutomationReceipt>;
+  importLocalStorage?(ref: AgentTabRef, input: { readonly expectedOrigin: string; readonly entries: ReadonlyArray<{ readonly key: string; readonly value: string }>; readonly clearExisting?: boolean }): Promise<{ readonly imported: number; readonly origin: string } | AutomationRefusal>;
+  pasteVirtualClipboard?(ref: AgentTabRef, input: { readonly text: string; readonly html?: string; readonly frameId?: string }): Promise<{ readonly dispatched: boolean; readonly handledByPage: boolean; readonly insertedFallback: boolean; readonly targetTag: string | null; readonly inShadowDom: boolean } | AutomationRefusal>;
   /** The receipt the ledger holds, else { kind: "unknown", reason: "not_in_ledger" } (never proof of nothing sent). */
   receipt(requestId: string): AutomationReceipt;
   subscribe(listener: (event: AutomationEvent) => void, options?: { readonly maxQueued?: number }): () => void;
