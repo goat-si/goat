@@ -457,6 +457,9 @@ fun parseGenUiCard(code: String, streaming: Boolean = false): GenUiParseResult {
             if (stateObj.entries.size > MAX_STATE_ENTRIES) {
                 failValidation("too_many_state_entries", "initialState exceeds limit")
             }
+            for ((k, earlier) in stateObj.overwrittenValues) {
+                earlier.forEach { checkGenUiStateValueShape("initialState.$k", it) }
+            }
             for ((k, v) in stateObj.entries) {
                 if (k in stateObj.keysWithLoneSurrogate) {
                     failValidation("invalid_json", "unpaired UTF-16 surrogate in initialState key")
@@ -473,6 +476,9 @@ fun parseGenUiCard(code: String, streaming: Boolean = false): GenUiParseResult {
                 ?: failValidation("invalid_intents", "intents must be an object")
             if (intentsObj.entries.size > MAX_INTENTS) {
                 failValidation("too_many_intents", "intents exceeds limit")
+            }
+            for (earlier in intentsObj.overwrittenValues.values) {
+                earlier.forEach(::checkGenUiIntentShape)
             }
             for ((k, v) in intentsObj.entries) {
                 if (k in intentsObj.keysWithLoneSurrogate) {
