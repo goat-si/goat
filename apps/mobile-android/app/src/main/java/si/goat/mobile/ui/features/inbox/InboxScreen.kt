@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -26,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -142,9 +144,9 @@ fun InboxScreen(
                 InboxCountKind.WITH_AGENTS -> R.string.inbox_queue_with_agents
             }, value) }.orEmpty()
             Text(countLine, style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
-            if (state.showModeSwitch) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                GoatInboxPill(stringResource(R.string.inbox_queue_grouped), mode == InboxDisplayMode.GROUPED) { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.GROUPED) } }
-                GoatInboxPill(stringResource(R.string.inbox_queue_focus), mode == InboxDisplayMode.FOCUS) { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.FOCUS) } }
+            if (state.showModeSwitch) Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                GoatInboxPill(stringResource(R.string.inbox_queue_grouped), mode == InboxDisplayMode.GROUPED, role = Role.Tab) { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.GROUPED) } }
+                GoatInboxPill(stringResource(R.string.inbox_queue_focus), mode == InboxDisplayMode.FOCUS, role = Role.Tab) { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.FOCUS) } }
             }
         }
         if (queue.items.isNotEmpty() || machines.isNotEmpty()) {

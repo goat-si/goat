@@ -47,12 +47,12 @@ import si.goat.mobile.R
 
 /** Filter and mode pills in RN features/workspace/InboxTabScreen.tsx:842-865, 920-948. */
 @Composable
-fun GoatInboxPill(label: String, active: Boolean, count: Int? = null, enabled: Boolean = true, onClick: () -> Unit) {
+fun GoatInboxPill(label: String, active: Boolean, count: Int? = null, enabled: Boolean = true, role: Role = Role.Button, onClick: () -> Unit) {
     val colors = GoatTheme.colors
     val fill = if (active) colors.primary else colors.groupedCard
     val foreground = if (active) colors.onPrimary else colors.foreground
     Row(Modifier.heightIn(min = GoatTokens.MinTouchTarget).alpha(if (enabled) 1f else 0.5f).clip(CircleShape).background(fill)
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .clickable(enabled = enabled, role = role, onClick = onClick)
         .semantics(mergeDescendants = true) { selected = active }
         .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

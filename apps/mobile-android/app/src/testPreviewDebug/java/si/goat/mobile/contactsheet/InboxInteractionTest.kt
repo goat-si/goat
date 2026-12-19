@@ -8,6 +8,8 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
@@ -48,7 +50,7 @@ class InboxInteractionTest {
     }
 
     @OptIn(ExperimentalComposeUiApi::class)
-    private fun assertDisabled(ui: ComposeWindowDriver, label: String) {
+    private fun node(ui: ComposeWindowDriver, label: String): SemanticsNode {
         fun owners(view: View): List<ViewRootForTest> = when (view) {
             is ViewRootForTest -> listOf(view)
             is ViewGroup -> (0 until view.childCount).flatMap { owners(view.getChildAt(it)) }
@@ -57,9 +59,12 @@ class InboxInteractionTest {
         val nodes = ui.rootViews().flatMap(::owners).flatMap {
             it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
         }
-        val node = nodes.firstOrNull { label in ui.labelsOf(it) }
+        return nodes.firstOrNull { label in ui.labelsOf(it) }
             ?: throw AssertionError("Missing '$label'")
-        assertEquals(true, node.config.getOrNull(SemanticsProperties.Disabled) != null)
+    }
+
+    private fun assertDisabled(ui: ComposeWindowDriver, label: String) {
+        assertEquals(true, node(ui, label).config.getOrNull(SemanticsProperties.Disabled) != null)
     }
 
     private fun start(): Pair<ComposeWindowDriver, PreviewGoatCoreClient> {
@@ -190,6 +195,7 @@ class InboxInteractionTest {
 
     @Test fun focusModeSurvivesSwitchingTabs() {
         val (ui) = start()
+        assertEquals(Role.Tab, node(ui, "Focus").config.getOrNull(SemanticsProperties.Role))
         ui.click("Focus")
         ui.assertShows("1 of 5")
         ui.click("Threads")
