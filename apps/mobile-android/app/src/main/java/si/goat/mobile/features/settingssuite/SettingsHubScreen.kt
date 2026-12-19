@@ -140,16 +140,17 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                             }
                         }
                     }
-                    if (state.hubSections.isEmpty()) item { Column { Text(SettingsSearch.EMPTY_TITLE, style = MaterialTheme.typography.titleMedium); Text(SettingsSearch.emptyDetail(state.query), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) } }
-                    state.hubSections.forEach { section -> item {
+                    // Rows whose page is not registered are hidden, and a section left empty goes with them (N8-203).
+                    val sections = visibleHubSections(state.hubSections, actions)
+                    if (sections.isEmpty()) item { Column { Text(SettingsSearch.EMPTY_TITLE, style = MaterialTheme.typography.titleMedium); Text(SettingsSearch.emptyDetail(state.query), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) } }
+                    sections.forEach { (section, rows) -> item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            section.section.title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
+                            section.title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
                             Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) { Column {
-                                section.rows.mapNotNull { row -> hubTarget(row)?.takeIf(actions.canOpen)?.let { row to it } }
-                                    .forEachIndexed { index, (row, target) ->
-                                        if (index > 0) HorizontalDivider(color = colors.divider)
-                                        SettingsHubRowItem(row) { actions.open(target) }
-                                    }
+                                rows.forEachIndexed { index, (row, target) ->
+                                    if (index > 0) HorizontalDivider(color = colors.divider)
+                                    SettingsHubRowItem(row) { actions.open(target) }
+                                }
                             } }
                         }
                     } }
@@ -194,6 +195,15 @@ private fun settingsIcon(route: SettingsRoute?): ImageVector = when (route) {
     SettingsRoute.MAINTENANCE -> Icons.Outlined.Build
     SettingsRoute.ABOUT -> Icons.Outlined.Info
     else -> Icons.Outlined.Settings
+}
+
+/** The hub sections drawn: each row whose page can open, and only sections that keep a row (N8-203). */
+internal fun visibleHubSections(
+    sections: List<SettingsHubSectionRows>,
+    actions: SettingsActions,
+): List<Pair<SettingsHubSection, List<Pair<SettingsHubRow, SettingsTarget>>>> = sections.mapNotNull { section ->
+    val rows = section.rows.mapNotNull { row -> hubTarget(row)?.takeIf(actions.canOpen)?.let { row to it } }
+    if (rows.isEmpty()) null else section.section to rows
 }
 
 /** Where a hub row leads: its page (Memory rows carry their host), or the external guide of the GOAT Connect row. */

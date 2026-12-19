@@ -5,6 +5,11 @@ import org.junit.Test
 import org.junit.Assert.assertTrue
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.settingssuite.SettingsEnvironment
+import si.goat.mobile.features.settingssuite.SettingsHub
+import si.goat.mobile.features.settingssuite.SettingsHubRow
+import si.goat.mobile.features.settingssuite.SettingsHubSection
+import si.goat.mobile.features.settingssuite.SettingsHubSectionRows
+import si.goat.mobile.features.settingssuite.SettingsRoute
 import si.goat.mobile.features.settingssuite.SettingsSubScreenBody
 import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
 import si.goat.mobile.features.settingssuite.SettingsSuiteLoadState
@@ -12,6 +17,7 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteUiState
 import si.goat.mobile.features.settingssuite.registerSettingsSuite
 import si.goat.mobile.features.settingssuite.settingsActions
 import si.goat.mobile.features.settingssuite.settingsSubScreenBody
+import si.goat.mobile.features.settingssuite.visibleHubSections
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -59,5 +65,25 @@ class Wave12F3Pass7Test {
         assertEquals(SettingsSubScreenBody.Failed("Not attached"), settingsSubScreenBody(failed))
         val loaded = SettingsSuiteUiState(loadState = SettingsSuiteLoadState.Loaded(SettingsSuiteFixtures.snapshot()))
         assertEquals(SettingsSubScreenBody.Ready, settingsSubScreenBody(loaded))
+    }
+
+    @Test
+    fun n8203SectionsWithOnlyUnregisteredRowsDropAndSearchSaysNoResults() {
+        val registry = GoatDestinationRegistry().apply { registerSettingsSuite(PreviewGoatCoreClient()) }
+        val actions = settingsActions(GoatNavigator(GoatNavigationState(), registry, onUnregisteredRoute = {})) {}
+        val automationsOnlyInbox = listOf(
+            SettingsHubSectionRows(
+                SettingsHubSection.AUTOMATIONS,
+                listOf(SettingsHubRow("SettingsDecisionInbox", "Decision inbox", SettingsRoute.DECISION_INBOX)),
+            ),
+            SettingsHubSectionRows(
+                SettingsHubSection.INTERFACE,
+                listOf(SettingsHubRow("SettingsAppearance", "Appearance", SettingsRoute.APPEARANCE)),
+            ),
+        )
+        val visible = visibleHubSections(automationsOnlyInbox, actions)
+        assertEquals(listOf(SettingsHubSection.INTERFACE), visible.map { it.first })
+        // A search that matches only an unregistered page leaves nothing, so the list says No results.
+        assertTrue(visibleHubSections(automationsOnlyInbox.take(1), actions).isEmpty())
     }
 }
