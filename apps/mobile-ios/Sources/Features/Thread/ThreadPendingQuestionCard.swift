@@ -14,6 +14,8 @@ struct ThreadPendingQuestionCard: View {
     @Binding var drafts: [String: ThreadUserInputDraftAnswer]
     /// The thread's keyboard dismissal requests (a feed tap, a submit, a send): each one takes focus off the answer.
     var dismissRequests = 0
+    /// The thread's feed taps (they leave this card's keyboard up, RN collapseComposer blurs only the composer).
+    var feedTapRequests = 0
     let onSubmit: ([String: ThreadUserInputAnswer]) -> Void
     let onDismiss: () -> Void
     /// The tap targets (tests read them); nil keeps the card's own.
@@ -96,6 +98,11 @@ struct ThreadPendingQuestionCard: View {
                     // box scrolls to the field and the card slot to Submit, on focus and again once the keyboard is up.
                     .onChange(of: focusedQuestionID) { _, focused in
                         revealFocusedAnswer(focused, in: reader)
+                    }
+                    // A feed tap leaves this card's keyboard up (RN blurs only the composer) and must not leave the
+                    // focused answer under it: whatever moved the cards meanwhile, bring the field and Submit back.
+                    .onChange(of: feedTapRequests) { _, _ in
+                        revealFocusedAnswer(focusedQuestionID, in: reader)
                     }
                     #if canImport(UIKit)
                     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
