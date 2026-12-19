@@ -62,6 +62,14 @@ class BotsNewBotCapabilitiesTest {
         val url = client.uploadBotAvatar(environment, bytes, "image/png")
         assertArrayEquals(bytes, client.botAvatarImage(environment, url))
     }
+    @Test fun invalidProfileIsRejectedBeforeCreatingABot() = runTest {
+        val client = PreviewGoatCoreClient()
+        val environment = client.botRoster.value.environmentId!!
+        val before = client.botRoster.value.entries.size
+        val result = client.createBotWithProfile(environment, BotCreationProfile("Bad image", "", "bean", avatarImageUrl = "missing"), "bad-image")
+        assertTrue(result is CoreValueResult.Failure)
+        assertEquals(before, client.botRoster.value.entries.size)
+    }
     @Test fun previewCreationPersistsSelectedProfileAndImage() = runTest {
         val client = PreviewGoatCoreClient()
         val environment = client.botRoster.value.environmentId!!

@@ -39,6 +39,7 @@ class PreviewGoatCoreClient private constructor(
         val previous = previewCreation.profileFor(requestId)
         if (previous != null && previous != profile) return CoreValueResult.Failure("Request id already used for a different bot.")
         if (profile.modelId != null && previewCreation.models.none { it.id == profile.modelId }) return CoreValueResult.Failure("Unknown model.")
+        if (profile.avatarImageUrl != null && !previewCreation.hasImage(profile.avatarImageUrl)) return CoreValueResult.Failure("Avatar image unavailable.")
         val result = createBot(environmentId, profile.name, profile.purpose, profile.avatar, requestId)
         if (result is CoreValueResult.Success) {
             previewCreation.rememberProfile(requestId, profile)

@@ -30,6 +30,7 @@ internal class PreviewBotCreation {
         synchronized(images) { images[id] = bytes.copyOf() }
         return id
     }
+    fun hasImage(url: String): Boolean = synchronized(images) { url in images }
     fun image(url: String): ByteArray = synchronized(images) { requireNotNull(images[url]) { "Avatar image unavailable" }.copyOf() }
 
     private companion object {
