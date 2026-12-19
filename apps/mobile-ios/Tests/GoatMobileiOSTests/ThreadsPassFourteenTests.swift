@@ -40,6 +40,30 @@ final class ThreadsPassFourteenTests: XCTestCase {
         XCTAssertTrue(visits(client).isEmpty)
     }
 
+    /// A new preview client never inherits a freed client's list state, even at the freed client's address.
+    func testANewClientNeverInheritsAFreedClientsState() async throws {
+        var reused = false
+        // The allocator reuses a freed address often but not always; twenty rounds make a reuse near certain.
+        for _ in 0..<20 {
+            var freedID: ObjectIdentifier?
+            do {
+                let freed = PreviewGoatCoreClient()
+                freedID = ObjectIdentifier(freed)
+                try await freed.markThreadRead(threadID: "thr-ci-nightly", visitedAt: nil)
+            }
+            var kept: [PreviewGoatCoreClient] = []
+            for _ in 0..<64 {
+                let client = PreviewGoatCoreClient()
+                kept.append(client)
+                if ObjectIdentifier(client) == freedID {
+                    reused = true
+                    XCTAssertTrue(visits(client).isEmpty, "a reused address starts with no visits")
+                }
+            }
+        }
+        try XCTSkipUnless(reused, "the allocator did not reuse the freed client's address in this run")
+    }
+
     /// RN `handleMarkRemoteRead` visits at the wake when it is still ahead of now, else now (`:570-581`).
     func testRemoteReadVisitsAtAWakeStillAhead() async {
         let client = PreviewGoatCoreClient()
