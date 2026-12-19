@@ -119,8 +119,10 @@ class LiveGoatCoreClient(
                 runtime.activeEnvironmentId = hosts.first().environmentId
             }
             runtime.rebuildHostList()
-            hosts.firstOrNull()?.let { host ->
+            // Dial every paired machine, each with the identity it knows (iOS dials all offline machines).
+            for (host in hosts) {
                 runCatching { pairingController.openManagedSocketForHost(host) }
+                    .onFailure { GoatCoreLog.w("Startup dial skipped env=${host.environmentId}", it) }
             }
         }
         runtime.scheduleDrain()
@@ -146,6 +148,8 @@ class LiveGoatCoreClient(
         return try {
             pairingController.openManagedSocketForHost(host)
             CoreActionResult.Accepted
+        } catch (error: MissingMigratedPhoneKeyException) {
+            CoreActionResult.Unavailable(error.message.orEmpty())
         } catch (error: Throwable) {
             CoreActionResult.Unavailable("Reconnect failed (${error::class.simpleName}).")
         }

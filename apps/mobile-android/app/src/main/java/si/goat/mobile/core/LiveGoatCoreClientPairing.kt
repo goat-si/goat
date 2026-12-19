@@ -17,6 +17,10 @@ import kotlin.coroutines.coroutineContext
 /**
  * Durable record for a Pen-paired GOAT 2 host machine persisted inside [SecureSecretStore]
  * (hardware-backed `EncryptedSharedPreferences`, excluded from Android Auto Backup).
+ *
+ * [phoneKeyRef] is set only for machines restored from the RN app by the cutover hydrator: it names
+ * the migrated Noise key the host knows this phone by. Natively paired machines leave it null and
+ * dial with the shared identity ([LiveGoatCoreClientPairing.KEY_PHONE_NOISE_KEY]).
  */
 internal data class PersistedPairedHost(
     val environmentId: String,
@@ -27,6 +31,7 @@ internal data class PersistedPairedHost(
     val relays: List<String>,
     val direct: List<String>,
     val routeKind: ConnectionRouteKind,
+    val phoneKeyRef: String? = null,
 )
 
 /**
@@ -61,6 +66,8 @@ internal class LiveGoatCoreClientPairing(
     @Volatile
     private var cachedIdentity: PenPhoneIdentityRecord? = null
 
+    private val migratedIdentities = MigratedPhoneIdentities(bridge, secretStore)
+
     fun loadPersistedHosts(): List<PersistedPairedHost> {
         val raw = secretStore?.getString(KEY_PAIRED_HOSTS) ?: return emptyList()
         val parsed = runCatching {
@@ -89,6 +96,7 @@ internal class LiveGoatCoreClientPairing(
                             relays = relays.ifEmpty { penChannel.compiledDefaultRelays() },
                             direct = direct,
                             routeKind = route,
+                            phoneKeyRef = o.optString("phoneKeyRef", "").trim().ifEmpty { null },
                         ),
                     )
                 }
@@ -462,8 +470,19 @@ internal class LiveGoatCoreClientPairing(
     }
 
     fun openManagedSocketForHost(host: PersistedPairedHost) {
-        val identity = getOrCreatePhoneIdentity()
+        val identity = phoneIdentityFor(host)
         onOpenManagedSocket(host, identity)
+    }
+
+    /**
+     * The phone identity [host] knows: the migrated key named by [PersistedPairedHost.phoneKeyRef]
+     * for a restored machine (failing closed with [MissingMigratedPhoneKeyException], never falling
+     * back to another key), else the shared native identity. Mirrors iOS
+     * `LiveGoatCoreClientPairing.loadPhoneIdentity(for:)`.
+     */
+    fun phoneIdentityFor(host: PersistedPairedHost): PenPhoneIdentityRecord {
+        val ref = host.phoneKeyRef ?: return getOrCreatePhoneIdentity()
+        return migratedIdentities.resolve(host.label, ref)
     }
 
     private fun persistHostsLocked() {
@@ -479,6 +498,7 @@ internal class LiveGoatCoreClientPairing(
                     put("deviceId", host.deviceId)
                     put("relays", JSONArray(host.relays))
                     put("direct", JSONArray(host.direct))
+                    host.phoneKeyRef?.let { put("phoneKeyRef", it) }
                 },
             )
         }
