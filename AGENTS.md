@@ -208,7 +208,8 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   again, so the final head carries its own proof when it merges. Native app PRs get the same head-tied check on every
   base branch, stacked trunks included: a PR numbered from the cutoff in `.github/scripts/pr-evidence.cjs` that changes
   production files under `apps/mobile-ios/` or `apps/mobile-android/` (all files except `apps/mobile-ios/Tests/**`,
-  Android `src/test/**` and `src/androidTest/**`, Markdown and `.gitignore`, so the Gradle wrapper counts) uploads the
+  Android test source sets `src/test*/**` and `src/androidTest*/**`, Markdown and `.gitignore`, so the Gradle wrapper and
+  variant main source sets such as `src/debug` count) uploads the
   changed screen in Light and Dark from its current head with `scripts/pr-evidence-upload.sh`, captured on
   `GOAT Dev iPhone` or the `goat-dev` emulator, or rendered headless from the head and labelled headless when the screen
   is not reachable yet. It fails with `missing_native_screenshot` until that upload exists. Any other image or a "no UI change"

@@ -39,13 +39,15 @@ function isMobileProductionPath(path) {
 function mobileProductionPathsChanged(paths) {
   return paths.some(isMobileProductionPath);
 }
-// Native production = anything under the two native app roots except tests (apps/mobile-ios/Tests, Android
-// src/test and src/androidTest source sets), Markdown and .gitignore files (they change what git tracks, never the
-// build). Build config counts, the Gradle wrapper included: it picks the Gradle that builds the APK.
+// Native production = anything under the two native app roots except tests (apps/mobile-ios/Tests, and every Android
+// test source set: src/test, src/androidTest and their variant forms such as src/testPreviewDebug, src/testRelease or
+// src/androidTestDebug), Markdown and .gitignore files (they change what git tracks, never the build). Build config
+// counts, the Gradle wrapper included: it picks the Gradle that builds the APK. Variant main source sets
+// (src/debug, src/previewDebug) ship in the APK and count.
 function isNativeProductionPath(path) {
   return NATIVE_ROOTS.some(root => path.startsWith(root)) &&
     !/^apps\/mobile-ios\/Tests\//.test(path) &&
-    !/^apps\/mobile-android\/(?:.*\/)?src\/(?:test|androidTest)\//.test(path) &&
+    !/^apps\/mobile-android\/(?:.*\/)?src\/(?:test|androidTest)(?:[A-Z][A-Za-z0-9]*)?\//.test(path) &&
     !/\.mdx?$/i.test(path) && !/(?:^|\/)\.gitignore$/.test(path);
 }
 function nativeProductionPathsChanged(paths) {

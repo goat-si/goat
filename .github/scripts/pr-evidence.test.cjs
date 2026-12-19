@@ -307,3 +307,30 @@ test("the PR Evidence workflow keeps its pull_request_target trust boundary", ()
   assert.match(rules, /'\.github\/workflows\/pr-evidence\.yml'/);
   assert.match(rules, /node --test [^\n]*\.github\/scripts\/pr-evidence\.test\.cjs/);
 });
+
+test("Android variant test source sets are tests; variant main source sets still ship", () => {
+  // The Android trunk's headless contact-sheet test lives in app/src/testPreviewDebug.
+  for (const path of [
+    "apps/mobile-android/app/src/testPreviewDebug/java/si/goat/mobile/contactsheet/DemoContactSheetTest.kt",
+    "apps/mobile-android/app/src/testDebug/java/si/goat/mobile/DemoLaunchDebugTest.kt",
+    "apps/mobile-android/app/src/testRelease/java/si/goat/mobile/DemoLaunchReleaseTest.kt",
+    "apps/mobile-android/app/src/testDevDebug/java/si/goat/mobile/DevTest.kt",
+    "apps/mobile-android/app/src/testFixtures/kotlin/si/goat/mobile/Fakes.kt",
+    "apps/mobile-android/app/src/androidTestDebug/java/si/goat/mobile/BootTest.kt",
+    "apps/mobile-android/app/src/androidTestPreview/res/values/strings.xml",
+  ]) {
+    assert.equal(e.nativeProductionPathsChanged([path]), false, path);
+    assert.equal(e.assess({...nativeInput, paths: [path]}), null, path);
+  }
+  for (const path of [
+    "apps/mobile-android/app/src/main/java/si/goat/mobile/MainActivity.kt",
+    "apps/mobile-android/app/src/previewDebug/java/si/goat/mobile/Flags.kt",
+    "apps/mobile-android/app/src/debug/java/si/goat/mobile/DemoLaunch.kt",
+    "apps/mobile-android/app/src/release/java/si/goat/mobile/DemoLaunch.kt",
+    "apps/mobile-android/app/src/testing/java/si/goat/mobile/Harness.kt",
+    "apps/mobile-android/app/src/main/java/si/goat/mobile/test/Probe.kt",
+  ]) {
+    assert.equal(e.nativeProductionPathsChanged([path]), true, path);
+    assert.equal(e.assess({...nativeInput, paths: [path]}), "missing_native_screenshot", path);
+  }
+});
