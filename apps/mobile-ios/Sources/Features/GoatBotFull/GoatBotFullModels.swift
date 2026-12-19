@@ -391,12 +391,21 @@ public struct GoatBotHomeSnapshot: Sendable, Equatable {
     public let machineLabel: String
     public let routines: [GoatBotRoutine]
     public let channels: GoatBotChannelsState
+    /// Whether this phone may create, edit and delete the bot's routines. It stays read-only unless the host says so.
+    public let routineAccess: GoatBotRoutineAccess
 
-    public init(botID: String, machineLabel: String, routines: [GoatBotRoutine], channels: GoatBotChannelsState) {
+    public init(
+        botID: String,
+        machineLabel: String,
+        routines: [GoatBotRoutine],
+        channels: GoatBotChannelsState,
+        routineAccess: GoatBotRoutineAccess = .readOnly
+    ) {
         self.botID = botID
         self.machineLabel = machineLabel
         self.routines = routines
         self.channels = channels
+        self.routineAccess = routineAccess
     }
 }
 

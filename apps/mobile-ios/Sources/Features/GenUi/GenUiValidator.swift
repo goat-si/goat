@@ -32,13 +32,15 @@ enum GenUiValidator {
         if raw.utf8.count > maxCardBytes {
             return .failure(GenUiParseFailure(code: "payload_too_large", message: "card exceeds \(maxCardBytes) UTF-8 bytes"))
         }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // JavaScript's trim (RN `raw.trim()`): Foundation's set also removes U+0085, which JSON.parse would refuse.
+        let trimmed = jsTrimmed(raw)
         if trimmed.isEmpty {
             return .failure(GenUiParseFailure(code: "empty", message: "empty card payload", incomplete: streaming))
         }
         let parsed: Any
         do {
-            parsed = try JSONSerialization.jsonObject(with: Data(trimmed.utf8), options: [.fragmentsAllowed])
+            // serde_json's reading of a card, not Foundation's (GenUiJSON): duplicate fields, integer literals, exact keys.
+            parsed = try GenUiJSON.parseCard(trimmed)
         } catch {
             return .failure(GenUiParseFailure(code: "invalid_json", message: "invalid JSON", incomplete: streaming))
         }
@@ -53,6 +55,7 @@ enum GenUiValidator {
 
     // MARK: Card
 
+
     private static func card(_ parsed: Any) throws -> GenUiCardSpec {
         guard let object = parsed as? [String: Any] else { throw reject("invalid_root", "card must be a JSON object") }
         guard let version = integer(object["version"]), version == protocolVersion else {
@@ -62,6 +65,10 @@ enum GenUiValidator {
         let title = try optionalSafeText("title", object["title"])
         let subtitle = try optionalSafeText("subtitle", object["subtitle"])
         let dismissible = try optionalBool("dismissible", object["dismissible"])
+        // serde `default` without `Option`: absent is empty, null is refused (parity pass 18 P18G-06).
+        for field in ["initialState", "bindings", "intents"] where object[field] is NSNull {
+            throw reject("invalid_\(field)", "\(field) cannot be null")
+        }
 
         var initialState: [String: GenUiStateValue] = [:]
         if let rawState = present(object["initialState"]) {
@@ -120,11 +127,12 @@ enum GenUiValidator {
         return number.doubleValue
     }
 
-    /// A JSON number with an integral value (`Number.isInteger`).
+    /// An integer literal (serde u8/u32): `1.0` and `1e0` are floats there, though RN's `Number.isInteger` takes them
+    /// (parity pass 18 P18G-05). `GenUiJSON` keeps an integer literal as an integer NSNumber.
     static func integer(_ value: Any?) -> Int? {
-        guard let double = number(value), double.isFinite, double.rounded() == double,
-              abs(double) < 9_007_199_254_740_992 else { return nil }
-        return Int(double)
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !CFNumberIsFloatType(number as CFNumber) else { return nil }
+        return number.intValue
     }
 
     static func isValidIdentifier(_ value: Any?) -> Bool {
@@ -135,31 +143,95 @@ enum GenUiValidator {
             let ok = (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 95 || unit == 45 || unit == 46
             if !ok { return false }
         }
-        return !forbiddenKeys.contains(string.lowercased())
+        return !forbiddenKeys.contains(asciiLowercased(string))
+    }
+
+    /// Lowercases A-Z only, as the contract's `to_ascii_lowercase` (validate.rs:125). A Unicode or locale-aware fold could turn
+    /// U+0130 or U+212A into ASCII letters and change what a marker or host check sees.
+    static func asciiLowercased(_ text: String) -> String {
+        String(decoding: asciiLowercasedBytes(text), as: UTF8.self)
+    }
+
+    /// Every check on card text works on these UTF-8 bytes, as the contract does. Swift's String `contains`, `hasPrefix`,
+    /// `split` and `==` compare whole graphemes, so a combining mark after `/`, `.` or a marker's last character would hide
+    /// it from them while RN (UTF-16 units) and the contract (bytes) still see it.
+    static func asciiLowercasedBytes(_ text: String) -> [UInt8] {
+        text.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }
+    }
+
+    static func bytes(_ haystack: [UInt8], contain needle: String) -> Bool {
+        let needle = Array(needle.utf8)
+        guard let first = needle.first, haystack.count >= needle.count else { return needle.isEmpty }
+        for start in 0...(haystack.count - needle.count) where haystack[start] == first
+        && haystack[start..<(start + needle.count)].elementsEqual(needle) {
+            return true
+        }
+        return false
     }
 
     static func identifier(_ field: String, _ value: Any?) throws -> String {
         guard let string = value as? String, !string.isEmpty, string.utf16.count <= 64 else {
             throw reject("invalid_identifier", "\(field) must be 1..=64 ASCII characters")
         }
-        if forbiddenKeys.contains(string.lowercased()) { throw reject("forbidden_key", "\(field) uses a forbidden key") }
+        if forbiddenKeys.contains(asciiLowercased(string)) { throw reject("forbidden_key", "\(field) uses a forbidden key") }
         if !isValidIdentifier(string) { throw reject("invalid_identifier", "\(field) contains disallowed characters") }
         return string
     }
 
-    private static let protocolRelativeURL = try! NSRegularExpression(
-        pattern: #"(?:^|[\s("'=])//(?:localhost(?:[:/]|$)|\[::1\](?:[:/]|$)|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[:/]|$))"#)
+    /// JavaScript's `\s` and `trim` set (ECMAScript WhiteSpace and LineTerminator). It differs from Foundation's
+    /// `whitespacesAndNewlines` and `Character.isWhitespace`, which include U+0085 and leave out U+FEFF.
+    static func isJavaScriptWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x09...0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF: return true
+        default: return false
+        }
+    }
+
+    /// JavaScript `String.prototype.trim`.
+    static func jsTrimmed(_ text: String) -> String {
+        let scalars = text.unicodeScalars
+        guard let start = scalars.firstIndex(where: { !isJavaScriptWhitespace($0) }),
+              let end = scalars.lastIndex(where: { !isJavaScriptWhitespace($0) }) else { return "" }
+        return String(scalars[start...end])
+    }
+
+    /// The contract's `has_protocol_relative_url` (validate.rs:79-110) on ASCII-lowercased text: `//` with something after it,
+    /// at the start or after a boundary, then the ASCII host characters; a host with a dot, `localhost`, `localhost:` or
+    /// `[::1]` is refused. The boundary is the contract's set (space, tab, LF, CR, `(`, quotes, `=`) widened to every
+    /// JavaScript `\s` character, since RN's pattern (validate.ts:137) refuses a host after any of them. It refuses every host
+    /// RN refuses and also hosts RN misses, such as `//a.b c`.
+    static func hasProtocolRelativeURL(_ lower: String) -> Bool {
+        let scalars = Array(lower.unicodeScalars)
+        var index = 0
+        while index + 2 < scalars.count {
+            defer { index += 1 }
+            guard scalars[index] == "/", scalars[index + 1] == "/" else { continue }
+            if index > 0 {
+                let previous = scalars[index - 1]
+                guard isJavaScriptWhitespace(previous) || "(\"'=".unicodeScalars.contains(previous) else { continue }
+            }
+            let host = Array(scalars[(index + 2)...].prefix { scalar in
+                scalar.isASCII && (scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || ".-[]:".unicodeScalars.contains(scalar))
+            }.map { UInt8($0.value) })
+            guard !host.isEmpty else { continue }
+            if host.contains(UInt8(ascii: ".")) || host.elementsEqual("localhost".utf8) || host.starts(with: "localhost:".utf8)
+                || host.starts(with: "[::1]".utf8) {
+                return true
+            }
+        }
+        return false
+    }
 
     static func safeText(_ field: String, _ value: Any?) throws -> String {
         guard let string = value as? String else { throw reject("invalid_string", "\(field) must be a string") }
-        if string.utf16.count > maxStringChars { throw reject("string_too_long", "\(field) exceeds \(maxStringChars) chars") }
-        if string.contains("\u{0}") { throw reject("invalid_control_char", "\(field) contains NUL byte") }
-        let lower = string.lowercased()
-        for marker in egressAndScriptMarkers where lower.contains(marker) {
+        // The contract counts Unicode scalars (validate.rs:115); RN counts UTF-16 units (parity pass 18 P18G-08).
+        if string.unicodeScalars.count > maxStringChars { throw reject("string_too_long", "\(field) exceeds \(maxStringChars) chars") }
+        if string.utf8.contains(0) { throw reject("invalid_control_char", "\(field) contains NUL byte") }
+        let lower = asciiLowercasedBytes(string)
+        for marker in egressAndScriptMarkers where bytes(lower, contain: marker) {
             throw reject("egress_or_script_blocked", "\(field) contains disallowed token \(marker)")
         }
-        let range = NSRange(lower.startIndex..., in: lower)
-        if protocolRelativeURL.firstMatch(in: lower, range: range) != nil {
+        if hasProtocolRelativeURL(String(decoding: lower, as: UTF8.self)) {
             throw reject("egress_or_script_blocked", "\(field) contains protocol-relative URL marker")
         }
         return string
@@ -187,25 +259,37 @@ enum GenUiValidator {
     /// The workspace-relative path of an `open_file` intent: no traversal, scheme, drive, home or encoded separator
     /// (RN `validateGenUiRelativePath`).
     static func relativePath(_ value: Any?) throws -> String {
-        guard let raw = value as? String, !raw.isEmpty, raw.utf16.count <= 512 else {
-            throw reject("invalid_path", "relativePath must be 1..=512 characters")
+        // RN counts UTF-16 units (validate.ts:168), the contract UTF-8 bytes (validate.rs:153); UTF-8 is never shorter.
+        guard let raw = value as? String, !raw.isEmpty, raw.utf16.count <= 512, raw.utf8.count <= 512 else {
+            throw reject("invalid_path", "relativePath must be 1..=512 bytes")
         }
         if raw.utf16.contains(where: { $0 < 0x20 || $0 == 0x7f }) {
             throw reject("invalid_path", "relativePath contains control characters")
         }
-        let normalized = raw.replacingOccurrences(of: "\\", with: "/")
-        let lower = normalized.lowercased()
-        let hasScheme = lower.range(of: #"^[a-z][a-z0-9+.-]*:"#, options: .regularExpression) != nil
-        if normalized.hasPrefix("/") || lower.hasPrefix("file:") || hasScheme
-            || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        let slash = UInt8(ascii: "/"), colon = UInt8(ascii: ":")
+        let pathBytes = raw.utf8.map { $0 == UInt8(ascii: "\\") ? slash : $0 }
+        let normalized = String(decoding: pathBytes, as: UTF8.self)
+        let lower = pathBytes.map { (65...90).contains($0) ? $0 + 32 : $0 }
+        // RN /^[a-z][a-z0-9+.-]*:/ on the lowercased path, byte by byte.
+        var schemeEnd = 0
+        if let first = lower.first, (97...122).contains(first) {
+            schemeEnd = 1
+            while schemeEnd < lower.count,
+                  (97...122).contains(lower[schemeEnd]) || (48...57).contains(lower[schemeEnd]) || Array("+.-".utf8).contains(lower[schemeEnd]) {
+                schemeEnd += 1
+            }
+        }
+        let hasScheme = schemeEnd > 0 && schemeEnd < lower.count && lower[schemeEnd] == colon
+        if pathBytes.first == slash || lower.starts(with: "file:".utf8) || hasScheme
+            || bytes(lower, contain: "%2e") || bytes(lower, contain: "%2f") || bytes(lower, contain: "%5c") {
             throw reject("unsafe_path", "relativePath must be workspace-relative")
         }
-        if normalized.hasPrefix("~") { throw reject("unsafe_path", "relativePath cannot start with ~") }
-        if normalized.utf16.count >= 2, normalized.range(of: #"^[A-Za-z]:"#, options: .regularExpression) != nil {
+        if pathBytes.first == UInt8(ascii: "~") { throw reject("unsafe_path", "relativePath cannot start with ~") }
+        if pathBytes.count >= 2, (97...122).contains(lower[0]), pathBytes[1] == colon {
             throw reject("unsafe_path", "relativePath cannot specify a drive letter")
         }
-        for segment in normalized.split(separator: "/", omittingEmptySubsequences: false)
-        where segment.isEmpty || segment == "." || segment == ".." {
+        for segment in pathBytes.split(separator: slash, omittingEmptySubsequences: false)
+        where segment.isEmpty || segment.elementsEqual(".".utf8) || segment.elementsEqual("..".utf8) {
             throw reject("unsafe_path", "relativePath cannot contain empty, `.`, or `..` segments")
         }
         return normalized

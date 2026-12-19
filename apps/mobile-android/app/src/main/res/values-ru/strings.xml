@@ -332,6 +332,18 @@
     <string name="notifications_bypass_quiet_hours">Срочные запросы обходят тихие часы</string>
     <string name="notifications_delivery_quiet_hours">Доставка и тихие часы</string>
     <string name="notifications_empty">Нет уведомлений</string>
+    <string name="notifications_lock_screen_hide_title">Скрывать содержимое на экране блокировки</string>
+    <string name="notifications_lock_screen_hide_detail">Уведомления на этом устройстве показывают только GOAT и тип события. Выключите, чтобы видеть названия тредов и превью сообщений.</string>
+    <string name="notifications_agent_alerts_title">Уведомления от агентов</string>
+    <string name="notifications_agent_scope_all">Все агенты</string>
+    <string name="notifications_agent_scope_all_detail">Ваши треды, ваши боты и агенты, которыми с вами поделились.</string>
+    <string name="notifications_agent_scope_owned">Только мои агенты</string>
+    <string name="notifications_agent_scope_owned_detail">Только ваши собственные треды и боты.</string>
+    <string name="notifications_agent_scope_update_host">Обновите этот компьютер, чтобы выбрать, какие агенты вас уведомляют.</string>
+    <string name="notifications_generic_bot_reply">Новый ответ бота</string>
+    <string name="notifications_generic_needs_attention">Требуется ваше внимание</string>
+    <string name="notifications_generic_turn_finished">Ход завершён</string>
+    <string name="notifications_generic_turn_failed">Ход завершился ошибкой</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">Диагностика</string>
@@ -389,4 +401,7 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="goat_bot_routine_delete_title">Удалить процедуру?</string>
+    <string name="goat_bot_routine_delete_failed">Не удалось удалить эту процедуру: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Смените секрет подписи в разделе «Изменить».</string>
 </resources>

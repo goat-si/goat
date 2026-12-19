@@ -422,7 +422,7 @@ public struct ThreadFeedRetainedItem: Identifiable, Sendable, Equatable, Hashabl
         /// A message the agent sent on, shown as assistant markdown.
         case sentMessage(text: String)
         /// An MCP app view the host serves as an attachment.
-        case mcpApp(attachmentID: String, title: String)
+        case mcpApp(attachmentID: String, title: String, reference: GoatMcpAppReference? = nil)
     }
 
     public let id: String

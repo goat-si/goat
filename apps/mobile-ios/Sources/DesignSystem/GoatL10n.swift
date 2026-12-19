@@ -420,6 +420,18 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     // MARK: - Adaptive Workspace (Android large screens)
     case adaptiveConnectHubDetail = "adaptive_connect_hub_detail"
     case adaptiveConnectHubTitle = "adaptive_connect_hub_title"
+    case notificationsLockScreenHideTitle = "notifications_lock_screen_hide_title"
+    case notificationsLockScreenHideDetail = "notifications_lock_screen_hide_detail"
+    case notificationsAgentAlertsTitle = "notifications_agent_alerts_title"
+    case notificationsAgentScopeAll = "notifications_agent_scope_all"
+    case notificationsAgentScopeAllDetail = "notifications_agent_scope_all_detail"
+    case notificationsAgentScopeOwned = "notifications_agent_scope_owned"
+    case notificationsAgentScopeOwnedDetail = "notifications_agent_scope_owned_detail"
+    case notificationsAgentScopeUpdateHost = "notifications_agent_scope_update_host"
+    case notificationsGenericBotReply = "notifications_generic_bot_reply"
+    case notificationsGenericNeedsAttention = "notifications_generic_needs_attention"
+    case notificationsGenericTurnFinished = "notifications_generic_turn_finished"
+    case notificationsGenericTurnFailed = "notifications_generic_turn_failed"
     case adaptiveCopyPrFailure = "adaptive_copy_pr_failure"
     case adaptiveCopyPrSuccess = "adaptive_copy_pr_success"
     case adaptiveCopyThreadFailure = "adaptive_copy_thread_failure"
@@ -464,6 +476,10 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     case paletteSearchingMessages = "palette_searching_messages"
     case paletteUntitledThread = "palette_untitled_thread"
     case paletteUsage = "palette_usage"
+    // MARK: - GOAT Bot routines (RN MobileBotRoutines.tsx)
+    case goatBotRoutineDeleteTitle = "goat_bot_routine_delete_title"
+    case goatBotRoutineDeleteFailed = "goat_bot_routine_delete_failed"
+    case goatBotRoutineRotateFromEdit = "goat_bot_routine_rotate_from_edit"
 
     /// Canonical English fallback value used if the key is absent from the active bundle table.
     public var defaultValue: String {
@@ -777,6 +793,18 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
         case .diagnosticsNoRecentLogs: return "No recent diagnostic log entries."
         case .adaptiveConnectHubDetail: return "Scan the QR code your hub shows to see its sessions here."
         case .adaptiveConnectHubTitle: return "Connect your hub"
+        case .notificationsLockScreenHideTitle: return "Hide message content on lock screen"
+        case .notificationsLockScreenHideDetail: return "Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews."
+        case .notificationsAgentAlertsTitle: return "Alerts from agents"
+        case .notificationsAgentScopeAll: return "All agents"
+        case .notificationsAgentScopeAllDetail: return "Your threads, your bots and agents others share with you."
+        case .notificationsAgentScopeOwned: return "Only my agents"
+        case .notificationsAgentScopeOwnedDetail: return "Only your own threads and your own bots."
+        case .notificationsAgentScopeUpdateHost: return "Update this computer to choose which agents alert you."
+        case .notificationsGenericBotReply: return "New bot reply"
+        case .notificationsGenericNeedsAttention: return "Needs your attention"
+        case .notificationsGenericTurnFinished: return "Turn finished"
+        case .notificationsGenericTurnFailed: return "Turn failed"
         case .adaptiveCopyPrFailure: return "Failed to copy PR link"
         case .adaptiveCopyPrSuccess: return "PR link copied"
         case .adaptiveCopyThreadFailure: return "Failed to copy thread"
@@ -820,6 +848,9 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
         case .paletteSearchingMessages: return "Searching messages…"
         case .paletteUntitledThread: return "Untitled thread"
         case .paletteUsage: return "Usage"
+        case .goatBotRoutineDeleteTitle: return "Delete routine?"
+        case .goatBotRoutineDeleteFailed: return "Couldn't delete this routine: %@"
+        case .goatBotRoutineRotateFromEdit: return "Rotate its signing secret from Edit."
         }
     }
 }

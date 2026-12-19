@@ -14,6 +14,10 @@ public struct ThreadDetailView: View {
     @State private var chrome: ThreadChromeViewModel
     @State private var floating = ThreadFloatingControlModel()
     @State private var floatingWidth: CGFloat = 0
+    /// The open find bar's height with its top inset, kept above the band when the feed is short (P16N-02).
+    @State private var findBarHeight: CGFloat = 0
+    /// The composer's open '@' or '/' menu height (ComposerPopoverHeightKey).
+    @State private var composerPopoverHeight: CGFloat = 0
     @State private var scrolledMessageID: String?
     @State private var windowMetrics: ThreadWindowMetrics?
     private let destinations: ThreadChromeDestinations
@@ -38,8 +42,16 @@ public struct ThreadDetailView: View {
         ))
     }
 
+    /// A screen whose header model is supplied (tests open Find on it before it is shown).
+    init(viewModel: ThreadDetailViewModel, destinations: ThreadChromeDestinations, chrome: ThreadChromeViewModel) {
+        self.viewModel = viewModel
+        self.destinations = destinations
+        self.liveSurfaces = .current
+        _chrome = State(initialValue: chrome)
+    }
+
     public var body: some View {
-        ThreadComposerColumn {
+        ThreadComposerColumn(pendingTopReserve: bandReserve) {
             feedBody
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
@@ -62,22 +74,15 @@ public struct ThreadDetailView: View {
                             availableWidth: Double(floatingWidth), control: floatingState, stopping: backgroundStopping
                         ),
                         onOpenStatus: openBackgroundWork,
-                        onWidth: { floatingWidth = $0 }
+                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) },
+                        lift: ThreadFloatingControlLogic.popoverLift(
+                            popoverHeight: composerPopoverHeight, composerHidden: viewModel.isComposerSlotHidden
+                        )
                     )
                     .threadFeedTapExcluded()
                 }
                 .overlay(alignment: .top) {
                     findBar
-                }
-                // RN mounts the Git action toast over the screen under the header (ThreadRouteScreen.tsx:1220-1224).
-                .overlay(alignment: .top) {
-                    ThreadGitProgressOverlay(
-                        thread: gitActionThread,
-                        store: .shared,
-                        openChangeRequest: resolvedDestinations.openChangeRequest
-                    )
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
                 }
         } pending: {
             // RN shows the background card first in the composer cards when the capsule has no room
@@ -122,6 +127,20 @@ public struct ThreadDetailView: View {
             .onChange(of: viewModel.isComposerSlotHidden) { _, hidden in
                 if hidden { viewModel.requestComposerBlur() }
             }
+        }
+        .onPreferenceChange(ComposerPopoverHeightKey.self) { composerPopoverHeight = $0 }
+        // RN mounts the Git action toast on the screen, before and outside the thread's content, under the header
+        // (ThreadRouteScreen.tsx:1220-1224). Over the column, not the feed: an overlay on the feed's scroll view
+        // left its text and buttons out of the accessibility tree.
+        .overlay(alignment: .top) {
+            ThreadGitProgressOverlay(
+                thread: gitActionThread,
+                store: .shared,
+                openChangeRequest: resolvedDestinations.openChangeRequest
+            )
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .accessibilitySortPriority(1)
         }
         .onChange(of: viewModel.keyboardDismissRequests) { _, _ in
             (navigator?.effects ?? .platformDefault).dismissKeyboard()
@@ -236,10 +255,9 @@ public struct ThreadDetailView: View {
         let entries = resolvedDestinations.floating
         var input = ThreadFloatingControlInput()
         input.isDraft = chrome.snapshot.isDraft
-        // RN `contentPresentationKind === "ready"`: the thread loaded and shows its feed, not the empty placeholder.
-        if case .loaded(let detail) = viewModel.loadState {
-            input.isReady = ThreadFeedPlaceholderView.loadedContent(for: detail) == nil
-        }
+        // RN `contentPresentationKind === "ready"` means the thread detail loaded, with or without messages
+        // (threadContentPresentation.ts:22-25); the background status uses the same rule.
+        input.isReady = ThreadFloatingControlLogic.isBackgroundReady(viewModel.loadState)
         input.followsEnd = viewModel.scrollState.isPinnedToBottom
         input.devicePreviewCount = floating.devicePreviewCount
         input.browserTabCount = floating.browserTabCount
@@ -259,11 +277,13 @@ public struct ThreadDetailView: View {
         func open(_ action: (() -> Void)?) -> () -> Void {
             { viewModel.requestKeyboardDismissal(); action?() }
         }
+        let machine = floatingThread.environmentId
+        func onMachine(_ action: ((String) -> Void)?) -> (() -> Void)? { action.map { open in { open(machine) } } }
         return FloatingControlActions(
-            openDevicePreview: open(entries.openDevicePreview),
-            openBrowserPreview: open(entries.openBrowserPreview),
-            openAgents: open(entries.openAgents.map { open in { open(floatingThread.environmentId) } }),
-            openQueue: open(entries.openQueue),
+            openDevicePreview: open(onMachine(entries.openDevicePreview)),
+            openBrowserPreview: open(onMachine(entries.openBrowserPreview)),
+            openAgents: open(onMachine(entries.openAgents)),
+            openQueue: open(onMachine(entries.openQueue)),
             stop: stopBackgroundWork,
             scrollToEnd: {
                 // RN `handleScrollToEnd` plays a selection haptic (ThreadDetailScreen.tsx:1382-1383).
@@ -275,6 +295,16 @@ public struct ThreadDetailView: View {
     }
 
     /// The background status (RN `ThreadDetailScreen.tsx:885-912`), shown only while its sheet can open.
+    /// The band's room above a pending card (P16N-02), from the same state and status the band draws.
+    private var bandReserve: CGFloat {
+        let background = backgroundStatus
+        let capsuleStatus = background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil }
+        return ThreadFloatingControlLogic.pendingTopReserve(
+            ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background), hasStatus: capsuleStatus != nil,
+            findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight
+        )
+    }
+
     private var backgroundStatus: FloatingWorkingStatus? {
         let pending = !ThreadPendingRequests.approvals(in: viewModel.messages).isEmpty
             || !ThreadPendingRequests.questions(in: viewModel.messages).isEmpty
@@ -343,7 +373,8 @@ public struct ThreadDetailView: View {
 
     /// RN opens the side chat a /side or /btw started (`useSideChatCommand.ts`, `useOpenLinkedThread.ts:21-34`).
     private var sideChatOpener: ((ThreadSummary) -> Void)? {
-        destinations.openThread.map { open in { child in open(child.id) } }
+        let machine = floatingThread.environmentId
+        return destinations.openThread.map { open in { child in open(child.id, machine) } }
     }
 
     private var navigationTitle: String {
@@ -411,6 +442,7 @@ public struct ThreadDetailView: View {
             .threadFeedTapExcluded()
             .padding(.horizontal, 12)
             .padding(.top, 8)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { findBarHeight = $0 }
         }
     }
 

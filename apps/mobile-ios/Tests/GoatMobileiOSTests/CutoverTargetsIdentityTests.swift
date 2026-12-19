@@ -140,7 +140,7 @@ struct CutoverTargetsIdentityTests {
                 displayName: "GOAT 2 Native",
                 urlScheme: "goat2-native",
                 penChannel: "release",
-                xcconfigKeychainGroup: "$(AppIdentifierPrefix)si.goat.goat2.native",
+                xcconfigKeychainGroup: "$(DEVELOPMENT_TEAM).si.goat.goat2.native",
                 entitlementsKeychainGroup: "$(AppIdentifierPrefix)si.goat.goat2.native",
                 appGroup: "group.si.goat.goat2.native"
             ),
@@ -152,7 +152,7 @@ struct CutoverTargetsIdentityTests {
                 displayName: "GOAT 2 Native Dev",
                 urlScheme: "goat2-native-dev",
                 penChannel: "dev",
-                xcconfigKeychainGroup: "$(AppIdentifierPrefix)si.goat.goat2.native.dev",
+                xcconfigKeychainGroup: "$(DEVELOPMENT_TEAM).si.goat.goat2.native.dev",
                 entitlementsKeychainGroup: "$(AppIdentifierPrefix)si.goat.goat2.native.dev",
                 appGroup: "group.si.goat.goat2.native.dev"
             ),

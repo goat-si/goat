@@ -62,6 +62,17 @@ final class GenUiRuntimeTests: XCTestCase {
         let long = GenUiRuntime.interpolate(String(repeating: "{{a}}", count: 3_000), ["a": .string("abcd")])
         XCTAssertEqual(long.utf16.count, GenUiRuntime.maxInterpolatedChars)
         XCTAssertEqual(GenUiRuntime.interpolate("tab\there\nline", [:]), "tab\there\nline", "tab and newline stay")
+        // RN's pattern runs on JavaScript's \s (runtime.ts:68): U+FEFF is whitespace, U+0085 is not; a key over 64 stays text.
+        XCTAssertEqual(GenUiRuntime.interpolate("{{\u{FEFF}a\u{3000}}}", ["a": .string("v")]), "v")
+        XCTAssertEqual(GenUiRuntime.interpolate("{{\u{85}a}}", ["a": .string("v")]), "{{\u{85}a}}")
+        let longKey = "{{" + String(repeating: "a", count: 65) + "}}"
+        XCTAssertEqual(GenUiRuntime.interpolate(longKey, [:]), longKey)
+        XCTAssertEqual(GenUiRuntime.interpolate("{{{a}}}", ["a": .string("v")]), "{v}")
+        // Parity pass 18 P18G-10: a large value repeated by the template stops at the limit while it is built.
+        let large = GenUiStateValue.stringList(Array(repeating: String(repeating: "z", count: 600), count: 100))
+        let repeated = GenUiRuntime.interpolate(String(repeating: "{{x}}\u{7}", count: 819), ["x": large])
+        XCTAssertEqual(repeated.utf16.count, GenUiRuntime.maxInterpolatedChars)
+        XCTAssertFalse(repeated.unicodeScalars.contains("\u{7}"), "controls are dropped before the limit is counted")
     }
 
     /// Review P1: a valid number beyond Int64 formats as JavaScript's `String(number)` instead of crashing (RN runtime.ts:58).
@@ -131,6 +142,11 @@ final class GenUiRuntimeTests: XCTestCase {
         XCTAssertTrue(GenUiRuntime.jsNumber("0xG").isNaN)
         XCTAssertTrue(GenUiRuntime.jsNumber("-0x10").isNaN)
         XCTAssertTrue(GenUiRuntime.jsNumber("0b102").isNaN)
+        // JavaScript trims its own whitespace set before reading a number and in `trim()`: U+FEFF yes, U+0085 no.
+        XCTAssertEqual(GenUiRuntime.jsNumber("\u{FEFF}7\u{3000}"), 7)
+        XCTAssertTrue(GenUiRuntime.jsNumber("\u{85}7").isNaN)
+        XCTAssertFalse(GenUiRuntime.isTruthy(.string("\u{FEFF}\u{2028}")))
+        XCTAssertTrue(GenUiRuntime.isTruthy(.string("\u{85}")))
         // Review round 2 P2: JavaScript reads only ASCII digits after a radix prefix.
         XCTAssertTrue(GenUiRuntime.jsNumber("0x\u{FF26}\u{FF26}").isNaN, "full-width F")
         XCTAssertTrue(GenUiRuntime.jsNumber("0b\u{FF11}").isNaN, "full-width 1")

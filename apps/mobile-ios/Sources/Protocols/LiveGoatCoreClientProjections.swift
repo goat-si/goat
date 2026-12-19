@@ -216,9 +216,58 @@ enum LiveGoatCoreClientProjections {
                 id: rec.entryID,
                 threadID: HostScopedThreadID.format(environmentID: rec.environmentID, threadID: rec.scopeID),
                 text: text,
-                attachments: [],
+                attachments: decodeOutboxAttachments(payload?["attachments"]),
                 createdAt: createdAt,
                 status: status
+            )
+        }
+    }
+
+    /// Decodes wire `ChatAttachment` JSON entries using `ThreadMessageAttachment`'s `Codable` conformance,
+    /// skipping any single malformed entry without dropping valid sibling attachments.
+    static func decodeMessageAttachments(_ raw: Any?) -> [ThreadMessageAttachment] {
+        guard let list = raw as? [[String: Any]], !list.isEmpty else { return [] }
+        let decoder = JSONDecoder()
+        return list.compactMap { entry in
+            guard JSONSerialization.isValidJSONObject(entry),
+                  let data = try? JSONSerialization.data(withJSONObject: entry) else {
+                return nil
+            }
+            return try? decoder.decode(ThreadMessageAttachment.self, from: data)
+        }
+    }
+
+    /// Decodes outbox payload `attachments` into `ComposerAttachmentItem`, accepting both wire
+    /// `ChatAttachment` (`ThreadMessageAttachment`) objects and local composer attachment dictionaries.
+    static func decodeOutboxAttachments(_ raw: Any?) -> [ComposerAttachmentItem] {
+        guard let list = raw as? [[String: Any]], !list.isEmpty else { return [] }
+        let decoder = JSONDecoder()
+        return list.compactMap { entry in
+            if JSONSerialization.isValidJSONObject(entry),
+               let data = try? JSONSerialization.data(withJSONObject: entry),
+               let wire = try? decoder.decode(ThreadMessageAttachment.self, from: data) {
+                let sizeLabel = wire.sizeBytes > 0
+                    ? ByteCountFormatter.string(fromByteCount: Int64(wire.sizeBytes), countStyle: .file)
+                    : ""
+                return ComposerAttachmentItem(
+                    id: wire.id,
+                    fileName: wire.name,
+                    mimeType: wire.mimeType,
+                    sizeLabel: sizeLabel,
+                    localURI: (entry["localURI"] as? String) ?? ""
+                )
+            }
+            guard let id = (entry["id"] as? String), !id.isEmpty,
+                  let fileName = (entry["fileName"] as? String) ?? (entry["name"] as? String),
+                  !fileName.isEmpty else {
+                return nil
+            }
+            return ComposerAttachmentItem(
+                id: id,
+                fileName: fileName,
+                mimeType: (entry["mimeType"] as? String) ?? "application/octet-stream",
+                sizeLabel: (entry["sizeLabel"] as? String) ?? "",
+                localURI: (entry["localURI"] as? String) ?? ""
             )
         }
     }

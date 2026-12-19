@@ -33,6 +33,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
     var maxSeqByScopedThread: [String: UInt64] = [:]
     var cachedBotsRawJSONByEnv: [String: String] = [:]
+    var botsCacheGenerationByEnv: [String: UInt64] = [:]
     var composerConfigByScopedThread: [String: ComposerConfiguration] = [:]
     var outboxScopeByEntryID: [String: (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)] = [:]
     var newThreadEnqueuedByMessageID: [String: GoatThreadRef] = [:]
@@ -64,6 +65,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         identity: GoatAppIdentity = .current(),
         machineStore: NativePairedMachineStore? = nil,
         localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)? = nil,
+        cutoverState: CutoverMigrationState = .noLegacyData,
         reconnectBaseDelaySeconds: TimeInterval = 1.0,
         reconnectMaxDelaySeconds: TimeInterval = 30.0,
         enableNetworkMonitor: Bool = true
@@ -76,6 +78,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)
 
         let hydrated = CutoverMachineHydrator.hydrateIfNeeded(
+            cutoverState: cutoverState,
             store: self.machineStore,
             localCatalogMetadataProvider: localCatalogMetadataProvider
         )
@@ -162,6 +165,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let cachedRaw = lock.withLock { cachedBotsRawJSONByEnv[activeID] }
             let hasCachedBots = cachedRaw.map { !LiveGoatCoreClientProjections.projectBots(json: $0, environmentID: activeID).isEmpty } ?? false
             if !hasCachedBots {
+                let gen = lock.withLock { () -> UInt64 in
+                    let next = (botsCacheGenerationByEnv[activeID] ?? 0) &+ 1
+                    botsCacheGenerationByEnv[activeID] = next
+                    return next
+                }
                 if let raw = try? await performCanonicalRPC(
                     environmentID: activeID,
                     method: "list_bots",
@@ -169,7 +177,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     clientRequestID: UUID().uuidString,
                     timeoutMs: 3_000
                 ) {
-                    lock.withLock { cachedBotsRawJSONByEnv[activeID] = raw }
+                    lock.withLock {
+                        if botsCacheGenerationByEnv[activeID] == gen {
+                            cachedBotsRawJSONByEnv[activeID] = raw
+                        }
+                    }
                 }
             }
         }
@@ -221,6 +233,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             connectionStatusByEnv.removeValue(forKey: id)
             subscribedThreadsByEnv.removeValue(forKey: id)
             cachedBotsRawJSONByEnv.removeValue(forKey: id)
+            botsCacheGenerationByEnv[id] = (botsCacheGenerationByEnv[id] ?? 0) &+ 1
             reconnectWorkItemByEnv.removeValue(forKey: id)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: id)
             reconnectAttemptByEnv.removeValue(forKey: id)
@@ -509,87 +522,41 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
+        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteThreadCommands)
+        var params: [String: Any] = ["threadId": target.rawThreadID]
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: isPinned ? "pin_thread" : "unpin_thread",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
-        return try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: isPinned, fallbackArchived: nil)
+        return try await fetchThreadSummary(
+            environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
+            fallbackPinned: isPinned,
+            fallbackArchived: nil
+        )
     }
 
     public func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
+        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteDeleteArchive)
+        var params: [String: Any] = [
+            "threadId": target.rawThreadID,
             "archived": isArchived,
-        ])
+        ]
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: "archive_thread",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
-        return try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: isArchived)
-    }
-
-    // MARK: - Library & Settings
-
-    public func loadLibrarySettings(identity: GoatAppIdentity) async throws -> LibrarySettingsSnapshot {
-        let metrics = bridge.metricsSnapshot()
-        let (privacy, appearance, cleared, machineCount) = lock.withLock {
-            (notificationPrivacy, appearancePreference, lastClearedLabel, machineOrder.count)
-        }
-        let storage = StorageCacheBreakdown(
-            volatileRenderCacheBytes: Int64(metrics.ffiDrainBytesTotal),
-            volatileMediaThumbnailBytes: 0,
-            volatileOfflineThreadsBytes: 0,
-            durableMetadataCount: machineCount,
-            pairedMachineCredentialsCount: machineCount,
-            lastClearedLabel: cleared
-        )
-        let diagnostics = DiagnosticsSnapshot(
-            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0",
-            buildNumber: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1",
-            flavorLabel: identity.displayName,
-            penChannelLabel: identity.penChannel.rawValue,
-            bundleIdentifier: identity.bundleIdentifier,
-            activeRouteSummary: "FFI batches=\(metrics.ffiDrainBatchesTotal) events=\(metrics.rustInternalEventsTotal) rpc=\(metrics.rpcRequestsSentTotal)/\(metrics.rpcResponsesReceivedTotal)",
-            sqliteSuspensionSummary: "open=\(metrics.activeOpenConnections) quiesces=\(metrics.quiesceCount) surface=\(metrics.activeSurface)"
-        )
-        return LibrarySettingsSnapshot(
-            notificationPrivacy: privacy,
-            appearance: appearance,
-            storage: storage,
-            diagnostics: diagnostics
-        )
-    }
-
-    public func updateNotificationPrivacy(_ mode: NotificationPrivacyMode) async throws -> NotificationPrivacyMode {
-        lock.withLock { notificationPrivacy = mode }
-        return mode
-    }
-
-    public func updateAppearancePreference(_ preference: AppearancePreference) async throws -> AppearancePreference {
-        lock.withLock { appearancePreference = preference }
-        return preference
-    }
-
-    public func clearVolatileCache() async throws -> StorageCacheBreakdown {
-        _ = bridge.trimMemory()
-        let count = lock.withLock { () -> Int in
-            lastClearedLabel = "Just now"
-            return machineOrder.count
-        }
-        return StorageCacheBreakdown(
-            volatileRenderCacheBytes: 0,
-            volatileMediaThumbnailBytes: 0,
-            volatileOfflineThreadsBytes: 0,
-            durableMetadataCount: count,
-            pairedMachineCredentialsCount: count,
-            lastClearedLabel: "Just now"
+        return try await fetchThreadSummary(
+            environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
+            fallbackPinned: nil,
+            fallbackArchived: isArchived
         )
     }
 }
