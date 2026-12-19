@@ -272,6 +272,10 @@ extension LiveGoatCoreClient {
             if let storedConfig, storedBaseline == engine {
                 config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
             } else {
+                if storedConfig != nil || storedBaseline != nil {
+                    lock.withLock { _ = composerConfigByScopedThread.removeValue(forKey: scoped) }
+                    frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+                }
                 config = engine.toComposerConfiguration(availableModels: availableModels)
             }
         } else if let storedConfig {

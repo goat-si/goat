@@ -73,30 +73,19 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
               "probe": {
                 "models": [
                   {
-                    "slug": "claude-opus-4-6",
-                    "name": "Claude Opus 4.6",
-                    "isDefault": false,
+                    "slug": "claude-opus-4-6", "name": "Claude Opus 4.6", "isDefault": false,
                     "capabilities": {
-                      "supportsReasoning": true,
                       "optionDescriptors": [
                         {
-                          "id": "reasoningEffort",
-                          "label": "Reasoning effort",
-                          "type": "select",
-                          "role": "reasoning",
-                          "currentValue": "medium",
+                          "id": "effort", "label": "Reasoning effort", "type": "select", "currentValue": "medium",
                           "options": [
+                            { "id": "default", "label": "Default", "isDefault": true },
                             { "id": "low", "label": "Low" },
-                            { "id": "medium", "label": "Medium", "isDefault": true },
+                            { "id": "medium", "label": "Medium" },
                             { "id": "high", "label": "High" }
                           ]
                         },
-                        {
-                          "id": "fastMode",
-                          "label": "Fast mode",
-                          "type": "boolean",
-                          "currentValue": false
-                        }
+                        { "id": "fastMode", "label": "Fast mode", "type": "boolean", "currentValue": false }
                       ]
                     }
                   }
@@ -133,7 +122,7 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
                   "instanceId": "claude-main",
                   "model": "claude-opus-4-6",
                   "options": [
-                    { "id": "reasoningEffort", "value": "medium" },
+                    { "id": "effort", "value": "medium" },
                     { "id": "fastMode", "value": true }
                   ]
                 }
@@ -145,9 +134,7 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
         bridge.emitInboundFrame(environmentID: "env-dev", socketID: socketID, rawJSON: cardFrame)
 
         bridge.rpcResponder = { method, _ in
-            if method == "read_page" {
-                return (true, #"{"lines":[],"hasMore":false,"nextBeforeSeq":null}"#, nil)
-            }
+            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false,"nextBeforeSeq":null}"#, nil) }
             return (true, "{}", nil)
         }
 
@@ -155,7 +142,7 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
         XCTAssertEqual(detail.availableModels.map(\.id), ["replay", "claude-opus-4-6"])
         let claude = try XCTUnwrap(detail.availableModels.first(where: { $0.id == "claude-opus-4-6" }))
         XCTAssertTrue(claude.supportsReasoningEffort)
-        XCTAssertEqual(claude.optionDescriptors.map(\.id), ["reasoningEffort", "fastMode"])
+        XCTAssertEqual(claude.optionDescriptors.map(\.id), ["effort", "fastMode"])
         let replay = try XCTUnwrap(detail.availableModels.first(where: { $0.id == "replay" }))
         XCTAssertFalse(replay.supportsReasoningEffort)
 
@@ -166,7 +153,7 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
         XCTAssertEqual(detail.composerConfig.runtimeMode, .autoAcceptEdits)
         XCTAssertEqual(detail.composerConfig.interactionMode, .plan, "Top-level ThreadCard.interactionMode wins over engine.interactionMode")
         XCTAssertEqual(detail.composerConfig.optionSelections, [
-            ProviderOptionSelection(id: "reasoningEffort", value: .string("medium")),
+            ProviderOptionSelection(id: "effort", value: .string("medium")),
             ProviderOptionSelection(id: "fastMode", value: .bool(true)),
         ])
     }
@@ -211,7 +198,8 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
 
         let startRPC = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "start_thread" }))
         let startParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(startRPC.paramsJSON))
-        XCTAssertEqual(startParams["titleSeed"] as? String, "Check App.swift please")
+        XCTAssertEqual(startParams["title"] as? String, "Check App.swift please")
+        XCTAssertNil(startParams["titleSeed"], "start_thread uses canonical wire field 'title', not 'titleSeed'")
 
         // Before host broadcasts card_changed, loadThreadDetail must already show Replay (dev), not "Default".
         let beforeCard = try await client.loadThreadDetail(threadID: "env-dev::thr-new-1")
@@ -303,11 +291,23 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
         XCTAssertEqual(replaySel["model"] as? String, "replay")
         XCTAssertNil(replaySel["options"], "Non-reasoning model must not synthesize reasoningEffort option")
 
-        // 2. Update to reasoning-capable Claude model -> includes reasoningEffort option and shows immediately before card_changed.
-        let claudeUpdate = ComposerConfiguration(
+        // 2. Update to Claude model with role:nil 'effort' descriptor -> uses descriptor ID 'effort', never invents unsupported 'max'.
+        let claudeMax = ComposerConfiguration(
             modelID: "claude-opus-4-6",
             modelLabel: "claude-opus-4-6",
             effort: .max,
+            runtimeMode: .auto,
+            interactionMode: .plan
+        )
+        _ = try await client.updateComposerConfiguration(threadID: "env-dev::thr-2", configuration: claudeMax)
+        let maxRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
+        let maxSel = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(maxRPC.paramsJSON)?["modelSelection"] as? [String: Any])
+        XCTAssertNil(maxSel["options"], "Unsupported choice 'max' must not be synthesized for low/medium/high descriptor")
+
+        let claudeUpdate = ComposerConfiguration(
+            modelID: "claude-opus-4-6",
+            modelLabel: "claude-opus-4-6",
+            effort: .high,
             runtimeMode: .auto,
             interactionMode: .plan
         )
@@ -317,12 +317,12 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
         let claudeParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(claudeRPC.paramsJSON))
         let claudeSel = try XCTUnwrap(claudeParams["modelSelection"] as? [String: Any])
         let claudeOpts = try XCTUnwrap(claudeSel["options"] as? [[String: Any]])
-        XCTAssertEqual(claudeOpts.first?["id"] as? String, "reasoningEffort")
-        XCTAssertEqual(claudeOpts.first?["value"] as? String, "max")
+        XCTAssertEqual(claudeOpts.first?["id"] as? String, "effort")
+        XCTAssertEqual(claudeOpts.first?["value"] as? String, "high")
 
         let detailBeforeHostBroadcast = try await client.loadThreadDetail(threadID: "env-dev::thr-2")
         XCTAssertEqual(detailBeforeHostBroadcast.composerConfig.modelID, "claude-opus-4-6")
-        XCTAssertEqual(detailBeforeHostBroadcast.composerConfig.effort, .max)
+        XCTAssertEqual(detailBeforeHostBroadcast.composerConfig.effort, .high)
 
         // 3. Host rejects next change_thread -> error propagates and stored config stays unchanged.
         bridge.rpcResponder = { method, _ in
@@ -365,6 +365,24 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
         let detailAfterHostUpdate = try await client.loadThreadDetail(threadID: "env-dev::thr-2")
         XCTAssertEqual(detailAfterHostUpdate.composerConfig.modelID, "replay")
         XCTAssertEqual(detailAfterHostUpdate.composerConfig.runtimeMode, .autoAcceptEdits)
+
+        // 5. Host reverts back to original E1 -> cleared local override must NOT resurrect claude-opus-4-6.
+        bridge.emitInboundFrame(
+            environmentID: "env-dev",
+            socketID: socketID,
+            rawJSON: """
+            {
+              "type": "card_changed",
+              "card": {
+                "id": "thr-2", "kind": "user", "title": "Switch test", "status": "idle", "updatedAt": "2026-12-19T12:03:00Z",
+                "engine": { "providerInstanceId": "replay", "runtimeMode": "full-access", "cwd": "/tmp/repo", "modelSelection": { "instanceId": "replay", "model": "replay" } }
+              }
+            }
+            """
+        )
+        let detailAfterRevert = try await client.loadThreadDetail(threadID: "env-dev::thr-2")
+        XCTAssertEqual(detailAfterRevert.composerConfig.modelID, "replay")
+        XCTAssertEqual(detailAfterRevert.composerConfig.runtimeMode, .fullAccess)
     }
 
     func testTitleSeedMatchesRNThreadTitleDerivationRules() async throws {
@@ -397,13 +415,20 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
             LiveThreadTitleSeed.derive(text: "Review [PR #42](goat-context://v1/pull-request/pr_42)", attachments: []),
             "Review PR #42"
         )
-        // Assistant citation prefers comment, else text.
+        // Assistant citation matches TS assistantCitationsToPlainText (`text\nComment: comment`, or `text`).
         XCTAssertEqual(
             LiveThreadTitleSeed.derive(
                 text: "[Assistant quote](goat-citation://v1/m1?comment=Check+this&text=Old+quote)",
                 attachments: []
             ),
-            "Check this"
+            "Old quote Comment: Check this"
+        )
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(
+                text: "[Assistant quote](goat-citation://v1/m1?text=Only+quote)",
+                attachments: []
+            ),
+            "Only quote"
         )
         // Attachment-only fallbacks.
         XCTAssertEqual(
@@ -470,7 +495,8 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
         ))
         let startRPC = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "start_thread" }))
         let startParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(startRPC.paramsJSON))
-        XCTAssertEqual(startParams["titleSeed"] as? String, "Attached image")
+        XCTAssertEqual(startParams["title"] as? String, "Attached image")
+        XCTAssertNil(startParams["titleSeed"])
     }
 
     func testThreadPageFeedAndOutboxProjectMessageAttachmentsIncludingImageOnly() async throws {

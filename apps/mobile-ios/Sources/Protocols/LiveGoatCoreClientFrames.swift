@@ -237,6 +237,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 let scoped = HostScopedThreadID.format(environmentID: targetEnv, threadID: threadID)
                 _ = lock.withLock { cardsByEnv[environmentID]?.removeValue(forKey: scoped) }
                 threadList.removeLifecycle(forScopedID: scoped)
+                catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
                 onWorkspaceChanged?()
             }
 

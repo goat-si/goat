@@ -36,11 +36,13 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
 
     func clearEnvironment(_ environmentID: String) {
+        let scopedPrefix = "\(environmentID)::"
         lock.withLock {
             projectsByEnv.removeValue(forKey: environmentID)
             modelsByEnv.removeValue(forKey: environmentID)
             providerInstanceByEnvAndModel.removeValue(forKey: environmentID)
             fleetPeersByNodeID = fleetPeersByNodeID.filter { $0.value.transportEnvironmentID != environmentID }
+            composerConfigBaselineByScopedThread = composerConfigBaselineByScopedThread.filter { !$0.key.hasPrefix(scopedPrefix) }
         }
     }
 
@@ -124,7 +126,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 let optionDescriptors = LiveThreadEngineConfig.parseOptionDescriptors(from: caps)
                 let supportsReasoning = (caps?["supportsReasoning"] as? Bool)
                     ?? (rawModel["supportsReasoningEffort"] as? Bool)
-                    ?? optionDescriptors.contains(where: { $0.role == .reasoning })
+                    ?? optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
                 let isDefault = (rawModel["isDefault"] as? Bool) ?? false
 
                 if !instanceID.isEmpty, instanceMap[slug] == nil {

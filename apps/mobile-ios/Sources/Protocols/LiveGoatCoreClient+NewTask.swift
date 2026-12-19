@@ -385,7 +385,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             let name = meta?.name ?? att.fileName
             return LiveThreadTitleSeed.AttachmentInput(type: wireType, name: name)
         }
-        params["titleSeed"] = LiveThreadTitleSeed.derive(text: text, attachments: titleAttachments)
+        params["title"] = LiveThreadTitleSeed.derive(text: text, attachments: titleAttachments)
         if let remoteMachine {
             params["machine"] = remoteMachine.wireObject
         }

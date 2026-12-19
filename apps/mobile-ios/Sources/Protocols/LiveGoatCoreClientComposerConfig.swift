@@ -89,9 +89,10 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
     }
 
     static func resolveEffort(from options: [ProviderOptionSelection]) -> ReasoningEffortLevel? {
+        let reasoningIDs: Set<String> = ["reasoningeffort", "reasoning_effort", "effort", "reasoning", "thinking"]
         for opt in options {
             let lowerID = opt.id.lowercased()
-            guard lowerID == "reasoningeffort" || lowerID == "reasoning_effort" || lowerID == "effort" else {
+            guard reasoningIDs.contains(lowerID) else {
                 continue
             }
             guard case let .string(raw) = opt.value else { continue }
@@ -154,13 +155,20 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
         matchedModel: ComposerModelOption?
     ) -> [[String: Any]] {
         var options = configuration.optionSelections
-        let supportsReasoning = matchedModel?.supportsReasoningEffort ?? false
-        let hasReasoningSelection = options.contains(where: {
-            let lower = $0.id.lowercased()
-            return lower == "reasoningeffort" || lower == "reasoning_effort" || lower == "effort"
-        })
-        if supportsReasoning && !hasReasoningSelection {
-            options.append(ProviderOptionSelection(id: "reasoningEffort", value: .string(configuration.effort.rawValue.lowercased())))
+        if let reasoningDescriptor = matchedModel?.optionDescriptors.first(where: ComposerProviderOptions.isReasoning) {
+            if !options.contains(where: { $0.id == reasoningDescriptor.id }) {
+                let targetEffort = configuration.effort.rawValue.lowercased()
+                let choices = ComposerProviderOptions.selectableChoices(reasoningDescriptor)
+                if let matchedChoice = choices.first(where: { $0.id.lowercased() == targetEffort }) {
+                    options.append(ProviderOptionSelection(id: reasoningDescriptor.id, value: .string(matchedChoice.id)))
+                }
+            }
+        } else if matchedModel?.supportsReasoningEffort == true {
+            let legacyReasoningIDs: Set<String> = ["reasoningeffort", "reasoning_effort", "effort", "reasoning", "thinking"]
+            let hasReasoningSelection = options.contains(where: { legacyReasoningIDs.contains($0.id.lowercased()) })
+            if !hasReasoningSelection {
+                options.append(ProviderOptionSelection(id: "reasoningEffort", value: .string(configuration.effort.rawValue.lowercased())))
+            }
         }
         return options.map { opt -> [String: Any] in
             let val: Any = switch opt.value {
@@ -281,11 +289,20 @@ enum LiveThreadTitleSeed {
             if let comps = URLComponents(string: href),
                let items = comps.queryItems {
                 let decodeForm: (String?) -> String? = { raw in
-                    raw?.replacingOccurrences(of: "+", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let decoded = raw?.replacingOccurrences(of: "+", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                    return decoded?.isEmpty == false ? decoded : nil
                 }
-                let comment = decodeForm(items.first(where: { $0.name == "comment" })?.value)
-                let quoted = decodeForm(items.first(where: { $0.name == "text" })?.value)
-                out += (comment?.isEmpty == false ? comment : quoted) ?? ""
+                if let quoted = decodeForm(items.first(where: { $0.name == "text" })?.value) {
+                    if let comment = decodeForm(items.first(where: { $0.name == "comment" })?.value) {
+                        out += "\(quoted)\nComment: \(comment)"
+                    } else {
+                        out += quoted
+                    }
+                } else {
+                    out += ns.substring(with: m.range)
+                }
+            } else {
+                out += ns.substring(with: m.range)
             }
             cursor = m.range.location + m.range.length
         }
