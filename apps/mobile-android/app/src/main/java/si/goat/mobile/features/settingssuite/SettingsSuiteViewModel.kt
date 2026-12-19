@@ -31,6 +31,7 @@ class SettingsSuiteViewModel(
     /** This device's lock-screen preview choice, AppPreferences.notificationPrivacy (R13-01). */
     private val lockScreenStore: SettingsLockScreenPreviewStore = InMemoryLockScreenPreviewStore(),
 ) : ViewModel() {
+    internal val useDeviceAlertPreferences: Boolean = service !is PreviewSettingsSuiteService
     private val state = MutableStateFlow(
         SettingsSuiteUiState(appLocale = appLocaleStore?.locale?.value, lockScreenPreview = lockScreenStore.current),
     )

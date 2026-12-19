@@ -72,4 +72,27 @@ class PhoneAlertDeliveryTest {
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
+    @Test fun localAlertPreferenceDefaultsOnAndPersistsAcrossInstances() {
+        val prefs = PhoneAlertPreferences(context)
+        assertTrue(prefs.enabled)
+        prefs.enabled = false
+        assertFalse(PhoneAlertPreferences(context).enabled)
+        prefs.enabled = true
+        assertTrue(PhoneAlertPreferences(context).enabled)
+    }
+
+    @Test fun devicePreferenceSuppressesBothFeedsAndCanBeReenabled() {
+        val preferences = PhoneAlertPreferences(context)
+        preferences.enabled = false
+        val poster = PhoneAlertPoster(context, foreground = { false })
+        val attention = """{"kind":"failed","eventId":"legacy","botId":"b","taskId":"x","generation":2}"""
+        poster.onFrame("env", frame, NotificationPrivacyMode.SAFE_GENERIC)
+        poster.onAttention("env", attention, NotificationPrivacyMode.SAFE_GENERIC)
+        assertTrue(manager.activeNotifications.isEmpty())
+        preferences.enabled = true
+        poster.onFrame("env", frame, NotificationPrivacyMode.SAFE_GENERIC)
+        poster.onAttention("env", attention, NotificationPrivacyMode.SAFE_GENERIC)
+        assertEquals(2, manager.activeNotifications.size)
+    }
+
 }

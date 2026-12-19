@@ -60,7 +60,7 @@ internal class PhoneAlertPoster(
     private fun post(
         env: String, frame: JSONObject, thread: String?, kind: String, privacy: NotificationPrivacyMode, legacy: Boolean,
     ) {
-        if (!env.validId() || foreground()) return
+        if (!PhoneAlertPreferences(context).enabled || !env.validId() || foreground()) return
         val event = frame.id("eventId") ?: return
         val key = Uri.encode(env) + "/" + Uri.encode(event)
         if (key in seen) return

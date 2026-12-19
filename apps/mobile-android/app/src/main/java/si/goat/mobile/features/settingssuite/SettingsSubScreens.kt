@@ -1,5 +1,18 @@
 package si.goat.mobile.features.settingssuite
 
+import android.Manifest
+import android.app.NotificationManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import si.goat.mobile.core.PhoneAlertPreferences
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -50,9 +63,42 @@ fun SettingsSubScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val preferences = remember(context) { PhoneAlertPreferences(context) }
+    var localEnabled by remember(preferences) { mutableStateOf(preferences.enabled) }
+    fun permissionGranted(): Boolean = context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+    var granted by remember { mutableStateOf(permissionGranted()) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        granted = permissionGranted()
+        if (granted) { preferences.enabled = true; localEnabled = true }
+    }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                localEnabled = preferences.enabled
+                granted = permissionGranted()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val onLocalAlerts: (Boolean) -> Unit = { enabled ->
+        if (!enabled) { preferences.enabled = false; localEnabled = false }
+        else if (permissionGranted()) { preferences.enabled = true; localEnabled = true; granted = true }
+        else if (Build.VERSION.SDK_INT >= 33) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else SettingsNotificationsPlatform.openSystemNotificationSettings(context)
+    }
     LaunchedEffect(viewModel) { if (viewModel.uiState.value.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
     val notificationsCopy = if (route == SettingsRoute.NOTIFICATIONS) rememberSettingsNotificationsCopy() else SettingsNotificationsCopy.ENGLISH
-    val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else state.page(route, environmentId, notificationsCopy)
+    val pageState = if (viewModel.useDeviceAlertPreferences && route == SettingsRoute.NOTIFICATIONS && state.loadState is SettingsSuiteLoadState.Loaded) {
+        val snapshot = (state.loadState as SettingsSuiteLoadState.Loaded).snapshot
+        state.copy(loadState = SettingsSuiteLoadState.Loaded(snapshot.copy(notifications = snapshot.notifications.copy(
+            botAlertsOnDevice = localEnabled,
+            permission = if (granted) SettingsNotificationPermission.ENABLED else SettingsNotificationPermission.DISABLED,
+        ))))
+    } else state
+    val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else pageState.page(route, environmentId, notificationsCopy)
     val title = when (route) {
         SettingsRoute.ACCOUNT_DELETE -> {
             val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
@@ -108,7 +154,7 @@ fun SettingsSubScreen(
                 Text(body.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                 TextButton(onClick = { viewModel.load() }) { Text("Retry") }
             }
-            SettingsSubScreenBody.Ready -> SettingsSubScreenContent(route, page, viewModel, state, actions)
+            SettingsSubScreenBody.Ready -> SettingsSubScreenContent(route, page, viewModel, state, actions, if (viewModel.useDeviceAlertPreferences) onLocalAlerts else null)
         }
     }
     state.pendingConfirmation?.let { SettingsConfirmationDialog(viewModel, it) }
@@ -137,6 +183,7 @@ private fun SettingsSubScreenContent(
     viewModel: SettingsSuiteViewModel,
     state: SettingsSuiteUiState,
     actions: SettingsActions,
+    onLocalAlerts: ((Boolean) -> Unit)?,
 ) {
     run {
         if (route == SettingsRoute.ACCOUNT_DELETE) {
@@ -147,7 +194,7 @@ private fun SettingsSubScreenContent(
         } else if (isCustomAutomationOrProjectRoute(route)) {
             SettingsAutomationOrProjectBody(route, viewModel, state, actions)
         } else {
-            page?.let { SettingsPageContent(it, viewModel, actions) }
+            page?.let { SettingsPageContent(it, viewModel, actions, onLocalAlerts) }
         }
     }
 }

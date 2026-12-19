@@ -29,7 +29,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 @Composable
-internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, actions: SettingsActions) {
+internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: ((Boolean) -> Unit)? = null) {
     if (page.route == SettingsRoute.ACCOUNT) {
         SettingsAccountScreen(viewModel = viewModel, actions = actions)
         return
@@ -62,7 +62,7 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
                         Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
                             Column { controls.forEachIndexed { index, control ->
                                 if (index > 0) HorizontalDivider(color = colors.divider)
-                                SettingsControlRow(control, viewModel, actions)
+                                SettingsControlRow(control, viewModel, actions, onLocalAlerts)
                             } }
                         }
                     }
@@ -134,11 +134,11 @@ internal fun visibleControls(section: SettingsPageSection, actions: SettingsActi
 internal const val ENVIRONMENT_DETAIL_EXTERNAL_PREFIX = "environment:"
 
 @Composable
-private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewModel, actions: SettingsActions) {
+private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: ((Boolean) -> Unit)?) {
     val colors = GoatTheme.colors
     val row = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget)
     when (control) {
-        is SettingsControl.Toggle -> Row(row.toggleable(control.checked, enabled = control.enabled, role = Role.Switch) { vm.apply(SettingsMutation.Toggle(control.id, it)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        is SettingsControl.Toggle -> Row(row.toggleable(control.checked, enabled = control.enabled, role = Role.Switch) { if (control.id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS && onLocalAlerts != null) onLocalAlerts(it) else vm.apply(SettingsMutation.Toggle(control.id, it)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); Switch(checked = control.checked, onCheckedChange = null, enabled = control.enabled)
         }
         is SettingsControl.Choice -> Column {
