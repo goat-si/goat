@@ -284,3 +284,8 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   1 test with 0 skips; all 18 regenerated Light/Dark in-shell images were inspected. The
   discipline check against the merged trunk reported 0 findings. NOT RUN: the opt-in Wave12G
   render, emulator/device UI, live host, and independent review.
+- 2026-12-19: merge plan: integrate Android trunk `866c382c38`, retain the trunk's
+  registered GOAT Bot and pull-request destinations, and preserve the Bots roster and fleet seams.
+  A demo-shell contact-sheet test taps a bot, checks the route and rendered GOAT Bot screen, and
+  captures Light and Dark. The three Debug flavor suites, contact sheets, assembly and discipline
+  check are the final gates. NOT RUN: those gates and the new capture at the time of this entry.
