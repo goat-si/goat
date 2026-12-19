@@ -215,16 +215,16 @@ function replaceMatches(
 ): string {
   let cursor = 0;
   let from = 0;
-  let output = "";
+  const output: string[] = [];
   while (from < text.length) {
     const match = findFrom(from);
     if (!match) break;
-    output += text.slice(cursor, match.index) + replacer(match);
+    output.push(text.slice(cursor, match.index) + replacer(match));
     const end = match.index + match.full.length;
     cursor = end;
     from = end;
   }
-  return cursor === 0 ? text : output + text.slice(cursor);
+  return cursor === 0 ? text : output.join("") + text.slice(cursor);
 }
 
 function foundMatch(
