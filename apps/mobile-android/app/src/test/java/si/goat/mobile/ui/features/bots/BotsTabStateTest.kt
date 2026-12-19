@@ -145,6 +145,35 @@ class BotsTabStateTest {
         runCurrent()
         assertEquals(listOf(target to "session"), opened)
     }
+    @Test fun previewCrossMachineCreateNavigatesToRegisteredSession() = runTest {
+        val preview = PreviewGoatCoreClient()
+        var created: BotCreationResult? = null
+        val client = object : GoatCoreClient by preview, GoatBotRosterClient by preview {
+            override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String): CoreValueResult<BotCreationResult> {
+                val result = preview.createBot(environmentId, name, purpose, avatar, requestId)
+                if (result is CoreValueResult.Success) created = result.value
+                return result
+            }
+        }
+        val routes = mutableListOf<si.goat.mobile.navigation.GoatRoute.Thread>()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { _, _ -> }, { true },
+            onOpenThread = { machine, thread -> routes.add(si.goat.mobile.navigation.GoatRoute.Thread(
+                si.goat.mobile.navigation.GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef(machine, thread)))) },
+            canOpenThread = { true })
+        state.updateVisibility(true)
+        state.openNewBot(client.workspace.value, client.botRoster.value)
+        val target = client.workspace.value.hosts[1]
+        state.newBotOn = target.id
+        state.create("Remote helper", "", "bean")
+        runCurrent()
+        assertEquals(1, routes.size)
+        val ref = (routes.single().target as si.goat.mobile.navigation.GoatThreadTarget.Existing).ref
+        assertEquals(target.id, ref.environmentId)
+        assertEquals(created!!.sessionThreadId, ref.threadId)
+        val session = client.observeThread(ref.threadId).value!!
+        assertEquals("Remote helper", session.title)
+        assertEquals(target.name, session.environmentName)
+    }
     @Test fun crossMachineCreateRespectsThreadRouteAvailability() = runTest {
         val client = DeferredClient()
         val opened = mutableListOf<Pair<String, String>>()

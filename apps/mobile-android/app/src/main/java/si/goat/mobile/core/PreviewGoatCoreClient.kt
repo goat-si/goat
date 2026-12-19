@@ -56,6 +56,10 @@ class PreviewGoatCoreClient(
                 previewRosters[environmentId] = roster.copy(entries = roster.entries + entry)
             }
             val created = BotCreationResult(entry.id, "preview-session-${entry.id}")
+            threadStore.putThread(created.sessionThreadId, ThreadDetailSnapshot(
+                threadId = created.sessionThreadId, title = entry.name, environmentName = target.name,
+                modelLabel = "Claude Sonnet 4", isStreaming = false, items = emptyList(),
+            ))
             botCreateRequests[requestId] = payload to created
             return CoreValueResult.Success(created)
         }
