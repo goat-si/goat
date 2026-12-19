@@ -22,6 +22,7 @@ internal class DelayedNewTaskClient(
 ) : GoatCoreClient by base {
     var holdModels = false
     var holdCheckout = false
+    var holdStart = false
     var modelRequests = 0
     var checkoutRequests = 0
     var startRequests = mutableListOf<NewTaskStartRequest>()
@@ -31,6 +32,7 @@ internal class DelayedNewTaskClient(
     var branchFailure: String? = null
     private var pendingModels = CompletableDeferred<Unit>()
     private var pendingCheckout = CompletableDeferred<Unit>()
+    private var pendingStart = CompletableDeferred<Unit>()
 
     override val newTaskCatalog: StateFlow<NewTaskCatalog> get() = catalogOverride ?: base.newTaskCatalog
 
@@ -59,6 +61,11 @@ internal class DelayedNewTaskClient(
         pendingCheckout = CompletableDeferred()
     }
 
+    fun releaseStart() {
+        pendingStart.complete(Unit)
+        pendingStart = CompletableDeferred()
+    }
+
     override suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String): CoreValueResult<NewTaskBranch> {
         checkoutRequests++
         if (holdCheckout) pendingCheckout.await()
@@ -73,6 +80,7 @@ internal class DelayedNewTaskClient(
 
     override suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
         startRequests += request
+        if (holdStart) pendingStart.await()
         return base.startNewTask(request)
     }
 }
