@@ -129,9 +129,14 @@ final class ThreadMcpAppRuntime: ObservableObject {
         let timeout = loadTimeout
         Task { [weak self] in
             try? await Task.sleep(for: timeout)
-            guard let self, self.generation == current, self.status == .ready, self.host?.initialized != true else { return }
-            self.failLoad()
+            self?.loadDeadlinePassed(generation: current)
         }
+    }
+
+    /// The load deadline for one document: if it is still the current one and the app has not initialized, the load failed.
+    func loadDeadlinePassed(generation current: Int) {
+        guard generation == current, status == .ready, host?.initialized != true else { return }
+        failLoad()
     }
 
     func refresh(reference: GoatMcpAppReference) async {

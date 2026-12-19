@@ -8,7 +8,7 @@ import XCTest
 final class ThreadMcpAppDocumentLifecycleTests: XCTestCase {
     private final class Shares { var files: [(Data, String)] = []; var answer = true }
 
-    private func runtime(shares: Shares = Shares(), loadTimeout: Duration = .seconds(20)) async throws -> ThreadMcpAppRuntime {
+    private func runtime(shares: Shares = Shares()) async throws -> ThreadMcpAppRuntime {
         let client = PreviewGoatCoreClient()
         let model = ThreadDetailViewModel(threadID: "thr-ios-scaffold", client: client)
         await model.load()
@@ -20,7 +20,7 @@ final class ThreadMcpAppDocumentLifecycleTests: XCTestCase {
         return ThreadMcpAppRuntime(client: client, viewModel: model, environmentID: nil, reference: reference,
                                    slotID: "test-\(UUID().uuidString)", openURL: { _ in false },
                                    share: { bytes, name in shares.files.append((bytes, name)); return shares.answer },
-                                   loadTimeout: loadTimeout)
+                                   loadTimeout: .seconds(600))
     }
 
     private func post(_ runtime: ThreadMcpAppRuntime, _ message: [String: Any]) throws {
@@ -123,17 +123,20 @@ final class ThreadMcpAppDocumentLifecycleTests: XCTestCase {
         XCTAssertFalse(runtime.coordinator === failed)
     }
 
-    /// A frame that never starts the app (a failed load WebKit does not report for a subframe) fails after the timeout.
-    func testAnAppThatNeverInitializesFailsAfterTheTimeout() async throws {
-        let runtime = try await runtime(loadTimeout: .milliseconds(50))
+    /// A frame that never starts the app (a failed load WebKit does not report for a subframe) fails at its load deadline; a
+    /// replaced document's deadline and a started app's deadline change nothing.
+    func testAnAppThatNeverInitializesFailsAtItsLoadDeadline() async throws {
+        let runtime = try await runtime()
         await runtime.start()
-        try await Task.sleep(for: .milliseconds(300))
+        runtime.loadDeadlinePassed(generation: runtime.generation - 1)
+        XCTAssertEqual(runtime.status, .ready, "an older document's deadline does nothing")
+        runtime.loadDeadlinePassed(generation: runtime.generation)
         XCTAssertEqual(runtime.status, .failed("Unable to load the Preview app."))
-        let started = try await self.runtime(loadTimeout: .milliseconds(50))
+        let started = try await self.runtime()
         await started.start()
         try initialize(started)
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(started.status, .ready)
+        started.loadDeadlinePassed(generation: started.generation)
+        XCTAssertEqual(started.status, .ready, "an app that initialized keeps running")
     }
 }
 #endif
