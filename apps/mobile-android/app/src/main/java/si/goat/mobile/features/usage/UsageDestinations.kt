@@ -69,7 +69,7 @@ internal fun resolveUsageFleetNavigationActions(
         { environmentId, threadId ->
             val target = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, threadId)))
             if (navigator.canDraw(target)) {
-                navigator.navigate(target)
+                navigator.selectDetail(target)
             }
         }
     } else {

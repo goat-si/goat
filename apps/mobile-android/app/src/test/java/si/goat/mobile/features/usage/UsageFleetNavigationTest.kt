@@ -14,6 +14,7 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.ui.workspace.WorkspaceTab
 import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
 
 /**
@@ -66,13 +67,20 @@ class UsageFleetNavigationTest {
         assertEquals("env-hub", qrRoute.params["routeFor"])
         assertEquals("true", qrRoute.params["preferRoute"])
 
-        // Existing thread route is drawable -> Open thread works.
+        // Existing thread route is drawable -> Open thread selects it as the workspace detail
+        // (dropping Settings/Usage from the stack and selecting Threads tab, N10-202 / RN UsageFleetSection.tsx:59-65).
+        navigator.selectTab(WorkspaceTab.BOTS)
+        val usageRoute = GoatRoute.settingsPageRoute(GoatRouteName.SettingsUsage)!!
+        navigator.openSettings(usageRoute)
+        assertEquals(
+            listOf(GoatRouteName.Settings, GoatRouteName.SettingsUsage),
+            navigator.stack.map { it.route.name },
+        )
         assertNotNull(actions.onOpenThread)
         actions.onOpenThread!!.invoke("env-1", "thread-42")
-        assertEquals(
-            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "thread-42"))),
-            navigator.topRoute,
-        )
+        val expectedThread = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "thread-42")))
+        assertEquals(listOf(expectedThread), navigator.stack.map { it.route })
+        assertEquals(WorkspaceTab.THREADS, navigator.selectedTab)
     }
 
     @Test
