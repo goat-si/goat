@@ -65,3 +65,63 @@
 - NOT RUN: Android emulator/device UI (no emulator on this machine), live host integration
   (`UnboundGoatCoreClient` has no live project catalog or terminal summary RPC yet), independent
   code review (owned by lane lead), and the pre-existing opt-in Wave 12G render test.
+
+## Part A Continuation (Terminals Roster, RN Empty States, Offline Hub Banner)
+
+### Plan & Audit
+
+- Terminals roster (RN `features/workspace/ThreadsTerminalsView.tsx`, `threadsTerminalsModel.ts`,
+  `HomeScreen.tsx:245-272`, `threadsTabFilter.ts:33-41`; visual reference native iOS
+  `ThreadsTerminalsView.swift`): swap the thread list for `ThreadsTerminalsView` when the Terminals
+  chip is ON, with connected machines header card, All / Needs you / Running / Exited count chips,
+  strict RN `terminalMatchesMachine` (`decodeRemoteMachineThreadId` + `remoteMachineKey` +
+  `machineTransportId`), machine-grouped rows, "No terminals" empty copy, and navigator gating
+  (`ThreadTerminal` for row taps and new-terminal action; hidden/non-interactive when unregistered).
+- RN empty states (`features/home/home-empty-state.ts:18-114`, `HomeScreen.tsx:829-990`): port all
+  catalog states (`Loading environments`, `Connect your hub`, `Client not supported`,
+  `Environment unavailable`, `Loading threads`, `Connecting to environment`, `No projects found`,
+  `No threads yet`) and filtered states (`Searching thread messages…`, `Search failed`,
+  `No results`, `No threads in {scope}`, `No threads yet`). Delete fabricated
+  `ThreadsConnectionBanner`, `resolveThreadsConnectionBanner`, `ThreadsEmptyPresentation`,
+  `resolveThreadsEmptyPresentation`, and `"No matching threads"` / `"Reset filters"` copy.
+  Gate actions on `LocalGoatNavigator` (`Scan QR code` / `Change hub` -> `SettingsEnvironmentNew`
+  with `intent="hub"` / `"change-hub"`; `Retry` -> `refreshWorkspace()`; `New thread` -> draft
+  `Thread` or `NewTaskProject`, hidden when unregistered).
+- Offline-Hub recovery banner: verified RN mounts `OfflineHubRecoveryBanner` on Android phones
+  (`WorkspaceRootScreen.android.tsx:154` -> `HomeRouteScreen.tsx:379-396`); ported
+  `evaluateMobileOfflineHubRecovery`, 5s quiet delay, `Use {name}`, `Set {name} as Hub` confirmation
+  dialog with sleep-prone laptop warning, and gated `Manage machines` (`SettingsEnvironments`).
+- Shared fleet files (`core/FleetSelectionStore.kt`, `ui/components/fleet/*`) were not touched.
+
+### Progress & Verification
+
+- Red-first: `ThreadsTerminalRosterAndEmptyStateTest` compiled against missing roster/empty/hub
+  APIs and failed `:app:compilePreviewDebugUnitTestKotlin` before implementation.
+- Commits on `goat2_nt_android_a2_threads_tab` (above `01ce0bd69d`):
+  - `001401b8bb`: shared `GoatEmptyAndRosterComponents.kt`, enriched `ThreadsTerminalClient.kt`
+    preview fixtures (running, needs-you, exited; unbound none), `ThreadsTerminalsModel.kt`, strict
+    RN `terminalMatchesMachine` in `ThreadsFilterRules.kt`, `ThreadsTerminalsView.kt`, and 9-locale
+    RN translations in `threads_strings.xml`.
+  - `633b25f82a`: `ThreadsEmptyState.kt`, `ThreadsEmptyBody.kt`, `OfflineHubRecoveryBanner.kt`,
+    message search pending/failure wiring in `ThreadsViewModel.kt`, deleted fabricated banners and
+    empty copy in `ThreadsUiState.kt` and `ThreadsScreen.kt`.
+  - `5a7fef4702`: `ThreadsTerminalRosterAndEmptyStateTest.kt`, updated `Wave7CCoreTabsQualityTest`,
+    and `ThreadsRosterAndEmptyRenderTest.kt` (route gating + Light/Dark headless captures).
+  - `675dc66c9c`: updated `AdaptiveWorkspaceRobolectricTest` line 221-223 for registered
+    `SettingsEnvironmentNew` now exposed via RN's `"Connect your hub"` / `"Scan QR code"` in the
+    split-view sidebar.
+- Full Gradle verification on `675dc66c9c` via the shared lock wrapper (`BUILD SUCCESSFUL`):
+  - `:app:testPreviewDebugUnitTest`: 678 tests, 0 failed, 0 errors, 1 skipped (90 suites; 1 pre-existing opt-in Wave 12G render).
+  - `:app:testPreviewReleaseUnitTest`: 678 tests, 0 failed, 0 errors, 1 skipped (90 suites).
+  - `:app:contactSheetPreviewDebug`: 15 tests, 0 failed, 0 errors, 0 skipped (8 suites).
+  - `:app:assemblePreviewDebug`: green.
+- Discipline check: `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD` -> 0 findings (exit 0).
+- Headless PNGs inspected in Light and Dark (`apps/mobile-android/app/build/outputs/a2-threads/`):
+  `05-terminals-populated-{light,dark}.png`, `06-terminals-empty-{light,dark}.png`,
+  `07-empty-connect-hub-{light,dark}.png`, `08-empty-unavailable-{light,dark}.png`,
+  `09-empty-no-projects-{light,dark}.png`, `10-empty-no-threads-{light,dark}.png`,
+  `11-empty-loading-skeleton-{light,dark}.png`, `12-empty-filtered-search-{light,dark}.png`.
+- NOT RUN: Android emulator/device UI (no emulator on this machine), live host integration
+  (`UnboundGoatCoreClient` lacks live terminal summary, failover state, and client-unsupported
+  RPCs), `./gradlew --stop` after final run (shared lock script exited with a trailing syntax error
+  on line 19 after Gradle exited 0), and independent code review (owned by lane lead).
