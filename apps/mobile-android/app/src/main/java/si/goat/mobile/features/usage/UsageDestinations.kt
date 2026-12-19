@@ -26,6 +26,7 @@ internal data class UsageFleetNavigationActions(
  */
 internal fun resolveUsageFleetNavigationActions(
     navigator: GoatNavigator,
+    coreClient: GoatCoreClient? = null,
 ): UsageFleetNavigationActions {
     val onOpenConnections: (() -> Unit)? = when {
         navigator.canOpen(GoatRouteName.SettingsEnvironments) -> {
@@ -78,10 +79,16 @@ internal fun resolveUsageFleetNavigationActions(
     }
 
     val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))
-    val onNewThread: (() -> Unit)? = if (navigator.canDraw(draftRoute)) {
-        { navigator.navigate(draftRoute) }
-    } else {
-        null
+    val onNewThread: (() -> Unit)? = when {
+        coreClient != null && (navigator.canDraw(draftRoute) || navigator.canOpen(GoatRouteName.NewTaskProject)) -> {
+            // Lane A9 hook (lane A13 owns this file): RN useAdaptiveWorkspaceLayout().startNewTask (UsageFleetSection.tsx:60,66)
+            // opens the draft in a chosen project or Choose project, never an empty draft (pass 6 N7-202).
+            { navigator.startNewTask(coreClient.newTaskCatalog.value) }
+        }
+        navigator.canDraw(draftRoute) -> {
+            { navigator.navigate(draftRoute) }
+        }
+        else -> null
     }
 
     return UsageFleetNavigationActions(
@@ -100,7 +107,7 @@ internal fun GoatDestinationRegistry.registerUsageDestinations(coreClient: GoatC
     register(GoatRouteName.SettingsUsage) { route ->
         val navigator = LocalGoatNavigator.current
         val tabParam = (route as? GoatRoute.SettingsPage)?.params?.get("tab")
-        val fleetActions = resolveUsageFleetNavigationActions(navigator)
+        val fleetActions = resolveUsageFleetNavigationActions(navigator, coreClient)
         UsageScreen(
             coreClient = coreClient,
             initialTabParam = tabParam,
@@ -123,13 +130,7 @@ internal fun GoatDestinationRegistry.registerUsageDestinations(coreClient: GoatC
             onOpenConnections = fleetActions.onOpenConnections,
             onOpenScanQr = fleetActions.onOpenScanQr,
             onOpenThread = fleetActions.onOpenThread,
-            onNewThread = fleetActions.onNewThread?.let {
-                {
-                    // Lane A9 hook (lane A13 owns this file): RN useAdaptiveWorkspaceLayout().startNewTask (UsageFleetSection.tsx:60,66)
-                    // opens the draft in a chosen project or Choose project, never an empty draft (pass 6 N7-202).
-                    navigator.startNewTask(coreClient.newTaskCatalog.value)
-                }
-            },
+            onNewThread = fleetActions.onNewThread,
         )
     }
     register(GoatRouteName.SettingsUsageAccount) { route ->
