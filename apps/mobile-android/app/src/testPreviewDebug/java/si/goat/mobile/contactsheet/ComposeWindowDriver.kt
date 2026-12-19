@@ -93,7 +93,9 @@ internal class ComposeWindowDriver {
         val node = nodesByWindow().asReversed().asSequence().flatMap { it.asSequence() }
             .firstOrNull { isClickable(it) && labelsOf(it).any { value -> value.contains(label) } }
             ?: throw AssertionError("No clickable node containing '$label'. Clickable now:\n" + describeClickables())
-        if (!node.config[SemanticsActions.OnClick].action!!.invoke()) throw AssertionError("Click on '$label' was not handled")
+        if (!node.config[SemanticsActions.OnClick].action!!.invoke()) {
+            throw AssertionError("Click on '$label' was not handled")
+        }
         settle()
     }
 
@@ -109,7 +111,10 @@ internal class ComposeWindowDriver {
     fun scrollUntilShows(label: String) {
         repeat(20) {
             if (nodesByWindow().flatten().any { node -> labelsOf(node).any { it.contains(label) } }) return
-            val scroller = nodesByWindow().flatten().firstOrNull { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null && it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null }
+            val scroller = nodesByWindow().flatten().firstOrNull {
+                it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null &&
+                    it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null
+            }
                 ?: throw AssertionError("No scrollable node while looking for '$label'")
             scroller.config[SemanticsActions.ScrollBy].action!!.invoke(0f, 400f)
             settle()

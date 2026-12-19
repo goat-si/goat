@@ -151,7 +151,7 @@ private fun ThreadFeedRowView(
             } else {
                 val footer = if (row.showsAssistantMeta) {
                     ThreadAssistantFooter(
-                        onCopy = { onCopy(row.key, item.body) },
+                        onCopy = { onCopy(row.key, row.responseText) },
                         onFork = actions.onFork?.let { fork -> { fork(item.id) } },
                         onRead = if (row.canRead) ({ onRead(row.responseText) }) else null,
                     )
