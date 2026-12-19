@@ -116,6 +116,8 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
         )
         let home = try await client.loadBotSettingsHome()
         XCTAssertTrue(home.supported, "A Pool without a primary keeps its Home picker with a device choice")
+        XCTAssertNil(home.homeID, "No Pool primary is set, so no computer shows as the current Home")
+        XCTAssertNil(home.proactiveEnvironmentID, "Proactive waits for a Pool primary as before")
         let snap = try await client.loadBotSettingsChannels()
         guard case let .available(computer, _) = snap else { return XCTFail("Expected .available, got \(snap)") }
         XCTAssertEqual(computer, "Zeta Mac", "The device choice comes before the answering brain")
