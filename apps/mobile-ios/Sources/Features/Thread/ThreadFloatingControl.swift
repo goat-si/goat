@@ -111,9 +111,10 @@ public enum ThreadFloatingControlLogic {
     /// RN's control height (`floating-working-control.tsx:39-72`).
     static let controlHeight: CGFloat = 44
 
-    /// The band's coverage for a capsule of `capsuleHeight`.
+    /// The band's coverage for a capsule of `capsuleHeight`: RN's coverage, grown by what a larger Dynamic Type size
+    /// adds to the 44 pt control, so the feed's last row and the room above the card are never short (P18B-06).
     static func coverage(capsuleHeight: CGFloat) -> CGFloat {
-        coverage
+        coverage + max(0, capsuleHeight - controlHeight)
     }
 
     /// RN `composerPopoverLift` (`ThreadDetailScreen.tsx:1180-1184`): an open '@' or '/' menu lifts the control by its
