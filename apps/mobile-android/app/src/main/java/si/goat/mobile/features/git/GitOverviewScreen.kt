@@ -256,7 +256,7 @@ fun GitOverviewDestination(
         scope.launch {
             val prRoute = resolveThreadPullRequestRoute(coreClient, route.ref, url)
             if (prRoute != null && navigator.canDraw(prRoute)) {
-                navigator.push(prRoute)
+                navigator.openPullRequestRoute(prRoute)
             } else {
                 openExternalUrl(url, shortLabel, singular)
             }

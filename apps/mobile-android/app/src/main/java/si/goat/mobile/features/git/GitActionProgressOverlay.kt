@@ -123,7 +123,7 @@ fun GitActionProgressOverlay(ref: GoatThreadRef, prCalls: PullRequestCoreCalls, 
             scope.launch {
                 val prRoute = resolveThreadPullRequestRoute(prCalls, ref, url)
                 if (prRoute != null && navigator.canDraw(prRoute)) {
-                    navigator.push(prRoute)
+                    navigator.openPullRequestRoute(prRoute)
                 } else {
                     runCatching { uriHandler.openUri(url) }
                 }

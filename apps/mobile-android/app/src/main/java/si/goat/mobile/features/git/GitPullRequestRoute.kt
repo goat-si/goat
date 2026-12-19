@@ -2,6 +2,7 @@ package si.goat.mobile.features.git
 
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 
@@ -22,3 +23,10 @@ suspend fun resolveThreadPullRequestRoute(
     val projectId = link.projectId ?: return null
     return GoatRoute.PullRequest(ref.environmentId, projectId, link.repository, link.number)
 }
+
+/**
+ * Opens a resolved pull request. From the Git overview sheet it replaces the sheet, so Back returns to the thread
+ * (RN GitOverviewSheet.tsx:118-121, native/useOpenPullRequest.ts:40-41); anywhere else it is pushed.
+ */
+fun GoatNavigator.openPullRequestRoute(route: GoatRoute.PullRequest): Boolean =
+    if (topRoute is GoatRoute.GitOverview) replace(route) else push(route)
