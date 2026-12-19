@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">Предпросмотр ресурса</string>
     <string name="media_studio_delete_asset">Удалить ресурс</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">Живой просмотр</string>
-    <string name="live_view_badge_live">В сети</string>
-    <string name="live_view_take_control">Перехватить управление</string>
-    <string name="live_view_emergency_stop">Экстренная остановка</string>
-    <string name="live_view_forward">Вперёд</string>
-    <string name="live_view_access_on_machine">Живой доступ к %1$s</string>
-    <string name="live_view_controlling_target">Управление: %1$s</string>
-    <string name="live_view_not_enabled">Управление в реальном времени не включено на этом хосте.</string>
-    <string name="live_view_release">Освободить</string>
-    <string name="live_view_redacted_input">Скрытый ввод</string>
-
     <!-- Settings -->
     <string name="settings_title">Настройки</string>
     <string name="settings_appearance">Оформление</string>
@@ -396,4 +384,9 @@
     <string name="palette_hint_project">Проект</string>
     <string name="palette_hint_environment">Среда</string>
     <string name="palette_hint_branch">Ветка</string>
+    <string name="adaptive_copy_thread_success">Thread copied</string>
+    <string name="adaptive_copy_thread_failure">Failed to copy thread</string>
+    <string name="adaptive_copy_pr_success">PR link copied</string>
+    <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
+    <string name="adaptive_copy_try_again">Try again.</string>
 </resources>

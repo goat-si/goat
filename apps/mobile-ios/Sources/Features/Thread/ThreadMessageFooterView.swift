@@ -1,0 +1,122 @@
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+/// Quiet 1:1 RN `FeedMessageFooter` (`height: 30pt`): `13pt` icon-only actions (Copy) +
+/// `12pt` medium `tabular-nums` timestamp in secondary ink, trailing for user and leading for assistant.
+struct ThreadMessageFooterView: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.goatHaptics) private var haptics
+    let alignment: HorizontalAlignment
+    let copyText: String
+    let timestampLabel: String
+    /// The reply a Read button opens in the reader; nil hides the button (RN `canReadResponse`).
+    var readText: String? = nil
+    @State private var didCopy: Bool = false
+    @State private var isReading = false
+
+    private var hasCopyableText: Bool {
+        !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasTimestamp: Bool {
+        !timestampLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        if hasCopyableText || hasTimestamp {
+            let iconColor = ThreadRNFeedStyle.footerIconSubtle(for: palette).color
+            let metaColor = ThreadRNFeedStyle.footerSecondaryInk(for: palette).color
+
+            HStack(spacing: 4) {
+                if alignment == .trailing {
+                    Spacer(minLength: 0)
+                }
+
+                // RN user row reads time, then copy (`thread-feed/renderMessageEntry.tsx:527-583`).
+                if alignment == .trailing, hasTimestamp {
+                    timestamp(metaColor)
+                }
+
+                if hasCopyableText {
+                    Button {
+                        copyToClipboard(copyText)
+                        // RN copies with a selection haptic (`CopyTextButton.tsx:6`, U3-38).
+                        haptics?.selectionTick()
+                        didCopy = true
+                    } label: {
+                        Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: ThreadRNFeedStyle.messageFooterIconSize, weight: .regular))
+                            .foregroundStyle(iconColor)
+                            .frame(width: 28, height: ThreadRNFeedStyle.messageFooterHeight)
+                            .contentShape(Rectangle().inset(by: -7))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(didCopy ? "Copied message" : "Copy message")
+                    // A user prompt's copy button also offers "Copy prompt link" on long-press when the prompt fits
+                    // (RN UserMessageCopyButton.tsx:30-45); tap still copies the text.
+                    .contextMenu {
+                        if alignment == .trailing, let link = ThreadPromptLink.link(forMessage: copyText) {
+                            Button("Copy prompt link", systemImage: "link") {
+                                copyToClipboard(link)
+                                haptics?.selectionTick()
+                            }
+                        }
+                    }
+                }
+
+                // RN order: copy, fork, read, time (`renderMessageEntry.tsx:650-681`).
+                if let readText {
+                    Button { isReading = true } label: {
+                        Image(systemName: "book")
+                            .font(.system(size: ThreadRNFeedStyle.messageFooterIconSize, weight: .regular))
+                            .foregroundStyle(iconColor)
+                            .frame(width: 28, height: ThreadRNFeedStyle.messageFooterHeight)
+                            .contentShape(Rectangle().inset(by: -7))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Read")
+                    .accessibilityHint("Opens the response in a reader")
+                    .threadResponseReader(isPresented: $isReading, text: readText)
+                }
+
+                if alignment == .leading, hasTimestamp {
+                    timestamp(metaColor)
+                }
+
+                if alignment == .leading {
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: ThreadRNFeedStyle.messageFooterHeight)
+            .task(id: didCopy) {
+                guard didCopy else { return }
+                try? await Task.sleep(for: .seconds(1.2))
+                if !Task.isCancelled {
+                    didCopy = false
+                }
+            }
+        }
+    }
+
+    private func timestamp(_ color: Color) -> some View {
+        Text(timestampLabel)
+            .font(ThreadRNFeedStyle.footerTimestampFont)
+            .foregroundStyle(color)
+            .goatTabularDigits()
+            .lineLimit(1)
+    }
+
+    private func copyToClipboard(_ value: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = value
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        #endif
+    }
+}

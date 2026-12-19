@@ -539,6 +539,8 @@ async fn opted_out_preparation_case(remote: bool, key: &str) {
             branch: None,
             start_from_origin: None,
             submodules: None,
+            repo_url: None,
+            github_repo: None,
         });
     })
     .await;

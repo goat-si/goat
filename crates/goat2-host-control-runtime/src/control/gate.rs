@@ -755,6 +755,9 @@ pub async fn fence_and_authorize_write(
     let policy = GatePolicy::for_call(path, target)?;
     let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
     let runtime_mode = check_preconditions(host, caller)?;
+    let turn_key = format!("{}:{}", caller.thread_id, caller.run_id);
+    let runtime_mode = crate::control::exec_approval::global_control_exec_policy_gate()
+        .effective_turn_mode(&turn_key, &runtime_mode);
     if host.is_thread_in_plan_mode(&caller.thread_id) {
         return Err(plan_mode_read_only(path));
     }

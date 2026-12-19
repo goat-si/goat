@@ -44,7 +44,7 @@ struct SettingsPageRegistryTests {
     }
 
     @Test func legalOpensFullScreenAndPagesPush() {
-        let router = SettingsRouter(destinations: live(), onExternalRoute: { _ in })
+        let router = SettingsRouter(destinations: live(), onRoute: { _ in })
         router.open(SettingsRouteRequest(.settingsLegal))
         #expect(router.fullScreen == SettingsRouteRequest(.settingsLegal))
         #expect(router.path.isEmpty)

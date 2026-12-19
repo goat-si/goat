@@ -138,6 +138,8 @@ class PairingContactSheetTest {
         outputDir.deleteRecursively()
         for (dark in listOf(false, true)) {
             pairing("pair-a-machine", dark, SceneHost(machines = listOf(PenMachine("node-1", "MacBook Pro", "env-1", pairedAtEpochMs = 1L))))
+            pairing("not-attached", dark, PairingHost.NotAttached)
+            pairing("pair-sheet", dark, SceneHost(), isFormSheet = true)
             pairing("change-machine-advanced", dark, SceneHost(environments = listOf(HUB))) { ui, _ -> ui.click("Advanced") }
             pairing(
                 "hub-failure-diagnosis",
@@ -208,7 +210,7 @@ class PairingContactSheetTest {
                 ConnectionsRouteScreen(host = SceneHost(), onBack = {}, onAddConnection = {})
             }
         }
-        assertTrue(written.size == 24 && written.all { it.length() > 0 })
+        assertTrue(written.size == 28 && written.all { it.length() > 0 })
     }
 
     private fun pairing(
@@ -216,9 +218,10 @@ class PairingContactSheetTest {
         dark: Boolean,
         host: PairingHost,
         params: PairingRouteParams = PairingRouteParams(),
+        isFormSheet: Boolean = false,
         after: (ComposeWindowDriver, ComponentActivity) -> Unit = { _, _ -> },
     ) = capture(name, dark, after) {
-        PairingRouteScreen(host = host, penChannel = PenChannel.RELEASE, params = params, onClose = {})
+        PairingRouteScreen(host = host, penChannel = PenChannel.RELEASE, params = params, isFormSheet = isFormSheet, onClose = {})
     }
 
     private fun paste(ui: ComposeWindowDriver, activity: ComponentActivity, text: String) {

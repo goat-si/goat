@@ -1,12 +1,23 @@
 import type { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
-import { defaultHotShellKvStore } from "../persistence/hot-shell-store";
+import {
+  defaultHotShellKvStore,
+  registerHotShellBackendInstalledHook,
+  registerHotShellStoreResetHook,
+} from "../persistence/hot-shell-store";
 
 const key = (id: string) => "resume-retired:" + JSON.stringify(id);
 const epochs = new Map<string, number>();
 export const resumeEpoch = (id: string) => epochs.get(id) ?? 0;
 const checked = new Set<string>();
 const pending = new Map<string, Promise<void>>();
+
+registerHotShellBackendInstalledHook(() => {
+  checked.clear();
+});
+registerHotShellStoreResetHook(() => {
+  checked.clear();
+});
 
 const writes = new Map<string, Set<Promise<void>>>();
 

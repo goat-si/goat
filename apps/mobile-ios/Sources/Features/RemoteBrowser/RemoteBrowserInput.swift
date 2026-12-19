@@ -46,15 +46,13 @@ public enum RemoteBrowserInputEvent: Equatable, Sendable {
 
 public enum RemoteBrowserTextFailure: Error, Equatable, Sendable {
     case empty
-    case tooLong
 }
 
 /// Builds wire events clamped to the host contract (coords 0...16384, wheel deltas +-32768, clickCount <= 10,
-/// text 1...10000 Unicode scalars).
+/// text without a local size limit).
 public enum RemoteBrowserInputFactory {
     public static let maxCoordinate = 16_384
     public static let maxWheelDelta = 32_768
-    public static let maxTextCharacters = 10_000
 
     /// Left (or other) button down then up at one point, like the RN Pressable tap.
     public static func click(
@@ -89,11 +87,10 @@ public enum RemoteBrowserInputFactory {
         return .wheel(x: clampCoordinate(point.x), y: clampCoordinate(point.y), deltaX: dx, deltaY: dy, modifiers: 0)
     }
 
-    /// Typed text is refused when empty or longer than the host accepts; it is never split.
+    /// BrowserPreviewRouteScreen.tsx:413-417: the host validates nonempty text.
     public static func text(_ value: String) -> Result<RemoteBrowserInputEvent, RemoteBrowserTextFailure> {
         let count = value.unicodeScalars.count
         if count == 0 { return .failure(.empty) }
-        if count > maxTextCharacters { return .failure(.tooLong) }
         return .success(.text(value))
     }
 
@@ -118,19 +115,12 @@ public enum RemoteBrowserGestureIntent: Equatable, Sendable {
     case scroll(x: Double, y: Double, deltaX: Double, deltaY: Double)
 }
 
-/// Turns touch phases into clicks and wheel steps with the RN WebView client's comparisons
-/// (preview-stream.browser.ts): a lift that stayed under 8 pt is a click, a second click under 500 ms later and
-/// within 8 pt of the first counts as a double click, and a finger that reaches 8 pt pans (wheel only, never a
-/// click). A pan keeps the previous click's double-click window, as RN does; cancel() clears it because the
-/// view calls it when the tab, the lease or the stop state changes.
+/// BrowserPreviewRouteScreen.tsx:374-410 sends a single left click for a press.
 public struct RemoteBrowserGestureInterpreter: Sendable {
     public let tapSlop: Double
     public let doubleTapInterval: Double
-
     private var start: CGPoint?
-    private var previous: CGPoint?
-    private var isPanning = false
-    private var lastTap: (point: CGPoint, time: Double, count: Int)?
+    private var moved = false
 
     public init(tapSlop: Double = 8, doubleTapInterval: Double = 0.5) {
         self.tapSlop = tapSlop
@@ -139,54 +129,25 @@ public struct RemoteBrowserGestureInterpreter: Sendable {
 
     public mutating func began(at point: CGPoint, time: Double) -> [RemoteBrowserGestureIntent] {
         start = point
-        previous = point
-        isPanning = false
+        moved = false
         return []
     }
 
     public mutating func changed(to point: CGPoint, time: Double) -> [RemoteBrowserGestureIntent] {
-        guard let start, let last = previous else { return began(at: point, time: time) }
-        if !isPanning, Self.distance(start, point) >= tapSlop {
-            isPanning = true
-        }
-        guard isPanning else { return [] }
-        previous = point
-        let deltaX = Double(last.x - point.x)
-        let deltaY = Double(last.y - point.y)
-        guard deltaX != 0 || deltaY != 0 else { return [] }
-        return [.scroll(x: Double(point.x), y: Double(point.y), deltaX: deltaX, deltaY: deltaY)]
+        if let start, hypot(start.x - point.x, start.y - point.y) >= tapSlop { moved = true }
+        return []
     }
 
     public mutating func ended(at point: CGPoint, time: Double) -> [RemoteBrowserGestureIntent] {
         guard let start else { return [] }
-        var intents: [RemoteBrowserGestureIntent] = []
-        if isPanning || Self.distance(start, point) >= tapSlop {
-            intents = changed(to: point, time: time)
-        }
-        defer {
-            self.start = nil
-            self.previous = nil
-            self.isPanning = false
-        }
-        guard !isPanning else { return intents }
-        var count = 1
-        if let lastTap, lastTap.count == 1, time - lastTap.time < doubleTapInterval,
-           Self.distance(lastTap.point, point) <= tapSlop {
-            count = 2
-        }
-        lastTap = (point, time, count)
-        return [.click(x: Double(point.x), y: Double(point.y), clickCount: count)]
+        let isPress = !moved && hypot(start.x - point.x, start.y - point.y) < tapSlop
+        self.start = nil
+        moved = false
+        return isPress ? [.click(x: Double(point.x), y: Double(point.y), clickCount: 1)] : []
     }
 
-    /// Forgets the touch in progress and the double-click window (tab switch, stop, view gone).
     public mutating func cancel() {
         start = nil
-        previous = nil
-        isPanning = false
-        lastTap = nil
-    }
-
-    private static func distance(_ a: CGPoint, _ b: CGPoint) -> Double {
-        Double(hypot(a.x - b.x, a.y - b.y))
+        moved = false
     }
 }

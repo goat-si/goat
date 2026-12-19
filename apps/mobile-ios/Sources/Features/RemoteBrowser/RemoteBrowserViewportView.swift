@@ -71,7 +71,6 @@ public struct RemoteBrowserViewportView: View {
                     .gesture(touchGesture(size: proxy.size), including: isInteractive ? .all : .none)
                     .accessibilityElement()
                     .accessibilityLabel("Browser page")
-                    .accessibilityHint(isInteractive ? "Activate to click the middle of the page." : "")
                     .accessibilityAddTraits(isInteractive ? .allowsDirectInteraction : [])
                     .accessibilityAction {
                         guard isInteractive else { return }

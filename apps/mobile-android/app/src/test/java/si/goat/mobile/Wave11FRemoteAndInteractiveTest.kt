@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.R
 import si.goat.mobile.features.remotebrowser.*
 import java.io.File
 import java.util.Locale
@@ -143,6 +144,7 @@ import si.goat.mobile.features.threadboard.isBoardAttentionEntryStale
 import si.goat.mobile.features.threadboard.isBoardAttentionItemStale
 import si.goat.mobile.features.threadboard.parseBoardWakeId
 import si.goat.mobile.features.threadboard.projectBoardAttention
+import si.goat.mobile.features.wave11f.Wave11FText
 import si.goat.mobile.features.voiceinput.VOICE_RECORDING_LIMIT_SECONDS
 import si.goat.mobile.features.voiceinput.VOICE_SPACELESS_LANGUAGES
 import si.goat.mobile.features.voiceinput.VOICE_WAVEFORM_SAMPLES
@@ -261,15 +263,15 @@ class Wave11FRemoteAndInteractiveTest {
         ).forEach { input -> assertRejected(input, RemoteBrowserAddressError.UNSUPPORTED) }
         assertRejected("   ", RemoteBrowserAddressError.EMPTY)
         assertNull(RemoteBrowserAddressError.EMPTY.message)
-        assertEquals("Enter an http or https URL.", RemoteBrowserAddressError.UNSUPPORTED.message)
-        assertEquals("This address is too long.", RemoteBrowserAddressError.TOO_LONG.message)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_address_unsupported), RemoteBrowserAddressError.UNSUPPORTED.message)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_address_too_long), RemoteBrowserAddressError.TOO_LONG.message)
         assertRejected("example.com/" + "a".repeat(8200), RemoteBrowserAddressError.TOO_LONG)
     }
 
     @Test
     fun t_RB_3_tabSelectionAndWindowGone() {
-        assertEquals("Browser 1", remoteBrowserTabTitle(0))
-        assertEquals("Browser 2", remoteBrowserTabTitle(1))
+        assertEquals("Browser 1", remoteBrowserTabTitle("Browser", 0))
+        assertEquals("Browser 2", remoteBrowserTabTitle("Browser", 1))
         val tabs = listOf(
             RemoteBrowserTab("m", RemoteBrowserTabOwner.PERSON),
             RemoteBrowserTab("z", RemoteBrowserTabOwner.AGENT),
@@ -296,7 +298,7 @@ class Wave11FRemoteAndInteractiveTest {
         assertNull(vm.uiState.value.frame)
         assertNull(vm.uiState.value.selectedTabId)
         assertEquals("windowGone", vm.uiState.value.unavailableReason)
-        assertEquals("This tab was closed.", vm.uiState.value.unavailableMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_unavailable_tab_closed), vm.uiState.value.unavailableMessage)
         assertFalse(vm.uiState.value.canTakeControl)
 
         val preserved = RemoteBrowserViewModel(FakeRemoteBrowserClient(), browserControl(tabId = null))
@@ -388,42 +390,42 @@ class Wave11FRemoteAndInteractiveTest {
     fun t_RB_5_privacyCurtainCopyAndSelectTabRelease() {
         assertEquals("private", REMOTE_BROWSER_PRIVACY_REASON)
         val copy = listOf(
-            Triple("private", RemoteBrowserSurface.BROWSER, "Hidden for privacy while sensitive content is on screen."),
-            Triple("private", RemoteBrowserSurface.DESKTOP, "Hidden for privacy while sensitive content is on screen."),
-            Triple("paused", RemoteBrowserSurface.BROWSER, "A person is in control"),
-            Triple("person_in_control", RemoteBrowserSurface.DESKTOP, "A person is in control"),
-            Triple("stopped", RemoteBrowserSurface.DESKTOP, "Computer use stopped"),
-            Triple("stopped", RemoteBrowserSurface.BROWSER, "Live view stopped."),
-            Triple("windowGone", RemoteBrowserSurface.BROWSER, "This tab was closed."),
-            Triple("windowGone", RemoteBrowserSurface.DESKTOP, "The window is closed."),
-            Triple("windowUnknown", RemoteBrowserSurface.BROWSER, "Waiting for browser tab..."),
-            Triple("windowUnknown", RemoteBrowserSurface.DESKTOP, "Waiting for the agent's window..."),
-            Triple("screenRecordingNotGranted", RemoteBrowserSurface.BROWSER, "Allow Screen Recording on the host to view live frames."),
-            Triple("appNotApproved", RemoteBrowserSurface.DESKTOP, "This app is not approved for the agent."),
-            Triple("host_unsupported", RemoteBrowserSurface.BROWSER, "Live browser view is not enabled on this host."),
-            Triple("unsupported", RemoteBrowserSurface.BROWSER, "Live browser view is not enabled on this host."),
-            Triple("host_unsupported", RemoteBrowserSurface.DESKTOP, "Live view is not supported on this host."),
-            Triple("unsupported", RemoteBrowserSurface.DESKTOP, "Live view is not supported on this host."),
-            Triple("remote_unsupported", RemoteBrowserSurface.BROWSER, "Update the paired host to view live frames from remote machines."),
-            Triple("permission_denied", RemoteBrowserSurface.BROWSER, "This device does not have permission to view live frames."),
-            Triple("not_authorized", RemoteBrowserSurface.DESKTOP, "This device does not have permission to view live frames."),
-            Triple("live_access_off", RemoteBrowserSurface.BROWSER, "This machine does not share its browser tabs with other devices."),
-            Triple("live_access_off", RemoteBrowserSurface.DESKTOP, "This machine does not share its desktop with other devices."),
-            Triple("live_access_view_only", RemoteBrowserSurface.BROWSER, "View only. This machine lets other devices watch its browser tabs but not control them."),
-            Triple("live_access_view_only", RemoteBrowserSurface.DESKTOP, "View only. This machine lets other devices watch its desktop but not control it."),
-            Triple("live_access_revoked", RemoteBrowserSurface.BROWSER, "Live access on this machine changed. Open the live view again."),
-            Triple("disconnected", RemoteBrowserSurface.BROWSER, "Browser viewer stopped. Reconnect to try again."),
-            Triple("not-a-known-reason", RemoteBrowserSurface.DESKTOP, "Browser viewer could not load. Reconnect to try again."),
+            Triple("private", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_private)),
+            Triple("private", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_unavailable_private)),
+            Triple("paused", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_person_in_control)),
+            Triple("person_in_control", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_unavailable_person_in_control)),
+            Triple("stopped", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_computer_use_stopped)),
+            Triple("stopped", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_stopped)),
+            Triple("windowGone", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_tab_closed)),
+            Triple("windowGone", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_unavailable_window_closed)),
+            Triple("windowUnknown", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_waiting_tab)),
+            Triple("windowUnknown", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_unavailable_waiting_window)),
+            Triple("screenRecordingNotGranted", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_screen_recording)),
+            Triple("appNotApproved", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_unavailable_app_not_approved)),
+            Triple("host_unsupported", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_browser_not_enabled)),
+            Triple("unsupported", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_browser_not_enabled)),
+            Triple("host_unsupported", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_unavailable_not_supported)),
+            Triple("unsupported", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_unavailable_not_supported)),
+            Triple("remote_unsupported", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_remote_unsupported)),
+            Triple("permission_denied", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_permission_denied)),
+            Triple("not_authorized", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_unavailable_permission_denied)),
+            Triple("live_access_off", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_live_access_off_browser)),
+            Triple("live_access_off", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_live_access_off_desktop)),
+            Triple("live_access_view_only", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_live_access_view_only_browser)),
+            Triple("live_access_view_only", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_live_access_view_only_desktop)),
+            Triple("live_access_revoked", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_live_access_revoked)),
+            Triple("disconnected", RemoteBrowserSurface.BROWSER, Wave11FText.Res(R.string.w11f_remote_unavailable_disconnected)),
+            Triple("not-a-known-reason", RemoteBrowserSurface.DESKTOP, Wave11FText.Res(R.string.w11f_remote_unavailable_load_failed)),
         )
         copy.forEach { (reason, surface, expected) ->
             assertEquals(expected, describeRemoteBrowserUnavailable(reason, surface))
         }
         assertEquals(
-            "This machine does not share its browser tabs with other devices.",
+            Wave11FText.Res(R.string.w11f_remote_live_access_off_browser),
             remoteBrowserLiveAccessMessage(RemoteBrowserLiveAccess.OFF, RemoteBrowserSurface.BROWSER),
         )
         assertEquals(
-            "View only. This machine lets other devices watch its desktop but not control it.",
+            Wave11FText.Res(R.string.w11f_remote_live_access_view_only_desktop),
             remoteBrowserLiveAccessMessage(RemoteBrowserLiveAccess.VIEW, RemoteBrowserSurface.DESKTOP),
         )
         assertNull(remoteBrowserLiveAccessMessage(RemoteBrowserLiveAccess.CONTROL, RemoteBrowserSurface.BROWSER))
@@ -446,7 +448,7 @@ class Wave11FRemoteAndInteractiveTest {
         vm.onFrame(RemoteBrowserFrame.Unavailable("private"))
         assertNull(vm.uiState.value.frame)
         assertTrue(vm.uiState.value.isPrivacyCurtainVisible)
-        assertEquals("Hidden for privacy while sensitive content is on screen.", vm.uiState.value.unavailableMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_unavailable_private), vm.uiState.value.unavailableMessage)
 
         vm.onFrame(jpeg())
         vm.selectTab("missing")
@@ -467,15 +469,15 @@ class Wave11FRemoteAndInteractiveTest {
     @Test
     fun t_RB_6_emergencyStop() {
         assertEquals(
-            "Stop pauses all agent control of browsers, screens and devices on this machine right away. The conversation keeps going. Resume on desktop.",
+            Wave11FText.Res(R.string.w11f_remote_stop_disclosure_local),
             remoteBrowserStopDisclosure(null),
         )
         assertEquals(
-            "Stop pauses all agent control of browsers, screens and devices on Mac mini right away. The conversation keeps going. Resume on desktop.",
+            Wave11FText.Res(R.string.w11f_remote_stop_disclosure_machine, "Mac mini"),
             remoteBrowserStopDisclosure("Mac mini"),
         )
-        assertEquals("Resume on desktop", REMOTE_BROWSER_RESUME_ON_DESKTOP)
-        assertEquals("Browser control stopped. The conversation keeps going. Resume on desktop.", REMOTE_BROWSER_STOPPED_STATUS)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_resume_on_desktop), REMOTE_BROWSER_RESUME_ON_DESKTOP)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_browser_control_stopped), REMOTE_BROWSER_STOPPED_STATUS)
 
         val hidden = FakeRemoteBrowserClient()
         val hiddenVm = RemoteBrowserViewModel(hidden, browserControl(controller = RemoteBrowserController.YOU, canOperate = true))
@@ -526,7 +528,7 @@ class Wave11FRemoteAndInteractiveTest {
         stopFailVm.emergencyStop()
         assertEquals(1, stopFails.stops.size)
         assertEquals(1, stopFails.releases.size)
-        assertEquals("Could not stop browser control.", stopFailVm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_could_not_stop_browser_control), stopFailVm.uiState.value.errorMessage)
         assertFalse(stopFailVm.uiState.value.browserStopped)
         assertFalse(stopFailVm.uiState.value.stopInFlight)
 
@@ -537,7 +539,7 @@ class Wave11FRemoteAndInteractiveTest {
         releaseFailVm.onFrame(releaseFrame)
         releaseFailVm.setCapabilities(true, true, true)
         releaseFailVm.emergencyStop()
-        assertEquals("Stopped, but control may still be held.", releaseFailVm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_stopped_control_may_be_held), releaseFailVm.uiState.value.errorMessage)
         assertTrue(releaseFailVm.uiState.value.browserStopped)
         assertTrue(releaseFailVm.uiState.value.frame!!.bytes.contentEquals(releaseFrame.bytes))
         assertFalse(releaseFailVm.uiState.value.showStop)
@@ -554,7 +556,7 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals(RemoteBrowserSurface.DESKTOP, desktopClient.stops.single().surface)
         assertNull(desktop.uiState.value.frame)
         assertEquals("stopped", desktop.uiState.value.unavailableReason)
-        assertEquals("Computer use stopped", desktop.uiState.value.unavailableMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_computer_use_stopped), desktop.uiState.value.unavailableMessage)
         assertTrue(desktop.uiState.value.desktopStopped)
         assertFalse(desktop.uiState.value.showStop)
         assertEquals(5_000L, desktop.uiState.value.stopAckAtMs)
@@ -574,7 +576,7 @@ class Wave11FRemoteAndInteractiveTest {
         )
         desktopFailVm.setCapabilities(true, true, true)
         desktopFailVm.emergencyStop()
-        assertEquals("Could not stop computer use.", desktopFailVm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_could_not_stop_computer_use), desktopFailVm.uiState.value.errorMessage)
         assertFalse(desktopFailVm.uiState.value.desktopStopped)
 
         val disconnected = FakeRemoteBrowserClient()
@@ -705,23 +707,23 @@ class Wave11FRemoteAndInteractiveTest {
         )
         another.setCapabilities(false, false, false)
         another.setLiveAccess(RemoteBrowserLiveAccess.VIEW)
-        assertEquals("Another viewer is in control.", another.uiState.value.statusNotice)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_another_viewer_in_control), another.uiState.value.statusNotice)
 
         val permission = RemoteBrowserViewModel(FakeRemoteBrowserClient(), browserControl())
         permission.setCapabilities(false, false, false)
         permission.setLiveAccess(RemoteBrowserLiveAccess.VIEW)
-        assertEquals("This device does not have permission to take control.", permission.uiState.value.statusNotice)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_no_permission_take_control), permission.uiState.value.statusNotice)
 
         val host = RemoteBrowserViewModel(FakeRemoteBrowserClient(), browserControl())
         host.setCapabilities(true, false, false)
-        assertEquals("Live control is not enabled on this host.", host.uiState.value.statusNotice)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_live_control_not_enabled), host.uiState.value.statusNotice)
         host.onFrame(RemoteBrowserFrame.Unavailable("private"))
         assertNull(host.uiState.value.statusNotice)
 
         val viewBrowser = RemoteBrowserViewModel(FakeRemoteBrowserClient(), browserControl())
         viewBrowser.setLiveAccess(RemoteBrowserLiveAccess.VIEW)
         assertEquals(
-            "View only. This machine lets other devices watch its browser tabs but not control them.",
+            Wave11FText.Res(R.string.w11f_remote_live_access_view_only_browser),
             viewBrowser.uiState.value.statusNotice,
         )
         val viewDesktop = RemoteBrowserViewModel(
@@ -730,7 +732,7 @@ class Wave11FRemoteAndInteractiveTest {
         )
         viewDesktop.setLiveAccess(RemoteBrowserLiveAccess.VIEW)
         assertEquals(
-            "View only. This machine lets other devices watch its desktop but not control it.",
+            Wave11FText.Res(R.string.w11f_remote_live_access_view_only_desktop),
             viewDesktop.uiState.value.statusNotice,
         )
         assertNull(RemoteBrowserViewModel(FakeRemoteBrowserClient(), browserControl()).uiState.value.statusNotice)
@@ -744,7 +746,7 @@ class Wave11FRemoteAndInteractiveTest {
         stoppedVm.setLiveAccess(RemoteBrowserLiveAccess.VIEW)
         assertTrue(stoppedVm.uiState.value.browserStopped)
         assertEquals(
-            "View only. This machine lets other devices watch its browser tabs but not control them.",
+            Wave11FText.Res(R.string.w11f_remote_live_access_view_only_browser),
             stoppedVm.uiState.value.statusNotice,
         )
 
@@ -805,14 +807,14 @@ class Wave11FRemoteAndInteractiveTest {
         allowed.takeError = IllegalStateException("host refused")
         allowedVm.takeControl()
         assertEquals(1, allowed.takes.size)
-        assertEquals("host refused", allowedVm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Raw("host refused"), allowedVm.uiState.value.errorMessage)
         assertFalse(allowedVm.uiState.value.takeInFlight)
 
         val blank = FakeRemoteBrowserClient()
         blank.takeError = IllegalStateException("   ")
         val blankVm = RemoteBrowserViewModel(blank, browserControl())
         blankVm.takeControl()
-        assertEquals("Could not take control.", blankVm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_could_not_take_control), blankVm.uiState.value.errorMessage)
 
         val inflight = FakeRemoteBrowserClient()
         inflight.takeGate = CompletableDeferred()
@@ -847,16 +849,16 @@ class Wave11FRemoteAndInteractiveTest {
         vm.updateAddress("hello world")
         vm.submitAddress()
         assertEquals(0, leased.opens.size)
-        assertEquals("Enter an http or https URL.", vm.uiState.value.addressError)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_address_unsupported), vm.uiState.value.addressError)
         leased.openError = IllegalStateException("  ")
         vm.updateAddress("example.com")
         vm.submitAddress()
         assertEquals(1, leased.opens.size)
-        assertEquals("Could not open this address.", vm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_could_not_open_address), vm.uiState.value.errorMessage)
         assertFalse(vm.uiState.value.addressOpening)
         leased.openError = IllegalStateException("host down")
         vm.submitAddress()
-        assertEquals("host down", vm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Raw("host down"), vm.uiState.value.errorMessage)
 
         val switchClient = FakeRemoteBrowserClient()
         switchClient.openGate = CompletableDeferred()
@@ -966,7 +968,7 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals("live_access_off", vm.uiState.value.unavailableReason)
         assertNull(vm.uiState.value.frame)
         assertEquals(
-            "This machine does not share its browser tabs with other devices.",
+            Wave11FText.Res(R.string.w11f_remote_live_access_off_browser),
             vm.uiState.value.unavailableMessage,
         )
         assertNull(vm.uiState.value.statusNotice)
@@ -986,7 +988,7 @@ class Wave11FRemoteAndInteractiveTest {
 
         val desktop = RemoteBrowserViewModel(FakeRemoteBrowserClient(), browserControl(surface = RemoteBrowserSurface.DESKTOP))
         desktop.setLiveAccess(RemoteBrowserLiveAccess.OFF)
-        assertEquals("This machine does not share its desktop with other devices.", desktop.uiState.value.unavailableMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_live_access_off_desktop), desktop.uiState.value.unavailableMessage)
         assertFalse(desktop.uiState.value.showsAddressBar)
 
         val viewed = leasedBrowser(FakeRemoteBrowserClient())
@@ -995,7 +997,7 @@ class Wave11FRemoteAndInteractiveTest {
         viewed.setLiveAccess(RemoteBrowserLiveAccess.VIEW)
         assertTrue(viewed.uiState.value.frame!!.bytes.contentEquals(viewedFrame.bytes))
         assertEquals(
-            "View only. This machine lets other devices watch its browser tabs but not control them.",
+            Wave11FText.Res(R.string.w11f_remote_live_access_view_only_browser),
             viewed.uiState.value.statusNotice,
         )
         assertFalse(viewed.uiState.value.showsAddressBar)
@@ -1053,17 +1055,17 @@ class Wave11FRemoteAndInteractiveTest {
     @Test
     fun t_DP_2_keysSelectionAndNames() {
         val named = devicePreview(name = "  Pixel  ", version = " 14 ", hostLabel = " Studio ")
-        assertEquals("Pixel", named.displayName)
+        assertEquals(Wave11FText.Raw("Pixel"), named.displayName)
         assertEquals("14 · Studio", named.description)
-        assertEquals("iOS Simulator screen", named.screenLabel)
+        assertEquals(Wave11FText.Res(R.string.w11f_device_screen_ios_simulator), named.screenLabel)
         assertEquals(DevicePreviewKind.IOS_SIMULATOR, named.kind)
-        assertEquals("iPhone", devicePreview(platform = DevicePlatform.IOS, physical = true, name = null).displayName)
-        assertEquals("iPhone screen", devicePreview(platform = DevicePlatform.IOS, physical = true).screenLabel)
-        assertEquals("iOS Simulator", devicePreview(name = "   ").displayName)
-        assertEquals("Android Device", devicePreview(platform = DevicePlatform.ANDROID, physical = true, name = "").displayName)
-        assertEquals("Android device screen", devicePreview(platform = DevicePlatform.ANDROID, physical = true).screenLabel)
-        assertEquals("Android Emulator", devicePreview(platform = DevicePlatform.ANDROID, physical = false, name = null).displayName)
-        assertEquals("Android Emulator screen", devicePreview(platform = DevicePlatform.ANDROID, physical = false).screenLabel)
+        assertEquals(Wave11FText.Res(R.string.w11f_device_default_iphone), devicePreview(platform = DevicePlatform.IOS, physical = true, name = null).displayName)
+        assertEquals(Wave11FText.Res(R.string.w11f_device_screen_iphone), devicePreview(platform = DevicePlatform.IOS, physical = true).screenLabel)
+        assertEquals(Wave11FText.Res(R.string.w11f_device_default_ios_simulator), devicePreview(name = "   ").displayName)
+        assertEquals(Wave11FText.Res(R.string.w11f_device_default_android_physical), devicePreview(platform = DevicePlatform.ANDROID, physical = true, name = "").displayName)
+        assertEquals(Wave11FText.Res(R.string.w11f_device_screen_android_physical), devicePreview(platform = DevicePlatform.ANDROID, physical = true).screenLabel)
+        assertEquals(Wave11FText.Res(R.string.w11f_device_default_android_emulator), devicePreview(platform = DevicePlatform.ANDROID, physical = false, name = null).displayName)
+        assertEquals(Wave11FText.Res(R.string.w11f_device_screen_android_emulator), devicePreview(platform = DevicePlatform.ANDROID, physical = false).screenLabel)
         assertEquals("Studio", devicePreview(version = " ", hostLabel = "Studio").description)
         assertEquals("", devicePreview(version = " ", hostLabel = "  ").description)
 
@@ -1203,11 +1205,11 @@ class Wave11FRemoteAndInteractiveTest {
     @Test
     fun t_DP_6_failClosedMount() {
         assertEquals(
-            "This machine does not share its phones and simulators with other devices.",
+            Wave11FText.Res(R.string.w11f_device_live_access_off),
             deviceLiveAccessMessage(DeviceLiveAccess.OFF),
         )
         assertEquals(
-            "View only. This machine lets other devices watch its phones and simulators but not control them.",
+            Wave11FText.Res(R.string.w11f_device_live_access_view_only),
             deviceLiveAccessMessage(DeviceLiveAccess.VIEW),
         )
         assertNull(deviceLiveAccessMessage(DeviceLiveAccess.CONTROL))
@@ -1230,7 +1232,7 @@ class Wave11FRemoteAndInteractiveTest {
         assertTrue(vm.uiState.value.frame!!.contentEquals(byteArrayOf(6)))
         vm.setLiveAccess(DeviceLiveAccess.OFF)
         assertEquals(
-            "This machine does not share its phones and simulators with other devices.",
+            Wave11FText.Res(R.string.w11f_device_live_access_off),
             vm.uiState.value.blockReason,
         )
         assertFalse(vm.uiState.value.isStreamMounted)
@@ -1265,11 +1267,11 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals(4, vm.uiState.value.frameHeight)
         assertFalse(vm.uiState.value.inputConnected)
         assertEquals(1, vm.uiState.value.consecutiveErrors)
-        assertEquals("Device stream failed.", vm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Raw("Device stream failed."), vm.uiState.value.errorMessage)
         vm.onStreamError("still down")
         assertTrue(vm.uiState.value.frame!!.contentEquals(byteArrayOf(9, 9)))
         assertEquals(2, vm.uiState.value.consecutiveErrors)
-        assertEquals("still down", vm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Raw("still down"), vm.uiState.value.errorMessage)
     }
 
     @Test
@@ -1290,7 +1292,7 @@ class Wave11FRemoteAndInteractiveTest {
         client.shutdownError = IllegalStateException("boom")
         vm.shutdown()
         assertEquals(1, client.shutdowns.size)
-        assertEquals("Could not shut down device", vm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_device_could_not_shut_down), vm.uiState.value.errorMessage)
         assertFalse(vm.uiState.value.shuttingDown)
     }
 
@@ -1302,7 +1304,7 @@ class Wave11FRemoteAndInteractiveTest {
             vm.start()
             assertEquals(VoicePhase.ERROR, vm.state.value.phase)
             assertEquals(VoiceInputMessages.NOT_AVAILABLE, vm.state.value.error)
-            assertEquals("Voice transcription is not available.", vm.state.value.error)
+            assertEquals(Wave11FText.Res(R.string.w11f_voice_err_not_available), vm.state.value.error)
             assertNull(vm.state.value.errorAction)
             assertFalse(vm.state.value.blocksSubmission)
         } finally {
@@ -1574,11 +1576,13 @@ class Wave11FRemoteAndInteractiveTest {
         assertTrue(preparingState.showCancel)
         assertTrue(preparingState.showConfirm)
         assertFalse(preparingState.confirmEnabled)
-        assertEquals("Preparing", preparingState.status)
+        assertEquals(Wave11FText.Res(R.string.w11f_voice_preparing), preparingState.status)
+        assertNull(preparingState.destination)
         val transcribing = voicePresentation(
             VoiceInputState(phase = VoicePhase.TRANSCRIBING, location = VoiceLocation.Remote("Mac")),
         )
-        assertEquals("Transcribing · on Mac", transcribing.status)
+        assertEquals(Wave11FText.Res(R.string.w11f_voice_transcribing), transcribing.status)
+        assertEquals(Wave11FText.Res(R.string.w11f_voice_on_label, "Mac"), transcribing.destination)
         assertFalse(transcribing.confirmEnabled)
         assertTrue(transcribing.showCancel)
         assertTrue(transcribing.showConfirm)
@@ -1586,9 +1590,11 @@ class Wave11FRemoteAndInteractiveTest {
         val noLocation = voicePresentation(
             VoiceInputState(phase = VoicePhase.RECORDING, elapsedSeconds = 65.9, location = null),
         )
-        assertEquals("Recording 1:05", noLocation.status)
+        assertEquals(Wave11FText.Res(R.string.w11f_voice_recording_time, "1:05"), noLocation.status)
+        assertNull(noLocation.destination)
         val error = voicePresentation(VoiceInputState(phase = VoicePhase.ERROR, error = VoiceInputMessages.NO_SPEECH))
         assertEquals(VoiceInputMessages.NO_SPEECH, error.status)
+        assertNull(error.destination)
         assertTrue(error.showMic)
         assertTrue(error.showSend)
 
@@ -1598,7 +1604,8 @@ class Wave11FRemoteAndInteractiveTest {
             vm.onElapsed(65.9)
             vm.onMeter(-20.0)
             val presented = voicePresentation(vm.state.value)
-            assertEquals("Recording 1:05 · on this device", presented.status)
+            assertEquals(Wave11FText.Res(R.string.w11f_voice_recording_time, "1:05"), presented.status)
+            assertEquals(Wave11FText.Res(R.string.w11f_voice_on_this_device), presented.destination)
             assertTrue(presented.confirmEnabled)
             assertTrue(presented.showCancel)
             assertTrue(presented.showConfirm)
@@ -1669,7 +1676,7 @@ class Wave11FRemoteAndInteractiveTest {
         val settled = ConversationFindState(query = "a").settle(matches)
         assertEquals(2, settled.index)
         assertEquals("3/3", findCounterText(settled.query, settled.index, matches.size))
-        assertEquals("Match 3 of 3", findAccessibilityLabel(settled.query, settled.index, matches.size))
+        assertEquals(Wave11FText.Res(R.string.w11f_find_match_of, 3, 3), findAccessibilityLabel(settled.query, settled.index, matches.size))
         val next = settled.step(1, matches.size)
         assertEquals(0, next.index)
         assertEquals("1/3", findCounterText("a", next.index, matches.size))
@@ -1677,8 +1684,8 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals(0, wrapFindIndex(2, 1, 3))
         assertEquals(2, wrapFindIndex(0, -1, 3))
         assertEquals(0, wrapFindIndex(5, 1, 0))
-        assertEquals("No results in loaded messages", findNoResultsText(true))
-        assertEquals("No results", findNoResultsText(false))
+        assertEquals(Wave11FText.Res(R.string.w11f_find_no_results_loaded), findNoResultsText(true))
+        assertEquals(Wave11FText.Res(R.string.w11f_find_no_results), findNoResultsText(false))
         assertEquals("0/0", findCounterText("a", 0, 0))
     }
 
@@ -1855,7 +1862,7 @@ class Wave11FRemoteAndInteractiveTest {
             boardPresence(BoardAuthor.Member("m"), listOf(BoardMembership("m", false), BoardMembership("m", true))),
         )
         assertEquals(BoardPresence.DEPARTED, boardPresence(BoardAuthor.Member("m"), listOf(BoardMembership("m", false))))
-        assertEquals("Left or finished · 3", boardStaleHeader(3))
+        assertEquals(Wave11FText.Res(R.string.w11f_board_left_or_finished_count, 3), boardStaleHeader(3))
 
         val finishedEvents = listOf(
             boardEvent(seq = 4, id = "ask", kind = BoardEventKind.ASK, root = "done-root"),
@@ -1865,7 +1872,7 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals(1, finished.size)
         assertTrue(isBoardAttentionItemStale(finished[0], finishedEvents, emptyList()))
         assertTrue(isBoardAttentionEntryStale(finished[0].entries[0], finishedEvents, emptyList()))
-        assertEquals("Finished", boardStaleBadge(finished[0], finishedEvents, emptyList()))
+        assertEquals(Wave11FText.Res(R.string.w11f_board_finished), boardStaleBadge(finished[0], finishedEvents, emptyList()))
         assertEquals(0, boardNeedsYouCount(finished, finishedEvents, emptyList()))
 
         val emergencyEvents = listOf(
@@ -1882,14 +1889,14 @@ class Wave11FRemoteAndInteractiveTest {
         val departedMembers = listOf(BoardMembership("m1", false))
         val departed = projectBoardAttention(departedEvents, emptyMap())
         assertTrue(isBoardAttentionItemStale(departed[0], departedEvents, departedMembers))
-        assertEquals("Left the board", boardStaleBadge(departed[0], departedEvents, departedMembers))
+        assertEquals(Wave11FText.Res(R.string.w11f_board_left_the_board), boardStaleBadge(departed[0], departedEvents, departedMembers))
 
         val bothEvents = listOf(
             boardEvent(seq = 2, id = "ask", kind = BoardEventKind.ASK, root = "both"),
             boardEvent(seq = 6, id = "done", kind = BoardEventKind.DONE, root = "both"),
         )
         val both = projectBoardAttention(bothEvents, emptyMap())
-        assertEquals("Left the board", boardStaleBadge(both[0], bothEvents, departedMembers))
+        assertEquals(Wave11FText.Res(R.string.w11f_board_left_the_board), boardStaleBadge(both[0], bothEvents, departedMembers))
 
         val mixedEvents = listOf(
             boardEvent(seq = 1, id = "em", kind = BoardEventKind.EMERGENCY, root = "mix"),
@@ -1909,7 +1916,13 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals(1, vm.uiState.value.needsYou)
         assertEquals(1, vm.uiState.value.liveAttention.size)
         assertEquals(1, vm.uiState.value.staleAttention.size)
-        assertEquals("1 needs you · 4 active", vm.uiState.value.menuSubtitle)
+        assertEquals(
+            listOf(
+                Wave11FText.Res(R.string.w11f_board_need_you_count, 1),
+                Wave11FText.Res(R.string.w11f_board_active_count, 4),
+            ),
+            vm.uiState.value.menuSubtitle,
+        )
     }
 
 
@@ -1932,7 +1945,7 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals(BoardReceiptState.RESOLVED, vm.uiState.value.receipts["e1"])
         assertNull(vm.uiState.value.receipts["e2"])
         assertEquals(
-            "Update GOAT on the machine that owns this board to clear items from here.",
+            Wave11FText.Res(R.string.w11f_board_resolve_forbidden),
             vm.uiState.value.errorMessage,
         )
         assertFalse(vm.uiState.value.resolvingRoots.contains("r"))
@@ -1954,10 +1967,10 @@ class Wave11FRemoteAndInteractiveTest {
         deniedVm.resolve("r")
         deniedVm.clearAllStale()
         assertEquals(0, denied.acks.size)
-        assertEquals("Couldn't clear this item. Try again.", deniedVm.uiState.value.errorMessage)
-        assertEquals("Couldn't clear this item. Try again.", boardResolveErrorMessage("unavailable"))
+        assertEquals(Wave11FText.Res(R.string.w11f_board_resolve_failed), deniedVm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_board_resolve_failed), boardResolveErrorMessage("unavailable"))
         assertEquals(
-            "Update GOAT on the machine that owns this board to clear items from here.",
+            Wave11FText.Res(R.string.w11f_board_resolve_forbidden),
             boardResolveErrorMessage("forbidden"),
         )
 
@@ -1977,7 +1990,7 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals(listOf("s1", "s2"), clearClient.acks.map { it.eventId })
         assertEquals(BoardReceiptState.RESOLVED, clearVm.uiState.value.receipts["s1"])
         assertNull(clearVm.uiState.value.receipts["s2"])
-        assertEquals("Couldn't clear this item. Try again.", clearVm.uiState.value.errorMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_board_resolve_failed), clearVm.uiState.value.errorMessage)
     }
 
     @Test
@@ -2080,12 +2093,24 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals(listOf(1L, 2L, 3L), boardEventsForChannel(events, "all").map { it.seq })
         assertEquals(listOf(2L), boardEventsForChannel(events, "main").map { it.seq })
         assertEquals(listOf(1L, 3L), boardEventsForChannel(events, "side").map { it.seq })
-        assertEquals("1 needs you · 2 active", boardMenuSubtitle(1, 2))
-        assertEquals("3 active", boardMenuSubtitle(0, 3))
-        assertEquals("4 need you", boardMenuSubtitle(4, 0))
-        assertEquals("1 needs you", boardMenuSubtitle(1, 0))
-        assertEquals("1 needs you · 1 active", boardMenuSubtitle(1, 1))
-        assertNull(boardMenuSubtitle(0, 0))
+        assertEquals(
+            listOf(
+                Wave11FText.Res(R.string.w11f_board_need_you_count, 1),
+                Wave11FText.Res(R.string.w11f_board_active_count, 2),
+            ),
+            boardMenuSubtitle(1, 2),
+        )
+        assertEquals(listOf(Wave11FText.Res(R.string.w11f_board_active_count, 3)), boardMenuSubtitle(0, 3))
+        assertEquals(listOf(Wave11FText.Res(R.string.w11f_board_need_you_count, 4)), boardMenuSubtitle(4, 0))
+        assertEquals(listOf(Wave11FText.Res(R.string.w11f_board_need_you_count, 1)), boardMenuSubtitle(1, 0))
+        assertEquals(
+            listOf(
+                Wave11FText.Res(R.string.w11f_board_need_you_count, 1),
+                Wave11FText.Res(R.string.w11f_board_active_count, 1),
+            ),
+            boardMenuSubtitle(1, 1),
+        )
+        assertEquals(emptyList<Wave11FText>(), boardMenuSubtitle(0, 0))
         assertEquals("bmb_abc", parseBoardWakeId("[board wake] Board bmb_abc has event 3"))
         assertEquals("bmb_xyz", parseBoardWakeId("[board wake] Your board.wait on board bmb_xyz has more"))
         assertNull(parseBoardWakeId("Board bmb_abc has event 3"))
@@ -2096,7 +2121,7 @@ class Wave11FRemoteAndInteractiveTest {
         vm.applySnapshot(events, emptyMap(), emptyList(), 3, listOf(BoardChannel("main", 1)))
         assertEquals(emptyList<String>(), vm.uiState.value.channels)
         assertEquals(0, vm.uiState.value.needsYou)
-        assertEquals("3 active", vm.uiState.value.menuSubtitle)
+        assertEquals(listOf(Wave11FText.Res(R.string.w11f_board_active_count, 3)), vm.uiState.value.menuSubtitle)
         assertEquals(listOf(1L, 2L, 3L), vm.uiState.value.timeline.map { it.seq })
         vm.applySnapshot(
             events,
@@ -2454,8 +2479,8 @@ class Wave11FRemoteAndInteractiveTest {
         val feed = listOf(AutomationFeedEntry(listOf(AutomationActivity("running", true, "Safari", "source", "item"), AutomationActivity("finished", true, "Other"))))
         assertEquals(ActiveThreadAutomation(true, "Safari", "source"), findActiveThreadAutomation(feed))
         assertFalse(findActiveThreadAutomation(listOf(AutomationFeedEntry(listOf(AutomationActivity("completed", true))))).active)
-        assertEquals("Computer use active", automationTitle(null))
-        assertEquals("Controlling Safari", automationTitle("Safari"))
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_computer_use_active), automationTitle(null))
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_controlling_target, "Safari"), automationTitle("Safari"))
         assertEquals(RemoteMachineTarget("node:1", "node:1"), automationRemoteMachine(null, "goat2-remote:node%3A1:thread"))
         assertNull(automationRemoteMachine(null, "goat2-remote:%ZZ:thread"))
         assertEquals(ActiveThreadAutomation(true, null, "item"), findActiveThreadAutomation(listOf(AutomationFeedEntry(listOf(AutomationActivity("waiting", true, null, null, "item"))))))
@@ -2470,14 +2495,14 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals("Emergency stop requested from mobile", reason)
         val failure = AutomationStripViewModel(ComputerUseStopClient { _, _, _, _ -> throw IllegalStateException("  failed  ") })
         failure.stop("env", null, null)
-        assertEquals("failed", failure.state.value.error)
+        assertEquals(Wave11FText.Raw("failed"), failure.state.value.error)
         val fallback = AutomationStripViewModel(ComputerUseStopClient { _, _, _, _ -> throw IllegalStateException(" ") })
         fallback.stop("env", null, null)
-        assertEquals("Could not stop computer use.", fallback.state.value.error)
-        assertEquals("Emergency stop", automationStopLabel(false))
-        assertEquals("Stopping…", automationStopLabel(true))
-        assertEquals("Computer use stopped", AUTOMATION_STOPPED)
-        assertEquals("Resume on desktop", AUTOMATION_RESUME)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_could_not_stop_computer_use), fallback.state.value.error)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_emergency_stop), automationStopLabel(false))
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_stopping_ellipsis), automationStopLabel(true))
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_computer_use_stopped), AUTOMATION_STOPPED)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_resume_on_desktop), AUTOMATION_RESUME)
     }
 
 }
@@ -2768,7 +2793,7 @@ class Wave11FBoardPostFailureTest {
         assertEquals(BoardSteerRecipient.Departed("m2"), state.recipient)
         assertNull(state.selectedMemberId)
         assertFalse(state.canSend)
-        assertEquals("m2 is no longer on this board. Choose who should get this message.", state.departedNotice)
+        assertEquals(Wave11FText.Res(R.string.w11f_board_steer_departed, "m2"), state.departedNotice)
         vm.post()
         assertTrue(client.posts.isEmpty())
         vm.selectMember("m1")
@@ -2802,7 +2827,7 @@ class Wave11FBoardPostFailureTest {
         vm.toggleHold()
         assertTrue(vm.uiState.value.steer.held)
         assertFalse(vm.uiState.value.canSend)
-        assertEquals("Sending is on hold. Your draft is saved.", BOARD_STEER_HELD_NOTICE)
+        assertEquals(Wave11FText.Res(R.string.w11f_board_steer_held), BOARD_STEER_HELD_NOTICE)
         vm.post()
         assertTrue(client.posts.isEmpty())
         assertEquals("later", vm.uiState.value.draft)
@@ -2854,8 +2879,8 @@ class Wave11FBoardPostFailureTest {
         vm.expandOutcomes()
         assertEquals(4, vm.uiState.value.visibleOutcomes.size)
         assertFalse(vm.uiState.value.showsAllOutcomesButton)
-        assertEquals("Waiting", boardOutcomeStatusLabel(null))
-        assertEquals("Needs you", boardOutcomeStatusLabel(BoardOutcomeStatus.NEEDS_YOU))
+        assertEquals(Wave11FText.Res(R.string.w11f_board_status_waiting), boardOutcomeStatusLabel(null))
+        assertEquals(Wave11FText.Res(R.string.w11f_board_needs_you), boardOutcomeStatusLabel(BoardOutcomeStatus.NEEDS_YOU))
         assertEquals("@owner", boardMemberAlias(BoardMembership("a", true, origin = BoardMemberOrigin.OWNER, alias = "x")))
         assertEquals("@scout", boardMemberAlias(BoardMembership("a", true, alias = "@scout")))
         assertNull(boardMemberAlias(BoardMembership("a", true)))
@@ -3272,7 +3297,7 @@ class Wave11FRemoteBrowserReviewR1Test {
         assertTrue(stoppedVm.uiState.value.desktopStopped)
         stoppedVm.onFrame(RemoteBrowserFrame.Unavailable("windowUnknown"))
         assertEquals("stopped", stoppedVm.uiState.value.unavailableReason)
-        assertEquals("Computer use stopped", stoppedVm.uiState.value.unavailableMessage)
+        assertEquals(Wave11FText.Res(R.string.w11f_remote_computer_use_stopped), stoppedVm.uiState.value.unavailableMessage)
         assertFalse(stoppedVm.uiState.value.canTakeControl)
     }
 
@@ -3358,7 +3383,9 @@ class Wave11FNavigatorRegistrationTest {
         }
         val device = object : si.goat.mobile.features.devicepreview.DevicePreviewSource {
             override val devices = kotlinx.coroutines.flow.MutableStateFlow<List<DevicePreview>?>(null)
+            override val loadError = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
             override val client: DevicePreviewClient = Wave11FNavFakes.deviceClient
+            override fun retryLoad() = Unit
             override fun connect(threadId: String, viewModel: DevicePreviewViewModel) = AutoCloseable {}
         }
         val registry = registry(browser, device)

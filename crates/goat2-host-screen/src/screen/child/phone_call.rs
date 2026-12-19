@@ -2,87 +2,12 @@
 use super::*;
 use crate::screen;
 
-fn safe_phone_platform_label(platform: Option<&str>) -> Option<&'static str> {
-    match platform?.trim().to_ascii_lowercase().as_str() {
-        "ios" | "iphone" | "ipad" | "ipados" | "ios_simulator" => Some("iPhone"),
-        "android" | "android_emulator" => Some("Android"),
-        _ => None,
-    }
-}
-
-fn safe_phone_device_label(value: &Value) -> Option<String> {
-    let device = value.get("device");
-    let raw_name = device
-        .and_then(|d| d.get("name"))
-        .and_then(Value::as_str)
-        .and_then(|s| goat2_contracts::validate_safe_cell_title_str(Some(s)))
-        .filter(|s| !s.contains(['/', '\\']))
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    if raw_name.is_some() {
-        return raw_name;
-    }
-    let platform = device
-        .and_then(|d| d.get("platform"))
-        .and_then(Value::as_str)
-        .or_else(|| value.get("platform").and_then(Value::as_str));
-    safe_phone_platform_label(platform).map(str::to_owned)
-}
-
-/// Builds a strictly PII-free summary of a `phone_batch` that ended in `Effect::Unknown`
-/// (`taint_abort`): only step index, closed method name, verdict, effect, and bounded
-/// [`screen::phone_port::SafeRefusalCode`] tokens are preserved.
-fn sanitize_phone_batch_taint_summary(value: &Value) -> Option<Value> {
-    use screen::phone_port::SafeRefusalCode;
-
-    let steps = value.get("steps")?.as_array()?;
-    let sanitized_steps: Vec<Value> = steps
-        .iter()
-        .take(goat2_contracts::remote_phone::REMOTE_PHONE_BATCH_MAX_STEPS)
-        .map(|step| {
-            let step_index = step.get("stepIndex").and_then(Value::as_u64).unwrap_or(0);
-            let method = step
-                .get("method")
-                .and_then(Value::as_str)
-                .filter(|m| {
-                    goat2_contracts::remote_phone::RemotePhoneMethod::from_batch_step_wire(m)
-                        .is_some()
-                })
-                .unwrap_or("unknown");
-            let verdict = match step.get("verdict").and_then(Value::as_str) {
-                Some("confirmed") => "confirmed",
-                Some("delivered") => "delivered",
-                Some("refused") => "refused",
-                _ => "unverifiable",
-            };
-            let effect = match step.get("effect").and_then(Value::as_str) {
-                Some("not_sent") => "not_sent",
-                Some("started") => "started",
-                _ => "unknown",
-            };
-            let code = step
-                .get("code")
-                .and_then(Value::as_str)
-                .map(|c| SafeRefusalCode::parse_or_unknown(c).as_str().to_owned());
-            let mut obj = serde_json::Map::new();
-            obj.insert("stepIndex".into(), json!(step_index));
-            obj.insert("method".into(), json!(method));
-            obj.insert("verdict".into(), json!(verdict));
-            obj.insert("effect".into(), json!(effect));
-            if let Some(code) = code {
-                obj.insert("code".into(), json!(code));
-            }
-            Value::Object(obj)
-        })
-        .collect();
-    Some(json!({
-        "halted": true,
-        "haltedAtStep": value.get("haltedAtStep").and_then(Value::as_u64),
-        "completedSteps": value.get("completedSteps").and_then(Value::as_u64).unwrap_or(0),
-        "totalSteps": value.get("totalSteps").and_then(Value::as_u64).unwrap_or(0),
-        "steps": sanitized_steps,
-    }))
-}
+#[path = "phone_call_helpers.rs"]
+mod helpers;
+use helpers::{
+    apply_phone_error_cursor_hide, prepare_phone_batch_cursor_hook, prepare_phone_cursor_guard,
+    safe_phone_device_label, sanitize_phone_batch_taint_summary,
+};
 
 impl CellState<'_> {
     /// A phone method: engine availability, halt gate, readiness, call and reply bookkeeping.
@@ -261,127 +186,26 @@ impl CellState<'_> {
                 let phone_cursor_target = phone_device_id.as_deref().map(|dev_id| {
                     screen::phone_cursor::phone_cursor_ref(&thread_id, run_id, turn_id, dev_id)
                 });
-                let _phone_cursor_guard = if let Some(phases) = cursor_phases.as_ref() {
-                    if screen::phone_cursor::is_privacy_or_control_excluded(method) {
-                        match method {
-                            PhoneMethod::PhoneFillSecret
-                            | PhoneMethod::PhoneFillLogin
-                            | PhoneMethod::PhoneWaitAuth => {
-                                if let Some(dev_id) = phone_device_id.as_deref() {
-                                    bindings
-                                        .lock()
-                                        .unwrap_or_else(|p| p.into_inner())
-                                        .phone_cursor_cache
-                                        .purge_device(dev_id);
-                                }
-                                if let Some(target_ref) = phone_cursor_target.as_ref() {
-                                    phases.paused(
-                                        target_ref,
-                                        crate::cursor::CursorHideReason::Private,
-                                    );
-                                }
-                            }
-                            PhoneMethod::PhoneReleaseControl | PhoneMethod::PhoneReleaseHid => {
-                                if let Some(target_ref) = phone_cursor_target.as_ref() {
-                                    phases.paused(
-                                        target_ref,
-                                        crate::cursor::CursorHideReason::Takeover,
-                                    );
-                                }
-                            }
-                            PhoneMethod::PhoneEmergencyStop => {
-                                let stop_all = args.get("all").and_then(Value::as_bool)
-                                    == Some(true)
-                                    || phone_cursor_target.is_none();
-                                if stop_all {
-                                    let phone_targets: Vec<crate::cursor::ScreenTargetRef> = {
-                                        let mut table =
-                                            bindings.lock().unwrap_or_else(|p| p.into_inner());
-                                        table.phone_cursor_cache.clear();
-                                        table
-                                            .cursor_targets
-                                            .iter()
-                                            .filter(|t| {
-                                                t.kind == crate::cursor::ScreenTargetKind::Phone
-                                            })
-                                            .cloned()
-                                            .collect()
-                                    };
-                                    for target_ref in &phone_targets {
-                                        phases.paused(
-                                            target_ref,
-                                            crate::cursor::CursorHideReason::Takeover,
-                                        );
-                                    }
-                                } else {
-                                    if let Some(dev_id) = phone_device_id.as_deref() {
-                                        bindings
-                                            .lock()
-                                            .unwrap_or_else(|p| p.into_inner())
-                                            .phone_cursor_cache
-                                            .purge_device(dev_id);
-                                    }
-                                    if let Some(target_ref) = phone_cursor_target.as_ref() {
-                                        phases.paused(
-                                            target_ref,
-                                            crate::cursor::CursorHideReason::Takeover,
-                                        );
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                        None
-                    } else if let (Some(action), Some(target_ref), Some(dev_id)) = (
-                        screen::phone_cursor::phone_call_action(method),
-                        phone_cursor_target.as_ref(),
-                        phone_device_id.as_deref(),
-                    ) {
-                        bindings
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .record_cursor_target(target_ref.clone());
-                        let call_key =
-                            crate::cursor::CallKey::Text(format!("{cell_id}\0{call_id}"));
-                        let guard = phases.track_with_action(target_ref, call_key, Some(action));
-                        {
-                            let table = bindings.lock().unwrap_or_else(|p| p.into_inner());
-                            screen::phone_cursor::emit_phone_action_cursor(
-                                phases,
-                                &table.phone_cursor_cache,
-                                target_ref,
-                                dev_id,
-                                method,
-                                &args,
-                            );
-                        }
-                        Some(guard)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                let cursor_batch_hook = if method == PhoneMethod::PhoneBatch && !phone_is_remote {
-                    if let (Some(phases), Some(target_ref), Some(dev_id)) = (
-                        cursor_phases.as_ref(),
-                        phone_cursor_target.as_ref(),
-                        phone_device_id.as_deref(),
-                    ) {
-                        Some(screen::phone_cursor::make_batch_cursor_hook(
-                            phases.clone(),
-                            std::sync::Arc::clone(bindings),
-                            target_ref.clone(),
-                            dev_id.to_owned(),
-                            cell_id.to_owned(),
-                            call_id,
-                        ))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
+                let _phone_cursor_guard = prepare_phone_cursor_guard(
+                    cursor_phases.as_ref(),
+                    bindings,
+                    phone_device_id.as_deref(),
+                    phone_cursor_target.as_ref(),
+                    method,
+                    &args,
+                    cell_id,
+                    call_id,
+                );
+                let cursor_batch_hook = prepare_phone_batch_cursor_hook(
+                    method,
+                    phone_is_remote,
+                    cursor_phases.as_ref(),
+                    bindings,
+                    phone_cursor_target.as_ref(),
+                    phone_device_id.as_deref(),
+                    cell_id,
+                    call_id,
+                );
                 let ctx = PhoneCallCtx {
                     thread: thread_id,
                     run_id: goat2_contracts::RunId::new(run_id),
@@ -730,32 +554,13 @@ impl CellState<'_> {
                                 poisoned: true,
                             }));
                         }
-                        if let Some((reason, purge)) =
-                            screen::phone_cursor::hide_reason_for_error_code(error.code())
-                                .or_else(|| {
-                                    error.raw_code().and_then(|c| {
-                                        screen::phone_cursor::hide_reason_for_error_code(c.as_str())
-                                    })
-                                })
-                                .or_else(|| {
-                                    error.detail().and_then(|c| {
-                                        screen::phone_cursor::hide_reason_for_error_code(c.as_str())
-                                    })
-                                })
-                        {
-                            if purge && let Some(dev_id) = phone_device_id.as_deref() {
-                                bindings
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner())
-                                    .phone_cursor_cache
-                                    .purge_device(dev_id);
-                            }
-                            if let (Some(phases), Some(target_ref)) =
-                                (cursor_phases.as_ref(), phone_cursor_target.as_ref())
-                            {
-                                phases.paused(target_ref, reason);
-                            }
-                        }
+                        apply_phone_error_cursor_hide(
+                            &error,
+                            bindings,
+                            cursor_phases.as_ref(),
+                            phone_device_id.as_deref(),
+                            phone_cursor_target.as_ref(),
+                        );
                         if method.is_effecting() && error.effect().may_have_landed() {
                             *cell_halted_by = Some(call_id);
                             *halt_lift = None;

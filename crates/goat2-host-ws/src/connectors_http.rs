@@ -525,6 +525,8 @@ async fn post_bot_scope(
     let rid = format!("conn-bot-scope-{}", uuid::Uuid::new_v4().simple());
     let frame = goat2_contracts::ClientFrame::UpdateBot {
         default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
         req_id: rid.clone(),
         client_request_id: rid,
         bot_id: goat2_contracts::BotId::from(req.bot_id.as_str()),

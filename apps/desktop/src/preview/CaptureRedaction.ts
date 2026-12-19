@@ -23,6 +23,7 @@
 // capture. A deadline does not cancel the command, so a frame owner whose unmask (showOwner) timed out counts as
 // shown: that frame must keep verifying, and its navigation or a failed check refuses the capture.
 import { decideFrame, matchesFilledSecret } from "./captureRedactionDecide.ts";
+import { buildWorkletSafeAutoAttach, isWorkletTargetType } from "./cdpAutoAttach.ts";
 import {
   captureRedactionPage,
   type CollectedFrame,
@@ -203,12 +204,7 @@ export const holdDebuggee = (debuggee: object): (() => void) => {
   };
 };
 
-const AUTO_ATTACH = {
-  autoAttach: true,
-  waitForDebuggerOnStart: false,
-  flatten: true,
-  filter: [{ type: "iframe", exclude: false }, { exclude: true }],
-};
+const AUTO_ATTACH = buildWorkletSafeAutoAttach(false);
 
 export const prepareCaptureRedaction = async (input: {
   readonly debuggee: RedactionDebuggee;
@@ -344,6 +340,9 @@ export const prepareCaptureRedaction = async (input: {
     }
     if (method === "Target.attachedToTarget" && typeof value.sessionId === "string") {
       if (value.targetInfo?.type !== "iframe" || typeof value.targetInfo.targetId !== "string") {
+        if (isWorkletTargetType(value.targetInfo?.type)) {
+          void send("Runtime.runIfWaitingForDebugger", {}, value.sessionId).catch(() => undefined);
+        }
         void send("Target.detachFromTarget", { sessionId: value.sessionId }, sessionId).catch(() => undefined);
         return;
       }

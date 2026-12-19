@@ -1044,6 +1044,8 @@ async fn a_cards_answer_carries_the_bots_work_rows() {
     let (_dir, host, url) = setup().await;
     let bot = BotProfile {
         default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
         runtime_mode: None,
         connectors: None,
         bot_id: "b".into(),
@@ -1137,6 +1139,8 @@ async fn cards_initial_live_and_epoch_reset() {
     assert_eq!(read(&mut ws).await["card"]["title"], "next");
     let bot = BotProfile {
         default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
         runtime_mode: None,
         tools: None,
         connectors: None,
@@ -5225,6 +5229,8 @@ async fn a_client_that_stops_reading_large_deltas_resumes_too() {
 fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
     BotProfile {
         default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
         runtime_mode: None,
         tools: None,
         connectors: None,

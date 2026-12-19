@@ -27,13 +27,42 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | "timeout">
   ]).finally(() => clearTimeout(timer));
 }
 
+export interface ZoomControlHandle {
+  getZoomFactor(): number;
+  setZoomFactor(factor: number): void;
+}
+
+/** Resets Electron webContents zoom to 1.0 before viewport resize/emulation and returns a restorer. */
+function normalizeZoomForResize(zoom: ZoomControlHandle | undefined): () => void {
+  if (!zoom) return () => undefined;
+  let previous = 1;
+  try {
+    previous = zoom.getZoomFactor();
+    if (previous !== 1) zoom.setZoomFactor(1);
+  } catch {
+    return () => undefined;
+  }
+  return () => {
+    try {
+      if (previous !== 1) zoom.setZoomFactor(previous);
+    } catch {
+      // Guest already destroyed.
+    }
+  };
+}
+
 /** Sends the steps in order; stops at an open dialog (nothing more is sent) or a failed or unanswered step. */
 export async function runEmulationPlan(
   session: Pick<AutomationCdpSession, "send">,
   steps: ReadonlyArray<CdpStep>,
   dialogOpen: () => boolean,
   timeoutMs: number = EMULATION_STEP_TIMEOUT_MS,
+  zoom?: ZoomControlHandle,
 ): Promise<EmulationRun> {
+  const hasViewportResize = steps.some((step) => step.method === "Emulation.setDeviceMetricsOverride");
+  if (hasViewportResize && zoom) {
+    normalizeZoomForResize(zoom);
+  }
   for (const step of steps) {
     if (dialogOpen()) return "dialog_open";
     const answered = await withTimeout(

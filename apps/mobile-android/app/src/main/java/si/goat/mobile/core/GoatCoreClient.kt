@@ -1,6 +1,11 @@
 package si.goat.mobile.core
 
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.goatbotfull.GoatBotFullService
+import si.goat.mobile.features.goatbotfull.UnconfiguredGoatBotFullService
+import si.goat.mobile.features.settingssuite.SettingsSuiteService
+import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
 
 /**
  * Boundary between the thin Jetpack Compose UI shell and the Rust UniFFI runtime (`M1-INT`)
@@ -10,7 +15,12 @@ import kotlinx.coroutines.flow.StateFlow
  * behind this interface so Compose holds presentation state only and `M3-INT` plugs in live
  * UniFFI handles with zero screen rewrites.
  */
-interface GoatCoreClient : Wave12GAgentCoreCalls, Wave12GReviewCoreCalls, Wave12GCloudCoreCalls, Wave12GAddProjectCoreCalls {
+interface GoatCoreClient :
+    PullRequestCoreCalls,
+    Wave12GAgentCoreCalls,
+    Wave12GReviewCoreCalls,
+    Wave12GCloudCoreCalls,
+    Wave12GAddProjectCoreCalls {
     val penChannel: PenChannel
 
     /** Host calls of the RN pairing and connection pages; not attached until the live client provides them. */
@@ -199,6 +209,20 @@ interface GoatCoreClient : Wave12GAgentCoreCalls, Wave12GReviewCoreCalls, Wave12
     /** RN useRememberThreadProject: saves the project a new thread last started in. */
     suspend fun rememberNewTaskProject(ref: NewTaskProjectRef): CoreActionResult =
         CoreActionResult.Unavailable(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON)
+
+    /**
+     * Settings list and pages (RN SettingsRouteScreen and the Settings* route screens). Default: every call fails
+     * as not attached until the live client (M3-INT) implements the host calls listed in SettingsSuiteService.
+     */
+    val settingsSuite: SettingsSuiteService get() = UnconfiguredSettingsSuiteService()
+
+    /**
+     * The GoatBot chat of one bot (RN GoatBot route: GOAT when both ids are null, else a member bot of the roster on
+     * [rosterEnvironmentId], BotsTabScreen.tsx:495-511). Every call of the returned service targets that bot.
+     * Default: not attached.
+     */
+    fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService = UnconfiguredGoatBotFullService()
+
     // Command palette (lane A10). Defaults fail as not attached until the live client implements them.
 
     /** RN useProjects (features/keyboard/CommandPalette.tsx:214): every project of the paired machines. */
@@ -212,6 +236,13 @@ interface GoatCoreClient : Wave12GAgentCoreCalls, Wave12GReviewCoreCalls, Wave12
         environmentIds: List<String>,
         query: String,
     ): CoreValueResult<List<ThreadMessageSearchMatch>> = PALETTE_HOST_NOT_ATTACHED
+
+    /**
+     * RN Goat2HostMemoryProbe and isGoat2HostMemoryAvailable (features/settings/memoryReachability.logic.ts): whether
+     * the machine serves its memory (a GOAT 2 host advertising the host_memory phone capability), which shows the
+     * palette's "Open memory".
+     */
+    suspend fun hostMemoryAvailable(environmentId: String): CoreValueResult<Boolean> = PALETTE_HOST_NOT_ATTACHED
 
     // Usage, Subscription Limits & Fleet Telemetry (lane A13; live client wired by M3-INT)
     suspend fun loadUsageSummary(

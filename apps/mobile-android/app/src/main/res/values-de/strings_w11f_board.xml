@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_board_title">Board</string>
+    <string name="w11f_board_close">Board schließen</string>
+    <string name="w11f_board_read_only">Nur Lesen</string>
+    <string name="w11f_board_loading">Wird geladen</string>
+    <string name="w11f_board_try_again">Erneut versuchen</string>
+    <string name="w11f_board_channel_all">Alle</string>
+    <string name="w11f_board_activity">Aktivität</string>
+    <string name="w11f_board_no_updates_in_channel">Keine Beiträge in #%1$s. Wähle „Alle“ für andere Kanäle.</string>
+    <string name="w11f_board_needs_you">Eingriff nötig</string>
+    <string name="w11f_board_nothing_needs_attention">Nichts benötigt deine Aufmerksamkeit.</string>
+    <string name="w11f_board_left_or_finished_count">Verlassen oder fertig · %1$s</string>
+    <string name="w11f_board_resolving">Wird erledigt…</string>
+    <string name="w11f_board_clear_all">Alle entfernen</string>
+    <string name="w11f_board_left_the_board">Hat das Board verlassen</string>
+    <string name="w11f_board_finished">Abgeschlossen</string>
+    <string name="w11f_board_update_unavailable">Diese Aktualisierung ist nicht verfügbar.</string>
+    <string name="w11f_board_go_to_seq">Zu #%1$s wechseln</string>
+    <string name="w11f_board_resolve">Erledigt</string>
+    <string name="w11f_board_quick_steer">Schnellanweisung</string>
+    <string name="w11f_board_resume">Fortsetzen</string>
+    <string name="w11f_board_hold">Pausieren</string>
+    <string name="w11f_board_steer_held">Das Senden ist pausiert. Dein Entwurf wurde gespeichert.</string>
+    <string name="w11f_board_send_guidance_to">Anweisung an %1$s senden</string>
+    <string name="w11f_board_steer_placeholder">Was soll geändert werden?</string>
+    <string name="w11f_board_sending">Wird gesendet...</string>
+    <string name="w11f_board_send">Senden</string>
+    <string name="w11f_board_goal">Ziel</string>
+    <string name="w11f_board_outcomes">Ergebnisse</string>
+    <string name="w11f_board_show_all_outcomes">Alle Ergebnisse anzeigen</string>
+    <string name="w11f_board_read_only_notice">Dieses Board ist schreibgeschützt.</string>
+    <string name="w11f_board_add_outcome">Ergebnis hinzufügen</string>
+    <string name="w11f_board_members">Mitglieder</string>
+    <string name="w11f_board_status_working">Arbeitet</string>
+    <string name="w11f_board_status_done">Fertig</string>
+    <string name="w11f_board_status_waiting">Wartet</string>
+    <string name="w11f_board_status_muted">Stumm</string>
+    <string name="w11f_board_plan_conflict">Der Plan wurde geändert. Prüfe ihn vor dem Speichern.</string>
+    <string name="w11f_board_resolve_forbidden">Aktualisiere GOAT auf dem Rechner mit diesem Board, um hier Einträge zu entfernen.</string>
+    <string name="w11f_board_resolve_failed">Dieser Eintrag konnte nicht entfernt werden. Bitte erneut versuchen.</string>
+    <string name="w11f_board_steer_departed">%1$s ist nicht mehr auf diesem Board. Wähle aus, wer diese Nachricht bekommen soll.</string>
+    <string name="w11f_board_need_you_count">%1$s warten auf dich</string>
+    <string name="w11f_board_active_count">%1$s aktiv</string>
+    <string name="w11f_board_remote_outdated">GOAT auf %1$s aktualisieren</string>
+    <string name="w11f_board_remote_unavailable">%1$s ist nicht verfügbar</string>
+    <string name="w11f_board_join_confirm_title">Dem Board für %1$s beitreten?</string>
+    <string name="w11f_board_cancel">Abbrechen</string>
+    <string name="w11f_board_join">Board beitreten</string>
+    <string name="w11f_board_handoff_details">Übergabedetails</string>
+    <string name="w11f_board_open_thread">Thread öffnen</string>
+    <string name="w11f_board_back">Zurück</string>
+</resources>

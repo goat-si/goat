@@ -45,6 +45,13 @@ import { installQueryCacheOwner } from "@goat2/client-runtime/state/runtime";
 import { queryGeneration, refuseCachedQueries } from "./persistence/pairedDisplayCache";
 import { clearMobileResumeData, connectionAtomRuntime } from "./connection/runtime";
 import { clearMobileThreadCache, environmentThreadShells, threadEnvironment } from "./state/threads";
+import {
+  isDurableHotShellStorageAvailable,
+  isRustHotShellBackendActive,
+  isRustHotShellBootstrapPending,
+  registerHotShellBackendInstalledHook,
+  waitForRustHotShellReady,
+} from "./persistence/hot-shell-store";
 import { installDisplayCache } from "./installDisplayCache";
 import { environmentShell, forgetHotShellMachine, installHotShellPersistence } from "./state/shell";
 import "./connection/cache-persistence-flush";
@@ -109,15 +116,40 @@ void SplashScreen.preventAutoHideAsync().catch(() => {});
 void hydrateWorkspaceSelections();
 // Attach the session tracer before the navigation container mounts.
 installMobilePerfHarness();
-// Resolve machine-socket crash recovery before the first connection.
-penTransportLaunch();
+// Resolve machine-socket crash recovery & direct-hint claim safely: if Launch #2 closed the
+// migrated legacy SQLite DB and Rust KV hydration is still pending/deferred, wait until Rust
+// hydrates persisted crash latches (never permitting an unmarked claim on transient deferral!).
+let penTransportBootstrapped = false;
+const runPenTransportBootstrap = () => {
+  if (penTransportBootstrapped) return;
+  penTransportBootstrapped = true;
+  penTransportLaunch();
+  claimPenDirectHintOwner(
+    () => requireOptionalNativeModule<PenDirectHintNative>("GoatPenRs"),
+    AppState.currentState === "active",
+  );
+};
+if (isDurableHotShellStorageAvailable() || isRustHotShellBackendActive()) {
+  runPenTransportBootstrap();
+} else {
+  registerHotShellBackendInstalledHook(runPenTransportBootstrap);
+  void waitForRustHotShellReady().then((ready) => {
+    if (ready) {
+      runPenTransportBootstrap();
+      return;
+    }
+    // Only fall back to non-durable claim when Rust shell bootstrap is NOT pending/deferred (unlinked build).
+    if (!isRustHotShellBootstrapPending()) {
+      runPenTransportBootstrap();
+    }
+  });
+}
 // Decide each Pen service group's backend (Go or Rust) and resolve its crash recovery once per JS runtime.
 penServicesLaunch({
   isForeground: () => AppState.currentState === "active",
   subscribeAppState: (listener) => AppState.addEventListener("change", listener),
   native: () => requireOptionalNativeModule<PenServicesNative>("GoatPenRs"),
 });
-claimPenDirectHintOwner(() => requireOptionalNativeModule<PenDirectHintNative>("GoatPenRs"), AppState.currentState === "active");
 
 // Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).
 const coldLinks = createColdLinkDeferral({

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_board_title">Board</string>
+    <string name="w11f_board_close">Close board</string>
+    <string name="w11f_board_read_only">Read-only</string>
+    <string name="w11f_board_loading">Loading</string>
+    <string name="w11f_board_try_again">Try again</string>
+    <string name="w11f_board_channel_all">All</string>
+    <string name="w11f_board_activity">Activity</string>
+    <string name="w11f_board_no_updates_in_channel">No updates in #%1$s. Select All to see other channels.</string>
+    <string name="w11f_board_needs_you">Needs you</string>
+    <string name="w11f_board_nothing_needs_attention">Nothing needs your attention.</string>
+    <string name="w11f_board_left_or_finished_count">Left or finished · %1$s</string>
+    <string name="w11f_board_resolving">Resolving…</string>
+    <string name="w11f_board_clear_all">Clear all</string>
+    <string name="w11f_board_left_the_board">Left the board</string>
+    <string name="w11f_board_finished">Finished</string>
+    <string name="w11f_board_update_unavailable">This update is unavailable.</string>
+    <string name="w11f_board_go_to_seq">Go to #%1$s</string>
+    <string name="w11f_board_resolve">Resolve</string>
+    <string name="w11f_board_quick_steer">Quick steer</string>
+    <string name="w11f_board_resume">Resume</string>
+    <string name="w11f_board_hold">Hold</string>
+    <string name="w11f_board_steer_held">Sending is on hold. Your draft is saved.</string>
+    <string name="w11f_board_send_guidance_to">Send guidance to %1$s</string>
+    <string name="w11f_board_steer_placeholder">What should change?</string>
+    <string name="w11f_board_sending">Sending...</string>
+    <string name="w11f_board_send">Send</string>
+    <string name="w11f_board_goal">Goal</string>
+    <string name="w11f_board_outcomes">Outcomes</string>
+    <string name="w11f_board_show_all_outcomes">Show all outcomes</string>
+    <string name="w11f_board_read_only_notice">This board is read-only.</string>
+    <string name="w11f_board_add_outcome">Add outcome</string>
+    <string name="w11f_board_members">Members</string>
+    <string name="w11f_board_status_working">Working</string>
+    <string name="w11f_board_status_done">Done</string>
+    <string name="w11f_board_status_waiting">Waiting</string>
+    <string name="w11f_board_status_muted">Muted</string>
+    <string name="w11f_board_plan_conflict">The plan changed. Review it before saving.</string>
+    <string name="w11f_board_resolve_forbidden">Update GOAT on the machine that owns this board to clear items from here.</string>
+    <string name="w11f_board_resolve_failed">Couldn\'t clear this item. Try again.</string>
+    <string name="w11f_board_steer_departed">%1$s is no longer on this board. Choose who should get this message.</string>
+    <string name="w11f_board_need_you_count">%1$s need you</string>
+    <string name="w11f_board_active_count">%1$s active</string>
+    <string name="w11f_board_remote_outdated">Update GOAT on %1$s</string>
+    <string name="w11f_board_remote_unavailable">%1$s is unavailable</string>
+    <string name="w11f_board_join_confirm_title">Join the board for %1$s?</string>
+    <string name="w11f_board_cancel">Cancel</string>
+    <string name="w11f_board_join">Join board</string>
+    <string name="w11f_board_handoff_details">Handoff details</string>
+    <string name="w11f_board_open_thread">Open thread</string>
+    <string name="w11f_board_back">Back</string>
+</resources>

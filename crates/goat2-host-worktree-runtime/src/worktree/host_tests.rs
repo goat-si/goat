@@ -940,6 +940,7 @@ mod inventory_tests {
             ],
             project_roots: vec![root.clone()],
             managed_roots: vec![data.join("worktrees")],
+            managed_repos_root: None,
             managed_records: Vec::new(),
         };
 
@@ -1079,6 +1080,7 @@ mod inventory_fix_tests {
             threads: Vec::new(),
             project_roots: vec![root.clone()],
             managed_roots: vec![data.join("worktrees")],
+            managed_repos_root: None,
             managed_records: Vec::new(),
         };
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -4172,6 +4174,242 @@ mod removal_tests {
         assert!(bytes > 0 && entry.files.is_some_and(|n| n > 0), "{entry:?}");
         assert_eq!(report.bytes_freed, bytes, "{report:?}");
         assert!(!wt.exists());
+        host.shutdown().await;
+    }
+
+    // R3 P1-4 + P2-1: scheduled cleanup (`cleanup_run::run`) snapshots, removes, restores, and
+    // expires a managed bare-repo worktree with ZERO registered projects under
+    // `safe.bareRepository=explicit`.
+    #[tokio::test]
+    async fn scheduled_cleanup_snapshots_removes_restores_and_expires_managed_bare_repo_worktree() {
+        use crate::api::WsHost;
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use crate::worktree::cleanup_run::run;
+        use crate::worktree::restore::restore_thread_workspace;
+        use goat2_contracts::storage_cleanup::{StorageCleanupOutcome, StorageCleanupTrigger};
+        use goat2_contracts::{ThreadEnvMode, ThreadId, ThreadWorkspace, WorktreePreparation};
+        use goat2_host_core::store::ThreadStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+
+        // Build an upstream repo with non-main default branch `release`, then clone it as a
+        // verified managed bare repo under `<data>/repos/github.com/sched-org/sched-repo.git`.
+        let upstream_work = dir.path().join("upstream-work");
+        std::fs::create_dir_all(&upstream_work).unwrap();
+        sh(&upstream_work, &["init", "-q", "-b", "release"]);
+        std::fs::write(upstream_work.join("README.md"), "release-base\n").unwrap();
+        sh(&upstream_work, &["add", "."]);
+        sh(&upstream_work, &["commit", "-q", "-m", "init release"]);
+
+        let canonical_url =
+            goat2_contracts::HttpsRepoUrl::parse("https://github.com/sched-org/sched-repo.git")
+                .unwrap();
+        let bare =
+            goat2_host_worktree::managed_repo::managed_repo_path(&data, &canonical_url).unwrap();
+        std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        sh(
+            dir.path(),
+            &[
+                "clone",
+                "--bare",
+                &upstream_work.to_string_lossy(),
+                &bare.to_string_lossy(),
+            ],
+        );
+        sh(
+            &bare,
+            &[
+                "config",
+                "goat2.managedCanonicalUrl",
+                canonical_url.as_str(),
+            ],
+        );
+        sh(
+            &bare,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ],
+        );
+        sh(&bare, &["fetch", "-q", "origin"]);
+        // R4 P1-1: set origin URL to the exact canonical HTTPS URL so the managed bare repo
+        // passes unified strict identity verification without any test-only origin relaxation.
+        sh(
+            &bare,
+            &["remote", "set-url", "origin", canonical_url.as_str()],
+        );
+        sh(
+            &bare,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/release",
+            ],
+        );
+        assert!(
+            goat2_host_worktree::managed_repo::is_verified_managed_bare_repo(&data, &bare),
+            "managed bare repo must pass strict verification"
+        );
+
+        let wt_dir = data.join("worktrees").join("sched-repo");
+        std::fs::create_dir_all(&wt_dir).unwrap();
+        let wt = wt_dir.join("feat-sched");
+        sh(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat-sched",
+                &wt.to_string_lossy(),
+                "origin/release",
+            ],
+        );
+        let wt = wt.canonicalize().unwrap();
+        // Add an uncommitted local file so cleanup MUST snapshot and restore MUST recover it.
+        std::fs::write(wt.join("wip.txt"), "unsaved-managed-work\n").unwrap();
+
+        let tid = ThreadId::new("thr_managed_sched_cleanup");
+        crate::worktree::managed_record::insert(&data, &wt, &bare, tid.as_str()).unwrap();
+        age_worktree(&wt);
+
+        // Open a Host with ZERO registered projects, and create an archived thread owning `wt`.
+        let (store, _) = LaneAStore::open(&data).unwrap();
+        let store = Arc::new(store);
+        let mut card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.engine.cwd = wt.to_string_lossy().into_owned();
+        let created = goat2_contracts::ThreadCreated {
+            capability_ceiling: None,
+            kind: goat2_contracts::ThreadKind::User,
+            title: "managed-sched".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: Some(ThreadWorkspace {
+                mode: ThreadEnvMode::Worktree,
+                root: bare.to_string_lossy().into_owned(),
+                worktree_path: Some(wt.to_string_lossy().into_owned()),
+                branch: Some("feat-sched".into()),
+                base_ref: Some("origin/release".into()),
+                managed: true,
+                preparation: Some(WorktreePreparation::Ready),
+                note: None,
+                repository: None,
+                same_repository: None,
+            }),
+            client_request_id: None,
+            request_hash: None,
+            engine: card.engine,
+            follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            bot_work_kind: None,
+        };
+        store.create(&tid, created).unwrap();
+        let opts = HostOptions::new(
+            data.clone(),
+            1,
+            "token".into(),
+            dir.path().display().to_string(),
+        )
+        .with_worktree_runtime(Arc::new(crate::WorktreeRuntimeDispatch));
+        let host = Host::open(
+            opts,
+            store,
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        host.command(
+            serde_json::from_value(serde_json::json!({
+                "type": "archive_thread",
+                "reqId": "arch-managed-1",
+                "clientRequestId": "arch-managed-1",
+                "threadId": tid.as_str(),
+                "archived": true
+            }))
+            .unwrap(),
+        )
+        .await
+        .expect("archive_thread succeeds");
+
+        let _ = host.settings_store().update(|s| {
+            use goat2_contracts::storage_cleanup::{
+                WorktreeCleanup, WorktreeCleanupRules, WorktreeKeepWhen,
+            };
+            let mut rules = WorktreeCleanupRules::from(&s.storage_cleanup);
+            rules.worktree_on_archive = true;
+            rules.worktree_snapshot_changes = true;
+            rules.worktree_keep_when = WorktreeKeepWhen::UncommittedChanges;
+            s.worktree_cleanup = Some(WorktreeCleanup::Custom { rules });
+            s.storage_cleanup.worktree_cleanup_preview = false;
+            s.storage_cleanup.worktree_snapshot_days = Some(30);
+        });
+
+        // 1. Scheduled cleanup publishes snapshot ref on the bare repo and removes `wt`.
+        let report = run(&host, StorageCleanupTrigger::Manual).await.unwrap();
+        let entry = entry_for(&report, &wt);
+        assert_eq!(
+            entry.outcome,
+            StorageCleanupOutcome::Removed,
+            "scheduled cleanup must remove managed bare-repo worktree: {report:?}"
+        );
+        assert!(!wt.exists(), "worktree folder must be removed");
+        let snap = host
+            .forge_state()
+            .worktree_snapshots()
+            .latest_for_thread(&Git::default(), tid.as_str())
+            .await
+            .expect("published snapshot ref must resolve on managed bare repo");
+
+        // 2. Host restore recovers `wt` and its dirty file from the published snapshot.
+        restore_thread_workspace(&host, &tid, goat2_contracts::WorkspaceRestoreMode::Restore)
+            .await
+            .expect("restore_thread_workspace must succeed on managed bare repo");
+        assert!(wt.exists(), "restored worktree must exist");
+        assert_eq!(
+            std::fs::read_to_string(wt.join("wip.txt")).unwrap(),
+            "unsaved-managed-work\n"
+        );
+
+        // 3. Backdate the snapshot ledger row by 2 days and run scheduled cleanup with
+        //    `worktree_snapshot_days = Some(1)` so `cleanup_run::run` expires the snapshot ref
+        //    on the managed bare repo under `safe.bareRepository=explicit`.
+        let ledger_path = data.join("worktree-snapshots.json");
+        let mut ledger: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&ledger_path).unwrap()).unwrap();
+        let old_ts = snap.created_at - 2 * 24 * 3_600_000;
+        for row in ledger["snapshots"].as_array_mut().unwrap() {
+            row["createdAt"] = serde_json::json!(old_ts);
+        }
+        std::fs::write(&ledger_path, serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+        let _ = host.settings_store().update(|s| {
+            s.worktree_cleanup = Some(goat2_contracts::storage_cleanup::WorktreeCleanup::Off);
+            s.storage_cleanup.worktree_snapshot_days = Some(1);
+        });
+        let _ = run(&host, StorageCleanupTrigger::Manual).await.unwrap();
+        assert!(
+            host.forge_state()
+                .worktree_snapshots()
+                .latest_for_thread(&Git::default(), tid.as_str())
+                .await
+                .is_none(),
+            "scheduled cleanup must expire snapshot ref {} on managed bare repo",
+            snap.snapshot_ref
+        );
         host.shutdown().await;
     }
 

@@ -97,7 +97,7 @@ interface PairingHost {
         val NotAttached: PairingHost = object : PairingHost {}
 
         private val NOT_LOADED: StateFlow<PairingConnectionsSnapshot> =
-            MutableStateFlow(PairingConnectionsSnapshot(loaded = false)).asStateFlow()
+            MutableStateFlow(PairingConnectionsSnapshot(attached = false, loaded = false)).asStateFlow()
         private val SIGNED_OUT: StateFlow<AccountSessionSnapshot> =
             MutableStateFlow(AccountSessionSnapshot()).asStateFlow()
 

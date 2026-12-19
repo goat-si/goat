@@ -18,6 +18,7 @@ mod actions_android;
 mod android_env;
 mod config;
 mod emulator_idle;
+mod emulator_port;
 mod hub_human_input;
 mod hub_proxy;
 mod local_host_proc;
@@ -699,13 +700,15 @@ pub(crate) fn parse_usbmuxd_serials(xml: &str) -> std::collections::BTreeSet<Str
 }
 
 /// `serial:state` for every device the running adb server knows, asked over its socket
-/// (`host:devices`). Never spawns `adb`, so the watcher cannot start an adb server.
+/// (`host:devices`) at the configured server ([android_env::adb_server_addr], #6553). Never spawns `adb`, so the
+/// watcher cannot start an adb server.
 async fn adb_server_devices() -> std::collections::BTreeSet<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok(addr) = android_env::adb_server_addr() else {
+        return Default::default();
+    };
     let listed = tokio::time::timeout(Duration::from_millis(500), async {
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", 5037))
-            .await
-            .ok()?;
+        let mut stream = tokio::net::TcpStream::connect(addr.as_str()).await.ok()?;
         stream.write_all(b"000chost:devices").await.ok()?;
         let mut status = [0u8; 4];
         stream.read_exact(&mut status).await.ok()?;

@@ -8,6 +8,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,11 +33,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -72,12 +77,18 @@ fun GoatSearchField(
     placeholder: String,
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    autoFocus: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val focusManager = LocalFocusManager.current
     val shape = RoundedCornerShape(GoatRadius.SearchField)
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val focusRequester = remember { FocusRequester() }
+    if (autoFocus) {
+        // RN and iOS WorkspaceSearchField focus the field when it appears (WorkspaceTabHeader.swift:220-222).
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    }
 
     // The whole pill is the text field's decoration, so a tap anywhere outside the clear button
     // focuses the editor; the focused border uses the focus ink like the trunk field did.
@@ -87,11 +98,13 @@ fun GoatSearchField(
         singleLine = true,
         textStyle = GoatType.Input.copy(color = colors.foreground),
         cursorBrush = SolidColor(colors.focus),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        // Search terms are names and paths: no autocorrect (RN WorkspaceSearchField.tsx:56-57).
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
         keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
         interactionSource = interactionSource,
         modifier = modifier
             .fillMaxWidth()
+            .focusRequester(focusRequester)
             .heightIn(min = GoatLayout.SearchFieldHeight)
             .semantics { contentDescription = placeholder },
         decorationBox = { innerTextField ->
@@ -163,10 +176,20 @@ fun GoatFilterPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     count: Int? = null,
+    enabled: Boolean = true,
 ) {
     val colors = GoatTheme.colors
-    val container = if (selected) colors.primary else colors.groupedCard
-    val content = if (selected) colors.onPrimary else colors.foreground
+    // Disabled: the recessed screen fill with muted ink (iOS filterChip, GoatChromeComponents.swift:144-168).
+    val container = when {
+        !enabled -> colors.screen
+        selected -> colors.primary
+        else -> colors.groupedCard
+    }
+    val content = when {
+        !enabled -> colors.iconMuted
+        selected -> colors.onPrimary
+        else -> colors.foreground
+    }
 
     Box(
         modifier = modifier
@@ -176,6 +199,7 @@ fun GoatFilterPill(
             )
             .selectable(
                 selected = selected,
+                enabled = enabled,
                 role = Role.Tab,
                 onClick = onClick,
             ),
@@ -186,7 +210,7 @@ fun GoatFilterPill(
                 .clip(CircleShape)
                 .background(container, CircleShape)
                 .then(
-                    if (selected) {
+                    if (selected && enabled) {
                         Modifier
                     } else {
                         Modifier.border(GoatLayout.BorderWidth, colors.border, CircleShape)
@@ -372,6 +396,7 @@ fun GoatFeedbackBanner(
  * Android deviations: preserves the existing `GoatStateCard` signature and card container,
  * marks [headline] as a TalkBack heading, and uses 48dp ripple buttons.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GoatStateCard(
     icon: ImageVector,
@@ -422,7 +447,11 @@ fun GoatStateCard(
                 (secondaryLabel != null && onSecondaryClick != null)
             ) {
                 Spacer(modifier = Modifier.height(2.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Wraps to a second line instead of squeezing a long label (narrow width, large font).
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     if (primaryLabel != null && onPrimaryClick != null) {
                         GoatPrimaryButton(
                             text = primaryLabel,

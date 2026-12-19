@@ -1,7 +1,5 @@
 package si.goat.mobile.features.gitwrite
 
-import si.goat.mobile.features.liveview.LiveViewClient
-import si.goat.mobile.features.liveview.PreviewLiveViewClient
 import si.goat.mobile.features.mediastudio.MediaStudioClient
 import si.goat.mobile.features.mediastudio.PreviewMediaStudioClient
 import si.goat.mobile.features.memory.MemoryClient
@@ -55,14 +53,6 @@ enum class M4BRoute(
         sfSymbol = "photo.on.rectangle.angled",
         androidIconToken = "PhotoLibrary",
     ),
-    LIVE_VIEW(
-        routePath = "m4b/live-view",
-        domainKey = "live_view",
-        title = "Live View",
-        subtitle = "Fail-closed privacy curtain, control lease & input",
-        sfSymbol = "display",
-        androidIconToken = "DesktopWindows",
-    ),
     ;
 
     val id: String
@@ -96,7 +86,6 @@ data class M4BParityClients(
     val notes: NotesClient,
     val memory: MemoryClient,
     val mediaStudio: MediaStudioClient,
-    val liveView: LiveViewClient,
 ) {
     companion object {
         /** Deterministic in-memory preview clients matching Rust M1-H2 invariants for preview/offline shells. */
@@ -105,7 +94,6 @@ data class M4BParityClients(
             notes = PreviewNotesClient(isOffline = isOffline),
             memory = PreviewMemoryClient(isOffline = isOffline),
             mediaStudio = PreviewMediaStudioClient(isOffline = isOffline),
-            liveView = PreviewLiveViewClient(isOffline = isOffline),
         )
     }
 }
@@ -121,7 +109,6 @@ object M4BRouteRegistry {
         M4BRoute.NOTES,
         M4BRoute.MEMORY,
         M4BRoute.MEDIA_STUDIO,
-        M4BRoute.LIVE_VIEW,
     )
 
     /** Descriptors for every M4-B route in canonical order. */
@@ -134,7 +121,7 @@ object M4BRouteRegistry {
             subtitle = route.subtitle,
             sfSymbol = route.sfSymbol,
             androidIconToken = route.androidIconToken,
-            hasSafetyGate = route == M4BRoute.GIT_WRITE || route == M4BRoute.LIVE_VIEW,
+            hasSafetyGate = route == M4BRoute.GIT_WRITE,
         )
     }
 
@@ -148,7 +135,7 @@ object M4BRouteRegistry {
         return allRoutes.firstOrNull { it.routePath == normalized }
     }
 
-    /** Resolve a route by its Rust `M1-H2` domain key (`git_write`, `notes`, `memory`, `media_studio`, `live_view`). */
+    /** Resolve a route by its Rust `M1-H2` domain key (`git_write`, `notes`, `memory`, `media_studio`). */
     fun resolveDomainKey(domainKey: String): M4BRoute? {
         val normalized = domainKey.trim().lowercase()
         return allRoutes.firstOrNull { it.domainKey == normalized }

@@ -5,6 +5,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.features.pullrequests.data.PreviewPullRequestCalls
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
+import si.goat.mobile.features.goatbotfull.GoatBotFullService
+import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
+import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
+import si.goat.mobile.features.settingssuite.SettingsSuiteService
 
 /**
  * Deterministic, purely in-memory [GoatCoreClient] strictly for automated tests and explicit
@@ -15,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
 ) : GoatCoreClient,
+    PullRequestCoreCalls by PreviewPullRequestCalls(),
     Wave12GAgentCoreCalls by PreviewWave12GAgent(),
     Wave12GReviewCoreCalls by PreviewWave12GReview(),
     Wave12GCloudCoreCalls by PreviewWave12GCloud(),
@@ -23,6 +31,19 @@ class PreviewGoatCoreClient(
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 
     private val sequence = AtomicInteger(100)
+
+    // Demo Settings and GoatBot services: one stable instance each, so state survives screen changes.
+    override val settingsSuite: SettingsSuiteService by lazy { PreviewSettingsSuiteService() }
+    private val goatBotServices = HashMap<kotlin.Pair<String?, String?>, GoatBotFullService>()
+
+    override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService =
+        synchronized(goatBotServices) {
+            goatBotServices.getOrPut(botId to rosterEnvironmentId) {
+                val botName = botId?.let { id -> _workspace.value.bots.firstOrNull { it.id == id }?.name }
+                    ?: GoatBotFullFixtures.BOT_NAME
+                PreviewGoatBotFullService(initial = GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(botName = botName))
+            }
+        }
     private var loadedExtraPage = false
 
     private val _preferences = MutableStateFlow(AppPreferences())
@@ -539,6 +560,9 @@ class PreviewGoatCoreClient(
         query: String,
     ): CoreValueResult<List<ThreadMessageSearchMatch>> =
         CoreValueResult.Success(PreviewPaletteData.searchMessages(_workspace.value, environmentIds, query))
+
+    override suspend fun hostMemoryAvailable(environmentId: String): CoreValueResult<Boolean> =
+        CoreValueResult.Success(_workspace.value.hosts.any { it.id == environmentId })
 
     private fun resolveInboxDecision(itemId: String, threadId: String, resolvedLabel: String) {
         _workspace.update { current ->

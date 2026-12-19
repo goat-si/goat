@@ -119,6 +119,7 @@ impl CuaAppEngine {
                     *engine.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 }
                 if was_enabled != now_enabled {
+                    engine.publish_activity();
                     engine.live_frames_signal.bump();
                 }
                 if now_enabled && cursor_changed {
