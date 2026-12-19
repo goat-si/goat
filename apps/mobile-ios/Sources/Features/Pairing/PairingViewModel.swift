@@ -67,6 +67,8 @@ public final class PairingViewModel: Identifiable {
     public private(set) var pastingClipboard = false
 
     public var advancedExpanded: Bool
+    /// The page's next scroll (`PairingScrollRequest`).
+    public private(set) var scrollRequest: PairingScrollRequest?
     public private(set) var hostInput = ""
     public private(set) var codeInput = ""
     public private(set) var penLinkInput = ""
@@ -357,6 +359,14 @@ public final class PairingViewModel: Identifiable {
     public func toggleAdvanced() {
         advancedExpanded.toggle()
     }
+
+    /// "Enter link manually" on the scan card (ConnectionsNewRouteScreen.tsx:926-929).
+    public func enterManual() {
+        advancedExpanded = true
+    }
+
+    /// RN `revealPairingCardAtTop` (ConnectionsNewRouteScreen.tsx:336-350).
+    func revealPairingCard() {}
 
     public func hostChanged(_ value: String) {
         lastEditedManualField = .hub

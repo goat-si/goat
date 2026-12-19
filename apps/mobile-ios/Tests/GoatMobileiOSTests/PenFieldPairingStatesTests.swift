@@ -1,0 +1,132 @@
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// Live run on trunk 4ff485d2bdd8: a Pen link pasted into Advanced > Pen link, with a machine already paired, started a
+/// live attempt and the page stayed plain for the whole wait. The attempt's states are in the model; the page never
+/// brought the card at its top into view. RN starts the attempt on the edit (`handlePenLinkChange`,
+/// ConnectionsNewRouteScreen.tsx:649-657) and `startPenPairing` reveals the card (`revealPairingCardAtTop`, :336-350,
+/// :381, :387, :407), as every rejected input does (:573, :592) and a failed clipboard read (:613).
+@MainActor
+final class PenFieldPairingStatesTests: XCTestCase {
+    /// A live Pen bridge that holds the attempt open until released, and sends the 6-digit code when told.
+    final class HeldLive: PenPairingLiveClient, @unchecked Sendable {
+        private let lock = NSLock()
+        private var gate: CheckedContinuation<Void, Never>?
+        private var sendCode: (@Sendable (String) -> Void)?
+
+        func pairPenLink(_ link: String, onVerificationCode: @escaping @Sendable (String) -> Void) async throws -> MachineSummary {
+            await withCheckedContinuation { continuation in
+                lock.withLock {
+                    gate = continuation
+                    sendCode = onVerificationCode
+                }
+            }
+            return MachineSummary(id: "held", name: "Held", transportLabel: "Pen", status: .online, activeThreadCount: 0)
+        }
+
+        var holding: Bool { lock.withLock { gate != nil } }
+
+        func code(_ code: String) {
+            lock.withLock { sendCode }?(code)
+        }
+
+        func release() {
+            let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                defer { gate = nil }
+                return gate
+            }
+            continuation?.resume()
+        }
+    }
+
+    private let link = "goat2://pair?pen=" + String(repeating: "B", count: 120)
+
+    private func model(
+        live: HeldLive = HeldLive(), clipboard: PairingClipboardResult = .text("")
+    ) async -> PairingViewModel {
+        let client = PreviewGoatCoreClient()
+        let model = PairingViewModel(
+            client: GoatCorePairingClient(client), identity: .preview, route: AddEnvironmentRoute(),
+            services: PairingServices(
+                pen: GoatCorePenPairingService(client: client, live: live, previewSettle: .seconds(5)),
+                approvalScan: { _ in .notApprovalQR }, camera: SpyCameraAccess(), clipboard: SpyClipboard(result: clipboard),
+                hubStore: SpyHubStore(), isNetworkOffline: { false }
+            )
+        )
+        await model.load()
+        return model
+    }
+
+    private func settle(_ done: () -> Bool) async {
+        for _ in 0..<200 where !done() { await Task.yield() }
+    }
+
+    func testALinkPastedIntoThePenFieldShowsWaitingThenTheCodeOnALiveHost() async throws {
+        let live = HeldLive()
+        let model = await model(live: live)
+        XCTAssertFalse(model.pairedMachines.isEmpty, "the run had a machine paired already")
+        model.enterManual()
+        let beforePaste = model.scrollRequest
+
+        model.penLinkChanged(link)
+        await settle { live.holding }
+        XCTAssertTrue(live.holding, "the live attempt is open")
+        XCTAssertEqual(model.displayedPenView, .requesting, "Sending pairing request… while the host waits")
+        XCTAssertNotEqual(model.scrollRequest, beforePaste)
+        XCTAssertEqual(model.scrollRequest?.target, .pairingCard, "the page scrolls up to the card the attempt fills")
+
+        live.code("482913")
+        await settle { model.displayedPenView == .code("482913") }
+        XCTAssertEqual(model.displayedPenView, .code("482913"), "the 6-digit code to compare on GOAT Desktop")
+        XCTAssertEqual(model.lastPairingCode, "482913")
+
+        live.release()
+        await model.activePenTask?.value
+        XCTAssertEqual(model.displayedPenView, .paired(machineNodeId: "held"))
+    }
+
+    func testEveryRNRevealPathScrollsToTheCard() async throws {
+        let model = await model(clipboard: .notPasted)
+
+        await model.pastePairingLink()
+        XCTAssertTrue(model.advancedExpanded, "a failed read opens Advanced (:612)")
+        XCTAssertEqual(model.scrollRequest?.target, .pairingCard, "and still shows the card with the error (:613)")
+        var last = model.scrollRequest
+
+        model.penLinkChanged("goat2-dev://pair?pen=" + String(repeating: "C", count: 120))
+        await model.submitPenLink()
+        XCTAssertNotNil(model.penError, "another channel's link is refused")
+        XCTAssertNotEqual(model.scrollRequest, last, "a channel mismatch from the Pen field reveals the card (:573)")
+        XCTAssertEqual(model.scrollRequest?.target, .pairingCard)
+        last = model.scrollRequest
+
+        model.penLinkChanged("not a pairing link")
+        await model.submitPenLink()
+        XCTAssertNotEqual(model.scrollRequest, last, "a rejected input reveals the card (:592)")
+        XCTAssertEqual(model.scrollRequest?.target, .pairingCard)
+    }
+
+    func testTheSameLinkAgainRevealsTheRunningAttempt() async throws {
+        let live = HeldLive()
+        let model = await model(live: live)
+        model.penLinkChanged(link)
+        await settle { live.holding }
+        let first = model.scrollRequest
+        model.penLinkChanged(link + " ")
+        XCTAssertNotEqual(model.scrollRequest, first, "a held invite reveals the card again (:385-388)")
+        XCTAssertEqual(model.scrollRequest?.target, .pairingCard)
+        live.release()
+        await model.activePenTask?.value
+    }
+
+    func testEnterManualScrollsDownAndTheAdvancedToggleDoesNotScroll() async throws {
+        let model = await model()
+        model.toggleAdvanced()
+        XCTAssertTrue(model.advancedExpanded)
+        XCTAssertNil(model.scrollRequest, "RN's Advanced header only toggles (PairingManualSection onToggleExpanded, :971)")
+        model.toggleAdvanced()
+        model.enterManual()
+        XCTAssertTrue(model.advancedExpanded)
+        XCTAssertEqual(model.scrollRequest?.target, .manualInput, "Enter link manually scrolls to the fields (:926-929)")
+    }
+}
