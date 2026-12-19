@@ -1284,7 +1284,59 @@ mod tests {
             let err = super::super::actions_android::screencap_png_result(bad)
                 .await
                 .expect_err("invalid serial must be rejected");
-            assert_eq!(err.code, "invalid_request", "{bad}: {err:?}");
+            assert_eq!(err.code, "invalid_input", "{bad}: {err:?}");
         }
+
+        let app = Router::new().route(
+            "/vendor/serve-emu/api/screenshot",
+            post(|| async move {
+                let mut body = b"{\"ok\":false,\"error\":\"".to_vec();
+                body.extend(std::iter::repeat_n(b'z', MAX_HUB_ERROR_BODY_BYTES * 3));
+                body.extend_from_slice(b"\"}");
+                (StatusCode::SERVICE_UNAVAILABLE, body)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind oversized 503 hub");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("http client");
+        let origin = format!("http://{addr}");
+        let android_dev = DeviceSummary {
+            host_id: "local".to_owned(),
+            id: "emulator-5690".to_owned(),
+            name: "goat-dev".to_owned(),
+            version: "Android 15.0".to_owned(),
+            platform: DevicePlatform::Android,
+            booted: true,
+            physical: false,
+            transport: None,
+            locked: None,
+            allow_control: None,
+            paused: None,
+            wait_auth: None,
+        };
+        let err = screenshot_with_fallback(&http, &origin, &android_dev, || async move {
+            Err(DeviceError::operation_failed(
+                "screenshot",
+                "command_failed",
+                "adb failed",
+                true,
+            ))
+        })
+        .await
+        .expect_err("double failure returns bounded error");
+        assert!(
+            err.message.len() < MAX_HUB_ERROR_BODY_BYTES,
+            "oversized hub error body was not bounded: len={}",
+            err.message.len()
+        );
+        server.abort();
     }
 }
