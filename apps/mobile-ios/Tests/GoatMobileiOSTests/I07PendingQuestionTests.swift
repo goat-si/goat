@@ -32,13 +32,8 @@ final class I07PendingQuestionTests: XCTestCase {
             id: "shipping", header: "", question: "When should the new group ship?",
             options: [], allowCustomAnswer: false
         )
-        let card = ThreadPendingQuestionCard(
-            request: .init(decisionID: "ask", questions: [question]), isCollapsed: .constant(false),
-            isResponding: false, drafts: .constant([:]), onSubmit: { _ in }, onDismiss: {},
-            onCloseKeyboard: { closeCount += 1 }
-        )
-        // A scroll can consume a tap before the outer card sees it. The prompt needs its own hit area.
-        let host = NSHostingView(rootView: card.questionBlock(question, disabled: false))
+        let prompt = ThreadQuestionPrompt(question: question, onCloseKeyboard: { closeCount += 1 })
+        let host = NSHostingView(rootView: prompt)
         let window = Self.window(host)
         defer { window.orderOut(nil) }
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {

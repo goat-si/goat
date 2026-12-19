@@ -88,6 +88,7 @@ struct ThreadPendingQuestionCard: View {
                             Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
                                 .font(.subheadline)
                                 .foregroundStyle(palette.foregroundMuted.color)
+                                .questionTextTap(onCloseKeyboard)
                         }
                         ForEach(request.questions) { question in
                             questionBlock(question, disabled: disabled)
@@ -151,12 +152,9 @@ struct ThreadPendingQuestionCard: View {
         .coordinateSpace(.named(ThreadQuestionCardTapTargets.space))
     }
 
-    func questionBlock(_ question: ThreadUserInputQuestion, disabled: Bool) -> some View {
+    private func questionBlock(_ question: ThreadUserInputQuestion, disabled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !question.header.isEmpty {
-                Text(question.header).font(.caption.weight(.medium)).foregroundStyle(palette.foregroundMuted.color)
-            }
-            Text(question.question).font(.subheadline).foregroundStyle(palette.foreground.color)
+            ThreadQuestionPrompt(question: question, onCloseKeyboard: onCloseKeyboard)
             ForEach(question.options, id: \.submitValue) { option in
                 optionRow(option, question: question, disabled: disabled)
             }
@@ -248,5 +246,30 @@ extension View {
     func questionAnswerFocus(dismissRequests: Int, clear: @escaping () -> Void) -> some View {
         onChange(of: dismissRequests) { _, _ in clear() }
             .onDisappear(perform: clear)
+    }
+}
+
+/// Put the gesture inside the questions scroll, separate from the options and answer pill.
+struct ThreadQuestionPrompt: View {
+    @Environment(\.goatPalette) private var palette
+    let question: ThreadUserInputQuestion
+    let onCloseKeyboard: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !question.header.isEmpty {
+                Text(question.header).font(.caption.weight(.medium)).foregroundStyle(palette.foregroundMuted.color)
+            }
+            Text(question.question).font(.subheadline).foregroundStyle(palette.foreground.color)
+        }
+        .questionTextTap(onCloseKeyboard)
+    }
+}
+
+private extension View {
+    func questionTextTap(_ close: @escaping () -> Void) -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: close)
     }
 }
