@@ -48,6 +48,13 @@ pub const CONNECTORS_OAUTH_LOGIN_PATH: &str = "/api/connectors/oauth/login";
 pub const CONNECTORS_OAUTH_COMPLETE_PATH: &str = "/api/connectors/oauth/complete";
 /// HTTP path for connector OAuth revoke.
 pub const CONNECTORS_OAUTH_REVOKE_PATH: &str = "/api/connectors/oauth/revoke";
+/// HTTP path for setting (or clearing) one per-tool approval tier in the Connectors Hub.
+pub const CONNECTORS_TOOL_TIER_PATH: &str = "/api/connectors/tool-tiers";
+/// HTTP path for setting the tier of write tools that have no tier of their own.
+pub const CONNECTORS_DEFAULT_WRITE_TIER_PATH: &str = "/api/connectors/default-write-tier";
+/// HTTP path for removing one per-bot read-only "always allow" record.
+pub const CONNECTORS_BOT_READONLY_ALLOW_REVOKE_PATH: &str =
+    "/api/connectors/bot-readonly-allows/revoke";
 
 /// Validates a connector ID (identical to `McpServerName`: `^[a-z0-9][a-z0-9-]{0,39}$`, not `"goat"`).
 pub fn is_valid_connector_id(id: &str) -> bool {
@@ -497,6 +504,63 @@ pub enum ConnectorApprovalPreview {
         origin: Option<ApprovalOrigin>,
         expires_at_ms: i64,
     },
+    /// A connector tool call held for a person: an external send, a high-risk one-shot action, or
+    /// a write whose tier is [ToolApprovalTier::NeedsApproval] (or an auto review that did not
+    /// allow it). Approving issues a single-use receipt bound to `request_id` and
+    /// `effective_payload_hash` (1 hour); the agent's identical retry consumes it at dispatch.
+    #[serde(rename_all = "camelCase")]
+    ExternalAction {
+        approval_id: String,
+        approval_hash: String,
+        request_id: crate::ids::RequestId,
+        connector_id: String,
+        account_id: String,
+        tool_name: String,
+        action_class: ExternalActionClass,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        recipient_or_target: Option<String>,
+        /// Canonical JSON of the call's arguments, cut to 2,000 characters.
+        arguments_preview: String,
+        effective_payload_hash: String,
+        policy_version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        bot_id: Option<String>,
+        /// Scopes the host accepts for this card; always contains [ApprovalDecisionScope::Once].
+        allowed_scopes: Vec<ApprovalDecisionScope>,
+        /// Why the call was held (`needs_approval`, `auto_review_escalated`, `external_send`,
+        /// `high_risk_one_shot`).
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        origin: Option<ApprovalOrigin>,
+        expires_at_ms: i64,
+    },
+}
+
+/// One tool on a connector's consented surface, as the tier picker shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorToolSummary {
+    pub tool_name: String,
+    /// The host's own classification (never the server's hints). Only [ExternalActionClass::ReadOnly]
+    /// tools may get [ToolApprovalTier::AlwaysAllow].
+    pub action_class: ExternalActionClass,
+}
+
+/// Host classification shown on an [ConnectorApprovalPreview::ExternalAction] card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalActionClass {
+    /// Read-only by the host's verified tool-name check (held only by an explicit tier).
+    ReadOnly,
+    /// A write that is not an external send.
+    Write,
+    /// A message, invite, share or publish that leaves the account.
+    ExternalSend,
+    /// Payments, account deletion and other one-shot effects (never a standing grant).
+    HighRiskOneShot,
 }
 
 /// Builtin Wave 1 starter catalog entry.
@@ -563,6 +627,21 @@ pub struct ConnectorsSnapshot {
     pub pending_approvals: Vec<ConnectorApprovalPreview>,
     #[serde(default)]
     pub bot_connector_scopes_supported: bool,
+    /// Per-tool approval tiers set in the Connectors Hub.
+    #[serde(default)]
+    pub tool_tiers: Vec<ToolApprovalTierRecord>,
+    /// Per-bot read-only "always allow" records.
+    #[serde(default)]
+    pub bot_read_only_allows: Vec<BotReadOnlyAllowRecord>,
+    /// Tools each connector has shown on its consented surface (any account), for the per-tool
+    /// tier picker. Keyed by connector id; tool names sorted.
+    #[serde(default)]
+    pub connector_tools: BTreeMap<String, Vec<ConnectorToolSummary>>,
+    /// The tier a write tool without its own tier gets. Absent keeps the D5 defaults (external
+    /// sends and high-risk actions ask, other writes run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_write_tier: Option<ToolApprovalTier>,
 }
 
 /// Request body for `POST /api/connectors/approvals/approve`.
@@ -572,4 +651,94 @@ pub struct ConnectorApprovalDecisionRequest {
     pub approval_id: String,
     pub approval_hash: String,
     pub approve: bool,
+    /// What an approval covers. Absent means [ApprovalDecisionScope::Once]. The host validates the
+    /// scope against the pending card and answers `400` for a scope the card does not offer (any
+    /// "always" scope on a write or external send, a standing grant on a forbidden action).
+    #[serde(default, skip_serializing_if = "ApprovalDecisionScope::is_once")]
+    #[ts(optional, as = "Option<ApprovalDecisionScope>")]
+    pub scope: ApprovalDecisionScope,
+}
+
+/// Per-tool approval tier chosen in the Connectors Hub.
+///
+/// Precedence is fixed and never relaxed by a tier: the host's non-consuming D5 check runs first
+/// (permanent email deletion stays blocked, email sends and high-risk one-shot actions always need
+/// a human receipt), then the tier, then the single-use receipt is consumed at dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolApprovalTier {
+    /// Runs without asking. Only for host-verified read-only tool names.
+    AlwaysAllow,
+    /// A tool-less classifier decides; any untrusted input in the run, a timeout, an error or low
+    /// confidence falls back to [ToolApprovalTier::NeedsApproval].
+    AutoReview,
+    /// Every call waits for a person.
+    NeedsApproval,
+    /// Never runs and is hidden from the agent's tool list.
+    Blocked,
+}
+
+/// One per-tool tier (`connector_id`, `tool_name`) set in the Connectors Hub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolApprovalTierRecord {
+    pub connector_id: String,
+    pub tool_name: String,
+    pub tier: ToolApprovalTier,
+    pub updated_at_ms: i64,
+}
+
+/// Request body for `POST /api/connectors/tool-tiers`. `tier: null` clears the tool's tier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorToolTierUpdateRequest {
+    pub connector_id: String,
+    pub tool_name: String,
+    #[serde(default)]
+    pub tier: Option<ToolApprovalTier>,
+}
+
+/// Request body for `POST /api/connectors/default-write-tier`. Only `needs_approval`,
+/// `auto_review` or `null` (the D5 defaults) are accepted; anything else is `400`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorDefaultWriteTierRequest {
+    #[serde(default)]
+    pub tier: Option<ToolApprovalTier>,
+}
+
+/// Request body for `POST /api/connectors/bot-readonly-allows/revoke`.
+pub type BotReadOnlyAllowRevokeRequest = BotReadOnlyAllowRecord;
+
+/// A per-bot "always allow" for one exact read-only tool on one account. Kept apart from standing
+/// grants; the host refuses to store one for a write or external-send tool.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotReadOnlyAllowRecord {
+    pub bot_id: String,
+    pub connector_id: String,
+    pub account_id: String,
+    pub tool_name: String,
+}
+
+/// What a person's approval covers on a connector approval card.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecisionScope {
+    /// This one call only (a single-use receipt bound to the card's request id and payload hash).
+    #[default]
+    Once,
+    /// Every later call of this exact read-only tool by this bot on this account.
+    AlwaysForThisBotReadOnly,
+    /// An exact 4-tuple standing grant (account, connector, action, recipient or target).
+    StandingGrantExact,
+}
+
+impl ApprovalDecisionScope {
+    /// `true` for [ApprovalDecisionScope::Once] (the wire default, left out when serialized).
+    pub const fn is_once(&self) -> bool {
+        matches!(self, Self::Once)
+    }
 }

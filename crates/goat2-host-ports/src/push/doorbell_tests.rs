@@ -17,6 +17,72 @@ fn retry_after_is_capped_at_five_seconds() {
     assert_eq!(retry_after(&headers), Duration::from_secs(2));
 }
 struct Credentials;
+
+#[test]
+fn owned_lineage_rejects_archived_foreign_missing_and_channel_ancestors() {
+    use goat2_contracts::{BotProfile, BotTrustOrigin, ThreadCard, ThreadKind};
+    let mut root: ThreadCard = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    let mut bot: BotProfile = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/bot_profile/example.json"
+    ))
+    .unwrap();
+    let id = ThreadId::new("root");
+    root.id = id.clone();
+    root.kind = ThreadKind::Bot;
+    root.bot_id = Some(bot.bot_id.clone());
+    root.parent = None;
+    root.launched_by = None;
+    root.forked_from = None;
+    root.side_chat_of = None;
+    bot.trust_origin = BotTrustOrigin::LocalOwner;
+    bot.archived_at = None;
+    let mut child = root.clone();
+    child.id = ThreadId::new("child");
+    child.kind = ThreadKind::Worker;
+    child.bot_id = None;
+    child.forked_from = Some(
+        serde_json::from_value(serde_json::json!({"threadId": "root", "seq": 1, "runId": null}))
+            .unwrap(),
+    );
+    let check_child = |bot: BotProfile| {
+        owned_lineage(
+            &child.id,
+            |id| {
+                if id == &child.id {
+                    Some(child.clone())
+                } else if id == &root.id {
+                    Some(root.clone())
+                } else {
+                    None
+                }
+            },
+            |card| (card.id == root.id).then(|| bot.clone()),
+        )
+    };
+    assert!(check_child(bot.clone()));
+    let mut archived = bot.clone();
+    archived.archived_at = Some("2026-01-01T00:00:00Z".into());
+    assert!(!check_child(archived));
+    let check = |id: &ThreadId, bot: Option<BotProfile>| {
+        owned_lineage(
+            id,
+            |x| (x == &root.id).then(|| root.clone()),
+            |_| bot.clone(),
+        )
+    };
+    assert!(check(&id, Some(bot.clone())));
+    assert!(!check(&id, None));
+    bot.archived_at = Some("2026-01-01T00:00:00Z".into());
+    assert!(!check(&id, Some(bot.clone())));
+    bot.archived_at = None;
+    bot.trust_origin = BotTrustOrigin::Organization;
+    assert!(!check(&id, Some(bot)));
+    assert!(!check(&ThreadId::new("missing"), None));
+    assert!(!check(&ThreadId::new("thr_slack_example"), None));
+}
 impl CredentialSource for Credentials {
     fn load(&self) -> Result<PushCredentials, CredError> {
         Ok(PushCredentials {
@@ -861,6 +927,50 @@ fn with_relay(url: String, creds: Arc<dyn CredentialSource>, hub: &PhoneAlertHub
 }
 const NONE_REACHED: &str =
     r#"{"accepted":0,"coalesced":0,"duplicate":0,"rateLimited":0,"unavailable":0}"#;
+#[tokio::test]
+async fn changed_scope_stops_retry_and_phone_fallback() {
+    struct ChangingGate(std::sync::atomic::AtomicUsize);
+    impl OutputGate for ChangingGate {
+        fn allowed<'a>(&'a self, _: &'a ThreadId) -> BoxFuture<'a, bool> {
+            Box::pin(async move { self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 })
+        }
+    }
+    let hub = PhoneAlertHub::default();
+    let mut alerts = hub.subscribe();
+    let (url, mut requests, task) = relay(vec![response("503 Service Unavailable", "")]).await;
+    let d = Doorbell::spawn_routes(
+        Some(Relay {
+            cfg: PushRelayConfig {
+                base_url: url,
+                account_override: None,
+                suppress_window: Duration::from_secs(60),
+            },
+            creds: Arc::new(Credentials),
+        }),
+        Arc::new(ChangingGate(std::sync::atomic::AtomicUsize::new(0))),
+        Arc::new(FixedProbe(None)),
+        Timeouts {
+            connect: Duration::from_millis(500),
+            total: Duration::from_secs(2),
+            backoff_base: Duration::from_millis(1),
+        },
+        Some(hub),
+    )
+    .unwrap();
+    d.ring(event(PushKind::TurnFailed));
+    assert!(next_alert(&mut alerts).await.via_push);
+    receive(&mut requests).await;
+    wait_for(&d, |s| s.failed == 1).await;
+    assert!(
+        requests.try_recv().is_err(),
+        "scope change must prevent retry"
+    );
+    assert!(
+        alerts.try_recv().is_err(),
+        "scope change must prevent socket fallback"
+    );
+    task.abort();
+}
 #[tokio::test]
 async fn a_push_that_did_not_reach_every_device_falls_back_to_the_phone_socket_once() {
     for answers in [

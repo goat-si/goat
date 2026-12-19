@@ -171,6 +171,125 @@ fn thread() -> ThreadId {
 }
 
 #[tokio::test]
+async fn chrome_is_skipped_without_an_authorizer() {
+    let chrome = FakeExternal::serving(BrowserEngine::Chrome, EngineDiagnosisState::Ready);
+    let (port, builtin) = routing_port(EngineSelection::Auto, vec![chrome.clone()]);
+    let mark = port.choice_mark();
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("https://example.com/"), soon())
+            .await
+    ));
+    assert!(chrome.ops().is_empty());
+    assert_eq!(builtin.ops(), ["open"]);
+    let choice = port.choice_since(&thread(), mark).unwrap();
+    assert!(
+        choice
+            .attempts
+            .iter()
+            .any(|attempt| attempt.engine == BrowserEngine::Chrome && !attempt.ok)
+    );
+}
+
+#[tokio::test]
+async fn explicit_chrome_operations_are_refused_without_an_authorizer() {
+    let chrome = FakeExternal::serving(BrowserEngine::Chrome, EngineDiagnosisState::Ready);
+    let (port, builtin) = routing_port(EngineSelection::Default, vec![chrome.clone()]);
+    let requests = [
+        ScreenTabRequest::OpenInEngine {
+            url: ScreenRelayUrl::new("https://example.com/").unwrap(),
+            engine: BrowserEngine::Chrome,
+            profile: None,
+        },
+        ScreenTabRequest::ListEngineTabs {
+            engine: BrowserEngine::Chrome,
+            profile: None,
+        },
+        ScreenTabRequest::ClaimExternalTab {
+            engine: BrowserEngine::Chrome,
+            profile: None,
+            tab_id: ScreenRelayTabId::new("tab-1").unwrap(),
+            expected_origin: None,
+            expected_url: None,
+        },
+    ];
+    for request in requests {
+        let result = port.send(&thread(), request, soon()).await;
+        assert!(
+            matches!(result, TabSend::Answered(ScreenTabOutcome::Refused { reason: ScreenTabRefusalReason::Unknown(ref code), .. }) if code == "chrome_access_refused")
+        );
+    }
+    assert!(chrome.ops().is_empty());
+    assert!(builtin.ops().is_empty());
+}
+
+#[tokio::test]
+async fn chrome_handle_is_reauthorized_after_run_changes() {
+    use crate::screen::engines::chrome_authorizer::{
+        ChromeAction, ChromeAuthContext, ChromeBotState, ChromeExecutionAuthorizer,
+        ChromeInputProvenance,
+    };
+    struct Changing(AtomicUsize);
+    impl ChromeExecutionAuthorizer for Changing {
+        fn context(
+            &self,
+            thread: &ThreadId,
+            profile: Option<&str>,
+            action: ChromeAction,
+        ) -> Option<ChromeAuthContext> {
+            let run = self.0.load(Ordering::SeqCst);
+            Some(ChromeAuthContext {
+                thread_id: thread.clone(),
+                run_id: goat2_contracts::RunId::new(format!("run-{run}")),
+                generation: run as u64,
+                profile: profile.map(str::to_owned),
+                lineage_owned: true,
+                bot: ChromeBotState::NotBot,
+                action,
+                provenance: if run == 1 {
+                    ChromeInputProvenance::Owner
+                } else {
+                    ChromeInputProvenance::Untrusted
+                },
+            })
+        }
+    }
+    let chrome = FakeExternal::new(
+        BrowserEngine::Chrome,
+        EngineDiagnosisState::Ready,
+        Box::new(|request| match request {
+            ScreenTabRequest::ClaimExternalTab { .. } => opened(&key(THREAD), "chrome-1"),
+            _ => ok(),
+        }),
+    );
+    let (port, _) = routing_port(EngineSelection::Default, vec![chrome.clone()]);
+    let authorizer = Arc::new(Changing(AtomicUsize::new(1)));
+    port.set_chrome_authorizer(authorizer.clone());
+    let open = ScreenTabRequest::ClaimExternalTab {
+        engine: BrowserEngine::Chrome,
+        profile: None,
+        tab_id: ScreenRelayTabId::new("chrome-1").unwrap(),
+        expected_origin: None,
+        expected_url: None,
+    };
+    assert!(is_ok(&port.send(&thread(), open, soon()).await));
+    authorizer.0.store(2, Ordering::SeqCst);
+    let result = port
+        .send(
+            &thread(),
+            ScreenTabRequest::Close {
+                tab_ref: tab_ref(THREAD, "chrome-1"),
+            },
+            soon(),
+        )
+        .await;
+    assert!(
+        matches!(result, TabSend::Answered(ScreenTabOutcome::Refused { reason: ScreenTabRefusalReason::Unknown(ref code), .. }) if code == "chrome_access_refused")
+    );
+    assert_eq!(chrome.ops().len(), 1);
+}
+
+#[tokio::test]
 async fn the_default_opens_in_goat_browser_without_checking_any_engine() {
     let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
     let (port, builtin) = routing_port(EngineSelection::Default, vec![aside.clone()]);

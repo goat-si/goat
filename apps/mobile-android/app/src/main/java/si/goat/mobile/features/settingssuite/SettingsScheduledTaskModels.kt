@@ -79,7 +79,7 @@ data class ScheduledTaskUpsertRequest(
     val runtimeMode: ScheduledTaskRuntimeMode,
 )
 
-/** Preview demo store for Scheduled Task editor and pickers on 'Studio Mac' & 'Build Box'. */
+/** Preview demo store for Scheduled Task editor and pickers on the Preview machines. */
 internal class SettingsScheduledTaskPreviewStore(
     private val snapshotProvider: () -> SettingsSuiteSnapshot,
     private val snapshotUpdater: (SettingsSuiteSnapshot) -> Unit,

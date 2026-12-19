@@ -788,4 +788,78 @@ mod tests {
         assert!(caller.search_ok && caller.lineage_connections.is_empty());
         host.shutdown().await;
     }
+
+    /// B-14 review round 3 (P2): a thread far down a bot's lineage still belongs to the bot, so
+    /// its skill limits and refusals reach it. The walk had stopped after 1024 hops and then
+    /// counted the thread as no bot's (every skill allowed).
+    #[tokio::test]
+    async fn a_thread_more_than_1024_hops_below_a_bot_still_belongs_to_it() {
+        use crate::core::commands::{NewThread, create_thread};
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use goat2_contracts::{EngineConfig, ItemId, ModelSelection, ParentRef, RuntimeMode};
+        use goat2_contracts::{ThreadId, ThreadKind};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let selection = ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-5".into(),
+            options: Default::default(),
+        };
+        let face = goat2_contracts::BotFace {
+            shape: "round".into(),
+            color: "#10A37F".into(),
+            goat: false,
+            image_url: None,
+            image_crop: None,
+        };
+        let bot = crate::bot::registry::create_bot(
+            &host,
+            "Deep".into(),
+            "lineage".into(),
+            face,
+            selection.clone(),
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        let mut parent = bot.session_thread_id.clone();
+        for i in 0..1030 {
+            let nt = NewThread {
+                kind: ThreadKind::Worker,
+                bot_id: None,
+                parent: Some(ParentRef::new(parent.clone(), ItemId::new("it_1"))),
+                launched_by: None,
+                bot_work_kind: None,
+                side_chat_of: None,
+                project_id: None,
+                title: format!("hop {i}"),
+                engine: EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: selection.clone(),
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    interaction_mode: None,
+                    cwd: "/tmp".into(),
+                },
+            };
+            let id = ThreadId::new(format!("thr_hop_{i}"));
+            create_thread(&host, Some(id.clone()), nt).unwrap();
+            parent = id;
+        }
+        let last = host.store().card(&parent).unwrap();
+        let owner = crate::bot::tools::owner(&host, &last).map(|b| b.bot_id);
+        assert_eq!(owner, Some(bot.bot_id));
+        host.shutdown().await;
+    }
 }

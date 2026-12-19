@@ -1,0 +1,43 @@
+{
+  "$defs": {
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`POST /v1/bots/{bot_id}/messages` body (`Content-Type: application/json`).",
+  "properties": {
+    "message": {
+      "description": "The message, 1..=20000 characters after trimming.",
+      "type": "string"
+    },
+    "thread": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Continue this API thread; absent starts a new one."
+    },
+    "wait": {
+      "description": "Seconds to wait for the reply, 0..=300 (default 50). 0 answers `202` at once.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "message"
+  ],
+  "title": "BotApiPostRequest",
+  "type": "object"
+}

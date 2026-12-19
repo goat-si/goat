@@ -3,7 +3,6 @@ package si.goat.mobile.features.usage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -14,6 +13,7 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.ui.workspace.WorkspaceTab
 import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
 
 /**
@@ -66,17 +66,24 @@ class UsageFleetNavigationTest {
         assertEquals("env-hub", qrRoute.params["routeFor"])
         assertEquals("true", qrRoute.params["preferRoute"])
 
-        // Existing thread route is drawable -> Open thread works.
+        // Existing thread route is drawable -> Open thread selects it as the workspace detail
+        // (dropping Settings/Usage from the stack and selecting Threads tab, N10-202 / RN UsageFleetSection.tsx:59-65).
+        navigator.selectTab(WorkspaceTab.BOTS)
+        val usageRoute = GoatRoute.settingsPageRoute(GoatRouteName.SettingsUsage)!!
+        navigator.openSettings(usageRoute)
+        assertEquals(
+            listOf(GoatRouteName.Settings, GoatRouteName.SettingsUsage),
+            navigator.stack.map { it.route.name },
+        )
         assertNotNull(actions.onOpenThread)
         actions.onOpenThread!!.invoke("env-1", "thread-42")
-        assertEquals(
-            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "thread-42"))),
-            navigator.topRoute,
-        )
+        val expectedThread = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "thread-42")))
+        assertEquals(listOf(expectedThread), navigator.stack.map { it.route })
+        assertEquals(WorkspaceTab.THREADS, navigator.selectedTab)
     }
 
     @Test
-    fun settingsEnvironmentsAndDraftRegistrationsRouteCleanlyWithOrWithoutSettingsRoot() {
+    fun settingsEnvironmentsAndNewTaskProjectRegistrationsRouteCleanlyWithOrWithoutSettingsRoot() {
         val withoutSettingsRoot = GoatDestinationRegistry().apply {
             register(GoatRouteName.SettingsEnvironments) {}
             register(GoatRouteName.Thread) {}
@@ -84,14 +91,22 @@ class UsageFleetNavigationTest {
         val navDirect = GoatNavigator(GoatNavigationState(), withoutSettingsRoot)
         val directActions = resolveUsageFleetNavigationActions(navDirect)
         assertNotNull(directActions.onOpenConnections)
-        assertNotNull(directActions.onNewThread)
+        // N7-202: registering Thread(Draft) alone must NOT expose an empty GoatThreadDraft();
+        // New thread requires NewTaskProject (matching RN AdaptiveWorkspaceLayout.tsx:561-563).
+        assertNull(directActions.onNewThread)
 
         directActions.onOpenConnections!!.invoke()
         assertEquals(GoatRouteName.SettingsEnvironments, navDirect.topRoute?.name)
         assertEquals(1, navDirect.stack.size)
 
-        directActions.onNewThread!!.invoke()
-        assertTrue((navDirect.topRoute as? GoatRoute.Thread)?.target is GoatThreadTarget.Draft)
+        val withNewTaskProject = GoatDestinationRegistry().apply {
+            register(GoatRouteName.NewTaskProject) {}
+        }
+        val navNewTask = GoatNavigator(GoatNavigationState(), withNewTaskProject)
+        val newTaskActions = resolveUsageFleetNavigationActions(navNewTask)
+        assertNotNull(newTaskActions.onNewThread)
+        newTaskActions.onNewThread!!.invoke()
+        assertEquals(GoatRoute.NewTaskProject(defaultMachine = true), navNewTask.topRoute)
 
         val withSettingsRoot = GoatDestinationRegistry().apply {
             register(GoatRouteName.Settings) {}

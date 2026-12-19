@@ -43,27 +43,6 @@ data class GitThreadCapabilities(
     val canStartWatchPullRequests: Boolean = false,
 )
 
-/** A thread-linked pull/merge request row shown in `GitOverviewSheet` (`LinkedPullRequestList.tsx`). */
-data class GitLinkedPullRequest(
-    val host: String,
-    val repository: String,
-    val number: Int,
-    val url: String,
-    val title: String? = null,
-    val state: String? = null,
-    val isDraft: Boolean = false,
-    val hasConflict: Boolean = false,
-    val checksState: String? = null,
-    val reviewDecision: String? = null,
-    val additions: Int = 0,
-    val deletions: Int = 0,
-    val updatedRelativeLabel: String? = null,
-    val isWatching: Boolean = false,
-    val source: String = "manual",
-    val depth: Int = 0,
-    val stackSize: Int? = null,
-)
-
 /**
  * Thread Git status snapshot combining RN `vcsEnvironment.status`, `useSelectedThreadWorktree`,
  * `useSelectedThreadGitActions` permissions, `useGitPullCapability`, and `deriveCloudTaskState`.
@@ -87,7 +66,6 @@ data class GitThreadStatusSnapshot(
     val worktreePath: String? = null,
     val hasRunningTurn: Boolean = false,
     val capabilities: GitThreadCapabilities = GitThreadCapabilities(),
-    val linkedPullRequests: List<GitLinkedPullRequest> = emptyList(),
     val repositoryHost: String? = null,
     val repositoryName: String? = null,
 )

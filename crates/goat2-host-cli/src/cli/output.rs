@@ -352,6 +352,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return text;
             }
         }
+        Some(CliCommand::MachinesVoters(_)) => {
+            if let Some(text) = crate::cli::domains::voters_cmd::format_outcome(value) {
+                return text;
+            }
+        }
         Some(CliCommand::MachinesForget { .. }) => {
             if let Some(node_id) = value.get("nodeId").and_then(Value::as_str) {
                 return format!("Forgot machine {node_id}.");

@@ -369,6 +369,8 @@ struct Inner {
     model_routes: ClaudeModelRoutes,
     /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
     strict_mcp_only_tools: Option<Vec<String>>,
+    /// Bot API confinement: zero tools, no MCP registration, and every control request declined.
+    bot_api_confined: bool,
     state: Mutex<State>,
     events: mpsc::UnboundedSender<EngineEvent>,
     controls: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
@@ -566,6 +568,15 @@ fn is_unsupported_control_error(error: &str) -> bool {
         || lower.contains("unrecognized")
 }
 
+/// How a Claude session is opened. Strict MCP keeps an allow-list. Bot API confinement has
+/// zero tools and zero MCP servers, and stays resumable.
+#[derive(Clone, Debug)]
+enum ClaudeOpenMode {
+    Normal,
+    StrictMcp(Vec<String>),
+    BotApiConfined,
+}
+
 async fn start_session(
     options: ClaudeEngineOptions,
     spec: SessionSpec,
@@ -573,7 +584,15 @@ async fn start_session(
     model_routes: ClaudeModelRoutes,
     session_gate: Option<Arc<dyn SendGate>>,
 ) -> Result<EngineHandle, EngineError> {
-    start_session_with_strict(options, spec, usage_cache, model_routes, session_gate, None).await
+    start_session_with_mode(
+        options,
+        spec,
+        usage_cache,
+        model_routes,
+        session_gate,
+        ClaudeOpenMode::Normal,
+    )
+    .await
 }
 
 async fn start_session_with_strict(
@@ -582,17 +601,48 @@ async fn start_session_with_strict(
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
     session_gate: Option<Arc<dyn SendGate>>,
-    strict_mcp_only_tools: Option<Vec<String>>,
+    strict_mcp_only_tools: Vec<String>,
 ) -> Result<EngineHandle, EngineError> {
-    let (session, events, engine_ref) = start_session_parts_with_strict(
+    start_session_with_mode(
         options,
         spec,
         usage_cache,
         model_routes,
         session_gate,
-        strict_mcp_only_tools,
+        ClaudeOpenMode::StrictMcp(strict_mcp_only_tools),
     )
-    .await?;
+    .await
+}
+
+async fn start_session_bot_api(
+    options: ClaudeEngineOptions,
+    spec: SessionSpec,
+    usage_cache: ClaudeUsageCache,
+    model_routes: ClaudeModelRoutes,
+    session_gate: Option<Arc<dyn SendGate>>,
+) -> Result<EngineHandle, EngineError> {
+    start_session_with_mode(
+        options,
+        spec,
+        usage_cache,
+        model_routes,
+        session_gate,
+        ClaudeOpenMode::BotApiConfined,
+    )
+    .await
+}
+
+async fn start_session_with_mode(
+    options: ClaudeEngineOptions,
+    spec: SessionSpec,
+    usage_cache: ClaudeUsageCache,
+    model_routes: ClaudeModelRoutes,
+    session_gate: Option<Arc<dyn SendGate>>,
+    mode: ClaudeOpenMode,
+) -> Result<EngineHandle, EngineError> {
+    let (session, events, engine_ref) =
+        start_session_parts_with_mode(options, spec, usage_cache, model_routes, session_gate, mode)
+            .await?;
     Ok(EngineHandle {
         session: Box::new(session),
         events,
@@ -614,17 +664,24 @@ async fn start_session_parts(
     ),
     EngineError,
 > {
-    start_session_parts_with_strict(options, spec, usage_cache, model_routes, session_gate, None)
-        .await
+    start_session_parts_with_mode(
+        options,
+        spec,
+        usage_cache,
+        model_routes,
+        session_gate,
+        ClaudeOpenMode::Normal,
+    )
+    .await
 }
 
-async fn start_session_parts_with_strict(
+async fn start_session_parts_with_mode(
     options: ClaudeEngineOptions,
     spec: SessionSpec,
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
     session_gate: Option<Arc<dyn SendGate>>,
-    strict_mcp_only_tools: Option<Vec<String>>,
+    mode: ClaudeOpenMode,
 ) -> Result<
     (
         ClaudeSession,
@@ -633,10 +690,19 @@ async fn start_session_parts_with_strict(
     ),
     EngineError,
 > {
+    let (strict_mcp_only_tools, bot_api_confined) = match mode {
+        ClaudeOpenMode::Normal => (None, false),
+        ClaudeOpenMode::StrictMcp(tools) => (Some(tools), false),
+        ClaudeOpenMode::BotApiConfined => (None, true),
+    };
     let (mut launch, home_from_instance) = instance_launch(&options.launch, spec.instance.as_ref());
     // Host-resolved allowlisted skill/capability env vars go before instance overrides so an
     // explicit instance env still wins if configured, while secrets are never passed.
-    let skill_env = spec.skills.safe_env();
+    let skill_env = if bot_api_confined {
+        Vec::new()
+    } else {
+        spec.skills.safe_env()
+    };
     if !skill_env.is_empty() {
         launch.env.splice(0..0, skill_env);
     }
@@ -645,36 +711,40 @@ async fn start_session_parts_with_strict(
     // host-global or user-global skills in AutoAcceptEdits/Auto modes (consistent with
     // `options.attachments_dir` below).
     let cwd_path = std::path::Path::new(&spec.engine.cwd);
-    for dir in &spec.skills.skill_dirs {
-        if dir.is_dir() && !dir.starts_with(cwd_path) {
-            launch
-                .launch_args
-                .extend(["--add-dir".to_string(), dir.to_string_lossy().into_owned()]);
-            if !launch.read_only_dirs.iter().any(|d| d == dir) {
-                launch.read_only_dirs.push(dir.clone());
+    if !bot_api_confined {
+        for dir in &spec.skills.skill_dirs {
+            if dir.is_dir() && !dir.starts_with(cwd_path) {
+                launch
+                    .launch_args
+                    .extend(["--add-dir".to_string(), dir.to_string_lossy().into_owned()]);
+                if !launch.read_only_dirs.iter().any(|d| d == dir) {
+                    launch.read_only_dirs.push(dir.clone());
+                }
+            }
+        }
+        for path in [
+            spec.skills.screen_code_skill_path.as_deref(),
+            spec.skills.browser_skill_path.as_deref(),
+            spec.skills.computer_use_skill_path.as_deref(),
+            spec.skills.phone_use_skill_path.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(dir) = path.parent()
+                && !launch.read_only_dirs.iter().any(|d| d == dir)
+            {
+                launch.read_only_dirs.push(dir.to_path_buf());
             }
         }
     }
-    for path in [
-        spec.skills.screen_code_skill_path.as_deref(),
-        spec.skills.browser_skill_path.as_deref(),
-        spec.skills.computer_use_skill_path.as_deref(),
-        spec.skills.phone_use_skill_path.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if let Some(dir) = path.parent()
-            && !launch.read_only_dirs.iter().any(|d| d == dir)
-        {
-            launch.read_only_dirs.push(dir.to_path_buf());
-        }
-    }
     // v1 order: the cwd, the attachments folder, then the launch arguments' own folders.
-    if let Some(dir) = options
-        .attachments_dir
-        .as_ref()
-        .and_then(|find| find(&spec.thread_id))
+    // A confined launch ignores launch arguments, and does not add the attachments folder.
+    if !bot_api_confined
+        && let Some(dir) = options
+            .attachments_dir
+            .as_ref()
+            .and_then(|find| find(&spec.thread_id))
     {
         launch.launch_args.splice(
             0..0,
@@ -716,10 +786,14 @@ async fn start_session_parts_with_strict(
         .unwrap_or_else(|| spec.engine.provider_instance_id.to_string());
     let mut model = CompiledModel::compile(&spec.engine.model_selection);
     apply_instance_model_route(&model_routes, &provider_instance_id, &mut model);
-    let permission_mode = PermissionMode::for_modes(
-        spec.engine.runtime_mode,
-        spec.engine.interaction_mode.clone(),
-    );
+    let permission_mode = if bot_api_confined {
+        PermissionMode::Default
+    } else {
+        PermissionMode::for_modes(
+            spec.engine.runtime_mode,
+            spec.engine.interaction_mode.clone(),
+        )
+    };
     let (events, events_rx) = mpsc::unbounded_channel();
     let mut extra_secret_needles: Vec<String> = spec
         .external_mcp_servers
@@ -754,15 +828,26 @@ async fn start_session_parts_with_strict(
         cwd: spec.engine.cwd.clone(),
         mcp_url: spec.mcp.url.clone(),
         mcp_token: spec.mcp.bearer_token.clone(),
-        subagent_limit: spec.native_subagent_limit,
-        external_mcp_servers: spec.external_mcp_servers.clone(),
+        subagent_limit: if bot_api_confined {
+            Some(0)
+        } else {
+            spec.native_subagent_limit
+        },
+        external_mcp_servers: if bot_api_confined {
+            Vec::new()
+        } else {
+            spec.external_mcp_servers.clone()
+        },
         extra_secret_needles,
         tool_redaction,
         home_from_instance,
         usage_cache,
         model_routes,
-        prompt_suggestions: spec.prompt_suggestions && strict_mcp_only_tools.is_none(),
+        prompt_suggestions: spec.prompt_suggestions
+            && strict_mcp_only_tools.is_none()
+            && !bot_api_confined,
         strict_mcp_only_tools,
+        bot_api_confined,
         append_system_prompt: spec.instructions.as_ref().and_then(|i| {
             let parts: Vec<&str> = [
                 i.append_system_prompt.as_deref(),
@@ -854,6 +939,8 @@ mod session;
 mod api_retry_tests;
 #[cfg(all(test, unix))]
 mod auto_memory_rewind_tests;
+#[cfg(test)]
+mod bot_api_confinement_tests;
 #[cfg(test)]
 mod external_mcp_tests;
 #[cfg(test)]
