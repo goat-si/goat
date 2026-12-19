@@ -7,6 +7,15 @@ public enum BotsOpenRouting {
         guard kind == .member else { return .goatBot(botId: nil) }
         return .goatBot(botId: botID, rosterEnvironmentId: hasSessionThread ? nil : rosterMachineID)
     }
+
+    /// The route for a roster row: a member always names its own machine (the roster's environment), never the one
+    /// that happens to be active. RN leaves the machine out when the member has a session thread because it finds the
+    /// member through that session's machine (BotsTabScreen.tsx:500-508); the native GoatBot screen has no session
+    /// lookup and matches by id, so without the machine two machines' same-id bots could swap.
+    public static func goatBotRoute(kind: BotRosterKind, bot: BotRosterItem) -> GoatRoute {
+        guard kind == .member else { return .goatBot(botId: nil) }
+        return .goatBot(botId: bot.id, rosterEnvironmentId: bot.machineID.isEmpty ? nil : bot.machineID)
+    }
 }
 
 /// What the person is looking at, compared before a late create answer opens anything (RN

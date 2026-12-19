@@ -99,55 +99,36 @@ public enum PreviewGoatCoreFixtures {
                 id: "bot-main",
                 name: "GOAT",
                 roleSummary: "Coordinating native iOS M3-A interactive MVP",
-                machineName: "mac-studio",
+                machineID: "mac-studio",
                 activityState: .working,
-                needsYou: true,
+                needsYou: false,
                 unreadCount: 2,
                 activeThreadID: "thr-ios-scaffold",
                 isOwnedAgent: true,
-                defaultModelLabel: "Claude Opus 4.6",
-                scheduleSummary: BotScheduleSummary(
-                    cadenceLabel: "Every 30m",
-                    nextRunLabel: "In 14m",
-                    isEnabled: true,
-                    lastOutcomeLabel: "Passed 16m ago"
-                )
+                workingStartedAt: Date().addingTimeInterval(-12 * 60)
             ),
             BotRosterItem(
                 id: "bot-review",
                 name: "Reviewer",
                 roleSummary: "Independent PR security and architecture auditor",
-                machineName: "macbookpro2",
+                machineID: "macbookpro2",
                 activityState: .idle,
                 needsYou: false,
                 unreadCount: 0,
                 activeThreadID: "thr-keychain",
                 isOwnedAgent: true,
-                defaultModelLabel: "GPT-6.3 Astra",
-                scheduleSummary: BotScheduleSummary(
-                    cadenceLabel: "Weekdays 09:00",
-                    nextRunLabel: "Tomorrow 09:00",
-                    isEnabled: true,
-                    lastOutcomeLabel: "No blockers"
-                )
+                latestAnswerExcerpt: "Reviewed **#6613**: two P2s, no blockers."
             ),
             BotRosterItem(
                 id: "bot-ci-shared",
                 name: "Release Watcher",
                 roleSummary: "Shared fleet CI lane monitor",
-                machineName: "cc-linux-01",
+                machineID: "cc-linux-01",
                 activityState: .needsAttention,
-                needsYou: false,
+                needsYou: true,
                 unreadCount: 1,
                 activeThreadID: "thr-ci-nightly",
-                isOwnedAgent: false,
-                defaultModelLabel: "Gemini 4 Neon",
-                scheduleSummary: BotScheduleSummary(
-                    cadenceLabel: "Hourly",
-                    nextRunLabel: "Paused",
-                    isEnabled: false,
-                    lastOutcomeLabel: "Paused by operator"
-                )
+                isOwnedAgent: false
             ),
         ]
     }
@@ -168,8 +149,6 @@ public enum PreviewGoatCoreFixtures {
                 kind: .approval,
                 title: "Approve production signing verification",
                 summary: "Confirm the keychain access group before cutover.",
-                sourceLabel: "mac-studio",
-                ageLabel: "4m",
                 requiresBiometricApproval: true,
                 machineID: "mac-studio",
                 threadTitle: "Keychain cutover",
@@ -185,8 +164,6 @@ public enum PreviewGoatCoreFixtures {
                 kind: .userInput,
                 title: "Choose default thread sort order",
                 summary: "Threads can open grouped by repository or flat by activity.",
-                sourceLabel: "mac-studio",
-                ageLabel: "9m",
                 requiresBiometricApproval: false,
                 machineID: "mac-studio",
                 threadTitle: "iOS scaffold",
@@ -211,8 +188,6 @@ public enum PreviewGoatCoreFixtures {
                 kind: .decision,
                 title: "Ship the scaffold",
                 summary: "The agent is waiting on a release call.",
-                sourceLabel: "mac-studio",
-                ageLabel: "12m",
                 requiresBiometricApproval: false,
                 machineID: "mac-studio",
                 threadTitle: "iOS scaffold",
@@ -232,8 +207,6 @@ public enum PreviewGoatCoreFixtures {
                 kind: .handoff,
                 title: "Open the route probe",
                 summary: "A desktop check is waiting.",
-                sourceLabel: "macbookpro2",
-                ageLabel: "32m",
                 requiresBiometricApproval: false,
                 machineID: "macbookpro2",
                 threadTitle: "Pen route",
@@ -252,8 +225,6 @@ public enum PreviewGoatCoreFixtures {
                 kind: .secret,
                 title: "npm token",
                 summary: "The nightly job needs a token.",
-                sourceLabel: "macbookpro2",
-                ageLabel: "2h",
                 requiresBiometricApproval: false,
                 machineID: "macbookpro2",
                 threadTitle: "Nightly",

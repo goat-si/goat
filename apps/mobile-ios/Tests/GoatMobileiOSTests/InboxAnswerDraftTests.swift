@@ -9,8 +9,7 @@ final class InboxAnswerDraftTests: XCTestCase {
 
     private func ask(_ question: InboxQuestion) -> InboxDecisionItem {
         InboxDecisionItem(
-            id: "ask-1", threadID: "t", kind: .userInput, title: "Pick", summary: "", sourceLabel: "m", ageLabel: "now",
-            requiresBiometricApproval: false, machineID: "m", questions: [question]
+            id: "ask-1", threadID: "t", kind: .userInput, title: "Pick", summary: "", requiresBiometricApproval: false, machineID: "m", questions: [question]
         )
     }
 

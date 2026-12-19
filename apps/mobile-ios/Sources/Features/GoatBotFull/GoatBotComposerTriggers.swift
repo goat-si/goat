@@ -3,9 +3,13 @@ import Foundation
 // The GOAT Bot composer's / and @ suggestions (RN features/goat-bot/goatBotComposerTriggers.ts), on the shared trigger
 // detection, scoring and range replacement from AgentAwareness/ComposerTrigger*.swift. A bot message carries text only,
 // so a pick becomes text the bot can read (@machine, a goat-thread link) or a phone action (/clear).
-// Not here because the app has no source for them yet: $skills and provider slash commands (no skills or command
-// list), /model (no model menu), and @bot rows (RN makes the picked bot the message's recipient, and the bot send
-// call carries no recipient).
+// Not here because the app has no source for them yet (P8A1-06):
+// - $skills and provider slash commands: RN reads the bot provider's skills and commands from the server config
+//   (useGoatBotTriggerSources.ts:37-63); the client has no server-config or provider-skills call.
+// - /model: RN needs a model menu and Model settings (GoatBotComposer.tsx:179-182); the client has no model catalog
+//   for a bot and GOAT Bot has no model settings route.
+// - @bot rows: RN makes the picked bot the message's recipient (GoatBotComposer.tsx:200-205,
+//   GoatBotComposerPane.tsx:444-456); GoatBotFullServicing.send carries no recipient.
 
 /// RN GOAT_BOT_SUGGESTION_LIMIT.
 let goatBotSuggestionLimit = 6
@@ -25,11 +29,14 @@ public struct GoatBotTriggerThread: Sendable, Equatable {
     public let title: String
     /// The machine holding it when it is not the bot's own; nil on the bot's machine.
     public let machine: String?
+    /// The id of the machine holding it.
+    public let machineID: String?
 
-    public init(id: String, title: String, machine: String?) {
+    public init(id: String, title: String, machine: String?, machineID: String? = nil) {
         self.id = id
         self.title = title
         self.machine = machine
+        self.machineID = machineID
     }
 }
 

@@ -260,11 +260,11 @@ public final class WorkspaceViewModel {
     /// Resolves the canonical machine ID for a bot or thread:
     /// 1) Exact `(botHost, threadID)` match (disambiguates duplicate thread IDs across hosts).
     /// 2) Unique known thread owner in `snapshot.threads` (e.g. a bot linking to a unique thread on another host).
-    /// 3) Canonical machine ID matching `bot.machineName`.
+    /// 3) Canonical machine ID matching `bot.machineID`.
     /// 4) Active machine fallback.
     public func resolvedMachineID(for bot: BotRosterItem, threadID: String? = nil) -> String? {
-        let matchedBotMachineID = snapshot?.machines.first(where: { $0.id == bot.machineName })?.id
-            ?? snapshot?.machines.first(where: { $0.name == bot.machineName })?.id
+        let matchedBotMachineID = snapshot?.machines.first(where: { $0.id == bot.machineID })?.id
+            ?? snapshot?.machines.first(where: { $0.name == bot.machineID })?.id
 
         if let threadID {
             let matchingThreads = snapshot?.threads.filter { $0.id == threadID } ?? []
@@ -272,7 +272,7 @@ public final class WorkspaceViewModel {
                 if let matchedBotMachineID, thread.machineID == matchedBotMachineID {
                     return true
                 }
-                return thread.machineName == bot.machineName
+                return thread.machineID == bot.machineID
             }), !hostScoped.machineID.isEmpty {
                 return canonicalMachineID(for: hostScoped.machineID)
             }

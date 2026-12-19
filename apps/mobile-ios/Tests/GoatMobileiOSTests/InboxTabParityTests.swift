@@ -258,7 +258,7 @@ final class InboxTabParityTests: XCTestCase {
 
     private func approval(
         id: String,
-        machineID: String? = "mac-studio",
+        machineID: String = "mac-studio",
         routedToParent: Bool = false,
         appName: String? = nil,
         detail: String? = nil
@@ -272,7 +272,7 @@ final class InboxTabParityTests: XCTestCase {
         )
     }
 
-    private func question(id: String, machineID: String? = "mac-studio", question text: String? = nil) -> InboxDecisionItem {
+    private func question(id: String, machineID: String = "mac-studio", question text: String? = nil) -> InboxDecisionItem {
         item(
             id: id,
             kind: .userInput,
@@ -325,7 +325,7 @@ final class InboxTabParityTests: XCTestCase {
     private func item(
         id: String,
         kind: InboxDecisionKind,
-        machineID: String? = "mac-studio",
+        machineID: String = "mac-studio",
         routedToParent: Bool = false,
         approval: InboxApprovalRequest? = nil,
         questions: [InboxQuestion] = [],
@@ -339,8 +339,6 @@ final class InboxTabParityTests: XCTestCase {
             kind: kind,
             title: "Stored \(id)",
             summary: "Summary",
-            sourceLabel: machineID ?? "mac-studio",
-            ageLabel: "1m",
             requiresBiometricApproval: false,
             machineID: machineID,
             threadTitle: "Thread \(id)",

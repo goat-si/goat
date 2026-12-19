@@ -103,62 +103,51 @@ public enum BotActivityState: String, Sendable, Equatable, Codable {
     case offline
 }
 
-public struct BotScheduleSummary: Sendable, Equatable, Hashable {
-    public let cadenceLabel: String
-    public let nextRunLabel: String
-    public let isEnabled: Bool
-    public let lastOutcomeLabel: String
-
-    public init(
-        cadenceLabel: String,
-        nextRunLabel: String,
-        isEnabled: Bool,
-        lastOutcomeLabel: String
-    ) {
-        self.cadenceLabel = cadenceLabel
-        self.nextRunLabel = nextRunLabel
-        self.isEnabled = isEnabled
-        self.lastOutcomeLabel = lastOutcomeLabel
-    }
-}
-
 public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let name: String
     public let roleSummary: String
-    public let machineName: String
+    /// The machine the bot lives on (RN roster `environmentId`); the view names it from the workspace's machines.
+    public let machineID: String
     public let activityState: BotActivityState
+    /// The bot's own conversation waits on the person (RN `isThreadWaitingForUser`, BotsTabScreen.rosterStatus.ts:30-38).
     public let needsYou: Bool
     public let unreadCount: Int
     public let activeThreadID: String?
     public let isOwnedAgent: Bool
-    public let defaultModelLabel: String
-    public let scheduleSummary: BotScheduleSummary?
+    /// Asks the bot owns that wait on the person (RN `countBotOwnedAsks`, BotsTabScreen.tsx:485-492).
+    public let ownedAskCount: Int
+    /// When the bot's current run started (RN `resolveWorkingStartedAtMs`, BotsTabScreen.rosterStatus.ts:40-65).
+    public let workingStartedAt: Date?
+    /// The latest answer in the bot's conversation, as markdown (RN `source.latestAnswerExcerpt`).
+    public let latestAnswerExcerpt: String?
 
     public init(
         id: String,
         name: String,
         roleSummary: String,
-        machineName: String,
+        machineID: String,
         activityState: BotActivityState,
         needsYou: Bool,
         unreadCount: Int,
         activeThreadID: String?,
         isOwnedAgent: Bool = true,
-        defaultModelLabel: String = "Default",
-        scheduleSummary: BotScheduleSummary? = nil
+        ownedAskCount: Int = 0,
+        workingStartedAt: Date? = nil,
+        latestAnswerExcerpt: String? = nil
     ) {
         self.id = id
         self.name = name
         self.roleSummary = roleSummary
-        self.machineName = machineName
+        self.machineID = machineID
         self.activityState = activityState
         self.needsYou = needsYou
         self.unreadCount = unreadCount
         self.activeThreadID = activeThreadID
         self.isOwnedAgent = isOwnedAgent
-        self.defaultModelLabel = defaultModelLabel
-        self.scheduleSummary = scheduleSummary
+        self.ownedAskCount = ownedAskCount
+        self.workingStartedAt = workingStartedAt
+        self.latestAnswerExcerpt = latestAnswerExcerpt
     }
 }
 
@@ -299,12 +288,12 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
     public let kind: InboxDecisionKind
     public let title: String
     public let summary: String
-    public let sourceLabel: String
-    public let ageLabel: String
     /// Read by `WorkspaceViewModel.resolveDecision`. The Inbox tab does not prompt for it.
     public let requiresBiometricApproval: Bool
-    /// RN `threadMachineKey`. Nil falls back to the source-label machine resolver.
-    public let machineID: String?
+    /// The machine the request lives on (RN `DecisionItem.ref.environmentId` through `threadMachineKey`). The view
+    /// names it from the workspace's machines; the client hands over the id, never a display label.
+    public let machineID: String
+    /// The title the request carried (RN `routing.threadTitle`); the workspace's own thread title wins.
     public let threadTitle: String?
     /// RN `routing.routedTo == "parent"`.
     public let routedToParent: Bool
@@ -319,6 +308,8 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
     public let canOperate: Bool
     /// RN `isItemPaused`: the request is being re-checked before it can be answered (InboxTabScreen.tsx:1306).
     public let isPaused: Bool
+    /// When the request opened (RN `DecisionItem.createdAt`); the queue is ordered by it.
+    public let createdAt: Date?
 
     public init(
         id: String,
@@ -326,10 +317,8 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         kind: InboxDecisionKind,
         title: String,
         summary: String,
-        sourceLabel: String,
-        ageLabel: String,
         requiresBiometricApproval: Bool,
-        machineID: String? = nil,
+        machineID: String,
         threadTitle: String? = nil,
         routedToParent: Bool = false,
         parentTitle: String? = nil,
@@ -340,15 +329,14 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         handoff: InboxHandoffRequest? = nil,
         secret: InboxSecretRequest? = nil,
         canOperate: Bool = true,
-        isPaused: Bool = false
+        isPaused: Bool = false,
+        createdAt: Date? = nil
     ) {
         self.id = id
         self.threadID = threadID
         self.kind = kind
         self.title = title
         self.summary = summary
-        self.sourceLabel = sourceLabel
-        self.ageLabel = ageLabel
         self.requiresBiometricApproval = requiresBiometricApproval
         self.machineID = machineID
         self.threadTitle = threadTitle
@@ -362,6 +350,7 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         self.secret = secret
         self.canOperate = canOperate
         self.isPaused = isPaused
+        self.createdAt = createdAt
     }
 }
 

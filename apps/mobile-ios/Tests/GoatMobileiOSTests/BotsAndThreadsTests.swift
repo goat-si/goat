@@ -19,8 +19,14 @@ final class BotsAndThreadsTests: XCTestCase {
             ["bot-main", "bot-review", "bot-ci-shared"]
         )
         XCTAssertTrue(botsVM.sections(for: bots).unpinned.isEmpty)
-        XCTAssertEqual(BotStatusLine.resolve(bots[0], isMain: true).subtitle, "Needs you · \(bots[0].machineName)")
-        XCTAssertEqual(BotStatusLine.resolve(bots[2], isMain: false).subtitle, "Needs you · cc-linux-01")
+        let machines = PreviewGoatCoreFixtures.sampleSnapshot.machines
+        let twelveMinutesIn = (bots[0].workingStartedAt ?? .distantPast).addingTimeInterval(12 * 60)
+        XCTAssertEqual(BotStatusLine.resolve(bots[0], isMain: true, now: twelveMinutesIn, machines: machines).subtitle,
+                       "Working 12m · mac-studio")
+        XCTAssertEqual(BotStatusLine.resolve(bots[1], isMain: false, now: twelveMinutesIn, machines: machines).subtitle,
+                       "Reviewed #6613: two P2s, no blockers.")
+        XCTAssertEqual(BotStatusLine.resolve(bots[2], isMain: false, now: twelveMinutesIn, machines: machines).subtitle,
+                       "Needs you · cc-linux-01")
         botsVM.unpin(botID: "bot-review", in: bots)
         XCTAssertEqual(botsVM.sections(for: bots).pinned.map(\.id), ["bot-main", "bot-ci-shared"])
         XCTAssertEqual(botsVM.sections(for: bots).unpinned.map(\.id), ["bot-review"])

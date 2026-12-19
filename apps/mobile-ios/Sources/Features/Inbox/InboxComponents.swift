@@ -113,9 +113,12 @@ struct InboxCustomAnswerField: View {
     @Environment(\.goatPalette) private var palette
     let placeholder: String
     @Binding var text: String
+    /// RN `editable={!disabled}` (InboxTabScreen.tsx:1168).
+    var isDisabled = false
 
     var body: some View {
         TextField(placeholder, text: $text, axis: .vertical)
+            .disabled(isDisabled)
             .textFieldStyle(.plain)
             .font(.system(size: 14))
             .foregroundStyle(palette.foreground.color)

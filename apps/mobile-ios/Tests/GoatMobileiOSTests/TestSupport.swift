@@ -90,7 +90,7 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
                     id: "bot-main",
                     name: "GOAT",
                     roleSummary: "Coordinating native iOS M2-B scaffold",
-                    machineName: "mac-studio",
+                    machineID: "mac-studio",
                     activityState: .working,
                     needsYou: true,
                     unreadCount: 1,
@@ -126,9 +126,8 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
                     kind: .approval,
                     title: "Approve production signing verification",
                     summary: "Confirm U9ATA49N28 Keychain access group configuration.",
-                    sourceLabel: "mac-studio",
-                    ageLabel: "4m",
-                    requiresBiometricApproval: true
+                    requiresBiometricApproval: true,
+                    machineID: "mac-studio"
                 ),
             ],
             librarySections: [

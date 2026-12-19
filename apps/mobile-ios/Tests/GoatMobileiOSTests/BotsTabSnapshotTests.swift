@@ -111,15 +111,37 @@ final class BotsTabSnapshotTests: XCTestCase {
         }
     }
 
-    private func bot(_ id: String, name: String) -> BotRosterItem {
+    /// The minute the rows are drawn at, and the machine they live on.
+    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private static let machines = [
+        MachineSummary(id: "Studio", name: "Studio", transportLabel: "LAN", status: .online, activeThreadCount: 0),
+    ]
+
+    private func bot(
+        _ id: String,
+        name: String,
+        activity: BotActivityState = .idle,
+        asks: Int = 0,
+        startedAt: Date? = nil,
+        excerpt: String? = nil
+    ) -> BotRosterItem {
         BotRosterItem(
-            id: id, name: name, roleSummary: "Helps with reviews", machineName: "Studio",
-            activityState: .idle, needsYou: false, unreadCount: 0, activeThreadID: nil
+            id: id, name: name, roleSummary: "Helps with reviews", machineID: "Studio",
+            activityState: activity, needsYou: false, unreadCount: 0, activeThreadID: nil,
+            ownedAskCount: asks, workingStartedAt: startedAt, latestAnswerExcerpt: excerpt
         )
     }
 
     private func populated(_ palette: GoatColorPalette) -> some View {
-        let bots = [bot("bot-main", name: "GOAT")] + (1...10).map { bot("b" + String($0), name: "Bot " + String($0)) }
+        // Host values the unpinned rows format: a run 72 minutes old, two owned asks, a latest answer, then plain
+        // members (pinned faces show no line, as in RN).
+        let pinned = [bot("bot-main", name: "GOAT"), bot("b1", name: "Bot 1"), bot("b2", name: "Bot 2")]
+        let lead = [
+            bot("b3", name: "Bot 3", activity: .working, startedAt: Self.now.addingTimeInterval(-72 * 60)),
+            bot("b4", name: "Bot 4", asks: 2),
+            bot("b5", name: "Bot 5", excerpt: "Merged **#6613** after CI passed."),
+        ]
+        let bots = pinned + lead + (6...10).map { bot("b" + String($0), name: "Bot " + String($0)) }
         let sections = BotRosterSections.resolve(
             entries: BotRosterEntry.entries(from: bots), customPinnedIds: nil, showAll: false
         )
@@ -128,6 +150,8 @@ final class BotsTabSnapshotTests: XCTestCase {
             sections: sections,
             onlyBot: false,
             showAll: false,
+            now: Self.now,
+            machines: Self.machines,
             onOpen: { _ in },
             onPin: { _ in },
             onUnpin: { _ in },
@@ -146,6 +170,8 @@ final class BotsTabSnapshotTests: XCTestCase {
             sections: sections,
             onlyBot: true,
             showAll: false,
+            now: Self.now,
+            machines: Self.machines,
             onOpen: { _ in },
             onPin: { _ in },
             onUnpin: { _ in },

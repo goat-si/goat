@@ -7,8 +7,7 @@ import XCTest
 final class InboxReviewRoundOneTests: XCTestCase {
     private func question(_ id: String, questionID: String) -> InboxDecisionItem {
         InboxDecisionItem(
-            id: id, threadID: "thr-" + id, kind: .userInput, title: "Pick", summary: "", sourceLabel: "mac-studio",
-            ageLabel: "now", requiresBiometricApproval: false, machineID: "mac-studio",
+            id: id, threadID: "thr-" + id, kind: .userInput, title: "Pick", summary: "", requiresBiometricApproval: false, machineID: "mac-studio",
             questions: [InboxQuestion(id: questionID, header: "Layout", question: "Pick one",
                                       options: [InboxQuestionOption(label: "A"), InboxQuestionOption(label: "B")])]
         )
@@ -16,8 +15,7 @@ final class InboxReviewRoundOneTests: XCTestCase {
 
     private func secret(_ id: String, kind: InboxSecretRequestKind) -> InboxDecisionItem {
         InboxDecisionItem(
-            id: id, threadID: "thr-" + id, kind: .secret, title: "token", summary: "", sourceLabel: "mac-studio",
-            ageLabel: "now", requiresBiometricApproval: false, machineID: "mac-studio",
+            id: id, threadID: "thr-" + id, kind: .secret, title: "token", summary: "", requiresBiometricApproval: false, machineID: "mac-studio",
             secret: InboxSecretRequest(label: "token", reason: "", requestKind: kind)
         )
     }

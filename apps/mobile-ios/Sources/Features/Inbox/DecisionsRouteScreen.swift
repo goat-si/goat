@@ -195,8 +195,6 @@ public struct DecisionsRouteScreen: View {
         switch viewModel.resolveThreadOpen(for: item, in: workspace.snapshot) {
         case .resolved(let threadID, let machineID):
             routes.openThread(threadID, machineID)
-        case .ambiguous(let message):
-            viewModel.reportActionError(message)
         }
     }
 }

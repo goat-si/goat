@@ -54,6 +54,13 @@ final class GoatBotEvidenceSnapshotTests: XCTestCase {
         missing.requestedBotID = "bot-not-there"
         await missing.start()
 
+        // The roster still loading: no header or composer yet (P8A1-08).
+        let slow = ScriptedGoatBotService()
+        await slow.hold("listBots")
+        let loading = GoatBotFullViewModel(service: slow)
+        let loadingStart = Task { await loading.start() }
+        await slow.arrived("listBots")
+
         let message = viewModel.rows.last(where: { !$0.text.isEmpty })?.text ?? ""
         for (theme, palette, scheme) in [("light", GoatColorPalette.light, ColorScheme.light), ("dark", .dark, .dark)] {
             try render(GoatBotRoutinesAndApprovalsView(viewModel: viewModel), palette: palette, scheme: scheme, height: 1500,
@@ -66,7 +73,11 @@ final class GoatBotEvidenceSnapshotTests: XCTestCase {
                        to: directory.appendingPathComponent("goat-bot-mention-menu-\(theme).png"))
             try render(GoatBotChatView(viewModel: missing), palette: palette, scheme: scheme,
                        to: directory.appendingPathComponent("goat-bot-unavailable-\(theme).png"))
+            try render(GoatBotChatView(viewModel: loading), palette: palette, scheme: scheme,
+                       to: directory.appendingPathComponent("goat-bot-loading-\(theme).png"))
         }
+        await slow.release("listBots")
+        await loadingStart.value
         #else
         throw XCTSkip("Snapshot rendering needs UIKit")
         #endif

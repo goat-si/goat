@@ -1,0 +1,78 @@
+import Foundation
+
+/// What a bot's face and row say (RN botStatusLine, BotsTabScreen.rosterStatus.ts:94-127), made here from the host's
+/// values: the machine named from the workspace by id, the owned-ask count, the working time at the current minute and
+/// the latest answer as one plain line.
+public struct BotStatusLine: Sendable, Equatable {
+    public let needsYou: Bool
+    public let working: Bool
+    public let subtitle: String
+
+    public init(needsYou: Bool, working: Bool, subtitle: String) {
+        self.needsYou = needsYou
+        self.working = working
+        self.subtitle = subtitle
+    }
+
+    public static func resolve(_ bot: BotRosterItem, isMain: Bool, now: Date, machines: [MachineSummary]) -> BotStatusLine {
+        let waiting = bot.needsYou || bot.activityState == .needsAttention
+        let needsYou = waiting || bot.ownedAskCount > 0
+        let working = !needsYou && bot.activityState == .working
+        let subtitle: String
+        if waiting {
+            subtitle = "Needs you · \(machineLabel(bot.machineID, machines: machines))"
+        } else if bot.ownedAskCount > 0 {
+            subtitle = bot.ownedAskCount == 1 ? "1 item needs you" : "\(bot.ownedAskCount) items need you"
+        } else if working {
+            subtitle = workingSubtitle(startedAt: bot.workingStartedAt, now: now, computer: machineLabel(bot.machineID, machines: machines))
+        } else if let excerpt = bot.latestAnswerExcerpt.map(goatBotPlainLine), !excerpt.isEmpty {
+            subtitle = excerpt
+        } else if isMain {
+            subtitle = "Main assistant"
+        } else {
+            let purpose = bot.roleSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+            subtitle = purpose.isEmpty ? "Member bot" : purpose
+        }
+        return BotStatusLine(needsYou: needsYou, working: working, subtitle: subtitle)
+    }
+
+    /// RN machineLabelFor (BotsTabScreen.tsx:468-474): the machine's name, else "Paired machine".
+    static func machineLabel(_ machineID: String, machines: [MachineSummary]) -> String {
+        guard let name = machines.first(where: { $0.id == machineID })?.name, !name.isEmpty else { return "Paired machine" }
+        return name
+    }
+
+    /// RN formatWorkingSubtitle (BotsTabScreen.rosterStatus.ts:67-82): whole minutes since the run started.
+    static func workingSubtitle(startedAt: Date?, now: Date, computer: String) -> String {
+        let elapsed = startedAt.map { Int((now.timeIntervalSince($0) / 60).rounded(.down)) } ?? 0
+        if elapsed < 1 { return "Working · \(computer)" }
+        if elapsed < 60 { return "Working \(elapsed)m · \(computer)" }
+        let hours = elapsed / 60
+        let minutes = elapsed % 60
+        return minutes == 0 ? "Working \(hours)h · \(computer)" : "Working \(hours)h \(minutes)m · \(computer)"
+    }
+}
+
+/// RN goatBotPlainLine (features/goat-bot/goatBotPlainLine.ts:5-14): one plain line, the markdown marks gone.
+public func goatBotPlainLine(_ markdown: String) -> String {
+    var text = markdown
+    for step in goatBotPlainLineSteps {
+        text = step.regex.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: step.template
+        )
+    }
+    return text.trimmingCharacters(in: .whitespaces)
+}
+
+/// RN's replacements, in order. The patterns are constants, so compiling them cannot fail at run time.
+private let goatBotPlainLineSteps: [(regex: NSRegularExpression, template: String)] = [
+    (#"```[^\n]*\n?"#, " ", []),
+    (#"!?\[([^\]]*)\]\([^)]*\)"#, "$1", []),
+    (#"^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)"#, "", [.anchorsMatchLines]),
+    (#"\*\*|__|~~|[*`]"#, "", []),
+    (#"\|"#, " ", []),
+    (#"\s+"#, " ", []),
+].map { (pattern: String, template: String, options: NSRegularExpression.Options) in
+    // swiftlint:disable:next force_try
+    (try! NSRegularExpression(pattern: pattern, options: options), template)
+}

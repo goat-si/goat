@@ -83,10 +83,8 @@ final class MachinesSheetTabFilterTests: XCTestCase {
         let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, fleetUI: store)
         let routes = InboxRoutes.workspaceDefault(workspace)
         let items = [
-            InboxDecisionItem(id: "1", threadID: "t1", kind: .approval, title: "a", summary: "", sourceLabel: "GOAT · Mac Studio",
-                              ageLabel: "1m", requiresBiometricApproval: false, machineID: "studio"),
-            InboxDecisionItem(id: "2", threadID: "t2", kind: .approval, title: "b", summary: "", sourceLabel: "GOAT · MacBook Pro",
-                              ageLabel: "1m", requiresBiometricApproval: false, machineID: "mbp"),
+            InboxDecisionItem(id: "1", threadID: "t1", kind: .approval, title: "a", summary: "", requiresBiometricApproval: false, machineID: "studio"),
+            InboxDecisionItem(id: "2", threadID: "t2", kind: .approval, title: "b", summary: "", requiresBiometricApproval: false, machineID: "mbp"),
         ]
         XCTAssertNil(routes.machineFilterID())
         store.recordPick("mbp", from: .inbox)
