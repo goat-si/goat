@@ -41,6 +41,9 @@ pub struct SidecarCapabilities {
     /// Sidecar supports the lightweight `probe_foreground` RPC without a full AX dump
     /// (`capabilities.probeForeground`).
     pub probe_foreground: bool,
+    /// Sidecar dispatches modifier key chords (such as `cmd+v`) natively as HID key chords on iOS
+    /// Simulator instead of falling back to literal text paste (`capabilities.keyChords`, #6589).
+    pub key_chords: bool,
 }
 
 /// Result of `prepare_fill_secret` confirming the device is ready to accept a host-resolved secret.
@@ -369,6 +372,10 @@ impl SidecarTransport {
             .and_then(|c| c.get("probeForeground"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let key_chords = caps
+            .and_then(|c| c.get("keyChords"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Ok((
             SidecarCapabilities {
                 foreground_binding: fg_cap.or(fg_top).unwrap_or(false),
@@ -379,6 +386,7 @@ impl SidecarTransport {
                 background_observe,
                 tap_point,
                 probe_foreground,
+                key_chords,
             },
             peer_id,
         ))

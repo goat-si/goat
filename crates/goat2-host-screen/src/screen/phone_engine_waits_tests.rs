@@ -315,3 +315,147 @@ async fn wait_stable_refuses_under_device_curtain() {
         ("privacy_curtain_active", Effect::NotSent)
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn issue_6589_legacy_ios_simulator_refuses_cmd_v_without_sending_and_modern_sidecar_forwards()
+{
+    use crate::screen::phone_port::{PhoneError, PhoneReply};
+    use serde_json::Value;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    async fn run_case(
+        key_chords: bool,
+        platform: &str,
+        key: &str,
+    ) -> (Result<PhoneReply, PhoneError>, Vec<Value>) {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("presskey-6589.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let dispatched = Arc::new(Mutex::new(Vec::new()));
+        let dispatched_in_task = Arc::clone(&dispatched);
+        let platform_str = platform.to_owned();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (read_half, mut write_half) = stream.into_split();
+                let mut line = String::new();
+                if BufReader::new(read_half)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap_or(0)
+                    == 0
+                {
+                    continue;
+                }
+                let req: Value = serde_json::from_str(line.trim()).unwrap();
+                let id = req["id"].clone();
+                let result = match req["method"].as_str().unwrap_or("") {
+                    "status" => json!({
+                        "status": "ready",
+                        "capabilities": {
+                            "foregroundBinding": true,
+                            "dispatchSecurityGuard": true,
+                            "keyChords": key_chords,
+                        }
+                    }),
+                    "observe" => serde_json::to_value(CommandReceipt {
+                        verdict: CommandVerdict::Confirmed,
+                        effect: ActionEffect::Done,
+                        snapshot_id: Some(goat2_phone::SnapshotId::new("snap_6589").unwrap()),
+                        error_code: None,
+                        nothing_sent: false,
+                        detail: json!({
+                            "method": "phone.observe",
+                            "deviceId": DEVICE,
+                            "snapshotId": "snap_6589",
+                            "platform": platform_str,
+                            "orientation": "portrait",
+                            "foregroundBundle": "com.apple.MobileSMS",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "elements": [],
+                        }),
+                    })
+                    .unwrap(),
+                    "act" => {
+                        dispatched_in_task
+                            .lock()
+                            .unwrap()
+                            .push(req["params"]["command"].clone());
+                        serde_json::to_value(CommandReceipt {
+                            verdict: CommandVerdict::Confirmed,
+                            effect: ActionEffect::Done,
+                            snapshot_id: None,
+                            error_code: None,
+                            nothing_sent: false,
+                            detail: json!({ "method": "phone.pressKey", "key": req["params"]["command"]["key"] }),
+                        })
+                        .unwrap()
+                    }
+                    _ => json!({}),
+                };
+                let mut out = json!({ "id": id, "ok": true, "result": result }).to_string();
+                out.push('\n');
+                let _ = write_half.write_all(out.as_bytes()).await;
+            }
+        });
+
+        let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock));
+        let engine = Goat2PhoneEngine::with_access_policy(
+            Arc::clone(&adapter),
+            Arc::new(AllowAllPhonePolicy),
+        );
+        engine
+            .call(
+                ctx(7, Duration::from_secs(30)),
+                PhoneMethod::PhoneObserve,
+                json!({}),
+            )
+            .await
+            .expect("observe succeeds");
+        let res = engine
+            .call(
+                ctx(7, Duration::from_secs(30)),
+                PhoneMethod::PhonePressKey,
+                json!({ "key": key }),
+            )
+            .await;
+        let sent = dispatched.lock().unwrap().clone();
+        server.abort();
+        (res, sent)
+    }
+
+    // Legacy alpha.18 iOS Simulator sidecar (keyChords: false): cmd+v must be refused before
+    // sending, never pasted as literal "cmd+v", and the guidance must name phone.type/clipboard.
+    let (legacy_err, legacy_sent) = run_case(false, "ios_simulator", "cmd+v").await;
+    let err = legacy_err.expect_err("legacy iOS Simulator must refuse cmd+v");
+    assert_eq!(err.code(), "unsupported_key_chord");
+    assert_eq!(err.effect(), Effect::NotSent);
+    assert!(
+        err.next_step()
+            .is_some_and(|s| s.contains("phone.type") && s.contains("phone.clipboard")),
+        "next_step should name supported paste/entry alternatives: {:?}",
+        err.next_step()
+    );
+    assert!(
+        legacy_sent.is_empty(),
+        "must not send cmd+v to legacy sim: {legacy_sent:?}"
+    );
+
+    // Legacy sidecar still forwards cmd+a (supported natively) and physical iOS cmd+v.
+    let (cmd_a_ok, cmd_a_sent) = run_case(false, "ios_simulator", "cmd+a").await;
+    assert!(cmd_a_ok.is_ok(), "{cmd_a_ok:?}");
+    assert_eq!(cmd_a_sent.len(), 1);
+    let (phys_ok, phys_sent) = run_case(false, "physical_ios", "cmd+v").await;
+    assert!(phys_ok.is_ok(), "{phys_ok:?}");
+    assert_eq!(phys_sent.len(), 1);
+
+    // Sidecar advertising keyChords: true forwards cmd+v directly as a real HID chord.
+    let (modern_ok, modern_sent) = run_case(true, "ios_simulator", "cmd+v").await;
+    assert!(modern_ok.is_ok(), "{modern_ok:?}");
+    assert_eq!(modern_sent.len(), 1);
+    assert_eq!(modern_sent[0]["key"], "cmd+v");
+}

@@ -96,6 +96,10 @@ impl Goat2PhoneAdapter {
                 matches!(
                     s,
                     PhoneCommand::OpenUrl { .. } | PhoneCommand::Clipboard { .. }
+                ) || matches!(
+                    s,
+                    PhoneCommand::PressKey { key }
+                        if super::actions::is_unsupported_legacy_sim_key_chord(key)
                 )
             });
             // Capture the exact peer verified to support atomic trajectory screening so a daemon
