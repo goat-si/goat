@@ -28,7 +28,10 @@ struct ThreadMcpAppGates {
     }
 
     func authorizeLink(_ text: String) async throws -> URL? {
-        guard let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+        let clean = text == text.trimmingCharacters(in: .whitespacesAndNewlines)
+            && !text.unicodeScalars.contains { $0.value <= 31 || $0.value == 127 }
+            && text.range(of: "^https?://", options: [.regularExpression, .caseInsensitive]) != nil
+        guard clean, let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else {
             throw ThreadMcpAppHostRefusal(message: "The link could not be opened.")
         }

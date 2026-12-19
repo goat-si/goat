@@ -35,17 +35,21 @@ enum ThreadMcpAppDocument {
         return """
         (() => {
           const secret = \(secretValue), generation = \(generation);
-          let loads = 0;
+          let loads = 0, live = true;
           const frame = document.getElementById('app');
           if (!frame) return;
           frame.addEventListener('load', () => {
-            if (++loads > 1) window.webkit.messageHandlers.mcpRelay.postMessage({secret,generation,source:true,navigated:true});
+            if (++loads > 1 && live) {
+              live = false;
+              window.webkit.messageHandlers.mcpRelay.postMessage({secret,generation,source:true,navigated:true});
+            }
           });
           window.addEventListener('message', event => {
-            if (event.source !== frame.contentWindow) return;
+            if (!live || event.source !== frame.contentWindow) return;
             const active = !!(navigator.userActivation && navigator.userActivation.isActive && document.activeElement === frame);
             window.webkit.messageHandlers.mcpRelay.postMessage({secret,generation,source:true,active,message:event.data});
           });
+          window.__goatMcpPost = message => { if (live && frame.contentWindow) frame.contentWindow.postMessage(message, '*'); };
           frame.src = \(source);
         })();
         """

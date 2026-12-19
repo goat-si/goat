@@ -51,7 +51,7 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
 
     func post(_ data: Data) {
         guard let json = String(data: data, encoding: .utf8) else { return }
-        webView?.evaluateJavaScript("document.getElementById('app')?.contentWindow?.postMessage(\(json), '*')", in: nil, in: .defaultClient)
+        webView?.evaluateJavaScript("window.__goatMcpPost?.(\(json))", in: nil, in: .defaultClient)
     }
     func createWebView() -> WKWebView {
         let config = WKWebViewConfiguration()

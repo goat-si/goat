@@ -30,9 +30,11 @@ final class ThreadMcpAppBridge {
 
     func callTool(_ name: String, arguments: [String: Any]) async throws -> [String: Any] {
         let info = try object(await client.mcpAppRequest(target, .toolInfo(name: name)))
-        guard let callable = info["callable"] as? Bool, let readOnly = info["readOnly"] as? Bool else {
+        guard let callableValue = info["callable"] as? NSNumber, CFGetTypeID(callableValue) == CFBooleanGetTypeID(),
+              let readOnlyValue = info["readOnly"] as? NSNumber, CFGetTypeID(readOnlyValue) == CFBooleanGetTypeID() else {
             throw ThreadMcpAppHostRefusal(message: "Invalid tool information.")
         }
+        let callable = callableValue.boolValue, readOnly = readOnlyValue.boolValue
         try await gates.authorizeTool(name: name, title: info["title"] as? String, arguments: arguments,
                                       callable: callable, readOnly: readOnly)
         let data = try JSONSerialization.data(withJSONObject: arguments)

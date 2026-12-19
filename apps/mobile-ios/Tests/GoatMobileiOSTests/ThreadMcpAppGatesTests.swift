@@ -25,6 +25,12 @@ final class ThreadMcpAppGatesTests: XCTestCase {
         let url = try await gate.authorizeLink("https://example.test")
         XCTAssertEqual(url?.host, "example.test")
     }
+    func testLinkRejectsControlCharactersAndWhitespace() async {
+        let gate = ThreadMcpAppGates(server: "Server", confirm: { _ in true })
+        for value in [" https://example.test", "https://example.test/\n", "https:example.test"] {
+            do { _ = try await gate.authorizeLink(value); XCTFail("must reject \(value.debugDescription)") } catch { }
+        }
+    }
     func testMessageRechecksDestination() async {
         var current = "before"
         let gate = ThreadMcpAppGates(server: "Server", confirm: { _ in current = "after"; return true })

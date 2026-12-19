@@ -5,20 +5,26 @@ struct ThreadMcpAppView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var scheme
     @Environment(\.threadMcpAppFeed) private var feed
+    @ObservedObject private var pool = LiveHtmlWebViewPoolCoordinator.shared
     @StateObject private var runtime: ThreadMcpAppRuntime
     let reference: GoatMcpAppReference
+    private let slotID: String
 
     init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, machine: GoatMcpAppMachine?,
          reference: GoatMcpAppReference, itemID: String, openURL: @escaping @MainActor (URL) async -> Bool) {
         self.reference = reference
+        let slot = "mcp:\(viewModel.loadTaskKey):\(itemID):\(reference.attachmentID)"
+        self.slotID = slot
         _runtime = StateObject(wrappedValue: ThreadMcpAppRuntime(client: client, viewModel: viewModel, machine: machine,
-            reference: reference, slotID: "mcp:\(itemID):\(reference.attachmentID)", openURL: openURL))
+            reference: reference, slotID: slot, openURL: openURL))
     }
 
     var body: some View {
         GeometryReader { geometry in
             Group {
-                switch runtime.status {
+                if !pool.isActive(slotID: slotID) {
+                    ThreadMcpAppPlaceholder(message: "App paused.", reload: { pool.acquire(slotID: slotID) })
+                } else { switch runtime.status {
                 case .loading:
                     ThreadMcpAppPlaceholder(message: "Loading app…", reload: nil)
                 case .ready:
@@ -27,7 +33,7 @@ struct ThreadMcpAppView: View {
                     ThreadMcpAppPlaceholder(message: "This app navigated away.", reload: { Task { await runtime.reload() } })
                 case .failed(let message):
                     ThreadMcpAppPlaceholder(message: message, reload: { Task { await runtime.reload() } })
-                }
+                } }
             }
             .onAppear { runtime.updateContext(palette: palette, dark: scheme == .dark, width: geometry.size.width) }
             .onChange(of: geometry.size.width) { _, width in runtime.updateContext(palette: palette, dark: scheme == .dark, width: width) }
@@ -35,7 +41,10 @@ struct ThreadMcpAppView: View {
             .onChange(of: scheme) { _, scheme in runtime.updateContext(palette: palette, dark: scheme == .dark, width: geometry.size.width) }
         }
         .frame(height: runtime.height)
-        .task { await runtime.start() }
+        .onAppear { pool.acquire(slotID: slotID) }
+        .task(id: pool.isActive(slotID: slotID)) {
+            if pool.isActive(slotID: slotID) { await runtime.start() } else { runtime.stop() }
+        }
         .onChange(of: reference) { _, next in Task { await runtime.refresh(reference: next) } }
         .onChange(of: feed) { _, _ in Task { await runtime.refresh(reference: reference) } }
         .onDisappear { runtime.stop() }

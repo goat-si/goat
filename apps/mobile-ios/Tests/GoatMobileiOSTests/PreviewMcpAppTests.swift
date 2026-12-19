@@ -26,4 +26,16 @@ final class PreviewMcpAppTests: XCTestCase {
         let url = try await client.mcpAppAssetURL(threadID: app.sourceThreadID, machine: nil, attachmentID: app.attachmentID)
         XCTAssertEqual(url.url.scheme, "data")
     }
+
+    @MainActor
+    func testMachineScopedMessageKeepsComposerDraft() async throws {
+        let client = PreviewGoatCoreClient()
+        let detail = try await client.loadThreadDetail(threadID: "thr-ios-scaffold", machineID: nil)
+        let model = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: detail.summary.machineID, client: client)
+        await model.load()
+        model.draftText = "existing draft"
+        try await model.queueMcpAppMessage("app message")
+        XCTAssertEqual(model.draftText, "existing draft")
+        XCTAssertTrue(model.outboxEntries.contains { $0.text == "app message" })
+    }
 }
