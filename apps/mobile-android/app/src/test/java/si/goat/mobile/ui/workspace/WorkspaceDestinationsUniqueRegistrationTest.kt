@@ -4,8 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.agentawareness.registerAgentAwarenessDestinations
+import si.goat.mobile.features.cloudprojects.addproject.registerAddProjectDestinations
+import si.goat.mobile.features.cloudprojects.registerCloudProjectsDestinations
 import si.goat.mobile.features.goatbotfull.registerGoatBot
+import si.goat.mobile.features.newtask.registerNewTaskDestinations
 import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
+import si.goat.mobile.features.reviewdecisions.registerReviewDecisionsDestinations
 import si.goat.mobile.features.settingssuite.registerSettingsSuite
 import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -33,6 +38,11 @@ class WorkspaceDestinationsUniqueRegistrationTest {
             "pull requests" to names { registerPullRequestDestinations(coreClient, ThreadDraftStore()) },
             "settings" to names { registerSettingsSuite(coreClient) },
             "goat bot" to names { registerGoatBot(coreClient) },
+            "new task" to names { registerNewTaskDestinations(coreClient) },
+            "agent awareness (12G)" to names { registerAgentAwarenessDestinations(coreClient) },
+            "review and decisions (12G)" to names { registerReviewDecisionsDestinations(coreClient) },
+            "cloud and projects (12G)" to names { registerCloudProjectsDestinations(coreClient) },
+            "add project (12G)" to names { registerAddProjectDestinations(coreClient) },
         )
         lanes.forEach { (lane, routes) -> assertTrue("$lane registers no route", routes.isNotEmpty()) }
         val owners = mutableMapOf<GoatRouteName, MutableList<String>>()
@@ -64,10 +74,17 @@ class WorkspaceDestinationsUniqueRegistrationTest {
             addAll(names { registerPullRequestDestinations(coreClient, ThreadDraftStore()) })
             addAll(names { registerSettingsSuite(coreClient) })
             addAll(names { registerGoatBot(coreClient) })
+            addAll(names { registerNewTaskDestinations(coreClient) })
+            addAll(names { registerAgentAwarenessDestinations(coreClient) })
+            addAll(names { registerReviewDecisionsDestinations(coreClient) })
+            addAll(names { registerCloudProjectsDestinations(coreClient) })
+            addAll(names { registerAddProjectDestinations(coreClient) })
         }
         assertEquals(expected, all)
         assertTrue(GoatRouteName.Settings in all)
         assertTrue(GoatRouteName.GoatBot in all)
+        assertTrue(GoatRouteName.SettingsDecisionInbox in all)
+        assertTrue(GoatRouteName.SettingsProjectOverview in all)
     }
 
     private fun names(block: GoatDestinationRegistry.() -> Unit): Set<GoatRouteName> =
