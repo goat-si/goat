@@ -15,6 +15,11 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import android.content.res.Resources
 import androidx.test.core.app.ApplicationProvider
+import androidx.lifecycle.ViewModelProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatShellViewModel
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -88,6 +93,15 @@ class BotsContactSheetTest {
             }
             ui.assertShows("Android Release Bot")
             shot("populated")
+            ui.click("Open Android Release Bot, needs you")
+            val route = ViewModelProvider(activity)[GoatShellViewModel::class.java].navigation.stack.single().route
+            assertEquals(GoatRoute.GoatBot("bot-android", "host-mac-lan"), route)
+            assertTrue(route !is GoatRoute.Thread)
+            ui.assertShows("New chat")
+            shot("open-goatbot")
+            activity.onBackPressedDispatcher.onBackPressed()
+            ui.settle()
+            ui.assertShows("Android Release Bot")
             ui.click("Show more (2)")
             ui.assertShows("Show less")
             scroll(ui, 1200f)
