@@ -153,13 +153,14 @@ fun GitOverviewDestination(
     val linkedPrs = rememberRetained(retainedKey("GitOverviewLinkedPullRequests", coreClient, route.ref)) { retainedScope ->
         ThreadPullRequestsStateHolder(ref = route.ref, coreClient = coreClient, scope = retainedScope)
     }
-    LaunchedEffect(linkedPrs) { linkedPrs.load() }
     val linkedPrState by linkedPrs.uiState.collectAsState()
     val actionSnapshot by GitActionStateStore.state.collectAsState()
     val statusRevision = actionSnapshot.statusRevisions[route.ref] ?: 0L
 
     LaunchedEffect(route.ref, statusRevision) {
         controller.load(refresh = statusRevision > 0L)
+        // A git action can link or update pull requests; the linked list reloads with the status.
+        linkedPrs.load()
     }
 
     val status = uiState.status
@@ -264,6 +265,7 @@ fun GitOverviewDestination(
                             onClick = {
                                 optionsMenuOpen = false
                                 controller.load(refresh = true)
+                                linkedPrs.load()
                             },
                         )
                     }
@@ -393,7 +395,9 @@ fun GitOverviewDestination(
                     },
                 )
 
-                if (caps?.canLinkPullRequests == true) {
+                // RN GitOverviewSheet.tsx:344-350 shows Link when useLinkedPullRequestActions can link; the same holder
+                // performs the link, so its gate decides (a hidden row is better than a dialog that does nothing).
+                if (linkedPrState.canLink) {
                     val singular = stringResource(terminology.singularRes)
                     if (hasRows) DomainRowDivider()
                     hasRows = true
