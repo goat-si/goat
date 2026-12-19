@@ -95,7 +95,7 @@ class BotsContactSheetTest {
             shot("populated")
             ui.click("Open Android Release Bot, needs you")
             val route = ViewModelProvider(activity)[GoatShellViewModel::class.java].navigation.stack.single().route
-            assertEquals(GoatRoute.GoatBot("bot-android", "host-mac-lan"), route)
+            assertEquals(GoatRoute.GoatBot("bot-android", null), route)
             assertTrue(route !is GoatRoute.Thread)
             ui.assertShows("New chat")
             shot("open-goatbot")
