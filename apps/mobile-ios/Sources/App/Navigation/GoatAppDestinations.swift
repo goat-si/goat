@@ -91,11 +91,13 @@ public enum GoatAppDestinations {
         }
         // Every page this lane builds, one registration per RN route; the navigator applies RN's presentation.
         for name in settingsPages.routeNames {
+            if name == .settingsMemory && usesLiveMemory(workspace.client) { continue }
             guard let routeName = GoatRouteName(rawValue: name.rawValue) else { continue }
             registry.registerPartial(routeName) { route in
                 SettingsRouteRequest(route: route).flatMap { settingsPages.page(for: $0, onOpen: openRoute) }
             }
         }
+        registerLiveMemory(into: registry, workspace: workspace)
         registerAddEnvironment(into: registry, workspace: workspace)
         registry.registerPartial(.artifactViewer) { [weak workspace] route in
             workspace.flatMap { ArtifactViewerDestination.view(for: route, workspace: $0) }

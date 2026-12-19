@@ -8,9 +8,13 @@ extension LiveGoatCoreClient {
         method: String,
         paramsJSON: String,
         clientRequestID: String? = nil,
-        timeoutMs: UInt64 = LiveGoatCoreClient.defaultRpcTimeoutMs
+        timeoutMs: UInt64 = LiveGoatCoreClient.defaultRpcTimeoutMs,
+        expectedSocketID: String? = nil
     ) async throws -> String? {
         let socketID = try requireAttachedSocket(for: environmentID)
+        if let expectedSocketID, socketID != expectedSocketID {
+            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+        }
         let requestID = try bridge.sendRpcRequest(
             socketID: socketID,
             environmentID: environmentID,
@@ -78,6 +82,7 @@ extension LiveGoatCoreClient {
     }
 
     func connectMachineSocket(_ machine: PersistedPairedMachineRecord) throws {
+        frames.memory.clear(machine.environmentID)
         let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(
             for: machine,
             bridge: bridge,
@@ -336,6 +341,7 @@ extension LiveGoatCoreClient {
                     return (activeMatch, pendingMatch, pairedMachines[envID] != nil)
                 }
                 if wasActive {
+                    frames.memory.clear(envID, socketID: socketID)
                     frames.botSettings.cancelHostStatusWaiters(for: envID)
                     failPendingRPCs(for: envID, error: GoatCoreError.environmentOffline(environmentID: envID))
                 }
