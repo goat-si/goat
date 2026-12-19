@@ -50,4 +50,34 @@ final class GenUiFeedMountTests: XCTestCase {
         XCTAssertNotNil(cache.activeSpec(code: valid, isFinal: true))
         XCTAssertNil(cache.activeSpec(code: valid.replacingOccurrences(of: "stateKey", with: "stateKey"), isFinal: true))
     }
+
+    func testMarkdownCacheKeepsExactCardBody() throws {
+        let key = "~~~genui\n" + #"{"version":1,"cardId":"cache","root":{"type":"toggle","id":"t","stateKey":"k","label":"Test"}}"# + "\n~~~"
+        _ = MarkdownBlockParser.parseCached(key)
+        let changed = key.replacingOccurrences(of: "stateKey", with: "stateKey")
+        guard case .codeBlock(_, _, let body) = MarkdownBlockParser.parseCached(changed).first else {
+            return XCTFail("missing code block")
+        }
+        XCTAssertThrowsError(try GenUiValidator.parse(body).get())
+    }
+
+    func testStreamingBudgetSpansCommittedPrefixAndCurrentTail() {
+        let tail = ThreadStreamingTailStore()
+        tail.reset(messageID: "m", initialText: String(repeating: source + "\n~~~\n\n", count: 7))
+        tail.appendChunk("<details>\n<summary>More</summary>\n\n" + source)
+        var plan = GenUiBlockPlan(blocks: tail.renderedBlocks, lastBlockOpen: tail.isInsideOpenFence)
+        XCTAssertEqual(plan.cards.count, 8)
+        XCTAssertEqual(plan.cards.values.filter { !$0.isFinal }.count, 1)
+        tail.appendChunk("\n~~~\n\n</details>\n\n" + source + "\n~~~")
+        plan = GenUiBlockPlan(blocks: tail.renderedBlocks, lastBlockOpen: tail.isInsideOpenFence)
+        XCTAssertEqual(plan.cards.count, 8)
+        XCTAssertTrue(plan.cards.values.allSatisfy(\.isFinal))
+        XCTAssertNil(plan.cards[tail.renderedBlocks.last?.id ?? -1])
+    }
+
+    func testInlineDetailsExamplesDoNotSpendFoldDepth() {
+        let example = String(repeating: "Example: `<details>`\n", count: 9) + "`</details>`\n\n" + source + "\n~~~"
+        let plan = GenUiBlockPlan(blocks: MarkdownBlockParser.parse(example), lastBlockOpen: false)
+        XCTAssertEqual(plan.cards.count, 1)
+    }
 }
