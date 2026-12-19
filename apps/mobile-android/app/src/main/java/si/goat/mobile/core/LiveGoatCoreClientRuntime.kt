@@ -48,6 +48,7 @@ internal class LiveGoatCoreClientRuntime(
     var activeEnvironmentId: String? = null
 
     private val attachedSockets = ConcurrentHashMap<String, AttachedSocket>()
+    private val latestDial = ConcurrentHashMap<String, String>()
     private val pendingSockets = ConcurrentHashMap<String, String>()
     private val latestEpochByEnv = ConcurrentHashMap<String, Long>()
     private val connectedSocketIdsByEnv = ConcurrentHashMap<String, String>()
@@ -125,13 +126,13 @@ internal class LiveGoatCoreClientRuntime(
         if (socketId.isBlank()) return true
         val active = attachedSockets[environmentId]
         val pending = pendingSockets[environmentId]
-        if (active == null && pending == null) return true
+        if (active == null && pending == null) return !latestDial.containsKey(environmentId)
         return active?.socketId == socketId || pending == socketId
     }
 
     fun markUserDisconnected(environmentId: String) {
         reconnect.markUserDisconnected(environmentId)
-        pendingSockets.remove(environmentId)
+        pendingSockets.remove(environmentId)?.let { bridge.closePenSocket(it, 1000, "user_disconnect") }
     }
 
     fun clearUserDisconnected(environmentId: String) = reconnect.clearUserDisconnected(environmentId)
@@ -186,6 +187,7 @@ internal class LiveGoatCoreClientRuntime(
         reconnect.cancelPendingTimer(host.environmentId)
         val gen = socketGenerationCounter.getAndIncrement()
         val socketId = "pen-${host.environmentId}-$gen"
+        latestDial[host.environmentId] = socketId
         val previousPending = pendingSockets.put(host.environmentId, socketId)
         if (previousPending != null && previousPending != socketId) {
             bridge.closePenSocket(previousPending, 1000, "superseded_pending")
@@ -222,7 +224,8 @@ internal class LiveGoatCoreClientRuntime(
                 nowMs = clockMs(),
             )
         } catch (error: Throwable) {
-            pendingSockets.remove(host.environmentId, socketId)
+            if (!pendingSockets.remove(host.environmentId, socketId)) throw error
+            if (error is kotlinx.coroutines.CancellationException) throw error
             if (activeEnvironmentId == host.environmentId) {
                 workspaceFlow.update {
                     it.copy(connectionState = CoreConnectionState.Disconnected, isOffline = true)
@@ -303,6 +306,8 @@ internal class LiveGoatCoreClientRuntime(
 
     private fun markSocketConnected(envId: String, socketId: String, incomingEpoch: Long) {
         if (envId.isBlank() || socketId.isBlank()) return
+        if (latestDial.containsKey(envId) && pendingSockets[envId] != socketId &&
+            attachedSockets[envId]?.socketId != socketId) return
         val existing = attachedSockets[envId]
         val prevEpoch = latestEpochByEnv[envId] ?: 0L
         val resolvedEpoch = when {

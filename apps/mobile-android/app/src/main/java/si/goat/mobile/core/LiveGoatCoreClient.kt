@@ -472,6 +472,7 @@ class LiveGoatCoreClient(
     override fun willResignActive() { runCatching { bridge.willResignActive(clockMs()) } }
 
     override fun didEnterBackground() {
+        runtime.reconnect.setForeground(false)
         runCatching {
             bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
             bridge.quiesceAndClose(deadlineMs = 20L, nowMs = clockMs())
@@ -481,6 +482,7 @@ class LiveGoatCoreClient(
     override fun willEnterForeground() { runCatching { bridge.resumeWrites(clockMs()) } }
 
     override fun didBecomeActive() {
+        runtime.reconnect.setForeground(true)
         runCatching { bridge.resumeWrites(clockMs()); bridge.setActiveSurface(lastForegroundSurface, clockMs()) }
         runtime.retryOfflineHostsImmediately(reason = "foreground")
         runtime.scheduleDrain()

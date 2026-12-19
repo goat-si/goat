@@ -33,6 +33,29 @@ internal class LiveGoatCoreClientReconnect(
     private val reconnectJobs = ConcurrentHashMap<String, Job>()
     private val reconnectAttempts = ConcurrentHashMap<String, Int>()
 
+    @Volatile private var foreground = true
+
+    fun setForeground(active: Boolean) {
+        foreground = active
+        if (!active) reconnectJobs.keys.toList().forEach(::cancelPendingTimer)
+    }
+
+    private fun eligible(id: String) =
+        foreground && !isConnected(id) && !isRevoked(id) && !isUserDisconnected(id)
+
+    private fun retry(id: String) {
+        val host = hostLookup(id) ?: return
+        if (!eligible(id)) return
+        try {
+            reconnectHost(host)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            GoatCoreLog.w("Automatic reconnect failed")
+            scheduleBackoffIfEligible(id)
+        }
+    }
+
     fun markUserDisconnected(environmentId: String) {
         userDisconnectedEnvs.add(environmentId)
         resetBackoff(environmentId)
@@ -74,7 +97,7 @@ internal class LiveGoatCoreClientReconnect(
         reconnectJobs[environmentId]?.isActive == true
 
     fun scheduleBackoffIfEligible(environmentId: String) {
-        if (userDisconnectedEnvs.contains(environmentId) || revokedEnvs.contains(environmentId)) return
+        if (!eligible(environmentId)) return
         if (isConnected(environmentId) || hasPendingSocket(environmentId)) return
         if (hasPendingTimer(environmentId)) return
         if (hostLookup(environmentId) == null) return
@@ -94,37 +117,21 @@ internal class LiveGoatCoreClientReconnect(
             ) {
                 return@launch
             }
-            val currentHost = hostLookup(environmentId) ?: return@launch
-            GoatCoreLog.i("Auto-reconnecting Pen socket env=$environmentId attempt=$attempt delayMs=$delayMs")
-            runCatching { reconnectHost(currentHost) }
-                .onFailure { err ->
-                    GoatCoreLog.w("Auto-reconnect failed env=$environmentId attempt=$attempt", err)
-                    scheduleBackoffIfEligible(environmentId)
-                }
+            retry(environmentId)
         }
         reconnectJobs[environmentId] = job
+        if (!foreground) cancelPendingTimer(environmentId)
     }
 
     fun retryOfflineHostsImmediately(reason: String) {
-        val targets = allHostsProvider().filter { host ->
-            val envId = host.environmentId
-            !isConnected(envId) &&
-                !hasPendingSocket(envId) &&
-                !userDisconnectedEnvs.contains(envId) &&
-                !revokedEnvs.contains(envId)
-        }
+        if (!foreground) return
+        val targets = allHostsProvider().map { it.environmentId }.filter(::eligible)
         if (targets.isEmpty()) return
         GoatCoreLog.i("Immediate Pen reconnect triggered reason=$reason hosts=${targets.size}")
-        for (host in targets) {
-            resetBackoff(host.environmentId)
-            scope.launch {
-                if (isConnected(host.environmentId) || hasPendingSocket(host.environmentId)) return@launch
-                runCatching { reconnectHost(host) }
-                    .onFailure { err ->
-                        GoatCoreLog.w("Immediate reconnect failed env=${host.environmentId} reason=$reason", err)
-                        scheduleBackoffIfEligible(host.environmentId)
-                    }
-            }
+        for (id in targets) {
+            resetBackoff(id)
+            // Runtime atomically replaces the pending id before closing the superseded socket.
+            scope.launch { retry(id) }
         }
     }
 

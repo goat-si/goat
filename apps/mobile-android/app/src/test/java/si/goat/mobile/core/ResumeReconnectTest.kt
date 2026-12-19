@@ -20,6 +20,10 @@ class ResumeReconnectTest {
         try {
             reconnect.markRevoked("revoked")
             reconnect.markUserDisconnected("stopped")
+            reconnect.setForeground(false)
+            reconnect.retryOfflineHostsImmediately("network")
+            assertEquals(emptyList<String>(), dials)
+            reconnect.setForeground(true)
             reconnect.retryOfflineHostsImmediately("network")
             assertEquals(listOf("pending"), dials)
         } finally {
