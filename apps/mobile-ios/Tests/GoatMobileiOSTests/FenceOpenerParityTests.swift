@@ -81,6 +81,17 @@ final class FenceOpenerParityTests: XCTestCase {
         XCTAssertEqual(ThreadPromptLink.promptText(pair + pair), String(repeating: fenced + "\na\n", count: 2))
     }
 
+    func testOnlyValidOpenersHidePromptLinksAndImages() {
+        let ref = "[a](goat-context://v1/file/f1)"
+        for opener in ["    ```swift", "\t```swift", "```a`b"] {
+            let text = opener + "\n" + ref + "\n![out](out.png)\n```"
+            XCTAssertFalse(ThreadPromptLink.promptText(text).contains(ref), opener)
+            XCTAssertEqual(ThreadMarkdownImage.all(in: text).map(\.source), ["out.png"], opener)
+        }
+        let mixed = "```~~~\n![in](in.png)\n```info\n![still-in](in2.png)\n```\n![out](out.png)"
+        XCTAssertEqual(ThreadMarkdownImage.all(in: mixed).map(\.source), ["out.png"])
+    }
+
     func testPromptAndImageSkipLongFencedBody() {
         let marker = String(repeating: "`", count: 65_000)
         let ref = "[a](goat-context://v1/file/f1)"
