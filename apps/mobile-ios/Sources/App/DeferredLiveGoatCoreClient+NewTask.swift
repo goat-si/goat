@@ -74,4 +74,11 @@ extension DeferredLiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         }
         return try await fleet.startFleetThread(request)
     }
+
+    func openFleetMachine(environmentId: String) async throws -> [NewTaskProjectOption] {
+        guard let fleet = resolveForPenPairing() as? any GoatCoreNewTaskFleetClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "openFleetMachine")
+        }
+        return try await fleet.openFleetMachine(environmentId: environmentId)
+    }
 }

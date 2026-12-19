@@ -71,7 +71,7 @@ final class S8bDraftPersistenceTests: XCTestCase {
     func testSendClearsTheDraftAndAFailedSendRestoresIt() async {
         let store = ComposerDraftStore(fileURL: fileURL, scheduler: ManualDraftScheduler().schedule)
         let key = ComposerDraftStore.key(environmentID: "mac-studio", threadID: "thr-ios-scaffold")
-        let client = PreviewGoatCoreClient()
+        let client = PreviewGoatCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client, draftStore: store)
         await vm.load()
         vm.draftText = "ship it"

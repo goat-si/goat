@@ -57,7 +57,7 @@ final class PreviewNewTaskBacking: @unchecked Sendable {
                 ),
             ],
             modelsByEnvironment: ["mac-studio": models, "macbookpro2": models],
-            supportsAttachmentImport: false,
+            supportsAttachmentImport: true,
             maxAttachments: 10
         )
     }
@@ -155,17 +155,81 @@ extension PreviewGoatCoreClient {
 
     public func enqueueNewThread(_ request: NewTaskEnqueueRequest) async throws -> GoatThreadRef {
         if let forcedError { throw forcedError }
-        let (ref, lostAnswer) = newTask.lock.withLock { () -> (GoatThreadRef, Bool) in
-            if let existing = newTask.enqueuedByMessageID[request.messageId] { return (existing.0, false) }
+        let (ref, lostAnswer, isNew, projectTitle) = newTask.lock.withLock { () -> (GoatThreadRef, Bool, Bool, String?) in
+            if let existing = newTask.enqueuedByMessageID[request.messageId] { return (existing.0, false, false, nil) }
             let ref = GoatThreadRef(environmentId: request.environmentId, threadId: request.threadId)
             newTask.enqueuedByMessageID[request.messageId] = (ref, request)
             newTask.enqueueOrder.append(request.messageId)
             let lost = newTask.failNextEnqueueAfterCommit
             newTask.failNextEnqueueAfterCommit = false
-            return (ref, lost)
+            let title = newTask.context.projects.first {
+                $0.environmentId == request.environmentId && $0.id == request.projectId
+            }?.title
+            return (ref, lost, true, title)
         }
+        // The demo outbox delivers at once: the thread starts with the first message, so the Thread screen the draft
+        // opens loads it (keeper walk of 7e0363f550 found "Thread not found" there).
+        if isNew { startPreviewThread(request, projectTitle: projectTitle) }
         if lostAnswer { throw GoatCoreError.rpcFailure(message: "The outbox did not answer.") }
         return ref
+    }
+
+    /// Lists the started thread on the Threads tab and gives it the person's first message, as the host does once
+    /// the outbox delivers a creation (RN `threadOutboxDelivery.ts`).
+    private func startPreviewThread(_ request: NewTaskEnqueueRequest, projectTitle: String?) {
+        let title = PreviewGoatCoreClient.unsentThreadTitle(text: request.text, attachmentCount: request.attachments.count)
+        let attachmentSuffix = request.attachments.isEmpty
+            ? ""
+            : "\n\nAttachments: " + request.attachments.map(\.fileName).joined(separator: ", ")
+        lock.withLock {
+            guard !snapshot.threads.contains(where: { $0.id == request.threadId }) else { return }
+            let machineName = snapshot.machines.first { $0.id == request.environmentId }?.name ?? request.environmentId
+            let summary = ThreadSummary(
+                id: request.threadId,
+                title: title,
+                projectName: projectTitle ?? "",
+                machineName: machineName,
+                previewText: "",
+                runState: ThreadListStatus.working.runState,
+                unreadCount: 0,
+                isPinned: false,
+                isArchived: false,
+                isOwnedAgent: true,
+                machineID: request.environmentId,
+                status: .working,
+                projectID: request.projectId,
+                projectTitle: projectTitle,
+                projectWorkspaceRoot: request.cwd,
+                updatedAt: request.createdAt
+            )
+            snapshot = copySnapshot(threads: [summary] + snapshot.threads)
+            composerConfigByThreadID[request.threadId] = request.configuration
+            messagesByThreadID[request.threadId] = [
+                ThreadMessageItem(
+                    id: "msg-\(request.messageId)",
+                    role: .user,
+                    authorLabel: "You",
+                    body: request.text.trimmingCharacters(in: .whitespacesAndNewlines) + attachmentSuffix,
+                    timestampLabel: "",
+                    isStreaming: false,
+                    createdAt: request.createdAt,
+                    updatedAt: request.createdAt
+                ),
+            ]
+        }
+    }
+
+    /// RN `deriveUnsentThreadTitle` (`lib/projectThreadStartTurn.ts:91-108`, `threadTitle.ts:13-31`): the prompt with
+    /// its whitespace collapsed, at most 72 characters, or the attachment count for an attachment-only start.
+    static func unsentThreadTitle(text: String, attachmentCount: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty && attachmentCount > 0 {
+            return attachmentCount == 1 ? "1 attachment" : "\(attachmentCount) attachments"
+        }
+        let collapsed = trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ").precomposedStringWithCanonicalMapping
+        let title = collapsed.isEmpty ? "New thread" : collapsed
+        guard title.count > 72 else { return title }
+        return String(title.prefix(69)).trimmingCharacters(in: .whitespaces) + "..."
     }
 
     public func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef? {
