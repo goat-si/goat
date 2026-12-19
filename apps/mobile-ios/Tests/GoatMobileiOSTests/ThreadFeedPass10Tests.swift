@@ -14,7 +14,7 @@ final class ThreadFeedPass10Tests: XCTestCase {
             item: feedItem, runID: "run-1", createdAt: created, updatedAt: created.addingTimeInterval(42), attachmentCount: 2
         ))])
         let source = ThreadFeedSourceResolver.resolve(feed: feed, messages: [latest], isStreamingActive: false).source
-        guard case .message(let message) = try XCTUnwrap(source.entries.first) else { throw XCTSkip("not a message") }
+        guard case .message(let message) = try XCTUnwrap(source.entries.first) else { XCTFail("the entry is not a message"); throw CancellationError() }
         return message
     }
 

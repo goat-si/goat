@@ -35,8 +35,15 @@ public struct AddEnvironmentView: View {
                     .padding(.bottom, 36)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: viewModel.advancedExpanded) { _, expanded in
-                if expanded { withAnimation { proxy.scrollTo(AddEnvironmentContent.manualAnchor, anchor: .bottom) } }
+            .onChange(of: viewModel.scrollRequest) { _, request in
+                guard let request else { return }
+                switch request.target {
+                case .pairingCard:
+                    dismissKeyboard()
+                    withAnimation { proxy.scrollTo(AddEnvironmentContent.topAnchor, anchor: .top) }
+                case .manualInput:
+                    withAnimation { proxy.scrollTo(AddEnvironmentContent.manualAnchor, anchor: .bottom) }
+                }
             }
         }
         .background(palette.screen.color.ignoresSafeArea())
@@ -96,10 +103,18 @@ public struct AddEnvironmentView: View {
         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
         #endif
     }
+
+    /// RN `Keyboard.dismiss()` at the start of `revealPairingCardAtTop`.
+    private func dismissKeyboard() {
+        #if canImport(UIKit) && !os(macOS)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
 }
 
 /// The screen's sections in RN order. Split from the container so headless renders can draw it without a scroll view.
 struct AddEnvironmentContent: View {
+    static let topAnchor = "pairing-top"
     static let manualAnchor = "pairing-advanced"
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PairingViewModel
@@ -109,6 +124,11 @@ struct AddEnvironmentContent: View {
         VStack(alignment: .leading, spacing: 26) {
             IncomingPenLinkCard(viewModel: viewModel)
             PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
+            if let accountCard = viewModel.accountCard {
+                CloudAccountCardView(viewModel: accountCard)
+                    .disabled(viewModel.accountCardDisabled)
+                    .opacity(viewModel.accountCardDisabled ? 0.6 : 1)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
                 hint(viewModel.scanHint)
@@ -116,7 +136,9 @@ struct AddEnvironmentContent: View {
                     hint(PairingCopy.cameraOnlyOnTap)
                 }
                 hint(PairingCopy.tailscaleNote)
-                hint(PairingCopy.noAccountNote)
+                if viewModel.showsNoAccountNote {
+                    hint(PairingCopy.noAccountNote)
+                }
             }
             PairedMachinesSection(viewModel: viewModel)
             if let diagnosis = viewModel.diagnosis {
@@ -135,6 +157,7 @@ struct AddEnvironmentContent: View {
             PairingManualSection(viewModel: viewModel)
                 .id(Self.manualAnchor)
         }
+        .id(Self.topAnchor)
     }
 
     private func hint(_ text: String) -> some View {
