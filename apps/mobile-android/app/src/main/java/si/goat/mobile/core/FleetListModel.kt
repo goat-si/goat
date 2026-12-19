@@ -92,8 +92,8 @@ fun buildFleetSwitcherListItems(
     }
 }
 
-/** RN features/fleet/fleetModel.ts:75-97. Host summaries expose only online/offline presence. */
+/** RN features/fleet/fleetModel.ts:75-97. A missing status derives from host presence. */
 fun WorkspaceSnapshot.fleetMachines(): List<FleetMachine> = hosts.map {
-    FleetMachine(it.id, it.name, if (it.isOnline) FleetStatus.ONLINE else FleetStatus.OFFLINE,
+    FleetMachine(it.id, it.name, it.fleetStatus ?: if (it.isOnline) FleetStatus.ONLINE else FleetStatus.OFFLINE,
         waitingCount = it.waitingCount, runningCount = it.runningCount, displayUrl = it.endpointSummary)
 }

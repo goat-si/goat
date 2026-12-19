@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -104,8 +105,9 @@ fun FleetSwitcherSheet(
                             val status = when (machine.status) { FleetStatus.ONLINE -> stringResource(R.string.fleet_online); FleetStatus.CONNECTING -> stringResource(R.string.fleet_connecting); FleetStatus.SLEEPING -> stringResource(R.string.fleet_sleeping); FleetStatus.OFFLINE -> stringResource(R.string.fleet_offline); FleetStatus.SWITCHED_OFF -> stringResource(R.string.fleet_switched_off); FleetStatus.ERROR -> stringResource(R.string.fleet_error) }
                             val meta = when { machine.waitingCount > 0 -> stringResource(R.string.fleet_needs_count, machine.waitingCount); machine.runningCount > 0 -> stringResource(R.string.fleet_working_count, status, machine.runningCount); else -> status }
                             val dot = when { machine.waitingCount > 0 || machine.status == FleetStatus.CONNECTING -> colors.attention; machine.status == FleetStatus.ONLINE -> colors.statusOnline; machine.status == FleetStatus.ERROR -> colors.danger; else -> colors.foregroundMuted }
-                            val label = if (machines.size >= 2 && machine.id == hubId) "${machine.label}  ${stringResource(R.string.fleet_hub)}" else machine.label
-                            FleetMachineRow(label, meta, dot, selectedId == machine.id,
+                            val hubLabel = if (machines.size >= 2 && machine.id == hubId) stringResource(R.string.fleet_hub) else null
+                            val metaColor = when { machine.waitingCount > 0 -> colors.attention; machine.status == FleetStatus.ERROR -> colors.danger; else -> colors.foregroundMuted }
+                            FleetMachineRow(machine.label, meta, dot, selectedId == machine.id, hubLabel = hubLabel, metaColor = metaColor,
                                 onSelect = { onSelect(machine.id); close() }, pinned = item.pinned,
                                 pinLabel = if (onTogglePin == null) null else if (item.pinned) stringResource(R.string.fleet_unpin, machine.label) else stringResource(R.string.fleet_pin, machine.label),
                                 onTogglePin = onTogglePin?.let { toggle -> { toggle(machine.id) } })
@@ -115,7 +117,7 @@ fun FleetSwitcherSheet(
             }
             HorizontalDivider()
             Button(onClick = { close(); onPair() }, modifier = Modifier.fillMaxWidth().padding(8.dp), shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary)) { Text(stringResource(R.string.fleet_pair)) }
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary)) { Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.fleet_pair)) }
         }
     }
 }

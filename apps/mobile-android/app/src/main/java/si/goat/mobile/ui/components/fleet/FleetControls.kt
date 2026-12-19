@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.components.fleet
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +28,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.ui.theme.GoatTheme
 
@@ -70,7 +73,8 @@ internal fun FleetFilterPill(label: String, count: Int, active: Boolean, onClick
 /** RN features/fleet/FleetSwitcherSheet.tsx:146-257. */
 @Composable
 internal fun FleetMachineRow(label: String, meta: String, dot: androidx.compose.ui.graphics.Color, isSelected: Boolean,
-    onSelect: () -> Unit, pinLabel: String? = null, pinned: Boolean = false, onTogglePin: (() -> Unit)? = null) {
+    onSelect: () -> Unit, pinLabel: String? = null, pinned: Boolean = false, onTogglePin: (() -> Unit)? = null,
+    hubLabel: String? = null, metaColor: androidx.compose.ui.graphics.Color = GoatTheme.colors.foregroundMuted) {
     val colors = GoatTheme.colors
     Row(Modifier.fillMaxWidth().background(if (isSelected) colors.secondarySurface else colors.screen), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onSelect)
@@ -79,13 +83,23 @@ internal fun FleetMachineRow(label: String, meta: String, dot: androidx.compose.
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(10.dp).clip(CircleShape).background(dot))
             Column(Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground, maxLines = 1)
-                Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (hubLabel != null) Text(hubLabel, Modifier.clip(CircleShape).background(colors.groupedCard).padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, color = colors.foregroundMuted, maxLines = 1)
+                }
+                Text(meta, style = MaterialTheme.typography.bodySmall, color = metaColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (isSelected) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = colors.foreground)
         }
         if (pinLabel != null && onTogglePin != null) IconButton(onClick = onTogglePin, modifier = Modifier.semantics { selected = pinned }) {
-            Icon(Icons.Outlined.PushPin, pinLabel, Modifier.size(18.dp), tint = if (pinned) colors.foreground else colors.foregroundMuted)
+            val tint = if (pinned) colors.foreground else colors.foregroundMuted
+            Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.PushPin, pinLabel, Modifier.size(18.dp), tint = tint)
+                if (pinned) Canvas(Modifier.size(18.dp)) {
+                    drawLine(colors.screen, Offset(2.dp.toPx(), 2.dp.toPx()), Offset(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()), strokeWidth = 3.dp.toPx())
+                    drawLine(tint, Offset(2.dp.toPx(), 2.dp.toPx()), Offset(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()), strokeWidth = 1.5.dp.toPx())
+                }
+            }
         }
     }
 }

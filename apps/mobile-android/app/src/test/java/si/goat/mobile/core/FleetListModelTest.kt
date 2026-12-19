@@ -22,4 +22,14 @@ class FleetListModelTest {
         assertEquals(listOf("all_machines", "section:pinned", "pinned:off", "section:recent", "recent:on", "section:all", "all:off", "all:conn", "all:on", "all:ask"), items.map { it.key })
         assertEquals(listOf("search:ask"), buildFleetSwitcherListItems(machines, query = "ask", includeAllOption = true).map { it.key })
     }
+    @Test fun hostFleetStatusPreservesAllSixStatesAndDefaultsToPresence() {
+        val host = HostConnectionSummary("id", "Mac", ConnectionRouteKind.DIRECT_LAN, "", false, true)
+        fun snapshot(host: HostConnectionSummary) = WorkspaceSnapshot(CoreConnectionState.Disconnected, null, "G", 0, emptyList(), emptyList(), emptyList(), emptyList(), hosts = listOf(host))
+        FleetStatus.entries.forEach { status ->
+            val snapshot = snapshot(host.copy(fleetStatus = status))
+            assertEquals(status, snapshot.fleetMachines().single().status)
+        }
+        assertEquals(FleetStatus.ONLINE, snapshot(host).fleetMachines().single().status)
+        assertEquals(FleetStatus.OFFLINE, snapshot(host.copy(isOnline = false)).fleetMachines().single().status)
+    }
 }
