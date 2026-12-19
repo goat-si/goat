@@ -121,4 +121,10 @@
     <string name="library_rn_179ef651bab441c9" formatted="false">{count} Dateien</string>
     <string name="library_rn_04b4bb600ed315d4" formatted="false">{count} Speicherdateien</string>
     <string name="library_rn_40e550b2e0295749" formatted="false">„{text}“ hat sich geändert, während du geschrieben hast. Deine neue Formulierung:</string>
+    <string name="library_rn_817047065121ef0c" formatted="false">Artefakte</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">Artefakte liegen auf deiner Maschine</string>
+    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Artefakte durchsuchen</string>
+    <string name="library_rn_b10e0ade06466967" formatted="false">Artefakte nach Titel filtern</string>
+    <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">Artefakte sind für diese Maschine nicht verfügbar.</string>
+    <string name="library_rn_e64bb3c15cedadda" formatted="false">Kopple eine Maschine, um die Seiten, Diagramme und Berichte zu lesen, die deine Agenten dort gespeichert haben.</string>
 </resources>

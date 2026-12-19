@@ -7,7 +7,7 @@ import si.goat.mobile.core.LibraryProject
 class LibraryRulesTest {
     @Test fun defaultAndSearchFollowSelectedSegment() {
         val state = LibrarySearchState()
-        assertEquals(listOf(LibrarySegment.FILES, LibrarySegment.MEMORY), LibrarySegment.entries)
+        assertEquals(listOf(LibrarySegment.FILES, LibrarySegment.MEMORY, LibrarySegment.ARTIFACTS), LibrarySegment.entries)
         assertEquals(LibrarySegment.MEMORY, state.segment)
         assertEquals("Filter memory files", state.placeholder)
         state.toggleSearch()

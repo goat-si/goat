@@ -121,4 +121,10 @@
     <string name="library_rn_179ef651bab441c9" formatted="false">{count} files</string>
     <string name="library_rn_04b4bb600ed315d4" formatted="false">{count} memory files</string>
     <string name="library_rn_40e550b2e0295749" formatted="false">“{text}” changed while you wrote. Your new wording:</string>
+    <string name="library_rn_817047065121ef0c" formatted="false">Artifacts</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">Artifacts live on your machine</string>
+    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Search artifacts</string>
+    <string name="library_rn_b10e0ade06466967" formatted="false">Filter artifacts by title</string>
+    <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">Artifacts are not available for this machine.</string>
+    <string name="library_rn_e64bb3c15cedadda" formatted="false">Pair a machine to read the pages, diagrams and reports your agents saved there.</string>
 </resources>

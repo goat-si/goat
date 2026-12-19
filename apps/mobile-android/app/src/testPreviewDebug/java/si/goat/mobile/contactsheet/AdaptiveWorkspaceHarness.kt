@@ -140,6 +140,9 @@ internal class AdaptiveWorkspaceHarness(
                 coreClient = client,
                 search = remember { LibrarySearchState() },
                 onOpenPairing = {},
+                onOpenArtifact = { environmentId, machine, artifactId, actions ->
+                    navigator.navigate(si.goat.mobile.features.artifacts.artifactViewerRoute(environmentId, machine, artifactId, showActions = actions))
+                },
             )
             WorkspaceTab.THREADS -> Unit
         }

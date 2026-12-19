@@ -53,7 +53,7 @@ class LibraryContactSheetTest {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     Column {
                         LibraryTabHeaderTrailing(search)
-                        LibraryScreen(coreClient = client, search = search, onOpenPairing = {})
+                        LibraryScreen(coreClient = client, search = search, onOpenPairing = {}, onOpenArtifact = { _, _, _, _ -> })
                     }
                 }
             }

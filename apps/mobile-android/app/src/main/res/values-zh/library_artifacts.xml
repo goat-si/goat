@@ -121,4 +121,10 @@
     <string name="library_rn_179ef651bab441c9" formatted="false">{count} 个文件</string>
     <string name="library_rn_04b4bb600ed315d4" formatted="false">{count} 个记忆文件</string>
     <string name="library_rn_40e550b2e0295749" formatted="false">在您编辑期间“{text}”已发生变化。您的新表述：</string>
+    <string name="library_rn_817047065121ef0c" formatted="false">产物</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">产物保存在你的机器上</string>
+    <string name="library_rn_a06bcf36fb37b91d" formatted="false">搜索产物</string>
+    <string name="library_rn_b10e0ade06466967" formatted="false">按标题筛选产物</string>
+    <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">此机器的产物不可用。</string>
+    <string name="library_rn_e64bb3c15cedadda" formatted="false">配对一台机器，即可阅读你的代理在那里保存的页面、图表和报告。</string>
 </resources>

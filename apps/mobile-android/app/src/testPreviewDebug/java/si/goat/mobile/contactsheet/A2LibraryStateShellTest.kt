@@ -42,6 +42,7 @@ class A2LibraryStateShellTest {
                 val pairUi = ComposeWindowDriver(pairHost.clock)
                 pairUi.settle(); pairUi.click("Library"); pairUi.click("Files"); pairUi.assertShows("Pair a machine to browse files")
                 shot(pairUi, "files-pair", dark)
+                pairUi.click("Artifacts"); pairUi.assertShows("Artifacts live on your machine")
             } finally { pairHost.dispose(); pair.pause().stop().destroy() }
         }
     }

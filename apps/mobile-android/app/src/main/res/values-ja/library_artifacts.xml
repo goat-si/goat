@@ -121,4 +121,10 @@
     <string name="library_rn_179ef651bab441c9" formatted="false">{count} ファイル</string>
     <string name="library_rn_04b4bb600ed315d4" formatted="false">{count} 件のメモリファイル</string>
     <string name="library_rn_40e550b2e0295749" formatted="false">入力中に「{text}」が変更されました。新しい表現:</string>
+    <string name="library_rn_817047065121ef0c" formatted="false">アーティファクト</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">アーティファクトはあなたのマシンにあります</string>
+    <string name="library_rn_a06bcf36fb37b91d" formatted="false">アーティファクトを検索</string>
+    <string name="library_rn_b10e0ade06466967" formatted="false">タイトルでアーティファクトを絞り込む</string>
+    <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">このマシンではアーティファクトを利用できません。</string>
+    <string name="library_rn_e64bb3c15cedadda" formatted="false">マシンをペアリングすると、エージェントがそこに保存したページ、図、レポートを読めます。</string>
 </resources>

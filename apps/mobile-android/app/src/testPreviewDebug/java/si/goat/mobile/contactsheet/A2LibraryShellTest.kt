@@ -52,6 +52,13 @@ class A2LibraryShellTest {
                     activity.onBackPressedDispatcher.onBackPressed(); ui.settle()
                     ui.click("Files"); ui.assertShows("goat2"); ui.assertShows("Search GOAT Bot's files"); shot("files")
                     ui.click("Filter library"); ui.assertShows("Filter projects by name or path"); shot("filter")
+                    ui.click("Filter library")
+                    ui.click("Artifacts")
+                    ui.assertShows("Release readiness report")
+                    shot("artifacts")
+                    ui.click("Open Release readiness report")
+                    ui.assertShows("of 3")
+                    shot("artifact-viewer")
                 } finally {
                     controller.pause().stop().destroy()
                 }

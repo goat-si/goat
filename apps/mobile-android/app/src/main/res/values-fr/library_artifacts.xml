@@ -121,4 +121,10 @@
     <string name="library_rn_179ef651bab441c9" formatted="false">{count} fichiers</string>
     <string name="library_rn_04b4bb600ed315d4" formatted="false">{count} fichiers mémoire</string>
     <string name="library_rn_40e550b2e0295749" formatted="false">« {text} » a changé pendant que vous écriviez. Votre nouvelle formulation :</string>
+    <string name="library_rn_817047065121ef0c" formatted="false">Artefacts</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">Les artefacts sont stockés sur votre machine</string>
+    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Rechercher des artefacts</string>
+    <string name="library_rn_b10e0ade06466967" formatted="false">Filtrer les artefacts par titre</string>
+    <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">Les artefacts ne sont pas disponibles pour cette machine.</string>
+    <string name="library_rn_e64bb3c15cedadda" formatted="false">Associez une machine pour lire les pages, diagrammes et rapports que vos agents y ont enregistrés.</string>
 </resources>

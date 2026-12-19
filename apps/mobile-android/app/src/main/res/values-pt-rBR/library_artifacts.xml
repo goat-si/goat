@@ -121,4 +121,10 @@
     <string name="library_rn_179ef651bab441c9" formatted="false">{count} arquivos</string>
     <string name="library_rn_04b4bb600ed315d4" formatted="false">{count} arquivos de memória</string>
     <string name="library_rn_40e550b2e0295749" formatted="false">“{text}” mudou enquanto você escrevia. Sua nova redação:</string>
+    <string name="library_rn_817047065121ef0c" formatted="false">Artefatos</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">Os artefatos ficam na sua máquina</string>
+    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Pesquisar artefatos</string>
+    <string name="library_rn_b10e0ade06466967" formatted="false">Filtrar artefatos por título</string>
+    <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">Os artefatos não estão disponíveis para esta máquina.</string>
+    <string name="library_rn_e64bb3c15cedadda" formatted="false">Pareie uma máquina para ler as páginas, diagramas e relatórios que seus agentes salvaram lá.</string>
 </resources>

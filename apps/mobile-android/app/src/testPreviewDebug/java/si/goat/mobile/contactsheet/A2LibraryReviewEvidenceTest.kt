@@ -47,6 +47,7 @@ class A2LibraryReviewEvidenceTest {
                 val ui = ComposeWindowDriver(remote.clock); ui.settle(); ui.click("Library"); ui.click("Files")
                 ui.assertShows("Remote preview"); ui.assertShows("Files are not available for this machine.")
                 shot(ui, "remote-selected", dark)
+                ui.click("Artifacts"); ui.assertShows("Artifacts are not available for this machine.")
             } finally { remote.dispose(); controller.pause().stop().destroy() }
 
         }

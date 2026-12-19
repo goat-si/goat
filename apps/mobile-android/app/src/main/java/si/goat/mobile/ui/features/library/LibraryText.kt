@@ -14,6 +14,9 @@ internal fun libraryText(english: String): String {
         "All" -> R.string.library_rn_045741aa62df51f8
         "All bots" -> R.string.library_rn_b0308ee4fec094fa
         "All memory" -> R.string.library_rn_85337a8f34354a48
+        "Artifacts" -> R.string.library_rn_817047065121ef0c
+        "Artifacts live on your machine" -> R.string.library_rn_a050f678e33cd9b5
+        "Artifacts are not available for this machine." -> R.string.library_rn_e3fcb9e22b8fd16d
         "Artifacts you open while connected stay readable here offline." -> R.string.library_rn_6f4688ccf252a697
         "Ask to change" -> R.string.library_rn_e8a964f0f4075d9d
         "Ask to forget" -> R.string.library_rn_bd6a35d33bac10f7
@@ -45,6 +48,7 @@ internal fun libraryText(english: String): String {
         "Files are not available for this machine." -> R.string.library_rn_5aec39a4f29af9f7
         "Fill message" -> R.string.library_rn_08a45c3604bb4bbc
         "Filter library" -> R.string.library_rn_e1c705f72a9e64f9
+        "Filter artifacts by title" -> R.string.library_rn_b10e0ade06466967
         "Filter memory files" -> R.string.library_rn_77e91b75b4c4bb98
         "Filter projects by name or path" -> R.string.library_rn_f0a7952b06406d21
         "Hide replaced notes" -> R.string.library_rn_b2e5b53847468b52
@@ -86,6 +90,7 @@ internal fun libraryText(english: String): String {
         "Pair a machine to browse files" -> R.string.library_rn_78d53cd4d2eb32e1
         "Pair a machine to view workspace folders and machine memory." -> R.string.library_rn_cffa34c4e597c358
         "Pair machine" -> R.string.library_rn_54f2774b81174152
+        "Pair a machine to read the pages, diagrams and reports your agents saved there." -> R.string.library_rn_e64bb3c15cedadda
         "Pending" -> R.string.library_rn_353b08f4363dbb2c
         "People & Orgs" -> R.string.library_rn_604c0a3435c69c5a
         "Pinned" -> R.string.library_rn_8cf699ae75fd8067
@@ -109,6 +114,7 @@ internal fun libraryText(english: String): String {
         "Scan pairing QR code" -> R.string.library_rn_c08e133553116463
         "Scan your desktop QR code to inspect workspace folders and files from your phone." -> R.string.library_rn_6808a1aa26da6220
         "Search memory" -> R.string.library_rn_3cc30b3af2b72eb4
+        "Search artifacts" -> R.string.library_rn_a06bcf36fb37b91d
         "Search projects" -> R.string.library_rn_165511761be2855c
         "Share" -> R.string.library_rn_15d8ad64ebd578a1
         "Show replaced notes ({count})" -> R.string.library_rn_d295e8ca21981897

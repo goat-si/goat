@@ -121,4 +121,10 @@
     <string name="library_rn_179ef651bab441c9" formatted="false">Файлов: {count}</string>
     <string name="library_rn_04b4bb600ed315d4" formatted="false">Файлов памяти: {count}</string>
     <string name="library_rn_40e550b2e0295749" formatted="false">«{text}» изменилась, пока вы писали. Ваша новая формулировка:</string>
+    <string name="library_rn_817047065121ef0c" formatted="false">Артефакты</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">Артефакты хранятся на вашей машине</string>
+    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Поиск артефактов</string>
+    <string name="library_rn_b10e0ade06466967" formatted="false">Фильтр артефактов по названию</string>
+    <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">Артефакты недоступны для этой машины.</string>
+    <string name="library_rn_e64bb3c15cedadda" formatted="false">Подключите машину, чтобы читать страницы, диаграммы и отчёты, сохранённые там вашими агентами.</string>
 </resources>

@@ -135,7 +135,7 @@ class MemoryContactSheetTest {
         val search = LibrarySearchState()
         try {
             controller.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
-                LibraryScreen(client, search, onOpenPairing = {})
+                LibraryScreen(client, search, onOpenPairing = {}, onOpenArtifact = { _, _, _, _ -> })
             } } }
             val ui = ComposeWindowDriver(); ui.settle()
             ui.assertShows("Memory is managed on Mac Studio")
