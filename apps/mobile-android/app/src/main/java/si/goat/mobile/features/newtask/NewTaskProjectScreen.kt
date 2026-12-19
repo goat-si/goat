@@ -95,7 +95,7 @@ fun NewTaskProjectScreen(route: GoatRoute.NewTaskProject, coreClient: GoatCoreCl
             title = "Choose project",
             onBack = { navigator.goBack() },
             actions = if (canAddProject) {
-                listOf(NewTaskHeaderAction(Icons.Rounded.Add, "Add project") { navigator.push(GoatRoute.AddProject) })
+                listOf(NewTaskHeaderAction(Icons.Rounded.Add, "Add project") { navigator.push(GoatRoute.AddProject()) })
             } else {
                 emptyList()
             },
@@ -190,7 +190,7 @@ private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, nav
         )
         // RN Android: Add new project with a ready machine, else the hub entry (NewTaskRouteScreen.tsx:575-590).
         val (label, target) = if (catalog.hasReadyEnvironment) {
-            "Add new project" to GoatRoute.AddProject.takeIf { canAddProject }
+            "Add new project" to GoatRoute.AddProject().takeIf { canAddProject }
         } else {
             val hasHub = catalog.environments.isNotEmpty()
             (if (hasHub) "Change hub" else "Connect hub") to

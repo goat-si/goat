@@ -4,6 +4,21 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatRouteParams
+
+/**
+ * Builds the `AddProject` route, passing [environmentId] when a machine is selected so
+ * [AddProjectSourceScreen] seeds its active machine from the caller instead of falling back to the
+ * first connected host (RN: `NewTaskRouteScreen.tsx:322-350`, `AddProjectScreen.tsx:129-170`).
+ */
+fun addProjectRoute(environmentId: String? = null): GoatRoute.AddProject {
+    val id = environmentId?.takeIf { it.isNotBlank() }
+    return if (id != null) {
+        GoatRoute.AddProject(GoatRouteParams(mapOf(AddProjectRouteKeys.ENVIRONMENT_ID to id)))
+    } else {
+        GoatRoute.AddProject()
+    }
+}
 
 /**
  * Registers all five RN Add Project routes on [GoatDestinationRegistry] (row U7-25):
@@ -17,8 +32,11 @@ import si.goat.mobile.navigation.GoatRouteName
  * `registerAddProjectDestinations(coreClient)`
  */
 internal fun GoatDestinationRegistry.registerAddProjectDestinations(coreClient: GoatCoreClient) {
-    register(GoatRouteName.AddProject) {
-        AddProjectSourceScreen(coreClient = coreClient)
+    register(GoatRouteName.AddProject) { route ->
+        AddProjectSourceScreen(
+            coreClient = coreClient,
+            requestedEnvironmentId = (route as GoatRoute.AddProject).params[AddProjectRouteKeys.ENVIRONMENT_ID],
+        )
     }
     register(GoatRouteName.AddProjectRepository) { route ->
         AddProjectRepositoryScreen(

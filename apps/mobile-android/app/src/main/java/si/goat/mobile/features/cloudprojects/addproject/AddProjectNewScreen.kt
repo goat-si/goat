@@ -333,7 +333,7 @@ fun AddProjectNewScreen(
                             if (navigator.stack.size > 1) {
                                 navigator.goBack()
                             } else if (navigator.canOpen(GoatRouteName.AddProject)) {
-                                navigator.replace(GoatRoute.AddProject)
+                                navigator.replace(GoatRoute.AddProject())
                             }
                         },
                     )

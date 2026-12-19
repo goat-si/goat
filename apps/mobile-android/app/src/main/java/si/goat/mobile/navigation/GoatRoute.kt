@@ -45,7 +45,7 @@ sealed class GoatRoute(val name: GoatRouteName) {
     ) : GoatRoute(GoatRouteName.NewTaskProject)
     data object NewTaskEnvironment : GoatRoute(GoatRouteName.NewTaskEnvironment)
     data object NewTaskBranch : GoatRoute(GoatRouteName.NewTaskBranch)
-    data object AddProject : GoatRoute(GoatRouteName.AddProject)
+    data class AddProject(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProject)
     data class AddProjectRepository(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProjectRepository)
     data class AddProjectDestination(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProjectDestination)
     data class AddProjectLocal(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProjectLocal)

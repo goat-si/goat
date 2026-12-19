@@ -96,7 +96,7 @@ class Wave12GAddProjectN4Test {
         val draft = GoatThreadDraft(requestId = "r1")
         navigator.push(GoatRoute.Thread(GoatThreadTarget.Draft(draft)))
         navigator.push(GoatRoute.NewTaskProject())
-        navigator.push(GoatRoute.AddProject)
+        navigator.push(GoatRoute.AddProject())
         navigator.push(GoatRoute.AddProjectLocal())
 
         assertEquals(
@@ -106,13 +106,13 @@ class Wave12GAddProjectN4Test {
 
         val savedNav = GoatNavigator(GoatNavigationState(), registry, onUnregisteredRoute = {})
         savedNav.push(GoatRoute.NewTaskProject(params = GoatRouteParams(mapOf("draftId" to "new-task:saved"))))
-        savedNav.push(GoatRoute.AddProject)
+        savedNav.push(GoatRoute.AddProject())
         savedNav.push(GoatRoute.AddProjectLocal())
         assertEquals("new-task:saved", chooserDraftKey(savedNav.stack) { null })
 
         val directNav = GoatNavigator(GoatNavigationState(), registry, onUnregisteredRoute = {})
         directNav.push(GoatRoute.Thread(GoatThreadTarget.Draft(draft)))
-        directNav.push(GoatRoute.AddProject)
+        directNav.push(GoatRoute.AddProject())
         directNav.push(GoatRoute.AddProjectLocal())
         assertNull(chooserDraftKey(directNav.stack) { "r1" })
     }
@@ -485,7 +485,7 @@ class Wave12GAddProjectN4Test {
 
         val navigator = GoatNavigator(GoatNavigationState(), registry, onUnregisteredRoute = {})
         navigator.push(GoatRoute.NewTaskProject())
-        navigator.push(GoatRoute.AddProject)
+        navigator.push(GoatRoute.AddProject())
         navigator.push(GoatRoute.AddProjectLocal())
         val origin = navigator.stack.last()
         val coordinator = AddProjectCreationCoordinator(fakeCore, navigator, flowStore) { title, msg ->
@@ -533,7 +533,7 @@ class Wave12GAddProjectN4Test {
 
         // 3. Stale route guard: pop & push new AddProjectLocal before projection finishes -> must NOT navigate
         val nav2 = GoatNavigator(GoatNavigationState(), registry, onUnregisteredRoute = {})
-        nav2.push(GoatRoute.AddProject)
+        nav2.push(GoatRoute.AddProject())
         nav2.push(GoatRoute.AddProjectLocal())
         val staleOrigin = nav2.stack.last()
         fakeCore.existing = emptyList()
@@ -569,7 +569,7 @@ class Wave12GAddProjectN4Test {
         }
         assertFalse(navigator.canOpen(GoatRouteName.ConnectionsNew))
 
-        assertTrue(navigator.push(GoatRoute.AddProject))
+        assertTrue(navigator.push(GoatRoute.AddProject()))
         assertTrue(navigator.push(GoatRoute.AddProjectRepository(GoatRouteParams(mapOf("environmentId" to "env-mbp", "source" to "github")))))
         assertTrue(navigator.push(GoatRoute.AddProjectDestination(GoatRouteParams(mapOf("environmentId" to "env-mbp", "remoteUrl" to "https://github.com/goat-si/goat.git")))))
         assertTrue(navigator.goBack())
