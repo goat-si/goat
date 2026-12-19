@@ -69,19 +69,20 @@ fun LibraryScreen(
     val revision = fleetState.selectionRevision
     var pickerOpen by remember { mutableStateOf(false) }
     var selectionVersion by remember { mutableIntStateOf(0) }
-    val activeId = remember(hosts, sharedId, revision, selectionVersion, remoteMachines) {
-        selection.resolve(sharedId ?: hosts.firstOrNull { it.isActive }?.id, revision, hosts.map { it.id }, remoteMachines.keys)
+    val activity = workspace.threads.groupBy { it.environmentId }.mapValues { (_, threads) -> threads.maxOf { it.updatedEpochMs } }
+    val machines = (workspace.fleetMachines() + remoteMachines.map { (id, name) -> FleetMachine(id, name, FleetStatus.OFFLINE) })
+        .sortedWith(compareByDescending<FleetMachine> { it.status == FleetStatus.ONLINE }
+            .thenBy { if (it.waitingCount > 0) 0 else if (it.status == FleetStatus.ONLINE) 1 else 2 }
+            .thenByDescending { activity[it.id] ?: 0L }.thenBy { it.label.lowercase() }.thenBy { it.id })
+    val activeId = remember(hosts, machines, sharedId, revision, selectionVersion, remoteMachines) {
+        val orderedHostIds = machines.map { it.id }.filter { id -> hosts.any { it.id == id } }
+        selection.resolve(sharedId, revision, orderedHostIds, remoteMachines.keys)
     }
     val host = hosts.firstOrNull { it.id == activeId }
     val remoteName = activeId?.let { remoteMachines[it] }
     val machineProjects = projects.filter { it.environmentId == activeId }
     val filtered = filterLibraryProjects(machineProjects, current.query)
     if (pickerOpen) {
-        val activity = workspace.threads.groupBy { it.environmentId }.mapValues { (_, threads) -> threads.maxOf { it.updatedEpochMs } }
-        val machines = (workspace.fleetMachines() + remoteMachines.map { (id, name) -> FleetMachine(id, name, FleetStatus.OFFLINE) })
-            .sortedWith(compareByDescending<FleetMachine> { it.status == FleetStatus.ONLINE }
-                .thenBy { if (it.waitingCount > 0) 0 else if (it.status == FleetStatus.ONLINE) 1 else 2 }
-                .thenByDescending { activity[it.id] ?: 0L }.thenBy { it.label.lowercase() }.thenBy { it.id })
         FleetSwitcherSheet(machines = machines, onClose = { pickerOpen = false }, onSelect = { id ->
             if (id != null) {
                 val browsable = hosts.any { it.id == id }

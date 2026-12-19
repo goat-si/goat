@@ -39,6 +39,32 @@ class LibraryNavigationGateTest {
         finally { host.dispose(); controller.pause().stop().destroy() }
     }
 
+    @Test fun allMachinesUsesSavedLibraryChoice() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = context.getSharedPreferences("library", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("goat.library.machine.v1", "host-cc03-ts").commit()
+        try {
+            render(PreviewGoatCoreClient(), false, FleetSelectionStore(InMemoryFleetKeyValueStore())) { ui, _ ->
+                ui.assertShows("cc-03 (Linux Builder)")
+            }
+        } finally { prefs.edit().clear().commit() }
+    }
+
+    @Test fun allMachinesFallsBackToOnlineMachineBeforeOfflineActiveHost() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = context.getSharedPreferences("library", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val preview = PreviewGoatCoreClient()
+        val snapshot = preview.workspace.value
+        val hosts = snapshot.hosts.mapIndexed { index, host -> host.copy(isOnline = index == 1, isActive = index == 0) }
+        val client = object : GoatCoreClient by preview {
+            override val workspace = MutableStateFlow(snapshot.copy(hosts = hosts))
+        }
+        render(client, false, FleetSelectionStore(InMemoryFleetKeyValueStore())) { ui, _ ->
+            ui.assertShows("cc-03 (Linux Builder)")
+        }
+    }
+
     @Test fun sharedRemoteSelectionStaysSelectedInDestination() {
         val fleet = FleetSelectionStore(InMemoryFleetKeyValueStore()).apply { select("remote-preview") }
         render(PreviewGoatCoreClient(), false, fleet) { ui, _ ->
