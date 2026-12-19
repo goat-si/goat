@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import androidx.activity.compose.BackHandler
 import si.goat.mobile.core.pairing.ConnectHubIntent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -10,12 +11,15 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,42 +39,94 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { if (state.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
     val colors = GoatTheme.colors
-    var scopeOpen by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(false) }
+    val searching = SettingsHubSearchBar.isSearching(searchExpanded, state.query)
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val closeSearch: () -> Unit = {
+        val closed = SettingsHubSearchBar.close(SettingsHubSearchBarState(searchExpanded, state.query))
+        searchExpanded = closed.expanded
+        if (state.query.isNotEmpty()) viewModel.setQuery(closed.query)
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+    BackHandler(enabled = searching) { closeSearch() }
     val dock = LocalSettingsWorkspaceDock.current
     val showsBack = settingsHubShowsBack(dock)
     val bottomInsets = if (dock.visible) Modifier else Modifier.navigationBarsPadding()
     Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).then(bottomInsets).imePadding()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = GoatTokens.HeaderRowHeight).padding(start = if (showsBack) 0.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (showsBack) {
-                IconButton(onClick = actions.back) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+        if (searching) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatTokens.HeaderRowHeight)
+                    .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(
+                    onClick = closeSearch,
+                    modifier = Modifier.sizeIn(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = SettingsHubSearchBar.CLOSE_A11Y,
+                        tint = colors.foreground,
+                    )
                 }
+                GoatSearchField(
+                    query = state.query,
+                    placeholder = SettingsHubSearchBar.SEARCH_A11Y,
+                    onQueryChange = viewModel::setQuery,
+                    modifier = Modifier.weight(1f),
+                    autoFocus = true,
+                )
             }
-            Text("Settings", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, color = colors.foreground)
-            Box {
-                IconButton(onClick = { scopeOpen = true }) { Icon(Icons.Outlined.FilterList, contentDescription = "Filter settings environments and projects") }
-                val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
-                DropdownMenu(expanded = scopeOpen, onDismissRequest = { scopeOpen = false }) {
-                    Text(SettingsScopeFilter.MENU_TITLE, Modifier.padding(16.dp), style = MaterialTheme.typography.labelLarge)
-                    if (snapshot != null) {
-                        val ids = snapshot.environments.map { it.id }.toSet()
-                        Text(SettingsScopeFilter.environmentsActionTitle(state.scope.selectedEnvironmentIds?.size, ids.size), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelLarge)
-                        DropdownMenuItem(text = { Text("All environments") }, onClick = { viewModel.setScope(state.scope.copy(selectedEnvironmentIds = null)) })
-                        snapshot.environments.forEach { env ->
-                            val selected = state.scope.selectedEnvironmentIds ?: ids
-                            DropdownMenuItem(text = { Text((if (env.id in selected) "✓ " else "") + env.label) }, onClick = {
-                                val next = if (env.id in selected) selected - env.id else selected + env.id
-                                viewModel.setScope(SettingsScopeFilter.select(state.scope, next, ids))
-                            })
-                        }
-                        Text(SettingsScopeFilter.projectTitle(state.scope.selectedProjectKey, snapshot.projectGroups), Modifier.padding(16.dp), style = MaterialTheme.typography.labelLarge)
-                        DropdownMenuItem(text = { Text("All projects") }, onClick = { viewModel.setScope(state.scope.copy(selectedProjectKey = null)); scopeOpen = false })
-                        snapshot.projectGroups.forEach { project -> DropdownMenuItem(text = { Text(SettingsScopeFilter.projectTitle(project.key, snapshot.projectGroups)) }, onClick = { viewModel.setScope(state.scope.copy(selectedProjectKey = project.key)); scopeOpen = false }) }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatTokens.HeaderRowHeight)
+                    .padding(start = if (showsBack) 0.dp else GoatTokens.HeaderEdgePadding, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showsBack) {
+                    IconButton(
+                        onClick = actions.back,
+                        modifier = Modifier.sizeIn(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Back",
+                            tint = colors.foreground,
+                        )
                     }
                 }
+                Text(
+                    "Settings",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(
+                    onClick = {
+                        searchExpanded = SettingsHubSearchBar.open(
+                            SettingsHubSearchBarState(searchExpanded, state.query),
+                        ).expanded
+                    },
+                    modifier = Modifier.sizeIn(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget),
+                ) {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = SettingsHubSearchBar.SEARCH_A11Y,
+                        tint = colors.foreground,
+                    )
+                }
+                SettingsScopeMenuButton(viewModel = viewModel, state = state)
             }
         }
-        GoatSearchField(state.query, "Search settings", viewModel::setQuery, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
         when (val load = state.loadState) {
             SettingsSuiteLoadState.Idle, SettingsSuiteLoadState.Loading -> Column(Modifier.padding(16.dp)) { CircularProgressIndicator(); Text("Loading settings", style = MaterialTheme.typography.bodyMedium) }
             is SettingsSuiteLoadState.Failed -> Column(Modifier.padding(16.dp)) { Text("Could not load settings", style = MaterialTheme.typography.titleMedium); Text(load.message, style = MaterialTheme.typography.bodyMedium); TextButton(onClick = { viewModel.load() }) { Text("Retry") } }
