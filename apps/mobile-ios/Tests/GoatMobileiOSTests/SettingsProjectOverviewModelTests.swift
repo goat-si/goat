@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import GoatMobileiOSCore
 
-private final class StubProjectOverviewClient: GoatCoreClientProtocol, @unchecked Sendable {
+final class StubProjectOverviewClient: GoatCoreClientProtocol, @unchecked Sendable {
     private let lock = NSLock()
     var snapshot: SettingsProjectOverviewSnapshot
     var actionsFiles: [String: SettingsProjectFileResult] = [:]
@@ -14,6 +14,7 @@ private final class StubProjectOverviewClient: GoatCoreClientProtocol, @unchecke
     var failDeleteProjectID: String?
     var failDraftClear = false
     var failActionsUpdate = false
+    var onUpdateStart: (@Sendable (String, String, SettingsProjectOverviewMemberUpdate) async -> Void)?
     var onDeleteStart: (@Sendable (String, String) async -> Void)?
 
     init(snapshot: SettingsProjectOverviewSnapshot) {
@@ -31,10 +32,11 @@ private final class StubProjectOverviewClient: GoatCoreClientProtocol, @unchecke
         projectID: String,
         update: SettingsProjectOverviewMemberUpdate
     ) async throws {
-        let shouldFail = lock.withLock { () -> Bool in
+        let (shouldFail, hook) = lock.withLock { () -> (Bool, (@Sendable (String, String, SettingsProjectOverviewMemberUpdate) async -> Void)?) in
             updateCalls.append((environmentID, projectID, update))
-            return failUpdateProjectID == projectID
+            return (failUpdateProjectID == projectID, onUpdateStart)
         }
+        if let hook { await hook(environmentID, projectID, update) }
         if shouldFail {
             throw GoatCoreError.rpcFailure(message: "Update rejected")
         }
@@ -170,7 +172,7 @@ private final class StubProjectOverviewClient: GoatCoreClientProtocol, @unchecke
     func setThreadPullRequestWatch(thread: GoatThreadRef, url: String, watching: Bool) async throws -> ThreadGitStatusSnapshot { throw unattached("setThreadPullRequestWatch") }
 }
 
-private actor RemovalGate {
+actor RemovalGate {
     private var startedContinuation: CheckedContinuation<Void, Never>?
     private var releaseContinuation: CheckedContinuation<Void, Never>?
     private var started = false
