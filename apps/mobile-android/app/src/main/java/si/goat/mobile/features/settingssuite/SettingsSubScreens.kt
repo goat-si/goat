@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -91,6 +93,47 @@ fun SettingsSubScreen(
                 }
             }
         }
+        when (val body = settingsSubScreenBody(state)) {
+            SettingsSubScreenBody.Loading -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator()
+                Text("Loading settings", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            }
+            is SettingsSubScreenBody.Failed -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Could not load settings", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                Text(body.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                TextButton(onClick = { viewModel.load() }) { Text("Retry") }
+            }
+            SettingsSubScreenBody.Ready -> SettingsSubScreenContent(route, page, viewModel, state, actions)
+        }
+    }
+    state.pendingConfirmation?.let { SettingsConfirmationDialog(viewModel, it) }
+}
+
+/**
+ * What a Settings page draws under its header. Before the snapshot loads it shows the Settings list's loading
+ * and error-with-Retry states (SettingsHubScreen), never a blank page (pass-7 N8-202).
+ */
+internal sealed interface SettingsSubScreenBody {
+    data object Loading : SettingsSubScreenBody
+    data class Failed(val message: String) : SettingsSubScreenBody
+    data object Ready : SettingsSubScreenBody
+}
+
+internal fun settingsSubScreenBody(state: SettingsSuiteUiState): SettingsSubScreenBody = when (val load = state.loadState) {
+    SettingsSuiteLoadState.Idle, SettingsSuiteLoadState.Loading -> SettingsSubScreenBody.Loading
+    is SettingsSuiteLoadState.Failed -> SettingsSubScreenBody.Failed(load.message)
+    is SettingsSuiteLoadState.Loaded -> SettingsSubScreenBody.Ready
+}
+
+@Composable
+private fun SettingsSubScreenContent(
+    route: SettingsRoute,
+    page: SettingsPage?,
+    viewModel: SettingsSuiteViewModel,
+    state: SettingsSuiteUiState,
+    actions: SettingsActions,
+) {
+    run {
         if (route == SettingsRoute.ACCOUNT_DELETE) {
             // RN goes back after a completed deletion; leave once per completion seen on this page.
             val seen = remember { state.deletionCompletions }
@@ -102,7 +145,6 @@ fun SettingsSubScreen(
             page?.let { SettingsPageContent(it, viewModel, actions) }
         }
     }
-    state.pendingConfirmation?.let { SettingsConfirmationDialog(viewModel, it) }
 }
 
 @Composable

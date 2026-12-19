@@ -5,8 +5,13 @@ import org.junit.Test
 import org.junit.Assert.assertTrue
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.settingssuite.SettingsEnvironment
+import si.goat.mobile.features.settingssuite.SettingsSubScreenBody
+import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
+import si.goat.mobile.features.settingssuite.SettingsSuiteLoadState
+import si.goat.mobile.features.settingssuite.SettingsSuiteUiState
 import si.goat.mobile.features.settingssuite.registerSettingsSuite
 import si.goat.mobile.features.settingssuite.settingsActions
+import si.goat.mobile.features.settingssuite.settingsSubScreenBody
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -43,5 +48,16 @@ class Wave12F3Pass7Test {
         // SettingsEnvironmentDetailRouteScreen.tsx:368 Add connection route.
         assertEquals(mapOf("routeFor" to "env-build"), paramsOf(SettingsTarget.PairMachine(routeFor = "env-build")))
         assertEquals(ConnectHubIntent.ADD_SERVER, PAIR_ANOTHER_MACHINE_TARGET.intent)
+    }
+
+    @Test
+    fun n8202SubPagesShowLoadingAndAnErrorWithRetryUntilTheSnapshotLoads() {
+        val loading = SettingsSuiteUiState(loadState = SettingsSuiteLoadState.Loading)
+        assertEquals(SettingsSubScreenBody.Loading, settingsSubScreenBody(loading))
+        assertEquals(SettingsSubScreenBody.Loading, settingsSubScreenBody(SettingsSuiteUiState()))
+        val failed = SettingsSuiteUiState(loadState = SettingsSuiteLoadState.Failed("Not attached"))
+        assertEquals(SettingsSubScreenBody.Failed("Not attached"), settingsSubScreenBody(failed))
+        val loaded = SettingsSuiteUiState(loadState = SettingsSuiteLoadState.Loaded(SettingsSuiteFixtures.snapshot()))
+        assertEquals(SettingsSubScreenBody.Ready, settingsSubScreenBody(loaded))
     }
 }
