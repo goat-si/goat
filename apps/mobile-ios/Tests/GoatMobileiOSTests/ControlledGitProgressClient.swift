@@ -9,10 +9,16 @@ final class ControlledGitProgressClient: GoatCoreClientProtocol, @unchecked Send
     private var statusContinuation: CheckedContinuation<ThreadGitStatusSnapshot, any Error>?
     private var shouldSuspendNextStatusLoad = false
     private var _statusResult: Result<ThreadGitStatusSnapshot, any Error>?
+    private var _chromeProjectID: String?
 
     var statusResult: Result<ThreadGitStatusSnapshot, any Error>? {
         get { lock.withLock { _statusResult } }
         set { lock.withLock { _statusResult = newValue } }
+    }
+
+    var chromeProjectID: String? {
+        get { lock.withLock { _chromeProjectID } }
+        set { lock.withLock { _chromeProjectID = newValue } }
     }
 
     var hasPendingAction: Bool { lock.withLock { actionContinuation != nil } }
@@ -43,6 +49,22 @@ final class ControlledGitProgressClient: GoatCoreClientProtocol, @unchecked Send
         }
         guard let result = statusResult else { throw unused() }
         return try result.get()
+    }
+
+    func loadThreadChrome(threadID: String) async throws -> ThreadChromeSnapshot {
+        ThreadChromeSnapshot(threadID: threadID, projectId: chromeProjectID)
+    }
+
+    func loadThreadReview(thread: GoatThreadRef) async throws -> ThreadReviewSnapshot {
+        let status = try? statusResult?.get()
+        return ThreadReviewSnapshot(
+            thread: thread,
+            sections: [],
+            pendingReviewCommentCount: 0,
+            isEnvironmentConnected: true,
+            environmentLabel: thread.environmentId,
+            gitStatus: status
+        )
     }
 
     func runThreadGitAction(thread: GoatThreadRef, input: ThreadGitActionRequest) async throws -> ThreadGitActionOutcome {

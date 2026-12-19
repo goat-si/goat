@@ -16,6 +16,9 @@ public struct NewTaskProjectScreen: View {
     @State private var isShowingFolderPrompt = false
     @State private var folderPathInput = ""
     @State private var isStartingLocation = false
+    /// The fleet machine this picker was opened for (`NewTaskFlowStore.takeProjectPickerMachine()`).
+    @State private var machineScope: String?
+    @State private var tookMachineScope = false
     @FocusState private var isSearchFocused: Bool
 
     public init(
@@ -42,7 +45,8 @@ public struct NewTaskProjectScreen: View {
             activeEnvironmentId: flow.activeRecord?.environmentId,
             defaultMachine: defaultMachine,
             searchText: searchText,
-            hasAddProjectHandler: onAddProject != nil
+            hasAddProjectHandler: onAddProject != nil,
+            machineScope: machineScope
         )
     }
 
@@ -114,6 +118,11 @@ public struct NewTaskProjectScreen: View {
                     .accessibilityLabel("Add project")
                 }
             }
+        }
+        .onAppear {
+            guard !tookMachineScope else { return }
+            tookMachineScope = true
+            machineScope = flow.takeProjectPickerMachine()
         }
         .task {
             await flow.reloadIfNeeded()

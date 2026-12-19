@@ -16,171 +16,12 @@ final class PreviewReviewAndGitBacking: @unchecked Sendable {
         seedPullRequestDemoThreads()
     }
 
-    func status(for threadId: String) -> ThreadGitStatusSnapshot {
-        statusByThread[threadId] ?? Self.sampleDirtyGitStatus()
-    }
-
     func branches(for threadId: String) -> [ThreadGitBranchEntry] {
         branchesByThread[threadId] ?? Self.sampleBranches()
     }
 
     func reviewSections(for threadId: String) -> [ThreadReviewSectionPayload] {
         reviewSectionsByThread[threadId] ?? Self.sampleReviewSections()
-    }
-
-    static func sampleDirtyGitStatus() -> ThreadGitStatusSnapshot {
-        ThreadGitStatusSnapshot(
-            isRepo: true,
-            refName: "feat/ios-review-git",
-            isDefaultRef: false,
-            hasPrimaryRemote: true,
-            hasUpstream: true,
-            hasWorkingTreeChanges: true,
-            workingTreeFiles: [
-                ThreadGitWorkingTreeFile(path: "Sources/Features/Review/ThreadReviewScreen.swift", insertions: 14, deletions: 4),
-                ThreadGitWorkingTreeFile(path: "Tests/GoatMobileiOSTests/ThreadReviewTests.swift", insertions: 18, deletions: 0),
-            ],
-            aheadCount: 1,
-            behindCount: 0,
-            aheadOfDefaultCount: 2,
-            pr: nil,
-            sourceControlProviderKind: .github,
-            worktreePath: "/Users/dev/goat/worktrees/feat-ios-review-git",
-            capabilities: ThreadGitCapabilities()
-        )
-    }
-
-    static func sampleCleanMainNoOriginStatus() -> ThreadGitStatusSnapshot {
-        ThreadGitStatusSnapshot(
-            isRepo: true,
-            refName: "main",
-            isDefaultRef: true,
-            hasPrimaryRemote: false,
-            hasUpstream: false,
-            hasWorkingTreeChanges: false,
-            workingTreeFiles: [],
-            aheadCount: 0,
-            behindCount: 0,
-            aheadOfDefaultCount: 0,
-            pr: nil,
-            sourceControlProviderKind: .github,
-            worktreePath: nil,
-            capabilities: ThreadGitCapabilities()
-        )
-    }
-
-    static func sampleBranches() -> [ThreadGitBranchEntry] {
-        [
-            ThreadGitBranchEntry(
-                name: "feat/ios-review-git",
-                current: true,
-                isDefault: false,
-                isRemote: false,
-                worktreePath: "/Users/dev/goat/worktrees/feat-ios-review-git"
-            ),
-            ThreadGitBranchEntry(
-                name: "main",
-                current: false,
-                isDefault: true,
-                isRemote: false,
-                worktreePath: nil
-            ),
-            ThreadGitBranchEntry(
-                name: "feat/other-worktree",
-                current: false,
-                isDefault: false,
-                isRemote: false,
-                worktreePath: "/Users/dev/goat/worktrees/other"
-            ),
-            ThreadGitBranchEntry(
-                name: "fix/composer-drafts",
-                current: false,
-                isDefault: false,
-                isRemote: false,
-                worktreePath: nil
-            ),
-        ]
-    }
-
-    static func sampleReviewSections() -> [ThreadReviewSectionPayload] {
-        let samplePatch = """
-        diff --git a/Sources/Features/Review/ThreadReviewScreen.swift b/Sources/Features/Review/ThreadReviewScreen.swift
-        index 1111111..2222222 100644
-        --- a/Sources/Features/Review/ThreadReviewScreen.swift
-        +++ b/Sources/Features/Review/ThreadReviewScreen.swift
-        @@ -12,6 +12,9 @@ public struct ThreadReviewScreen: View {
-             let ref: GoatThreadRef
-             @State private var viewModel: ThreadReviewViewModel
-        -    let legacyTitle = "Diff Viewer"
-        +    var headerTitle: String {
-        +        viewModel.selectedSection?.title ?? "Review changes"
-        +    }
-             public var body: some View {
-                 content
-             }
-        diff --git a/Tests/GoatMobileiOSTests/ThreadReviewTests.swift b/Tests/GoatMobileiOSTests/ThreadReviewTests.swift
-        new file mode 100644
-        index 0000000..3333333
-        --- /dev/null
-        +++ b/Tests/GoatMobileiOSTests/ThreadReviewTests.swift
-        @@ -0,0 +1,5 @@
-        +import XCTest
-        +
-        +final class ThreadReviewTests: XCTestCase {
-        +    func testEmptyStateMatchesRN() {}
-        +}
-        """
-
-        let turnPatch = """
-        diff --git a/Sources/Features/Review/ThreadReviewScreen.swift b/Sources/Features/Review/ThreadReviewScreen.swift
-        index 1111111..2222222 100644
-        --- a/Sources/Features/Review/ThreadReviewScreen.swift
-        +++ b/Sources/Features/Review/ThreadReviewScreen.swift
-        @@ -12,4 +12,6 @@ public struct ThreadReviewScreen: View {
-             let ref: GoatThreadRef
-        -    let legacyTitle = "Diff Viewer"
-        +    var headerTitle: String {
-        +        viewModel.selectedSection?.title ?? "Review changes"
-        +    }
-         }
-        """
-
-        return [
-            ThreadReviewSectionPayload(
-                id: "turn:2",
-                kind: .turn,
-                title: "Turn 2",
-                subtitle: "1 file changed",
-                diff: turnPatch,
-                diffHash: "turn-2-hash"
-            ),
-            ThreadReviewSectionPayload(
-                id: "git:branch-range",
-                kind: .branchRange,
-                title: "Changes",
-                subtitle: "main ... feat/ios-review-git",
-                diff: samplePatch,
-                diffHash: "branch-range-hash",
-                files: [
-                    ThreadReviewFileStat(path: "Sources/Features/Review/ThreadReviewScreen.swift", additions: 3, deletions: 1),
-                    ThreadReviewFileStat(path: "Tests/GoatMobileiOSTests/ThreadReviewTests.swift", additions: 5, deletions: 0),
-                ],
-                baseRef: "main",
-                headRef: "feat/ios-review-git"
-            ),
-            ThreadReviewSectionPayload(
-                id: "git:working-tree",
-                kind: .workingTree,
-                title: "Working tree",
-                subtitle: "Staged, unstaged, and untracked files",
-                diff: samplePatch,
-                diffHash: "working-tree-hash",
-                files: [
-                    ThreadReviewFileStat(path: "Sources/Features/Review/ThreadReviewScreen.swift", additions: 3, deletions: 1),
-                    ThreadReviewFileStat(path: "Tests/GoatMobileiOSTests/ThreadReviewTests.swift", additions: 5, deletions: 0),
-                ]
-            ),
-        ]
     }
 }
 
@@ -209,11 +50,32 @@ extension PreviewGoatCoreClient {
         }
     }
 
+    func resolvedPreviewProjectIDUnsafe(for threadID: String) -> String? {
+        let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values)
+        guard let projectID = allThreads.first(where: { $0.id == threadID })?.projectID,
+              !projectID.isEmpty else {
+            return nil
+        }
+        return projectID
+    }
+
+    func previewGitStatusUnsafe(for threadID: String) -> ThreadGitStatusSnapshot {
+        if let stored = reviewAndGit.statusByThread[threadID] {
+            return stored
+        }
+        let threadProjectID = resolvedPreviewProjectIDUnsafe(for: threadID)
+        let repo = threadProjectID == PreviewGoatCoreFixtures.penProjectID ? "goat-si/pen" : "goat-si/goat"
+        return PreviewReviewAndGitBacking.sampleUnseededGitStatus(
+            projectId: threadProjectID,
+            repository: repo
+        )
+    }
+
     public func loadThreadReview(thread: GoatThreadRef) async throws -> ThreadReviewSnapshot {
         try checkForcedError()
         return lock.withLock {
             let offline = simulateOfflineForThreadIDsUnsafe.contains(thread.threadId)
-            let status = reviewAndGit.status(for: thread.threadId)
+            let status = previewGitStatusUnsafe(for: thread.threadId)
             let comments = reviewAndGit.appendedReviewCommentsByThread[thread.threadId] ?? []
             return ThreadReviewSnapshot(
                 thread: thread,
@@ -254,7 +116,7 @@ extension PreviewGoatCoreClient {
     public func loadThreadGitStatus(thread: GoatThreadRef) async throws -> ThreadGitStatusSnapshot {
         try checkForcedError()
         return lock.withLock {
-            reviewAndGit.status(for: thread.threadId)
+            previewGitStatusUnsafe(for: thread.threadId)
         }
     }
 
@@ -276,7 +138,7 @@ extension PreviewGoatCoreClient {
     ) async throws -> ThreadGitActionOutcome {
         try await previewGitActionPause()
         return try lock.withLock {
-            let current = reviewAndGit.status(for: thread.threadId)
+            let current = previewGitStatusUnsafe(for: thread.threadId)
             guard current.capabilities.canWriteSourceControl else {
                 throw GoatCoreError.rpcFailure(message: "This connection cannot change source control.")
             }
@@ -294,6 +156,11 @@ extension PreviewGoatCoreClient {
             var aheadOfDefault = current.aheadOfDefaultCount ?? current.aheadCount
             var pr = current.pr
             var hasUpstream = current.hasUpstream
+            var linkedPRs = current.linkedPullRequests
+            let resolvedProjectID = current.projectId ?? resolvedPreviewProjectIDUnsafe(for: thread.threadId)
+            let resolvedRepo = current.repository ?? "goat-si/goat"
+            let prAdditions = current.workingTreeFiles.reduce(0) { $0 + $1.insertions }
+            let prDeletions = current.workingTreeFiles.reduce(0) { $0 + $1.deletions }
 
             switch input.action {
             case .commit:
@@ -311,11 +178,20 @@ extension PreviewGoatCoreClient {
             case .createPR:
                 ahead = 0
                 hasUpstream = true
-                pr = ThreadGitPullRequestInfo(
+                let createdPR = ThreadGitPullRequestInfo(
                     number: 6599,
                     state: "open",
-                    url: "https://github.com/goat-si/goat/pull/6599",
-                    title: input.commitMessage ?? "Updates on \(refName ?? "branch")"
+                    url: "https://github.com/\(resolvedRepo)/pull/6599",
+                    title: input.commitMessage ?? "Updates on \(refName ?? "branch")",
+                    repository: resolvedRepo,
+                    projectId: resolvedProjectID
+                )
+                pr = createdPR
+                linkedPRs = reviewAndGit.linkingCreatedPullRequest(
+                    createdPR,
+                    additions: prAdditions,
+                    deletions: prDeletions,
+                    to: linkedPRs
                 )
             case .commitPush:
                 remainingFiles = []
@@ -327,11 +203,20 @@ extension PreviewGoatCoreClient {
                 ahead = 0
                 aheadOfDefault += 1
                 hasUpstream = true
-                pr = ThreadGitPullRequestInfo(
+                let createdPR = ThreadGitPullRequestInfo(
                     number: 6599,
                     state: "open",
-                    url: "https://github.com/goat-si/goat/pull/6599",
-                    title: input.commitMessage ?? "Updates on \(refName ?? "branch")"
+                    url: "https://github.com/\(resolvedRepo)/pull/6599",
+                    title: input.commitMessage ?? "Updates on \(refName ?? "branch")",
+                    repository: resolvedRepo,
+                    projectId: resolvedProjectID
+                )
+                pr = createdPR
+                linkedPRs = reviewAndGit.linkingCreatedPullRequest(
+                    createdPR,
+                    additions: prAdditions,
+                    deletions: prDeletions,
+                    to: linkedPRs
                 )
             }
 
@@ -344,7 +229,10 @@ extension PreviewGoatCoreClient {
                 aheadCount: ahead,
                 behindCount: current.behindCount,
                 aheadOfDefaultCount: aheadOfDefault,
-                pr: pr
+                pr: pr,
+                projectId: resolvedProjectID,
+                repository: resolvedRepo,
+                linkedPullRequests: linkedPRs
             )
             reviewAndGit.statusByThread[thread.threadId] = updated
             return ThreadGitActionOutcome(summary: Self.previewGitToastTitle(input.action, hadPullRequest: current.pr != nil), updatedStatus: updated, prURL: Self.previewGitResultPRURL(input.action, pr: pr))
@@ -354,12 +242,13 @@ extension PreviewGoatCoreClient {
     public func pullThreadGitBranch(thread: GoatThreadRef) async throws -> ThreadGitActionOutcome {
         try await previewGitActionPause()
         return lock.withLock {
-            let current = reviewAndGit.status(for: thread.threadId)
+            let current = previewGitStatusUnsafe(for: thread.threadId)
             let updated = reviewAndGit.updatingStatus(
                 current,
                 refName: current.refName,
                 isDefaultRef: current.isDefaultRef,
                 hasUpstream: current.hasUpstream,
+                hasWorkingTreeChanges: current.hasWorkingTreeChanges,
                 workingTreeFiles: current.workingTreeFiles,
                 aheadCount: current.aheadCount,
                 behindCount: 0,
@@ -377,7 +266,7 @@ extension PreviewGoatCoreClient {
     ) async throws -> ThreadGitStatusSnapshot {
         try checkForcedError()
         return lock.withLock {
-            let current = reviewAndGit.status(for: thread.threadId)
+            let current = previewGitStatusUnsafe(for: thread.threadId)
             var branches = reviewAndGit.branches(for: thread.threadId).map {
                 ThreadGitBranchEntry(
                     name: $0.name,
@@ -421,7 +310,7 @@ extension PreviewGoatCoreClient {
     ) async throws -> ThreadGitStatusSnapshot {
         try checkForcedError()
         return lock.withLock {
-            let current = reviewAndGit.status(for: thread.threadId)
+            let current = previewGitStatusUnsafe(for: thread.threadId)
             let branches = reviewAndGit.branches(for: thread.threadId).map { entry in
                 let isTarget = entry.name == branchName
                 return ThreadGitBranchEntry(
@@ -457,7 +346,7 @@ extension PreviewGoatCoreClient {
     ) async throws -> ThreadGitStatusSnapshot {
         try checkForcedError()
         return lock.withLock {
-            let current = reviewAndGit.status(for: thread.threadId)
+            let current = previewGitStatusUnsafe(for: thread.threadId)
             let newPath = "/Users/dev/goat/worktrees/\(input.newBranch.replacingOccurrences(of: "/", with: "-"))"
             var branches = reviewAndGit.branches(for: thread.threadId).map {
                 ThreadGitBranchEntry(
@@ -500,7 +389,7 @@ extension PreviewGoatCoreClient {
     public func linkThreadPullRequest(thread: GoatThreadRef, reference: String) async throws -> ThreadGitStatusSnapshot {
         try checkForcedError()
         return lock.withLock {
-            let current = reviewAndGit.status(for: thread.threadId)
+            let current = previewGitStatusUnsafe(for: thread.threadId)
             let repo = current.repository ?? "goat-si/goat"
             let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
             let parsed = ThreadGitPullRequestRouting.parseChangeRequestURL(trimmed)
@@ -532,7 +421,7 @@ extension PreviewGoatCoreClient {
     public func unlinkThreadPullRequest(thread: GoatThreadRef, url: String) async throws -> ThreadGitStatusSnapshot {
         try checkForcedError()
         return lock.withLock {
-            let current = reviewAndGit.status(for: thread.threadId)
+            let current = previewGitStatusUnsafe(for: thread.threadId)
             let links = current.linkedPullRequests.filter { $0.url != url }
             let updated = Self.replacingLinkedPullRequests(links, in: current)
             reviewAndGit.statusByThread[thread.threadId] = updated
@@ -547,7 +436,7 @@ extension PreviewGoatCoreClient {
     ) async throws -> ThreadGitStatusSnapshot {
         try checkForcedError()
         return lock.withLock {
-            let current = reviewAndGit.status(for: thread.threadId)
+            let current = previewGitStatusUnsafe(for: thread.threadId)
             let links = current.linkedPullRequests.map { link -> ThreadGitLinkedPullRequest in
                 guard link.url == url else { return link }
                 return ThreadGitLinkedPullRequest(

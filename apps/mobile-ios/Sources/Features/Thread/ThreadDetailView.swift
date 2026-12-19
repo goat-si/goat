@@ -41,9 +41,15 @@ public struct ThreadDetailView: View {
     public var body: some View {
         ThreadComposerColumn {
             feedBody
-                // RN handleFeedTouchStart/End (ThreadDetailScreen.tsx:1393-1405): a tap on the feed, not a scroll,
-                // closes the keyboard; links and buttons in the feed still get their tap.
-                .simultaneousGesture(TapGesture().onEnded { viewModel.requestKeyboardDismissal() })
+                // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
+                // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
+                // their keyboard; links and buttons in the feed still get their tap. On iOS a UIKit recognizer, because
+                // SwiftUI's tap does not fire over the feed's selectable text views (pass 11 P11T-04).
+                #if canImport(UIKit)
+                .background(ThreadFeedTapRecognizer { viewModel.requestComposerBlur() })
+                #else
+                .simultaneousGesture(TapGesture().onEnded { viewModel.requestComposerBlur() })
+                #endif
                 // RN floats the working control over the feed above the composer and insets the list by its
                 // coverage (`ThreadDetailScreen.tsx:1603-1665`); the feed scrolls under the band.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -58,6 +64,7 @@ public struct ThreadDetailView: View {
                         onOpenStatus: openBackgroundWork,
                         onWidth: { floatingWidth = $0 }
                     )
+                    .threadFeedTapExcluded()
                 }
                 .overlay(alignment: .top) {
                     findBar
@@ -91,6 +98,9 @@ public struct ThreadDetailView: View {
             // feed (ThreadQueuedMessages), so many long ones never take this capped slot from the feed.
             ThreadPendingRequestsView(viewModel: viewModel)
         } composer: {
+            // RN hides the composer slot while a question is pending; its card takes the answer
+            // (ThreadDetailScreen.tsx:944-947, ComposerSlot.tsx:31-43 display none). The bar stays mounted, so its draft,
+            // alerts and draft flush keep working; an approval alone keeps 'Decline with a message'.
             // Composer hooks (P8B1-03, P8B1-11). Media Studio comes from the composer's own navigator read (#6652);
             // Status, Fork and Clear stay nil until their screens and client calls exist, which hides their rows.
             ThreadComposerBarView(
@@ -98,14 +108,19 @@ public struct ThreadDetailView: View {
                 onOpenBoard: composerBoardOpener,
                 onOpenSideChat: sideChatOpener
             ) {
-                // RN ThreadDetailScreen.tsx:1319-1333: follow the end, close the keyboard, then scroll on the next turn so
-                // the scroll does not freeze the keyboard inset.
+                // RN ThreadDetailScreen.tsx:1319-1333: follow the end, close the keyboard, then scroll on the next
+                // turn so the scroll does not freeze the keyboard inset.
                 viewModel.markJumpedToBottom()
                 viewModel.requestKeyboardDismissal()
                 Task { @MainActor in
                     await Task.yield()
                     scrolledMessageID = viewModel.messages.last?.id
                 }
+            }
+            .threadComposerSlotHidden(viewModel.isComposerSlotHidden)
+            // A question that arrives while the composer is focused takes its keyboard away with it.
+            .onChange(of: viewModel.isComposerSlotHidden) { _, hidden in
+                if hidden { viewModel.requestComposerBlur() }
             }
         }
         .onChange(of: viewModel.keyboardDismissRequests) { _, _ in
@@ -393,6 +408,7 @@ public struct ThreadDetailView: View {
                     : nil,
                 onClose: { chrome.closeFind() }
             )
+            .threadFeedTapExcluded()
             .padding(.horizontal, 12)
             .padding(.top, 8)
         }

@@ -60,6 +60,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         bridge: any NativeClientBridgeProtocol,
         identity: GoatAppIdentity = .current(),
         machineStore: NativePairedMachineStore? = nil,
+        localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)? = nil,
         reconnectBaseDelaySeconds: TimeInterval = 1.0,
         reconnectMaxDelaySeconds: TimeInterval = 30.0,
         enableNetworkMonitor: Bool = true
@@ -71,13 +72,16 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)
 
-        let restored = self.machineStore.loadPairedMachines()
-        for record in restored {
+        let hydrated = CutoverMachineHydrator.hydrateIfNeeded(
+            store: self.machineStore,
+            localCatalogMetadataProvider: localCatalogMetadataProvider
+        )
+        for record in hydrated.machines {
             pairedMachines[record.environmentID] = record
             machineOrder.append(record.environmentID)
             connectionStatusByEnv[record.environmentID] = .offline
         }
-        activeMachineID = machineOrder.first
+        activeMachineID = hydrated.activeMachineID ?? machineOrder.first
 
         self.wakeToken = try? bridge.subscribeWake { [weak self] in
             self?.scheduleDrain()
@@ -169,6 +173,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             activeMachineID = id
             return found
         }
+        machineStore.saveActiveMachineID(id)
         if lock.withLock({
             socketIDByEnv[id] == nil
                 && pendingSocketIDByEnv[id] == nil
@@ -217,6 +222,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.clearEnvironment(id)
         failPendingRPCs(for: id, error: GoatCoreError.environmentOffline(environmentID: id))
         persistMachinesSnapshot()
+        machineStore.saveActiveMachineID(lock.withLock { activeMachineID })
         return try await loadWorkspaceSnapshot()
     }
 
@@ -295,6 +301,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 frames.clearEnvironment(oldEnv)
             }
             persistMachinesSnapshot()
+            machineStore.saveActiveMachineID(record.environmentID)
             try connectMachineSocket(record)
             let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }
             return record.toMachineSummary(status: liveStatus, activeThreadCount: 0)

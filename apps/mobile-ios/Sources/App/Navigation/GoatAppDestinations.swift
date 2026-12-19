@@ -271,6 +271,42 @@ public enum GoatAppDestinations {
                 }
             }
         }
+        // RN `Connections` (`Stack.tsx:1070-1083`): the Environments sheet the `goat2://connections` link opens.
+        registry.register(.connections) { [weak workspace] _ in
+            if let workspace {
+                WorkspaceConnectionsPage(workspace: workspace, model: connectionsModel(workspace: workspace))
+            }
+        }
+    }
+
+    /// The Environments sheet's model, started from the workspace's machines when it has them; + opens Pair a machine
+    /// over it (RN `navigate("ConnectionsNew")`).
+    static func connectionsModel(workspace: WorkspaceViewModel) -> ConnectionsSheetModel {
+        let model = ConnectionsSheetModel(
+            client: GoatCoreMachinesClient(client: workspace.client),
+            onRemoved: { [weak workspace] in await workspace?.refresh() },
+            onAdd: { [weak workspace] in workspace?.navigator.navigate(.connectionsNew(.none)) }
+        )
+        if let machines = workspace.snapshot?.machines { model.adopt(machines) }
+        return model
+    }
+}
+
+/// Keeps one model for the sheet's life and follows the workspace's machines (pairing refreshes the workspace).
+private struct WorkspaceConnectionsPage: View {
+    let workspace: WorkspaceViewModel
+    @State private var model: ConnectionsSheetModel
+
+    init(workspace: WorkspaceViewModel, model: ConnectionsSheetModel) {
+        self.workspace = workspace
+        _model = State(initialValue: model)
+    }
+
+    var body: some View {
+        ConnectionsSheetView(model: model)
+            .onChange(of: workspace.snapshot?.machines) { _, machines in
+                if let machines { model.adopt(machines) }
+            }
     }
 }
 

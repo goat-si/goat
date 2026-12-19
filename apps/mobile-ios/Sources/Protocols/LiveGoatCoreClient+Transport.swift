@@ -78,7 +78,8 @@ extension LiveGoatCoreClient {
     }
 
     func connectMachineSocket(_ machine: PersistedPairedMachineRecord) throws {
-        let phoneIdentity = try LiveGoatCoreClientPairing.loadOrCreatePhoneIdentity(
+        let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(
+            for: machine,
             bridge: bridge,
             store: machineStore
         )

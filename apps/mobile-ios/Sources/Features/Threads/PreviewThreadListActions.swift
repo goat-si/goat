@@ -2,16 +2,28 @@ import Foundation
 
 /// Demo thread list state for `PreviewGoatCoreClient` (SwiftUI previews and the DEBUG preview demo launch),
 /// so the preview shows the Working, Snoozed and Settled shelves and the full row menus.
-/// Kept beside the client in a side table because an extension cannot add stored properties.
+/// Kept beside the client in a side table because an extension cannot add stored properties. An entry holds its
+/// client weakly, so a new client at a freed client's address never inherits that client's state.
 final class PreviewThreadListState: @unchecked Sendable {
+    private struct Entry {
+        weak var client: PreviewGoatCoreClient?
+        let state: PreviewThreadListState
+    }
+
     private static let registryLock = NSLock()
-    nonisolated(unsafe) private static var registry: [ObjectIdentifier: PreviewThreadListState] = [:]
+    nonisolated(unsafe) private static var registry: [ObjectIdentifier: Entry] = [:]
 
     static func state(for client: PreviewGoatCoreClient) -> PreviewThreadListState {
+        state(forKey: ObjectIdentifier(client), client: client)
+    }
+
+    /// The lookup behind `state(for:)`, with the key apart so a test can present a client under a freed client's key.
+    static func state(forKey key: ObjectIdentifier, client: PreviewGoatCoreClient) -> PreviewThreadListState {
         registryLock.withLock {
-            if let existing = registry[ObjectIdentifier(client)] { return existing }
+            if let entry = registry[key], entry.client === client { return entry.state }
+            registry = registry.filter { $0.value.client != nil }
             let created = PreviewThreadListState()
-            registry[ObjectIdentifier(client)] = created
+            registry[key] = Entry(client: client, state: created)
             return created
         }
     }
@@ -22,6 +34,8 @@ final class PreviewThreadListState: @unchecked Sendable {
         "thr-page2-markdown": ThreadListLifecycle(snoozedUntil: Date().addingTimeInterval(3 * 3600)),
         "thr-page2-push": ThreadListLifecycle(isWorking: true, branch: "main", canMarkUnread: true),
     ]
+    /// Every visit the preview host received, in order.
+    var visits: [(threadID: String, visitedAt: Date?)] = []
 }
 
 extension PreviewGoatCoreClient: ThreadListActionsClient {
@@ -70,8 +84,9 @@ extension PreviewGoatCoreClient: ThreadListActionsClient {
     public func unsnoozeThread(threadID: String) async throws { try update(threadID) { $0.snoozedUntil = nil } }
     public func markThreadUnread(threadID: String) async throws { try update(threadID) { $0.canMarkUnread = false } }
     /// The preview host's visit: nothing unseen and no wake (RN `threadEnvironment.visit`).
-    public func markThreadRead(threadID: String) async throws {
+    public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
         try update(threadID) { $0.isWoke = false }
+        listState.lock.withLock { listState.visits.append((threadID, visitedAt)) }
         lock.withLock {
             snapshot = snapshot.replacingThreads(snapshot.threads.map { $0.id == threadID ? $0.withNothingUnseen : $0 })
             page2Threads = page2Threads.map { $0.id == threadID ? $0.withNothingUnseen : $0 }

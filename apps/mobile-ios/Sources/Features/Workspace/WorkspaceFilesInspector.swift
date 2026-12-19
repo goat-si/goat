@@ -168,6 +168,23 @@ extension WorkspaceViewModel {
         return GoatThreadRef(environmentId: context.environmentId, threadId: threadId)
     }
 
+    /// The Files column's header subtitle (RN `thread-file-navigator-pane.tsx:205-206`): the project the files belong to.
+    /// A thread's column names the thread's project, else "Files" (RN `selectedThreadProject?.title ?? "Files"`,
+    /// `ThreadRouteScreen.tsx:746`).
+    func filesInspectorSubtitle(for context: GoatFilesContext) -> String? {
+        func present(_ value: String?) -> String? {
+            guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return value
+        }
+        if let name = present(context.projectName) { return name }
+        if let threadId = context.threadId {
+            let threads = snapshot?.threads.filter { $0.id == threadId } ?? []
+            let thread = threads.first { $0.machineID == context.environmentId } ?? threads.first
+            if let title = present(thread?.projectTitle) ?? present(thread?.projectName) { return title }
+        }
+        return "Files"
+    }
+
     /// The file screen's split-view controls, or nil without the column (RN `FileHeader`,
     /// `ThreadFilesHeaders.tsx:96-118`): `sidebar.right` shows or hides the navigator (RN `toggleAuxiliaryPane`), and
     /// Return to chat replaces the file with its thread, or with the empty detail when it has none
@@ -199,7 +216,13 @@ extension WorkspaceViewModel {
     /// The thread chrome's destinations (the client for the Git bridge and View PR routing), with the files inspector
     /// when the shell has the column.
     func threadChromeDestinations(for ref: GoatThreadRef) -> ThreadChromeDestinations {
-        .routed(through: navigator, thread: ref, client: client, openFilesInspector: filesInspectorAction(for: ref))
+        .routed(
+            through: navigator,
+            thread: ref,
+            client: client,
+            openFilesInspector: filesInspectorAction(for: ref),
+            startNewTask: .some(canStartNewTask ? { [weak self] in _ = self?.startNewTask() } : nil)
+        )
     }
 }
 
@@ -213,6 +236,7 @@ struct WorkspaceFilesInspectorColumn: View {
                 context: content.context,
                 client: workspace.client,
                 selectedPath: content.selectedPath,
+                subtitle: workspace.filesInspectorSubtitle(for: content.context),
                 onSelectFile: { workspace.selectInspectorFile($0) },
                 onClose: { workspace.isFilesInspectorPresented = false }
             )
