@@ -1,0 +1,259 @@
+package si.goat.mobile.features.composerattach
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Photo
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.dp
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+
+/** Circular `+` composer trigger matching RN `ComposerAttachmentButton.tsx:60-76`. */
+@Composable
+fun ComposerPlusButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    Box(
+        modifier = modifier
+            .size(GoatTokens.MinTouchTarget)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = ADD_ATTACHMENT_A11Y_LABEL },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Add,
+            contentDescription = null,
+            tint = if (enabled) colors.foreground else colors.foregroundTertiary,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+/** Anchored Material `DropdownMenu` styled with Recessed Precision card chrome. */
+@Composable
+fun ComposerAttachmentDropdownMenu(
+    expanded: Boolean,
+    items: List<ComposerAttachmentMenuItem>,
+    onDismissRequest: () -> Unit,
+    onSelectAction: (ComposerAttachmentMenuActionId) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        offset = DpOffset(x = 0.dp, y = 4.dp),
+        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        containerColor = colors.card,
+        tonalElevation = 0.dp,
+        shadowElevation = 6.dp,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        modifier = modifier.widthIn(min = 248.dp, max = 304.dp),
+    ) {
+        ComposerAttachmentMenuRows(
+            items = items,
+            onSelectAction = onSelectAction,
+        )
+    }
+}
+
+/** Standalone menu card body used by both [ComposerAttachmentDropdownMenu] and direct renders. */
+@Composable
+fun ComposerAttachmentMenuCard(
+    items: List<ComposerAttachmentMenuItem>,
+    onSelectAction: (ComposerAttachmentMenuActionId) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    Surface(
+        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        color = colors.card,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        shadowElevation = 6.dp,
+        modifier = modifier.widthIn(min = 248.dp, max = 304.dp),
+    ) {
+        ComposerAttachmentMenuRows(
+            items = items,
+            onSelectAction = onSelectAction,
+        )
+    }
+}
+
+@Composable
+private fun ComposerAttachmentMenuRows(
+    items: List<ComposerAttachmentMenuItem>,
+    onSelectAction: (ComposerAttachmentMenuActionId) -> Unit,
+) {
+    val colors = GoatTheme.colors
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        items.forEachIndexed { index, item ->
+            if (index > 0 && item.id == ComposerAttachmentMenuActionId.PERSISTENCE) {
+                HorizontalDivider(
+                    color = colors.divider,
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
+            val rowEnabled = item.enabled
+            val spoken = listOfNotNull(
+                item.title,
+                item.subtitle,
+                item.checked?.let { if (it) "On" else "Off" },
+            ).joinToString(", ")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = GoatTokens.MinTouchTarget)
+                    .alpha(if (rowEnabled) 1f else 0.45f)
+                    .clickable(enabled = rowEnabled, role = Role.Button) {
+                        onSelectAction(item.id)
+                    }
+                    .semantics(mergeDescendants = true) { contentDescription = spoken }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = menuIconFor(item.id),
+                    contentDescription = null,
+                    tint = colors.foreground,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!item.subtitle.isNullOrBlank()) {
+                        Text(
+                            text = item.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (item.checked == true) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = colors.foreground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun menuIconFor(id: ComposerAttachmentMenuActionId): ImageVector = when (id) {
+    ComposerAttachmentMenuActionId.PHOTOS -> Icons.Outlined.PhotoLibrary
+    ComposerAttachmentMenuActionId.CAMERA -> Icons.Outlined.PhotoCamera
+    ComposerAttachmentMenuActionId.FILES -> Icons.Outlined.Folder
+    ComposerAttachmentMenuActionId.MEDIA_STUDIO -> Icons.Outlined.Photo
+    ComposerAttachmentMenuActionId.PERSISTENCE -> Icons.Rounded.Repeat
+}
+
+/** RN-parity alert dialog for attachment errors and camera permission/availability refusals. */
+@Composable
+fun ComposerAttachmentAlertDialog(
+    dialog: ComposerAttachDialogState,
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        titleContentColor = colors.foreground,
+        textContentColor = colors.foregroundMuted,
+        shape = RoundedCornerShape(GoatTokens.PairingCardRadius),
+        title = {
+            Text(
+                text = dialog.title,
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.foreground,
+            )
+        },
+        text = {
+            Text(
+                text = dialog.message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foregroundMuted,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = if (dialog.opensAppSettings) onOpenSettings else onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = GoatTokens.MinTouchTarget),
+            ) {
+                Text(
+                    text = dialog.primaryActionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.foreground,
+                )
+            }
+        },
+        dismissButton = dialog.secondaryActionLabel?.let { cancelLabel ->
+            {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minHeight = GoatTokens.MinTouchTarget),
+                ) {
+                    Text(
+                        text = cancelLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.foregroundMuted,
+                    )
+                }
+            }
+        },
+    )
+}

@@ -71,6 +71,9 @@ data class ComposerAttachment(
     val name: String,
     val kind: AttachmentKind,
     val sizeLabel: String,
+    val uriString: String? = null,
+    val mimeType: String? = null,
+    val sizeBytes: Long? = null,
 )
 
 data class ComposerModelOption(
