@@ -122,16 +122,18 @@ struct LegalDocumentWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-            model.loadFailed(description: error.localizedDescription)
+            let nsError = error as NSError
+            model.loadFailed(description: error.localizedDescription, domain: nsError.domain, code: nsError.code)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-            model.loadFailed(description: error.localizedDescription)
+            let nsError = error as NSError
+            model.loadFailed(description: error.localizedDescription, domain: nsError.domain, code: nsError.code)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
             if let http = navigationResponse.response as? HTTPURLResponse, let url = navigationResponse.response.url,
-               !model.allowsResponse(status: http.statusCode, url: url) {
+               !model.allowsResponse(status: http.statusCode, url: url, isMainFrame: navigationResponse.isForMainFrame) {
                 decisionHandler(.cancel)
                 return
             }

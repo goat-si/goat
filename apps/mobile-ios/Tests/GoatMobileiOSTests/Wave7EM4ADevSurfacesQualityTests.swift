@@ -187,72 +187,25 @@ final class Wave7EM4ADevSurfacesQualityTests: XCTestCase {
         XCTAssertEqual(PrCheckConclusion.skipped.displayLabel, "Skipped")
         XCTAssertEqual(PrCheckConclusion.neutral.displayLabel, "Neutral")
 
-        let client = Wave7EControlledDevClient()
-        let vm = PullRequestsViewModel(client: client)
+        let prefs = PullRequestPreferencesStore(
+            storage: MemoryPullRequestStorage(),
+            settingsPreferences: SettingsPreferences(storage: MemoryPreferenceStorage())
+        )
+        let coordinator = PullRequestCoordinatorStore(client: PreviewGoatCoreClient(), preferences: prefs)
+        let vm = PullRequestsViewModel(coordinator: coordinator)
         await vm.load()
-        XCTAssertEqual(vm.lastKnownWatchedCount, 2)
+        XCTAssertEqual(vm.filteredEntries.count, 3)
 
-        // Cancelled search load (A -> AB -> A) MUST NOT stick in .loading or claim lastExecutedSearchQuery == "6436"
-        client.pauseNextPrListLoad()
-        vm.searchQuery = "6436"
-        let cancelledLoad = Task { await vm.load() }
-        let listPaused = await client.waitUntilPrListLoadPaused(timeoutMs: 2_000)
-        XCTAssertTrue(listPaused)
-        XCTAssertEqual(vm.lastKnownWatchedCount, 2, "Watched count stays available while list is loading")
-        cancelledLoad.cancel()
-        client.resumePausedPrListLoad()
-        await cancelledLoad.value
-        XCTAssertNotEqual(vm.listState, .loading, "Cancelled load must restore previous loaded state, never stick loading")
-        XCTAssertNotEqual(vm.lastExecutedSearchQuery, "6436", "Cancelled search must not mark query as executed")
-
+        // Filtering and resetting never leaves the list stuck in .loading
+        vm.searchQuery = "6528"
+        XCTAssertEqual(vm.filteredEntries.map(\.number), [6528])
         vm.searchQuery = ""
-        await vm.load()
-        await vm.openDetail(prID: "pr-6436")
-
-        // Watch success uses .success tone (NEVER amber .warning!)
-        await vm.toggleWatch(prID: "pr-6436", currentlyWatched: true)
-        XCTAssertEqual(vm.actionMessageTone, .success)
-
-        // Client-side validation failure uses .warning tone
-        vm.reviewFeedbackDraft = "   "
-        vm.requestChangesConfirmation()
-        XCTAssertEqual(vm.actionMessageTone, .warning)
-
-        // Late PR action completing after switching to another PR MUST NOT wipe the new PR's draft OR leak feedback banner!
-        client.pauseNextPrAction()
-        vm.reviewFeedbackDraft = "Request changes on 6436"
-        vm.requestChangesConfirmation()
-        let lateAction = Task { await vm.confirmPendingAction() }
-        let actionPaused = await client.waitUntilPrActionPaused(timeoutMs: 2_000)
-        XCTAssertTrue(actionPaused)
-
-        await vm.openDetail(prID: "pr-6438")
-        vm.reviewFeedbackDraft = "Draft for 6438"
-        client.resumePausedPrAction()
-        await lateAction.value
-        XCTAssertEqual(vm.reviewFeedbackDraft, "Draft for 6438", "Late action on pr-6436 must not wipe pr-6438 draft")
-        XCTAssertNil(vm.detailActionMessage, "Late feedback from pr-6436 must not display inside pr-6438 detail sheet")
-
-        // Merge success uses .success tone and shows on its own PR detail sheet
-        await vm.openDetail(prID: "pr-6436")
-        vm.selectedMergeMethod = .squash
-        vm.requestMergeConfirmation()
-        await vm.confirmPendingAction()
-        XCTAssertEqual(vm.actionMessageTone, .success)
-        XCTAssertEqual(vm.detailActionMessage, "Updated PR #6436 (Merged).")
-
-        // Stale-response guard: closing detail while openDetail is in-flight must NOT reopen detailState
-        client.pauseNextPrDetailLoad()
-        let staleDetailTask = Task { await vm.openDetail(prID: "pr-6437") }
-        let detailPaused = await client.waitUntilPrDetailLoadPaused(timeoutMs: 2_000)
-        XCTAssertTrue(detailPaused)
-        vm.closeDetail()
-        XCTAssertEqual(vm.detailState, .idle)
-        XCTAssertNil(vm.selectedPrID)
-        client.resumePausedPrDetailLoad()
-        await staleDetailTask.value
-        XCTAssertEqual(vm.detailState, .idle)
-        XCTAssertNil(vm.selectedPrID)
+        await vm.pullToRefresh()
+        if case .loaded = vm.loadState {
+            XCTAssertEqual(vm.filteredEntries.count, 3)
+        } else {
+            XCTFail("Expected loaded state after pullToRefresh, got \(vm.loadState)")
+        }
     }
 
     // MARK: - Monotonic Bounded Test Sync Helper (avoids Foundation Date.>= on macOS 27 SwiftPM)

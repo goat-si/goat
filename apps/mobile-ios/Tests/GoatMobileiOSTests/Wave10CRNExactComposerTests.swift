@@ -15,6 +15,7 @@ import UIKit
 /// - Quiet bottom rail phrase (Wave 7I SVGs, silent Standard, `⚡` Fast, `∞` Persistent, icon-only mode cue).
 /// - `ComposerEffortSlider` single-step AX `"nan"` regression guard.
 /// - Backward compatibility with `ThreadDetailView` + opt-in 2x Light & Dark `ImageRenderer` proof.
+/// - Native iOS 26 Liquid Glass capsule path, frosted `.ultraThinMaterial` fallback, and >= 5.3:1 disabled CTA contrast.
 final class Wave10CRNExactComposerTests: XCTestCase {
     func testCapsuleStyleMatchesRNExactSurfacesRadiusBordersAndOpaqueContrast() {
         let light = ComposerCapsuleStyle.resolved(for: .light)
@@ -128,53 +129,63 @@ final class Wave10CRNExactComposerTests: XCTestCase {
         XCTAssertNil(clearedOnEmpty)
     }
 
-    func testQuietBottomRailModeCueUsesIconOnlyMonochromeSymbolsAndSilentDefaults() {
+    func testQuietBottomRailKeepsTheEffortWordAndInfinityReplacesItWhilePersistent() {
         let autoConfig = ComposerConfiguration(
             modelID: "claude-opus-4-6",
             modelLabel: "Claude Opus 4.6",
-            effort: .high,
-            mode: .auto
+            effort: .high
         )
         let standardPhrase = ComposerRailPhrase(
             config: autoConfig,
-            extras: ComposerPickerExtras(speed: .standard, isPersistent: false),
+            descriptors: [.boolean(id: "fastMode", label: "Fast Mode", currentValue: false)],
             supportsEffort: true,
             providerLabel: "Anthropic"
         )
         XCTAssertEqual(standardPhrase.boltCount, 0)
         XCTAssertEqual(standardPhrase.effortLabel, "High")
-        XCTAssertNil(standardPhrase.modeLabel)
-        XCTAssertTrue(ComposerModeCue.isDefaultMode(standardPhrase.modeLabel))
-        XCTAssertEqual(ComposerModeCue.symbolName(for: standardPhrase.modeLabel), "checkmark.shield")
+        XCTAssertFalse(standardPhrase.isPersistent)
 
-        let fastPersistentPlan = ComposerRailPhrase(
+        let fastPersistent = ComposerRailPhrase(
             config: ComposerConfiguration(
                 modelID: "gpt-6-3-astra",
                 modelLabel: "GPT-6.3 Astra",
                 effort: .high,
-                mode: .plan
+                optionSelections: [
+                    ProviderOptionSelection(id: "serviceTier", value: .string("fast")),
+                    ProviderOptionSelection(id: "persistenceMode", value: .bool(true)),
+                ]
             ),
-            extras: ComposerPickerExtras(speed: .fast, isPersistent: true),
+            descriptors: [
+                .select(
+                    id: "serviceTier",
+                    label: "Service Tier",
+                    options: [
+                        ProviderOptionChoice(id: "default", label: "Standard", isDefault: true),
+                        ProviderOptionChoice(id: "fast", label: "Fast"),
+                    ],
+                    currentValue: "default"
+                ),
+                .boolean(id: "persistenceMode", label: "Persistence", currentValue: false),
+            ],
             supportsEffort: true,
             providerLabel: "OpenAI"
         )
-        XCTAssertEqual(fastPersistentPlan.boltCount, 1)
-        XCTAssertEqual(fastPersistentPlan.effortLabel, "∞")
-        XCTAssertFalse(ComposerModeCue.isDefaultMode(fastPersistentPlan.modeLabel))
-        XCTAssertEqual(ComposerModeCue.symbolName(for: fastPersistentPlan.modeLabel), "list.bullet.clipboard")
+        XCTAssertEqual(fastPersistent.boltCount, 1)
+        XCTAssertEqual(fastPersistent.effortLabel, "∞")
+        XCTAssertTrue(fastPersistent.isPersistent)
 
         let askPhrase = ComposerRailPhrase(
             config: ComposerConfiguration(
                 modelID: "gemini-4-neon",
                 modelLabel: "Gemini 4 Neon",
-                effort: .medium,
-                mode: .ask
+                effort: .medium
             ),
             supportsEffort: true,
             providerLabel: "Google"
         )
-        XCTAssertFalse(ComposerModeCue.isDefaultMode(askPhrase.modeLabel))
-        XCTAssertEqual(ComposerModeCue.symbolName(for: askPhrase.modeLabel), "lock.shield")
+        XCTAssertEqual(askPhrase.effortLabel, "Medium")
+        XCTAssertEqual(askPhrase.boltCount, 0)
+        XCTAssertFalse(askPhrase.isPersistent)
     }
 
     func testEffortSliderAccessibilityNeverEmitsNaNForSingleStepEmptyOrOutOfBoundsIndex() {
@@ -250,12 +261,7 @@ final class Wave10CRNExactComposerTests: XCTestCase {
     }
 
     func testComposerSourceUsesPlainTextFieldPlusAttachIconAndZeroMurkySendOpacity() throws {
-        let sourceURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Thread/ThreadComposerComponents.swift")
-        let source = try String(contentsOf: sourceURL, encoding: .utf8)
+        let source = try ComposerSourceScan.composerSources()
 
         XCTAssertTrue(source.contains(".textFieldStyle(.plain)"), "Composer TextField must use .textFieldStyle(.plain)")
         XCTAssertTrue(source.contains("ComposerCapsuleLayout("), "Composer must keep a single mounted TextField via ComposerCapsuleLayout")
@@ -296,27 +302,37 @@ final class Wave10CRNExactComposerTests: XCTestCase {
         let emptyVM = await makeLoadedViewModel(
             draft: "",
             streaming: false,
-            config: ComposerConfiguration(modelID: "claude-opus-4-6", modelLabel: "Claude Opus 4.6", effort: .high, mode: .auto)
+            config: ComposerConfiguration(modelID: "claude-opus-4-6", modelLabel: "Claude Opus 4.6", effort: .high)
         )
         let typingVM = await makeLoadedViewModel(
             draft: "Fix slider AX nan guard",
             streaming: false,
-            config: ComposerConfiguration(modelID: "gpt-6-3-astra", modelLabel: "GPT-6.3 Astra", effort: .high, mode: .auto)
+            config: ComposerConfiguration(modelID: "gpt-6-3-astra", modelLabel: "GPT-6.3 Astra", effort: .high)
         )
         let multilineVM = await makeLoadedViewModel(
             draft: "Verify 1:1 RN composer capsule geometry\nwith quiet bottom rail and provider SVG",
             streaming: false,
-            config: ComposerConfiguration(modelID: "gpt-6-3-astra", modelLabel: "GPT-6.3 Astra", effort: .high, mode: .auto)
+            config: ComposerConfiguration(
+                modelID: "gpt-6-3-astra",
+                modelLabel: "GPT-6.3 Astra",
+                effort: .high,
+                optionSelections: [ProviderOptionSelection(id: "serviceTier", value: .string("fast"))]
+            )
         )
         let persistentPlanVM = await makeLoadedViewModel(
             draft: "Audit stacked PR changes across Light and Dark\nand capture 2x ImageRenderer proofs",
             streaming: false,
-            config: ComposerConfiguration(modelID: "claude-opus-4-6", modelLabel: "Claude Opus 4.6", effort: .max, mode: .plan)
+            config: ComposerConfiguration(
+                modelID: "claude-opus-4-6",
+                modelLabel: "Claude Opus 4.6",
+                effort: .max,
+                optionSelections: [ProviderOptionSelection(id: "persistenceMode", value: .bool(true))]
+            )
         )
         let streamingVM = await makeLoadedViewModel(
             draft: "",
             streaming: true,
-            config: ComposerConfiguration(modelID: "gemini-4-neon", modelLabel: "Gemini 4 Neon", effort: .medium, mode: .auto)
+            config: ComposerConfiguration(modelID: "gemini-4-neon", modelLabel: "Gemini 4 Neon", effort: .medium)
         )
 
         let lightColumn = proofColumn(
@@ -352,16 +368,11 @@ final class Wave10CRNExactComposerTests: XCTestCase {
         let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]), "Failed to encode PNG")
         try png.write(to: url)
         #elseif canImport(UIKit)
-        let sheet = HStack(alignment: .top, spacing: 24) {
-            lightColumn
-            darkColumn
-        }
-        .padding(24)
-        .background(GoatColorPalette.light.border.color)
-        let renderer = ImageRenderer(content: sheet)
-        renderer.scale = 2.0
-        let uiImage = try XCTUnwrap(renderer.uiImage, "ImageRenderer failed to produce UIImage on iOS")
-        let png = try XCTUnwrap(uiImage.pngData(), "Failed to encode PNG")
+        // ImageRenderer cannot draw materials or Liquid Glass; snapshot a real on-screen window instead.
+        let lightImage = try renderHostedIOSColumn(lightColumn, width: 390, scheme: .light)
+        let darkImage = try renderHostedIOSColumn(darkColumn, width: 390, scheme: .dark)
+        let combined = try compositeProofColumns(light: lightImage, dark: darkImage, scale: 2)
+        let png = try XCTUnwrap(UIImage(cgImage: combined).pngData(), "Failed to encode PNG")
         try png.write(to: url)
         #else
         throw XCTSkip("Proof rendering requires AppKit or UIKit")
@@ -421,6 +432,44 @@ final class Wave10CRNExactComposerTests: XCTestCase {
         window.orderOut(nil)
         return try XCTUnwrap(rep.cgImage, "NSHostingView cacheDisplay failed to produce CGImage")
     }
+    #endif
+
+    #if canImport(UIKit) && !canImport(AppKit)
+    /// Renders through a real `UIHostingController` in an on-screen `UIWindow` so native Liquid Glass
+    /// (`glassEffect`) and materials composite for real before `drawHierarchy` captures the pixels.
+    @MainActor
+    private func renderHostedIOSColumn<V: View>(
+        _ view: V,
+        width: CGFloat,
+        scheme: ColorScheme
+    ) throws -> CGImage {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("No UIWindowScene in this test process; Liquid Glass needs an on-screen window to render")
+        }
+        let controller = UIHostingController(rootView: view)
+        let style: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
+        controller.overrideUserInterfaceStyle = style
+        let fitted = controller.sizeThatFits(in: CGSize(width: width, height: 2000))
+        let size = CGSize(width: width, height: max(620, ceil(fitted.height)))
+
+        let window = UIWindow(windowScene: scene)
+        window.overrideUserInterfaceStyle = style
+        window.frame = CGRect(origin: .zero, size: size)
+        window.rootViewController = controller
+        window.isHidden = false
+        controller.view.frame = window.bounds
+        controller.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        window.isHidden = true
+        return try XCTUnwrap(image.cgImage, "drawHierarchy failed to produce CGImage")
+    }
+    #endif
 
     private func compositeProofColumns(light: CGImage, dark: CGImage, scale: Int) throws -> CGImage {
         let pad = 24 * scale
@@ -447,7 +496,6 @@ final class Wave10CRNExactComposerTests: XCTestCase {
         ctx.draw(dark, in: CGRect(x: pad + light.width + gap, y: totalHeight - pad - dark.height, width: dark.width, height: dark.height))
         return try XCTUnwrap(ctx.makeImage(), "Failed to composite Light and Dark proof columns")
     }
-    #endif
 
     @MainActor
     private func makeLoadedViewModel(
@@ -484,23 +532,17 @@ final class Wave10CRNExactComposerTests: XCTestCase {
                 .padding(.horizontal, 12)
                 .padding(.top, 12)
 
-            proofSection("1. Empty (1-row compact, disabled CTA >= 3.0:1)", palette: palette) {
+            proofSection("1. Empty (1-row compact, disabled CTA >= 5.3:1)", palette: palette) {
                 ThreadComposerBarView(viewModel: emptyVM) {}
             }
             proofSection("2. Typing (1-row compact, solid primary Send CTA)", palette: palette) {
                 ThreadComposerBarView(viewModel: typingVM) {}
             }
             proofSection("3. Multiline (2-row expanded, Fast ⚡ + OpenAI SVG + Auto)", palette: palette) {
-                ThreadComposerBarView(
-                    viewModel: multilineVM,
-                    extras: ComposerPickerExtras(speed: .fast, isPersistent: false)
-                ) {}
+                ThreadComposerBarView(viewModel: multilineVM) {}
             }
             proofSection("4. Multiline (2-row expanded, Persistent ∞ + Claude SVG + Plan)", palette: palette) {
-                ThreadComposerBarView(
-                    viewModel: persistentPlanVM,
-                    extras: ComposerPickerExtras(speed: .standard, isPersistent: true)
-                ) {}
+                ThreadComposerBarView(viewModel: persistentPlanVM) {}
             }
             proofSection("5. Streaming (1-row compact, solid Stop square CTA)", palette: palette) {
                 ThreadComposerBarView(viewModel: streamingVM) {}

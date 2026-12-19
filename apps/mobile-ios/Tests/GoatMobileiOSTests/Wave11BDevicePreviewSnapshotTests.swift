@@ -25,9 +25,8 @@ final class Wave11BDevicePreviewSnapshotTests: XCTestCase {
         return url
     }
 
-    private func settle(_ condition: () -> Bool) async {
-        for _ in 0..<20_000 where !condition() { await Task.yield() }
-        XCTAssertTrue(condition(), "snapshot state never settled")
+    private func settle(_ condition: @escaping @MainActor () -> Bool) async {
+        await waitUntilObserved("snapshot state settled", condition)
     }
 
     private func model(

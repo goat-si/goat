@@ -45,4 +45,15 @@ final class ThreadsEmptyStateTests: XCTestCase {
         let yet = ThreadsListEmptyState.derive(query: "", searchPending: false, searchFailed: false, projectTitle: nil, machineLabel: nil)
         XCTAssertEqual(yet?.offersNewThread, true)
     }
+
+    /// R7-08: a failed search page leaves only the "Load failed · Retry" footer (RN `HomeScreen.tsx:947-948`); a
+    /// failed browse page still reads "No threads yet" above it.
+    func testAFailedSearchPageShowsNoEmptyMessage() {
+        let search = ThreadsListEmptyState.derive(query: "fix", pagingFailed: true, searchPending: false, searchFailed: false,
+                                                  projectTitle: nil, machineLabel: nil)
+        XCTAssertNil(search)
+        let browse = ThreadsListEmptyState.derive(query: "", pagingFailed: true, searchPending: false, searchFailed: false,
+                                                  projectTitle: nil, machineLabel: nil)
+        XCTAssertEqual(browse?.title, "No threads yet")
+    }
 }

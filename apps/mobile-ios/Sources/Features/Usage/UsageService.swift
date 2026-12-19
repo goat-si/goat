@@ -76,12 +76,18 @@ public struct PreviewUsageService: UsageServiceProtocol {
         return UsageSnapshot(
             environments: [environment, UsageEnvironmentRecord(
                 id: "laptop", label: "Laptop", enabled: true, connected: true,
-                totals: UsageTotals(categoryCost: .init(), speedCost: .init())
+                totals: UsageTotals(categoryCost: .init(), speedCost: .init()),
+                limits: [.init(id: "codex-1", provider: .codex, name: "Codex",
+                    windows: [.init(id: "day", label: "Daily", usedPercent: 20, kind: "rolling")],
+                    signedInLabels: ["Laptop"])]
             )],
+            peers: [.init(id: "peer", name: "Mac mini", viaEnvironmentID: "studio", online: true)],
             fleetMachines: [
                 UsageFleetMachine(id: "studio", name: "Mac Studio", online: true, runningCount: 1, statusLabel: "Connected"),
                 UsageFleetMachine(id: "laptop", name: "Laptop", online: true, statusLabel: "Connected"),
-            ]
+            ],
+            peerLedgers: ["peer": environment],
+            peerLimits: ["peer": environment.limits]
         )
     }
 

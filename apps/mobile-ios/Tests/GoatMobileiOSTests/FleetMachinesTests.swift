@@ -242,7 +242,7 @@ private extension ThreadSummary {
     static func fixture(id: String, machineID: String, runState: ThreadRunState) -> ThreadSummary {
         ThreadSummary(
             id: id, title: id, projectName: "p", machineName: machineID, previewText: "",
-            updatedRelativeLabel: "now", runState: runState, unreadCount: 0, isPinned: false, machineID: machineID
+            runState: runState, unreadCount: 0, isPinned: false, machineID: machineID
         )
     }
 }

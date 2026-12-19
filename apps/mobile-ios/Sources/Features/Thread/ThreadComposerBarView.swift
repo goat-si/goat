@@ -1,0 +1,558 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Full composer bar with RN-exact floating `27pt` capsule, single-identity 1-row compact -> 2-row expanded layout,
+/// monochrome `+` attachment trigger, quiet bottom rail phrase, solid monochrome Send/Stop CTA,
+/// `@`/`/` autocomplete, and offline outbox queueing.
+public struct ThreadComposerBarView: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.scenePhase) private var scenePhase
+    @Bindable public var viewModel: ThreadDetailViewModel
+    public let onMessageSent: () -> Void
+    /// Destinations outside the composer go out as closures until the shell route table lands (coordinator ruling);
+    /// a nil closure omits its row instead of showing a dead one.
+    private let onOpenMediaStudio: (() -> Void)?
+    private let onOpenStatus: (() -> Void)?
+    private let onOpenBoard: (() -> Void)?
+    private let onFork: (() -> Void)?
+    private let onClear: (() -> Void)?
+    /// Opens the side chat child a /side or /btw command started (navigator route once the trunk has #6525).
+    private let onOpenSideChat: ((ThreadSummary) -> Void)?
+    @State private var isFileImporterPresented: Bool = false
+    @State private var isPhotoPickerPresented: Bool = false
+    @State private var isCameraPresented: Bool = false
+    @State private var cameraRefusal: ComposerCameraRefusal?
+    @State private var measuredEditorHeight: CGFloat = 0
+    @State private var cursorUTF16: Int = 0
+    @State private var cursorRequest: Int?
+    @State private var voice: VoiceInputViewModel
+    @State private var wrappedCompactLatchLength: Int?
+
+    public init(
+        viewModel: ThreadDetailViewModel,
+        onOpenMediaStudio: (() -> Void)? = nil,
+        onOpenStatus: (() -> Void)? = nil,
+        onOpenBoard: (() -> Void)? = nil,
+        onFork: (() -> Void)? = nil,
+        onClear: (() -> Void)? = nil,
+        voiceInput: VoiceInputViewModel? = nil,
+        onOpenSideChat: ((ThreadSummary) -> Void)? = nil,
+        onMessageSent: @escaping () -> Void
+    ) {
+        self.onOpenSideChat = onOpenSideChat
+        self.viewModel = viewModel
+        _voice = State(initialValue: voiceInput ?? ComposerDictationEngine.makeVoiceInput())
+        self.onOpenMediaStudio = onOpenMediaStudio
+        self.onOpenStatus = onOpenStatus
+        self.onOpenBoard = onOpenBoard
+        self.onFork = onFork
+        self.onClear = onClear
+        self.onMessageSent = onMessageSent
+    }
+
+    private var isThreadLoaded: Bool {
+        if case .loaded = viewModel.loadState { return true }
+        return false
+    }
+
+    /// The thread's environment: the scope the view model was opened with, else the loaded summary's machine.
+    private var threadEnvironmentID: String? {
+        if let machineID = viewModel.machineID { return machineID }
+        if case .loaded(let detail) = viewModel.loadState { return detail.summary.machineID }
+        return nil
+    }
+
+    private var mediaStudioAction: (() -> Void)? {
+        ComposerMediaStudioEntry.action(explicit: onOpenMediaStudio, navigator: navigator, environmentID: threadEnvironmentID)
+    }
+
+    private var capsuleStyle: ComposerCapsuleStyle {
+        ComposerCapsuleStyle.resolved(for: palette)
+    }
+
+    private var layoutMode: ComposerCapsuleLayoutMode {
+        ComposerCapsuleLayoutMode.resolve(
+            isMultilineDraft: viewModel.isMultilineDraft,
+            hasStagedAttachments: !viewModel.stagedAttachments.isEmpty,
+            hasWrappedCompactLine: wrappedCompactLatchLength != nil
+        )
+    }
+
+    private var railPhrase: ComposerRailPhrase {
+        let config = viewModel.composerConfig
+        let model = viewModel.availableModels.first { $0.id == config.modelID }
+        return ComposerRailPhrase(
+            config: config,
+            descriptors: model?.optionDescriptors ?? [],
+            supportsEffort: model?.supportsReasoningEffort ?? true,
+            providerLabel: model?.providerLabel
+        )
+    }
+
+    public var body: some View {
+        ComposerGlassContainer(material: ComposerCapsuleMaterial.current(reduceTransparency: reduceTransparency)) {
+            composerStack
+        }
+        .padding(.horizontal, ComposerCapsuleStyle.horizontalScreenInset)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
+        .alert(
+            viewModel.resumeFailureTitle ?? "",
+            isPresented: Binding(
+                get: { viewModel.resumeFailureTitle != nil },
+                set: { if !$0 { viewModel.dismissResumeFailure() } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewModel.sendErrorMessage ?? "")
+        }
+        .alert(
+            viewModel.sideChatAlert?.title ?? "",
+            isPresented: Binding(
+                get: { viewModel.sideChatAlert != nil },
+                set: { if !$0 { viewModel.dismissSideChatAlert() } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewModel.sideChatAlert?.message ?? "")
+        }
+        .onChange(of: viewModel.openedSideChat?.id) { _, childID in
+            guard childID != nil, let child = viewModel.openedSideChat else { return }
+            onOpenSideChat?(child)
+            viewModel.consumeOpenedSideChat()
+        }
+        .onAppear { viewModel.canOpenSideChat = onOpenSideChat != nil }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { viewModel.flushDraft() }
+        }
+        .onChange(of: viewModel.draftText) { _, newDraft in
+            updateWrapLatch(draftLength: newDraft.count, editorHeight: measuredEditorHeight)
+        }
+        .modifier(
+            ComposerAttachmentPickers(
+                viewModel: viewModel,
+                isPhotoPickerPresented: $isPhotoPickerPresented,
+                isCameraPresented: $isCameraPresented,
+                isFileImporterPresented: $isFileImporterPresented,
+                cameraRefusal: $cameraRefusal
+            )
+        )
+    }
+
+    /// The caret for @ detection: the UITextView selection on iOS, the end of the draft for the macOS TextField.
+    private var mentionCursor: Int {
+        #if os(iOS)
+        min(cursorUTF16, (viewModel.draftText as NSString).length)
+        #else
+        (viewModel.draftText as NSString).length
+        #endif
+    }
+
+    private var slashContext: ComposerSlashContext {
+        viewModel.slashContext(
+            canOpenStatus: onOpenStatus != nil,
+            canOpenBoard: onOpenBoard != nil,
+            offersFork: onFork != nil,
+            canClear: onClear != nil && viewModel.connection.phase == .connected
+        )
+    }
+
+    private var slashSuggestions: [ComposerSlashCommand] {
+        viewModel.slashSuggestions(slashContext)
+    }
+
+    private func pickSlashCommand(id: String) {
+        guard let command = slashSuggestions.first(where: { "slash:\($0.name)" == id }) else { return }
+        switch viewModel.applySlashCommand(command) {
+        case .openStatus?: onOpenStatus?()
+        case .openBoard?: onOpenBoard?()
+        case .fork?: onFork?()
+        case .clear?: onClear?()
+        default: break
+        }
+    }
+
+    private var attachmentMenuItems: [ComposerAttachmentMenuModel.Item] {
+        let model = viewModel.availableModels.first { $0.id == viewModel.composerConfig.modelID }
+        let descriptors = model?.optionDescriptors ?? []
+        return ComposerAttachmentMenuModel.items(
+            ComposerAttachmentMenuModel.Context(
+                fileAttachments: viewModel.attachmentCapabilities.fileAttachments,
+                isDraft: false,
+                hasMediaStudio: mediaStudioAction != nil,
+                offersPersistence: ComposerProviderOptions.showsPersistence(descriptors),
+                persistenceEnabled: ComposerProviderOptions.isPersistent(
+                    descriptors: descriptors,
+                    selections: viewModel.composerConfig.optionSelections
+                )
+            )
+        )
+    }
+
+    private func handleAttachmentAction(_ action: ComposerAttachmentAction) {
+        switch action {
+        case .photoLibrary:
+            isPhotoPickerPresented = true
+        case .takePhoto:
+            Task {
+                if let refusal = await ComposerAttachmentPickers.cameraRefusalBeforePresenting() {
+                    cameraRefusal = refusal
+                } else {
+                    isCameraPresented = true
+                }
+            }
+        case .chooseFiles:
+            isFileImporterPresented = true
+        case .mediaStudio:
+            mediaStudioAction?()
+        case .persistence:
+            let model = viewModel.availableModels.first { $0.id == viewModel.composerConfig.modelID }
+            let next = ComposerAttachmentMenuModel.togglingPersistence(
+                viewModel.composerConfig,
+                descriptors: model?.optionDescriptors ?? []
+            )
+            Task { await viewModel.updateComposerConfiguration(next) }
+        }
+    }
+
+    private var composerStack: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ComposerMentionMenu(viewModel: viewModel, cursorUTF16: mentionCursor) { text, cursor in
+                viewModel.draftText = text
+                cursorUTF16 = cursor
+                cursorRequest = cursor
+            }
+
+            if !slashSuggestions.isEmpty {
+                ComposerAutocompletePanel(items: slashSuggestions.map(ThreadDetailViewModel.autocompleteItem(for:))) { item in
+                    pickSlashCommand(id: item.id)
+                }
+            }
+
+            if let error = viewModel.sendErrorMessage ?? viewModel.draftPersistenceError {
+                Text(error)
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .padding(.horizontal, 6)
+            }
+
+            ComposerConnectionNoticeView(
+                connection: viewModel.connection,
+                liveReconnectStartedAt: viewModel.liveReconnectStartedAt
+            )
+            ComposerDictationStatusRow(voice: voice)
+
+            composerCapsule
+                .animation(.snappy(duration: 0.18), value: layoutMode)
+        }
+    }
+
+    private func updateWrapLatch(draftLength: Int, editorHeight: CGFloat) {
+        let next = ComposerCapsuleLayoutMode.updatedWrapLatch(
+            currentLatch: wrappedCompactLatchLength,
+            draftLength: draftLength,
+            measuredEditorHeight: editorHeight,
+            wasExpanded: layoutMode == .expandedTwoRow
+        )
+        if next != wrappedCompactLatchLength {
+            wrappedCompactLatchLength = next
+        }
+    }
+
+    private var composerCapsule: some View {
+        let style = capsuleStyle
+        let isExpanded = layoutMode == .expandedTwoRow
+
+        return VStack(alignment: .leading, spacing: 0) {
+            if !viewModel.stagedAttachments.isEmpty {
+                stagedAttachmentsStrip
+            }
+
+            ComposerCapsuleLayout(
+                isExpanded: isExpanded,
+                hasStagedAttachments: !viewModel.stagedAttachments.isEmpty
+            ) {
+                attachmentButton
+                plainComposerField
+                modelPickerTrigger(iconOnly: !isExpanded)
+                HStack(spacing: 0) {
+                    ComposerDictationControl(
+                        voice: voice,
+                        onStart: startDictation,
+                        onConfirm: finishDictation,
+                        onCancel: { Task { await voice.cancel() } }
+                    )
+                    switch ComposerActionSlot.resolve(
+                        trailing: viewModel.trailingControl,
+                        dictation: ComposerDictationButtons.resolve(state: voice.state, isAvailable: voice.isAvailable)
+                    ) {
+                    case .trailing:
+                        trailingActionButton
+                    case .stopAndSend:
+                        stopAndSendButton
+                    case .hidden:
+                        EmptyView()
+                    }
+                }
+            }
+        }
+        .padding(.vertical, ComposerCapsuleStyle.verticalPadding)
+        .modifier(
+            ComposerCapsuleGlassBackground(
+                style: style,
+                material: ComposerCapsuleMaterial.current(reduceTransparency: reduceTransparency)
+            )
+        )
+    }
+
+    @ViewBuilder
+    private var plainComposerField: some View {
+        #if os(iOS)
+        ComposerTextEditor(
+            text: $viewModel.draftText,
+            placeholder: viewModel.composerPlaceholder,
+            textColor: UIColor(palette.foreground.color),
+            placeholderColor: UIColor(palette.iconMuted.color),
+            tintColor: UIColor(palette.focus.color),
+            enterBehavior: viewModel.preferences.enterBehavior,
+            onSelectionChange: { cursorUTF16 = $0 },
+            cursorRequest: cursorRequest,
+            onCursorApplied: { cursorRequest = nil },
+            onSubmit: { alternate in
+                guard viewModel.canSendDraft else { return }
+                send(alternate ? .alternate : .primary)
+            }
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { _, newHeight in
+            measuredEditorHeight = newHeight
+            updateWrapLatch(draftLength: viewModel.draftText.count, editorHeight: newHeight)
+        }
+        #else
+        TextField(
+            "",
+            text: $viewModel.draftText,
+            prompt: Text(viewModel.composerPlaceholder).foregroundStyle(palette.iconMuted.color),
+            axis: .vertical
+        )
+        .textFieldStyle(.plain)
+        .lineLimit(1...6)
+        .font(.system(size: 16, weight: .regular))
+        .foregroundStyle(palette.foreground.color)
+        .tint(palette.focus.color)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { _, newHeight in
+            measuredEditorHeight = newHeight
+            updateWrapLatch(draftLength: viewModel.draftText.count, editorHeight: newHeight)
+        }
+        .accessibilityLabel(viewModel.composerPlaceholder)
+        #endif
+    }
+
+    private var draftSnapshot: VoiceDraftSnapshot {
+        let count = viewModel.draftText.count
+        return VoiceDraftSnapshot(
+            ownerKey: viewModel.threadID,
+            text: viewModel.draftText,
+            selectionStart: count,
+            selectionEnd: count,
+            revision: 0
+        )
+    }
+
+    private func commitTranscript(_ text: String, _ cursor: Int) {
+        viewModel.draftText = text
+    }
+
+    private func startDictation() {
+        Task {
+            await voice.start(draftSnapshot: draftSnapshot, readDraft: { draftSnapshot }, onCommit: commitTranscript)
+        }
+    }
+
+    private func finishDictation() {
+        Task {
+            _ = await voice.stopAndTranscribe(readCurrentDraft: { draftSnapshot }, onCommit: commitTranscript)
+        }
+    }
+
+    /// While recording the send control becomes arrow.up "Stop and send": transcribe, then send
+    /// (RN `ThreadComposer.tsx:1171-1177`, `controller.ts:420-437`).
+    private var stopAndSendButton: some View {
+        let style = capsuleStyle
+        return Button {
+            Task {
+                let transcript = await voice.stopAndTranscribe(readCurrentDraft: { draftSnapshot }, onCommit: commitTranscript)
+                guard ComposerDictationButtons.shouldSendAfterStop(
+                    transcript: transcript,
+                    phaseAfter: voice.state.phase,
+                    canSend: viewModel.canSendDraft
+                ) else { return }
+                await viewModel.sendDraft(action: .primary)
+                onMessageSent()
+            }
+        } label: {
+            actionCircle(
+                fill: style.sendEnabledBackground,
+                systemName: "arrow.up",
+                symbolColor: style.sendEnabledForeground
+            )
+        }
+        .buttonStyle(OpaqueComposerActionButtonStyle())
+        .accessibilityLabel("Stop and send")
+    }
+
+    private func send(_ action: ComposerSendAction) {
+        Task {
+            await viewModel.sendDraft(action: action)
+            onMessageSent()
+        }
+    }
+
+    private var attachmentButton: some View {
+        ComposerAttachmentMenu(
+            items: attachmentMenuItems,
+            isLocked: viewModel.isSending || !isThreadLoaded,
+            onSelect: handleAttachmentAction
+        )
+    }
+
+    private func modelPickerTrigger(iconOnly: Bool) -> some View {
+        Button {
+            viewModel.isModelPickerPresented = true
+        } label: {
+            ComposerRailPhraseView(phrase: railPhrase, iconOnly: iconOnly)
+        }
+        .buttonStyle(.plain)
+        // The picker edits the loaded thread's settings; before load there is nothing to edit.
+        .disabled(!isThreadLoaded)
+        .opacity(isThreadLoaded ? 1 : 0.5)
+        .accessibilityLabel(railPhrase.accessibilityLabel)
+        .accessibilityHint("Opens model, effort and runtime settings")
+    }
+
+    /// Stop, then Resume, then Send / Steer / Queue (RN `ThreadComposer.tsx:1049-1091`). While a turn runs the
+    /// long-press menu offers the other follow-up (RN `SendActionButton.tsx:6-55`).
+    @ViewBuilder
+    private var trailingActionButton: some View {
+        let style = capsuleStyle
+        switch viewModel.trailingControl {
+        case .stop(let accessibilityLabel):
+            Button {
+                Task { await viewModel.stopActiveRun() }
+            } label: {
+                actionCircle(
+                    fill: viewModel.isStoppingRun ? style.stopPendingBackground : style.stopBackground,
+                    systemName: "stop.fill",
+                    symbolColor: style.stopForeground
+                )
+            }
+            .buttonStyle(OpaqueComposerActionButtonStyle())
+            .disabled(viewModel.isStoppingRun)
+            .accessibilityLabel(accessibilityLabel)
+        case .resume:
+            Button {
+                Task { await viewModel.resumeThread() }
+            } label: {
+                actionCircle(
+                    fill: viewModel.isResuming ? style.sendDisabledBackground : style.sendEnabledBackground,
+                    systemName: "play",
+                    symbolColor: viewModel.isResuming ? style.sendDisabledForeground : style.sendEnabledForeground
+                )
+            }
+            .buttonStyle(OpaqueComposerActionButtonStyle())
+            .disabled(viewModel.isResuming)
+            .accessibilityLabel(ComposerTrailingControl.resumeAccessibilityLabel)
+        case .send(let presentation):
+            let enabled = viewModel.canSendDraft
+            Button {
+                send(.primary)
+            } label: {
+                actionCircle(
+                    fill: enabled ? style.sendEnabledBackground : style.sendDisabledBackground,
+                    systemName: presentation.icon.rawValue,
+                    symbolColor: enabled ? style.sendEnabledForeground : style.sendDisabledForeground
+                )
+            }
+            .buttonStyle(OpaqueComposerActionButtonStyle())
+            .disabled(!enabled)
+            .accessibilityLabel(presentation.label)
+            .accessibilityHint(presentation.offersFollowUpChoice && enabled ? (presentation.menuAccessibilityLabel ?? "") : "")
+            .contextMenu {
+                if presentation.offersFollowUpChoice && enabled {
+                    ForEach(presentation.longPressItems) { item in
+                        Button {
+                            send(.followUp(item.behavior))
+                        } label: {
+                            if item.isCurrent {
+                                Label(item.title, systemImage: "checkmark")
+                            } else {
+                                Text(item.title)
+                            }
+                            Text(item.subtitle)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func actionCircle(fill: GoatHexColor, systemName: String, symbolColor: GoatHexColor) -> some View {
+        ZStack {
+            Circle()
+                .fill(fill.color)
+                .frame(width: ComposerCapsuleStyle.actionCircleSize, height: ComposerCapsuleStyle.actionCircleSize)
+            Image(systemName: systemName)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(symbolColor.color)
+        }
+        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+        .contentShape(Rectangle())
+    }
+
+    private var stagedAttachmentsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(viewModel.stagedAttachments) { item in
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.iconMuted.color)
+                        Text(item.fileName)
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.foreground.color)
+                            .lineLimit(1)
+                        Button {
+                            viewModel.removeStagedAttachment(id: item.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.iconMuted.color)
+                                .goatMinTouchTarget()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(item.fileName)")
+                    }
+                    .padding(.leading, 10)
+                    .padding(.trailing, 2)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.recessedTray.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+            .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
+        }
+    }
+}

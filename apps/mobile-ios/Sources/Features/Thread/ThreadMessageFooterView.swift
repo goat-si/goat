@@ -120,3 +120,26 @@ struct ThreadMessageFooterView: View {
         #endif
     }
 }
+
+/// The footer's time (RN `thread-feed/renderMessageEntry.tsx:80`, `messageTimestamp.ts:63-75`): a user message shows when it
+/// was created and a reply when it was last updated; today's messages show the time only, earlier ones this year lead with the
+/// month and day, older ones with the year too. A message the phone made itself shows its state ("Sending…", "Now"). A host's
+/// worded time is never shown: with no date the footer shows none.
+enum ThreadMessageTimestamp {
+    static func label(
+        for message: ThreadMessageItem, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current
+    ) -> String {
+        if let local = message.localTime { return local.label }
+        let date = message.role == .user ? (message.createdAt ?? message.updatedAt) : (message.updatedAt ?? message.createdAt)
+        guard let date else { return "" }
+        return format(date, now: now, calendar: calendar, locale: locale)
+    }
+
+    static func format(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
+        let time = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone))
+        if calendar.isDate(date, inSameDayAs: now) { return time }
+        var day = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).month(.defaultDigits).day(.defaultDigits)
+        if calendar.component(.year, from: date) != calendar.component(.year, from: now) { day = day.year(.defaultDigits) }
+        return "\(date.formatted(day)) \(time)"
+    }
+}

@@ -54,12 +54,15 @@ public struct GoatBotArtifactRef: Sendable, Equatable, Hashable {
     public let title: String
     public let version: Int?
     public let machineLabel: String
+    /// The machine the artifact lives on (RN `environmentId`); nil when the host did not say.
+    public let machineID: String?
 
-    public init(artifactID: String, title: String, version: Int? = nil, machineLabel: String) {
+    public init(artifactID: String, title: String, version: Int? = nil, machineLabel: String, machineID: String? = nil) {
         self.artifactID = artifactID
         self.title = title
         self.version = version
         self.machineLabel = machineLabel
+        self.machineID = machineID
     }
 
     /// RN accessibilityLabel "Open {title}" (TurnArtifactChip.tsx:22).
@@ -267,11 +270,14 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
     public let acceptsAttachments: Bool
     /// The server's file limit; nil means photos only, so Choose Files is hidden (GoatBotComposerMenu.tsx:43-45).
     public let maxUploadBytes: Int?
+    /// The chat's machine (RN `environmentId`): the stable identity artifacts open on. Nil when the host did not say.
+    public let machineID: String?
 
     public init(
         id: String,
         name: String,
         machineName: String,
+        machineID: String? = nil,
         isConnected: Bool,
         chats: [GoatBotChat],
         chatTabsSupported: Bool = true,
@@ -282,6 +288,7 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         self.id = id
         self.name = name
         self.machineName = machineName
+        self.machineID = machineID
         self.isConnected = isConnected
         self.chats = chats
         self.chatTabsSupported = chatTabsSupported
@@ -295,6 +302,8 @@ public enum GoatBotChatCopy {
     /// RN unresolved roster with a retry (GoatBotRouteScreen.tsx:270-285).
     public static let rosterSyncing = "Syncing your bots and recent activity."
     public static let tryAgain = "Try again"
+    /// RN named member missing from the roster (GoatBotRouteScreen.tsx:272).
+    public static let botUnavailable = "This bot isn't available."
     /// RN close confirmation (MobileBotChatSwitcher.tsx:177-181).
     public static let closeTitle = "Close this chat?"
     public static let closeMessage = "You can reopen it later."
