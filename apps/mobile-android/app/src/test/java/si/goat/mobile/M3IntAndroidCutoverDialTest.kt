@@ -407,6 +407,9 @@ class M3IntAndroidCutoverDialTest {
             bridge.openedManagedSockets.last { it.first == "env-studio" }.second.localNoiseKeyB64,
         )
         assertTrue("A failed first dial schedules an automatic retry", client.hasPendingReconnectTimer("env-studio"))
+        // Stop the retry loop: every retry would fail again and keep the test scheduler busy forever.
+        client.disconnectHost("env-studio")
+        assertFalse(client.hasPendingReconnectTimer("env-studio"))
     }
 
     @Test
