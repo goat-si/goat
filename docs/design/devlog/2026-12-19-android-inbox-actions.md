@@ -94,6 +94,8 @@ explanation and unavailable/responding notices (`PendingApprovalCard.tsx:220-286
 The corresponding headless interaction tests are written and still pending.
 Selected question options use the checked treatment from
 `PendingUserInputBody.tsx:145-181`; headless visual proof is still pending.
+The expanded-row surface is a shared Inbox component so the native design
+system can restyle it without editing the feature screen.
 The Focus thread and machine label truncates on one line, as at
 `InboxTabScreen.tsx:1079-1085`.
 Each interaction test destroys its own activity so retained windows cannot

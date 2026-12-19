@@ -50,6 +50,7 @@ import si.goat.mobile.ui.components.GoatInboxUnreachable
 import si.goat.mobile.ui.components.GoatInboxUndo
 import si.goat.mobile.ui.components.GoatInboxActionCard
 import si.goat.mobile.ui.components.GoatInboxError
+import si.goat.mobile.ui.components.GoatInboxExpanded
 import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.ui.components.fleet.MachinePill
 import si.goat.mobile.ui.theme.GoatTheme
@@ -242,8 +243,7 @@ fun InboxScreen(
                         if (!open) actionState.errors[item.id]?.let { error ->
                             GoatInboxError(error, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
                         }
-                        if (open) Column(Modifier.fillMaxWidth().background(colors.groupedCard).padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (open) GoatInboxExpanded {
                             InboxRoutingLines(item)
                             InboxRequestBody(item, false, actions, actionState, onApprove = { decision ->
                                 if (actions.approve(item, decision, grouped = true)) {

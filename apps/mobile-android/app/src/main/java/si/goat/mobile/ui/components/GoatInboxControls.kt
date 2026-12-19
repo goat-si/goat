@@ -1,6 +1,7 @@
 package si.goat.mobile.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -39,6 +40,13 @@ fun GoatInboxActionCard(content: @Composable ColumnScope.() -> Unit) {
         border = BorderStroke(GoatTokens.BorderWidth, colors.border), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
+}
+
+/** Expanded grouped row in RN InboxTabScreen.tsx:1362-1373. */
+@Composable
+fun GoatInboxExpanded(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().background(GoatTheme.colors.groupedCard).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
 }
 
 /** RN approval and submission buttons, InboxTabScreen.tsx:1395-1447, 1525-1543. */
