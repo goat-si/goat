@@ -37,6 +37,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import si.goat.mobile.ui.components.GoatAccountAvatarButton
 import si.goat.mobile.ui.components.GoatCapsuleDock
 import si.goat.mobile.ui.components.GoatChip
 import si.goat.mobile.ui.components.GoatComposerAttachButton
@@ -45,11 +46,17 @@ import si.goat.mobile.ui.components.GoatComposerFieldText
 import si.goat.mobile.ui.components.GoatComposerSendButton
 import si.goat.mobile.ui.components.GoatEmptyState
 import si.goat.mobile.ui.components.GoatErrorState
+import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatFloatingDockLayout
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
+import si.goat.mobile.ui.components.GoatHeaderTitle
 import si.goat.mobile.ui.components.GoatSegmentedControl
+import si.goat.mobile.ui.components.GoatStateCard
 import si.goat.mobile.ui.components.GoatSwitch
 import si.goat.mobile.ui.components.GoatSwitchRow
+import si.goat.mobile.ui.components.GoatTabHeader
 import si.goat.mobile.ui.components.GoatTextField
+import si.goat.mobile.ui.theme.GoatLayout
 
 /**
  * Layout under constraint and the newer shared pieces: equal-slot controls keep 48dp at narrow
@@ -98,6 +105,7 @@ class ComponentBehaviorTest {
         errorStateWrapsItsActionsWhenNarrow()
         floatingDockLayoutHidesForTheKeyboardAndPadsForIt()
         floatingDockLayoutCountsAncestorConsumptionOnce()
+        parityPassFiveRows()
     }
 
     private fun segmentedControlAndDockKeepTouchTargetsWhenNarrow() {
@@ -302,6 +310,55 @@ class ComponentBehaviorTest {
         assertEquals(false, notify)
         // The row is one switch: its inner track adds no second toggle node.
         assertEquals(2, host.nodes().count { it.config.getOrNull(SemanticsProperties.Role) == Role.Switch })
+    }
+
+    /** Coordinator parity pass 5, rows N6-108 to N6-113 (shared component look and states). */
+    private fun parityPassFiveRows() {
+        // N6-108: state card actions wrap instead of squeezing at narrow width.
+        show {
+            Box(Modifier.width(220.dp)) {
+                GoatStateCard(
+                    icon = Icons.Rounded.Inbox,
+                    headline = "No machines",
+                    detail = "Pair a machine to start.",
+                    primaryLabel = "Pair a machine",
+                    onPrimaryClick = {},
+                    secondaryLabel = "Retry connection",
+                    onSecondaryClick = {},
+                )
+            }
+        }
+        listOf("Pair a machine", "Retry connection").forEach { label ->
+            val button = node(label)
+            assertTrue("$label is ${button.widthDp()}dp wide", button.widthDp() >= 47.5f && button.heightDp() >= 47.5f)
+        }
+        // N6-111: a disabled filter pill is disabled for TalkBack and does not act.
+        var pillClicks = 0
+        show { GoatFilterPill(label = "Done", selected = false, onClick = { pillClicks++ }, enabled = false) }
+        assertNotNull(node("Done").config.getOrNull(SemanticsProperties.Disabled))
+        // N6-113: a static chip announces no selection state; an actionable one does.
+        show {
+            androidx.compose.foundation.layout.Column {
+                GoatChip(label = "Static")
+                GoatChip(label = "Actionable", onClick = {})
+            }
+        }
+        assertEquals(null, node("Static").config.getOrNull(SemanticsProperties.Selected))
+        assertEquals(false, node("Actionable").config.getOrNull(SemanticsProperties.Selected))
+        // N6-113: header circles sit with their visible edge 16dp from the screen edge (iOS).
+        show {
+            GoatTabHeader(
+                leading = { GoatAccountAvatarButton("JK", "Account", {}) },
+                trailing = { GoatHeaderCircleButton(Icons.Rounded.Inbox, "Inbox", {}) },
+                windowInsets = WindowInsets(0, 0, 0, 0),
+            ) { GoatHeaderTitle("Threads") }
+        }
+        val circleInset = (GoatLayout.MinTouchTarget.value - GoatLayout.HeaderActionButtonSize.value) / 2
+        val avatarLeft = node("Account").boundsInRoot.left / host.density + circleInset
+        assertEquals("avatar circle edge", 16f, avatarLeft, 0.6f)
+        // N6-110: a disabled switch row is disabled for TalkBack as a whole.
+        show { GoatSwitchRow(title = "Locked", checked = true, onCheckedChange = {}, enabled = false) }
+        assertNotNull(node("Locked").config.getOrNull(SemanticsProperties.Disabled))
     }
 
     private fun stateViewsHaveHeadingsAndActions() {

@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.AnchoredDraggableState
 import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -45,6 +47,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import si.goat.mobile.ui.theme.GoatTheme
@@ -86,6 +90,8 @@ internal fun GoatDetentSheet(
     isTop: Boolean,
     backProgress: Float,
     dismissRequests: Int,
+    /** RN `beforeRemove`: true keeps the sheet up, back at its first detent ([GoatBeforeRemove]). */
+    blocksDismiss: () -> Boolean = { false },
     onDismissed: () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -104,6 +110,8 @@ internal fun GoatDetentSheet(
         )
     }
     var dismissed by remember { mutableStateOf(false) }
+    // A finger on the sheet (drag handle, surface or scrolling content): a sheet held at hidden is not resting.
+    var fingerDown by remember { mutableStateOf(false) }
     // A drag to hidden, a scrim tap and Back all end here; the navigator pops the sheet once.
     val dismissOnce: () -> Unit = {
         if (!dismissed) {
@@ -113,8 +121,12 @@ internal fun GoatDetentSheet(
     }
     val hide: () -> Unit = {
         scope.launch {
-            state.animateTo(SheetAnchor.Hidden)
-            dismissOnce()
+            if (blocksDismiss()) {
+                state.animateTo(SheetAnchor.Detent(0))
+            } else {
+                state.animateTo(SheetAnchor.Hidden)
+                dismissOnce()
+            }
         }
     }
 
@@ -163,6 +175,19 @@ internal fun GoatDetentSheet(
                     IntOffset(0, (offset + backProgress * with(density) { 48.dp.toPx() }).roundToInt())
                 }
                 .nestedScroll(remember(state) { sheetNestedScroll(state) })
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        fingerDown = true
+                        try {
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                            } while (event.changes.any { it.pressed })
+                        } finally {
+                            fingerDown = false
+                        }
+                    }
+                }
                 .anchoredDraggable(state, Orientation.Vertical)
                 .semantics { paneTitle = title ?: "Bottom sheet" },
             shape = RoundedCornerShape(topStart = presentation.cornerRadiusDp.dp, topEnd = presentation.cornerRadiusDp.dp),
@@ -184,9 +209,17 @@ internal fun GoatDetentSheet(
     LaunchedEffect(state) {
         // Open at the first detent once the anchors exist, then report a drag to hidden as a dismissal.
         snapshotFlow { state.anchors.size }.first { it > 1 }
-        state.animateTo(SheetAnchor.Detent(0))
-        snapshotFlow { state.settledValue }.first { it == SheetAnchor.Hidden }
-        dismissOnce()
+        watchSheetDismissal(
+            restingHidden = snapshotFlow {
+                val hidden = state.anchors.positionOf(SheetAnchor.Hidden)
+                val offset = state.offset
+                !hidden.isNaN() && !offset.isNaN() && offset >= hidden - 0.5f && !state.isAnimationRunning && !fingerDown
+            },
+            open = { state.animateTo(SheetAnchor.Detent(0)) },
+            blocksDismiss = blocksDismiss,
+            isDismissed = { dismissed },
+            dismiss = dismissOnce,
+        )
     }
 
     // Back on the top sheet (GoatBackRouter bumps dismissRequests) closes it with its own animation. A sheet
@@ -236,5 +269,40 @@ private fun sheetNestedScroll(state: AnchoredDraggableState<SheetAnchor>) = obje
     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
         state.settle(available.y)
         return available
+    }
+}
+
+/**
+ * Opens the sheet, then turns every rest at hidden into a dismissal; the screen is asked first
+ * ([blocksDismiss]) and a kept sheet springs back with [springBack]. [restingHidden] is true while the sheet
+ * rests at its hidden offset with no animation running and no finger on it, so a drag released straight back
+ * at hidden counts even though the settled anchor did not change.
+ *
+ * The animations run in their own child coroutines: a drag that takes the sheet from the opening or from the
+ * spring-back cancels only that animation, and this watch keeps reacting. The hidden rest the sheet starts in
+ * is skipped until the sheet first leaves it.
+ */
+internal suspend fun watchSheetDismissal(
+    restingHidden: kotlinx.coroutines.flow.Flow<Boolean>,
+    open: suspend () -> Unit,
+    springBack: suspend () -> Unit = open,
+    blocksDismiss: () -> Boolean,
+    isDismissed: () -> Boolean,
+    dismiss: () -> Unit,
+) = kotlinx.coroutines.coroutineScope {
+    launch { open() }
+    restingHidden.dropWhile { it }.first { resting ->
+        when {
+            isDismissed() -> true
+            !resting -> false
+            blocksDismiss() -> {
+                launch { springBack() }
+                false
+            }
+            else -> {
+                dismiss()
+                true
+            }
+        }
     }
 }
