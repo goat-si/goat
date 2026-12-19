@@ -1227,7 +1227,7 @@ async fn host_title_regeneration_works_with_non_codex_engine_claude() {
             "clientRequestId": "set-1",
             "textGenerationModelSelection": {
                 "instanceId": "claudeAgent",
-                "model": "claude-haiku-4-5-20251001"
+                "model": "claude-haiku-4-5"
             }
         })))
         .await
