@@ -3,6 +3,21 @@ import Testing
 
 @Suite("Settings Memory preview")
 struct SettingsMemoryPreviewTests {
+    @Test func previewProvidesGoat2SnapshotInputs() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let stream = try await client.subscribeMemoryStatus(environmentID: environment)
+        var iterator = stream.makeAsyncIterator()
+        let status = try #require(try await iterator.next())
+        #expect(status.enabled)
+        #expect(status.deviceId == "device-1")
+        let history = try await client.listMemoryHistoryRuns(environmentID: environment, limit: 100)
+        #expect(history.first?.files.first?.path == "USER.md")
+        let prompt = try await client.loadMemoryEffectivePrompt(environmentID: environment)
+        #expect(prompt.slots.first?.path == "USER.md")
+        let sources = try await client.loadMemoryExternalSources(environmentID: environment)
+        #expect(sources.sources.isEmpty)
+    }
     @Test func previewSearchAndForgetFollowCurrentFiles() async throws {
         let client = PreviewGoatCoreClient()
         let environment = "synthetic-selected-tunnel"
@@ -39,6 +54,9 @@ struct SettingsMemoryPreviewTests {
         let changed = try #require(try await iterator.next())
         #expect(!changed.settings.memoryEnabled)
         #expect(changed.settings.episodicRetention == initial.settings.episodicRetention)
+        let otherStream = try await client.subscribeMemorySettings(environmentID: "synthetic-device")
+        var otherIterator = otherStream.makeAsyncIterator()
+        #expect(try await otherIterator.next()?.settings.memoryEnabled == true)
     }
     @Test func previewReturnsReadableHostFiles() async throws {
         let client: any GoatCoreClientProtocol = PreviewGoatCoreClient()
