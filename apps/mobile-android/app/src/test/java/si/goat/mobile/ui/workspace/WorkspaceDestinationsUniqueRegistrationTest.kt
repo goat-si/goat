@@ -12,7 +12,11 @@ import si.goat.mobile.features.settingssuite.registerSettingsSuite
 import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.ui.features.pairing.registerPairingDestinations
+import si.goat.mobile.ui.features.inbox.registerInboxDestinations
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 
 /**
@@ -21,6 +25,17 @@ import si.goat.mobile.ui.features.thread.ThreadDraftStore
  * [registerWorkspaceDestinations] must own a disjoint set of routes.
  */
 class WorkspaceDestinationsUniqueRegistrationTest {
+    @Test
+    fun decisionsRouteIsReachableFromHomeEntry() {
+        val registry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(PreviewGoatCoreClient(), ThreadDraftStore(), true) { null }
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        assertTrue(registry.isRegistered(GoatRouteName.Decisions))
+        assertTrue(navigator.navigate(GoatRoute.Decisions))
+        assertEquals(GoatRoute.Decisions, navigator.topRoute)
+    }
+
     @Test
     fun everyLaneRegistersDisjointRoutes() {
         val coreClient = PreviewGoatCoreClient()
@@ -31,6 +46,7 @@ class WorkspaceDestinationsUniqueRegistrationTest {
                 GoatRouteName.ThreadDevicePreview,
             ),
             "pairing" to names { registerPairingDestinations(coreClient) },
+            "inbox" to names { registerInboxDestinations(coreClient) },
             "usage" to names { registerUsageDestinations(coreClient) },
             "pull requests" to names { registerPullRequestDestinations(coreClient, ThreadDraftStore()) },
             "settings" to names { registerSettingsSuite(coreClient) },
@@ -64,6 +80,7 @@ class WorkspaceDestinationsUniqueRegistrationTest {
         val expected = buildSet {
             add(GoatRouteName.Thread)
             addAll(names { registerPairingDestinations(coreClient) })
+            addAll(names { registerInboxDestinations(coreClient) })
             addAll(names { registerUsageDestinations(coreClient) })
             addAll(names { registerPullRequestDestinations(coreClient, ThreadDraftStore()) })
             addAll(names { registerSettingsSuite(coreClient) })
