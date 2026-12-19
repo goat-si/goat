@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_mount_in_goat_browser">dans le navigateur GOAT</string>
+    <string name="w11f_mount_open_live_view">Ouvrir la vue en direct</string>
+</resources>

@@ -1,5 +1,7 @@
 package si.goat.mobile.ui.workspace
 
+import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
+import si.goat.mobile.features.wave11f.wave11fServicesFor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -186,7 +188,8 @@ fun GoatWorkspaceApp(
     val focusManager = LocalFocusManager.current
     val registry = remember(coreClient, draftStore, isPreviewDemoActive) {
         GoatDestinationRegistry().apply {
-            registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive) { selectedThreadId }
+            // Hook for Wave 11F (N5-201): the host's browser and device stream sources register the two preview routes.
+            registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive, wave11fServicesFor(coreClient).remoteBrowserSource, wave11fServicesFor(coreClient).devicePreviewSource) { selectedThreadId }
         }
     }
     val navigator = remember(navigation, registry) {
@@ -207,6 +210,8 @@ fun GoatWorkspaceApp(
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
 
     // PR #6674 supplies DecisionInboxEntry for the RN Home rows (HomeScreen.tsx:885,942,1010).
+    // Hook for Wave 11F (N5-201): app-root dictation owner with the edge pill (RN App.tsx:447-482).
+    GlobalVoiceInputControl {
     // RN draws the artifact notice over the whole stack (Stack.tsx:587).
     Box(modifier) {
     GoatNavigationHost(navigator = navigator, modifier = Modifier) {
@@ -338,6 +343,7 @@ fun GoatWorkspaceApp(
     }
     ArtifactNoticeOverlay(Modifier.align(Alignment.BottomCenter))
     }
+    } // Hook for Wave 11F (N5-201): end GlobalVoiceInputControl
 }
 
 /** RN thread routes name the machine; the native list rows pass only the thread id. */
