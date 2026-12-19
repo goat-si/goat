@@ -34,6 +34,13 @@ class GenUiBoundsAndEgressTest {
             "Go //localhost:8080/a",
             "Go //[::1]/a",
             "\u00a0//evil.example/a",
+            // ECMAScript \s (RN validate.ts:130) also matches these; java.util.regex \s does not.
+            "\ufeff//evil.example/a",
+            "\u1680//evil.example/a",
+            "\u2003//evil.example/a",
+            "\u2028//evil.example/a",
+            "\u202f//evil.example/a",
+            "\u3000//evil.example/a",
         )
 
         // Check every marker in card title

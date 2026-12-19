@@ -274,7 +274,9 @@ class GenUiConformanceTest {
         assertTrue(emptyFailure.incomplete)
     }
 
-    // RN genui.test.ts: "accepts null optional fields matching Rust serde and JSON schema"
+    // RN genui.test.ts: "accepts null optional fields matching Rust serde and JSON schema", minus
+    // initialState and bindings: Rust deserializes those as non-optional collections and rejects null
+    // (see rejectsExplicitNullCollectionsTheRustContractRejects).
     @Test
     fun acceptsNullOptionalFieldsMatchingRustSerdeAndJsonSchema() {
         val raw = """
@@ -284,8 +286,6 @@ class GenUiConformanceTest {
           "title": null,
           "subtitle": null,
           "dismissible": null,
-          "initialState": null,
-          "bindings": null,
           "intents": {
             "open": {"kind":"open_file","relativePath":"src/index.ts","line":null}
           },
@@ -303,6 +303,25 @@ class GenUiConformanceTest {
         """.trimIndent()
         val parsed = parseGenUiCard(raw)
         assertTrue("Expected Ok, got $parsed", parsed is GenUiParseResult.Ok)
+    }
+
+    // Rust mod.rs GenUiCardSpec: initial_state, bindings and intents are BTreeMap/Vec with
+    // #[serde(default)], so an absent field is empty but an explicit null fails to deserialize. RN
+    // accepts null; the card is a trust boundary, so Kotlin rejects what either side rejects.
+    @Test
+    fun rejectsExplicitNullCollectionsTheRustContractRejects() {
+        val root = """"root":{"id":"r","type":"divider"}"""
+        val absent = parseGenUiCard("""{"version":1,"cardId":"c",$root}""")
+        assertTrue("Expected Ok, got $absent", absent is GenUiParseResult.Ok)
+        for ((field, code) in listOf(
+            "initialState" to "invalid_state",
+            "intents" to "invalid_intents",
+            "bindings" to "too_many_bindings",
+        )) {
+            val parsed = parseGenUiCard("""{"version":1,"cardId":"c",$root,"$field":null}""")
+            assertTrue("$field:null must be rejected, got $parsed", parsed is GenUiParseResult.Failure)
+            assertEquals(field, code, (parsed as GenUiParseResult.Failure).code)
+        }
     }
 
     // RN genui.test.ts: "allows // code comments while blocking protocol-relative URLs"
