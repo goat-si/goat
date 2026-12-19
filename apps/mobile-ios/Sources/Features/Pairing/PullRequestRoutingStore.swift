@@ -70,4 +70,3 @@ public final class DevicePullRequestRoutingStore: SettingsPullRequestRoutingServ
         return (try? JSONDecoder().decode([Entry].self, from: data)) ?? []
     }
 }
-
