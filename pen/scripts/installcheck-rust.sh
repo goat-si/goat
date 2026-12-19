@@ -107,7 +107,7 @@ for flag in --join --login; do
 	curl -fsSL "$relay/install-rust.sh" | TMPDIR="$work/r/tmp" HOME="$work/r" SHELL=/bin/sh sh -s -- $flag x >"$work/r.out" 2>&1
 	code=$?
 	set -e
-	[ "$code" = 2 ] && grep -q "$flag is not supported yet" "$work/r.out" && [ ! -e "$work/r/.local/bin/goat2-pen-rust" ] ||
+	[ "$code" = 2 ] && grep -q -- "$flag is not supported yet" "$work/r.out" && [ ! -e "$work/r/.local/bin/goat2-pen-rust" ] ||
 		{ echo "FAIL: install-rust.sh $flag exited $code without refusing before the download:"; cat "$work/r.out"; exit 1; }
 done
 echo "ok: install-rust.sh refuses --join and --login before it downloads anything"

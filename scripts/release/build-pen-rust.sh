@@ -74,8 +74,10 @@ GOAT2_PEN_VERSION="$version" "${cmd[@]}" ${extra[@]+"${extra[@]}"} --release --l
 	-p goat2-pen-cli --bin goat2-pen-rust
 [ -f "$built" ] || { echo "build-pen-rust.sh: cargo wrote no $built" >&2; exit 1; }
 
-case $out in /*) abs_out=$out ;; *) abs_out=$PWD/$out ;; esac
-case $built in /*) abs_built=$built ;; *) abs_built=$PWD/$built ;; esac
+# Absolute: /x, and on Windows (Git Bash) C:/x or C:\x as a PowerShell caller passes it.
+absolute() { case $1 in /* | [A-Za-z]:/* | [A-Za-z]:\\*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
+abs_out=$(absolute "$out")
+abs_built=$(absolute "$built")
 mkdir -p "$(dirname "$abs_out")"
 if [ "$abs_built" != "$abs_out" ]; then
 	rm -f "$abs_out"

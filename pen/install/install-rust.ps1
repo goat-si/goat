@@ -123,6 +123,7 @@ if ($Up) {
 	$previousImpl = $env:GOAT_PEN_IMPL
 	$env:GOAT_PEN_IMPL = 'rust'
 	try { & $pen up @relayFlags @extra } finally { $env:GOAT_PEN_IMPL = $previousImpl }
+	if ($LASTEXITCODE -ne 0) { Fail "$Bin up failed (exit $LASTEXITCODE)" }
 	return
 }
 Write-Output "Next: `$env:GOAT_PEN_IMPL='rust'; $cmd up $($relayFlags -join ' ') (start a new mesh on this machine). To join a mesh or sign in, use install.ps1 (Go goat2-pen)."

@@ -49,7 +49,10 @@ Darwin-arm64) here_target=darwin/arm64 ;;
 esac
 out="$public/dl/$V"
 mkdir -p "$out"
-rm -f "$out/$BIN"-*.gz "$out/SHA256SUMS-rust"
+# Every selected target is checked and compressed in a staging folder first; only then are those archives moved in, so
+# a failure leaves the folder as it was and a narrowed GOAT2_PEN_RUST_TARGETS keeps the other targets' archives.
+stage="$(mktemp -d "$out/.build-rust.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
 for target in $TARGETS; do
 	case $target in linux/amd64 | linux/arm64 | darwin/arm64 | windows/amd64 | windows/arm64) ;;
 	*) echo "build-rust.sh: unsupported target $target" >&2; exit 2 ;; esac
@@ -64,17 +67,21 @@ for target in $TARGETS; do
 		echo "build-rust.sh: $src does not carry version $V (build it with GOAT2_PEN_VERSION=$V)" >&2
 		exit 1
 	fi
-	cp "$src" "$out/$name"
-	gzip -9 -n -f "$out/$name"
+	cp "$src" "$stage/$name"
+	gzip -9 -n -f "$stage/$name"
+done
+for f in "$stage/$BIN"-*.gz; do
+	mv -f "$f" "$out/"
 done
 
 cd "$out"
 # Lines read "<sum>  <archive>", as SHA256SUMS; install-rust.sh and install-rust.ps1 match the line ending in " <archive>".
 if command -v sha256sum >/dev/null 2>&1; then
-	sha256sum "$BIN"-*.gz | sed 's/^\([0-9a-f]*\) [ *]/\1  /' >SHA256SUMS-rust
+	sha256sum "$BIN"-*.gz | sed 's/^\([0-9a-f]*\) [ *]/\1  /' >"$stage/SHA256SUMS-rust"
 else
-	shasum -a 256 "$BIN"-*.gz >SHA256SUMS-rust
+	shasum -a 256 "$BIN"-*.gz >"$stage/SHA256SUMS-rust"
 fi
+mv -f "$stage/SHA256SUMS-rust" SHA256SUMS-rust
 {
 	echo "pen (Rust, goat2-pen-rust) $V, part of GOAT (https://github.com/goat-si/goat)."
 	echo
