@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_find_in_thread">在线程中查找</string>
+    <string name="w11f_find_in_chat">在聊天中查找</string>
+    <string name="w11f_find_previous_match">上一个匹配</string>
+    <string name="w11f_find_next_match">下一个匹配</string>
+    <string name="w11f_find_close">关闭查找</string>
+    <string name="w11f_find_match_of">第 %1$s 个，共 %2$s 个</string>
+    <string name="w11f_find_no_results_loaded">已加载的消息中没有结果</string>
+    <string name="w11f_find_no_results">无结果</string>
+    <string name="w11f_find_searching_loaded">正在搜索已加载的消息</string>
+    <string name="w11f_find_loading">正在加载…</string>
+    <string name="w11f_find_load_older">加载更早的消息</string>
+    <string name="w11f_find_search_history">搜索历史记录</string>
+    <string name="w11f_voice_preparing">准备中</string>
+    <string name="w11f_voice_recording_time">录音中 %1$s</string>
+    <string name="w11f_voice_transcribing">转写中</string>
+    <string name="w11f_voice_on_this_device">在此设备上</string>
+    <string name="w11f_voice_on_label">在 %1$s 上</string>
+    <string name="w11f_voice_cancel_dictation">取消听写</string>
+    <string name="w11f_voice_finish_dictation">完成听写</string>
+    <string name="w11f_voice_stop_and_send">停止并发送</string>
+    <string name="w11f_voice_send">发送</string>
+    <string name="w11f_voice_microphone_access">麦克风权限</string>
+    <string name="w11f_voice_settings">设置</string>
+    <string name="w11f_voice_retry">重试</string>
+    <string name="w11f_voice_dismiss_error">关闭语音输入错误</string>
+    <string name="w11f_voice_draft">草稿</string>
+    <string name="w11f_voice_transcribed_destination">%1$s，%2$s转写</string>
+    <string name="w11f_voice_dictating_into">%1$s，正在听写到 %2$s</string>
+    <string name="w11f_voice_shows_controls">显示听写控件</string>
+    <string name="w11f_voice_hides_controls">隐藏听写控件</string>
+</resources>

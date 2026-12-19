@@ -3,16 +3,27 @@ import {
   registerHotShellStoreResetHook,
   type HotShellKvStore,
 } from "../persistence/hot-shell-store";
+import { getActiveRustShellStore } from "../persistence/rustShellStore";
+import {
+  DISPOSABLE_CACHE_KV_KEYS,
+  DISPOSABLE_CACHE_KV_PREFIXES,
+  RustShellDeferredError,
+} from "../persistence/rustShellStoreTypes";
 
 export const CURSOR_PERSIST_DEBOUNCE_MS = 500;
 
 export interface CoalescedCursorKvStore {
   readonly getStringSync: (key: string) => string | null;
+  readonly getStringAsync: (key: string) => Promise<string | null>;
   readonly setString: (key: string, value: string) => void;
   readonly deleteKey: (key: string) => void;
   readonly flushAsync: () => Promise<void>;
   readonly flushSync: () => void;
   readonly clearPending: () => void;
+  readonly clearMatchingPending: (
+    prefixes: ReadonlyArray<string>,
+    exactKeys: ReadonlyArray<string>,
+  ) => void;
   readonly pendingCount: () => number;
   readonly dispose: () => void;
 }
@@ -92,8 +103,11 @@ export function createCoalescedCursorKvStore(
         } else {
           applySync(batch);
         }
-      } catch {
+      } catch (cause) {
         if (clearEpoch !== startClearEpoch) return;
+        // Lifecycle deferral on the Rust KV adapter keeps entries pending in `kvAdapter` for
+        // resume/background flush; do not spam redundant sync writes while suspended/paused.
+        if (cause instanceof RustShellDeferredError) return;
         // Fall back to best-effort sync write only if keys have not already been superseded.
         const remaining = batch.filter(
           ([key]) => !dirty.has(key) && !supersededDuringAsync.has(key),
@@ -140,6 +154,13 @@ export function createCoalescedCursorKvStore(
       if (inFlight.has(key)) return inFlight.get(key) ?? null;
       return store.getStringSync(key);
     },
+    getStringAsync: async (key) => {
+      if (dirty.has(key)) return dirty.get(key) ?? null;
+      if (supersededDuringAsync.has(key)) return supersededDuringAsync.get(key) ?? null;
+      if (inFlight.has(key)) return inFlight.get(key) ?? null;
+      if (store.getStringAsync !== undefined) return store.getStringAsync(key);
+      return store.getStringSync(key);
+    },
     setString: (key, value) => {
       dirty.set(key, value);
       scheduleFlush();
@@ -157,6 +178,34 @@ export function createCoalescedCursorKvStore(
       inFlight.clear();
       supersededDuringAsync.clear();
     },
+    clearMatchingPending: (prefixes, exactKeys) => {
+      const exactSet = new Set(exactKeys);
+      const matches = (key: string) =>
+        exactSet.has(key) || prefixes.some((prefix) => key.startsWith(prefix));
+      let removed = false;
+      for (const key of [...dirty.keys()]) {
+        if (matches(key)) {
+          dirty.delete(key);
+          removed = true;
+        }
+      }
+      for (const key of [...inFlight.keys()]) {
+        if (matches(key)) {
+          inFlight.delete(key);
+          removed = true;
+        }
+      }
+      for (const key of [...supersededDuringAsync.keys()]) {
+        if (matches(key)) {
+          supersededDuringAsync.delete(key);
+          removed = true;
+        }
+      }
+      if (removed) {
+        clearEpoch += 1;
+        if (dirty.size === 0) cancelTimer();
+      }
+    },
     pendingCount: () => dirty.size,
     dispose: () => {
       flushSync();
@@ -170,8 +219,17 @@ export function createCoalescedHotShellKvStore(
 ): HotShellKvStore {
   return {
     getStringSync: (key) => coalesced.getStringSync(key),
+    getStringAsync: (key) => coalesced.getStringAsync(key),
     setStringSync: (key, value) => coalesced.setString(key, value),
+    setStringAsync: async (key, value) => {
+      coalesced.setString(key, value);
+      await coalesced.flushAsync();
+    },
     deleteKeySync: (key) => coalesced.deleteKey(key),
+    deleteKeyAsync: async (key) => {
+      coalesced.deleteKey(key);
+      await coalesced.flushAsync();
+    },
     clearAllSync: () => {
       coalesced.clearPending();
       underlying.clearAllSync();
@@ -223,6 +281,21 @@ export function flushGoat2CursorPersistenceSync(): void {
   defaultCoalescedCursorStore.flushSync();
 }
 
-export function flushGoat2CursorPersistenceAsync(): Promise<void> {
-  return defaultCoalescedCursorStore.flushAsync();
+export async function flushGoat2CursorPersistenceAsync(): Promise<void> {
+  await defaultCoalescedCursorStore.flushAsync();
+  const active = getActiveRustShellStore();
+  if (active !== null) {
+    await Promise.allSettled([
+      active.kvAdapter.flushPending(),
+      active.cardSync.flushPending(),
+    ]);
+  }
+}
+
+/** Drops queued/in-flight disposable cache entries so global cache clears never resurrect them. */
+export function clearCoalescedDisposableCursors(): void {
+  defaultCoalescedCursorStore.clearMatchingPending(
+    DISPOSABLE_CACHE_KV_PREFIXES,
+    DISPOSABLE_CACHE_KV_KEYS,
+  );
 }

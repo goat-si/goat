@@ -1,0 +1,131 @@
+import Foundation
+
+public struct NewBotRequest: Sendable, Equatable {
+    public var machineID: String
+    public var name: String
+    public var purpose: String
+    public var shapeID: String
+    /// Sent only when the server stores a member colour (RN MobileBotProfileSheet.tsx:196-197). Native has no
+    /// colour-editable flag yet, so the sheet sends nil like RN does when editing is off.
+    public var colorHex: String?
+
+    public init(machineID: String, name: String, purpose: String, shapeID: String, colorHex: String? = nil) {
+        self.machineID = machineID
+        self.name = name
+        self.purpose = purpose
+        self.shapeID = shapeID
+        self.colorHex = colorHex
+    }
+}
+
+public struct BotCreateResult: Sendable, Equatable {
+    public var botID: String
+    public var machineID: String
+    public var sessionThreadID: String?
+
+    public init(botID: String, machineID: String, sessionThreadID: String?) {
+        self.botID = botID
+        self.machineID = machineID
+        self.sessionThreadID = sessionThreadID
+    }
+}
+
+/// Routes the Bots tab can reach. openMachinesSettings stays nil until the machines settings screen exists.
+public struct BotsTabRoutes {
+    public var openMachines: () -> Void
+    public var openAddEnvironment: () -> Void
+    public var openGoatBot: (String?) -> Void
+    public var openMachinesSettings: (() -> Void)?
+    public var openThread: (_ threadID: String, _ machineID: String) -> Void
+    public var refresh: () async -> Void
+    /// Nil until the client has a create-bot call (RN `manage.create`, MobileBotCreationForm.tsx:54-74).
+    public var createBot: ((NewBotRequest) async throws -> BotCreateResult)?
+    /// Whether Add Environment (`SettingsEnvironmentNew`) and Machines (`SettingsEnvironments`) have registered
+    /// screens. Controls that lead there are hidden until they do.
+    public var addEnvironmentAvailable: () -> Bool = { true }
+    public var machinesSettingsAvailable: () -> Bool = { true }
+
+    public init(
+        openMachines: @escaping () -> Void,
+        openAddEnvironment: @escaping () -> Void,
+        openGoatBot: @escaping (String?) -> Void,
+        openMachinesSettings: (() -> Void)?,
+        openThread: @escaping (_ threadID: String, _ machineID: String) -> Void,
+        refresh: @escaping () async -> Void,
+        createBot: ((NewBotRequest) async throws -> BotCreateResult)?
+    ) {
+        self.openMachines = openMachines
+        self.openAddEnvironment = openAddEnvironment
+        self.openGoatBot = openGoatBot
+        self.openMachinesSettings = openMachinesSettings
+        self.openThread = openThread
+        self.refresh = refresh
+        self.createBot = createBot
+    }
+
+    /// Routes through the app navigator. A route opens only once its screen is registered
+    /// (`GoatNavigator.canOpen`), so an unregistered screen never trips the navigator's assertion:
+    /// - GoatBot: RN `useSelectWorkspaceDetail("GoatBot")` (BotsTabScreen.tsx:445,500-510).
+    /// - SettingsEnvironmentNew / SettingsEnvironments: RN `openSettings(navigation, ...)` (BotsTabScreen.tsx:444,640,771,939).
+    ///   No other screen stands in: until they are registered the controls are hidden (`addEnvironmentAvailable`,
+    ///   `machinesSettingsAvailable`).
+    /// - The machine pill keeps the trunk's Machines sheet flag until the fleet sheet replaces it.
+    @MainActor
+    public static func attached(to workspace: WorkspaceViewModel) -> BotsTabRoutes {
+        let navigator = workspace.navigator
+        var routes = BotsTabRoutes(
+            openMachines: { workspace.isMachinePickerPresented = true },
+            openAddEnvironment: {
+                guard navigator.canOpen(.settingsEnvironmentNew),
+                      let route = GoatRoute.settingsPageRoute(.settingsEnvironmentNew) else { return }
+                navigator.openSettings(route)
+            },
+            openGoatBot: { botID in
+                guard navigator.canOpen(.goatBot) else { return }
+                navigator.selectDetail(.goatBot(botId: botID))
+            },
+            openMachinesSettings: {
+                guard navigator.canOpen(.settingsEnvironments),
+                      let route = GoatRoute.settingsPageRoute(.settingsEnvironments) else { return }
+                navigator.openSettings(route)
+            },
+            openThread: { threadID, machineID in
+                workspace.openThread(id: threadID, machineID: machineID)
+            },
+            refresh: { await workspace.refresh() },
+            // GoatCoreClientProtocol has no create-bot call yet: Create stays disabled (canCreate false).
+            createBot: nil
+        )
+        routes.addEnvironmentAvailable = { navigator.canOpen(.settingsEnvironmentNew) }
+        routes.machinesSettingsAvailable = { navigator.canOpen(.settingsEnvironments) }
+        return routes
+    }
+}
+
+/// WorkspaceMuseDock.tsx opens GoatBot with no member id.
+public enum BotsDockRoute {
+    public static let goatBotID: String? = nil
+}
+
+@MainActor
+public final class TaskBotsRecoveryScheduler: BotsRecoveryScheduling {
+    private var task: Task<Void, Never>?
+
+    public init() {}
+
+    public func schedule(afterSeconds seconds: Int, execute: @escaping @MainActor () -> Void) {
+        task?.cancel()
+        task = Task { @MainActor in
+            if seconds > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            execute()
+        }
+    }
+
+    public func cancel() {
+        task?.cancel()
+        task = nil
+    }
+}

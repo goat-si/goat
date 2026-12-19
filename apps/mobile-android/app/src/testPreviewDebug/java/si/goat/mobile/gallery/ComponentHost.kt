@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -41,12 +42,19 @@ internal class ComponentHost : AutoCloseable {
     val activity: ComponentActivity get() = controller.get()
 
     private var contentHeightPx = 0
+    private var generation = 0
 
-    /** Shows [content] in [GoatNativeTheme] on the theme's screen colour and lets frames settle. */
+    /**
+     * Shows [content] in [GoatNativeTheme] on the theme's screen colour and lets frames settle.
+     * Each call gets fresh nodes (keyed by a generation), so the size callback fires even when the
+     * new content measures the same as the last one (the same screen in the other theme).
+     */
     fun show(darkTheme: Boolean, content: @Composable () -> Unit) {
         contentHeightPx = 0
+        val showGeneration = ++generation
         activity.setContent {
-            GoatNativeTheme(darkTheme = darkTheme) {
+            key(showGeneration) {
+                GoatNativeTheme(darkTheme = darkTheme) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -55,6 +63,7 @@ internal class ComponentHost : AutoCloseable {
                         .onGloballyPositioned { contentHeightPx = it.size.height },
                 ) {
                     content()
+                }
                 }
             }
         }
@@ -107,6 +116,21 @@ internal class ComponentHost : AutoCloseable {
     fun focusedEditorInfo(): EditorInfo? {
         val info = EditorInfo()
         return composeView().onCreateInputConnection(info)?.let { info }
+    }
+
+    /** Merged semantics nodes of every window the app shows (the activity plus popups and dialogs). */
+    @OptIn(ExperimentalComposeUiApi::class)
+    fun windowNodes(): List<SemanticsNode> {
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        val instance = global.getMethod("getInstance").invoke(null)
+        val views = global.getDeclaredField("mViews").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val roots = (views.get(instance) as List<View>).toList()
+            .filter { it.isAttachedToWindow && it.visibility == View.VISIBLE && it.width > 0 }
+        return roots.flatMap { composeRoots(it) }.flatMap { owner ->
+            owner.measureAndLayoutForTest()
+            owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+        }
     }
 
     /** Height of the last shown content in dp, as its wrapping box measured it. */

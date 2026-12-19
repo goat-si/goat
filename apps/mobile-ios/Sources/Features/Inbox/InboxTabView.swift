@@ -1,23 +1,40 @@
 import SwiftUI
 
-/// Exact 1:1 RN `InboxTabScreen` rebuild:
-/// - `WorkspaceTabHeader` (`AccountAvatar` | `"Inbox"` + `bg-primary` count capsule | `clock` "Decision history", NO bottom divider)
-/// - Pending count + `Grouped | Focus` segmented pill toggle (`InboxTabScreen.tsx:842-896`)
-/// - Single compact capsule filter strip with trailing fade: Machine selector + Request-kind menu + Priority bucket capsules (`PHIL-04` invariant silhouette)
-/// - `20pt` rounded `PendingApprovalCard` / `DecisionDurableCard` (`cardAlt`), `16pt` plain custom answer `TextField`, borderless tonal option tiles, crisp pill CTAs.
+/// RN `apps/mobile/src/features/workspace/InboxTabScreen.tsx`.
+/// Header clock opens the decision inbox when that route exists. There is no pull to refresh.
 public struct InboxTabView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable public var workspace: WorkspaceViewModel
-    @State private var viewModel = InboxViewModel()
-    @State private var isHistorySheetPresented = false
+    @State private var viewModel: InboxViewModel
+    private let routes: InboxRoutes
 
     public init(workspace: WorkspaceViewModel) {
+        self.init(workspace: workspace, routes: nil, viewModel: InboxViewModel())
+    }
+
+    public init(
+        workspace: WorkspaceViewModel,
+        routes: InboxRoutes? = nil,
+        viewModel: InboxViewModel
+    ) {
         self.workspace = workspace
+        self.routes = routes ?? InboxRoutes.workspaceDefault(workspace)
+        self._viewModel = State(initialValue: viewModel)
     }
 
     public var body: some View {
-        let allItems = workspace.snapshot?.inboxItems ?? []
+        let items = workspace.snapshot?.inboxItems ?? []
         let machines = workspace.snapshot?.machines ?? []
+        let loading = workspace.loadState == .loading
+        let waiting = items.filter { !$0.routedToParent }.count
+        let countLabel = inboxCountLine(isPartial: loading, queueCount: items.count, waitingCount: waiting)
+        let machineFilter = routes.machineFilterID() ?? viewModel.selectedMachineID
+        let filtered = inboxFilteredQueue(
+            items: items,
+            machines: machines,
+            machineID: machineFilter,
+            kindID: viewModel.kindFilter.chipID
+        )
 
         VStack(spacing: 0) {
             WorkspaceTabHeader(
@@ -25,7 +42,7 @@ public struct InboxTabView: View {
                 trailingSymbol: "clock",
                 trailingAccessibilityLabel: "Decision history",
                 onAccountTap: { workspace.presentAccountMenu() },
-                onTrailingTap: { isHistorySheetPresented = true }
+                onTrailingTap: { routes.openDecisionInbox?() }
             ) {
                 HStack(spacing: 8) {
                     Text("Inbox")
@@ -46,439 +63,260 @@ public struct InboxTabView: View {
                 }
             }
 
-            // RN Count + Grouped / Focus view mode toggle row (InboxTabScreen.tsx:842-896)
-            countAndModeRow(items: allItems)
-
-            // RN Machine + Kind + Priority filter strip with trailing fade (unconditional for PHIL-04)
-            bucketFilterBar(items: allItems, machines: machines)
-
-            if let error = viewModel.actionErrorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.circle")
-                        .foregroundStyle(palette.danger.color)
-                        .accessibilityHidden(true)
-                    Text(error)
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.danger.color)
-                    Spacer()
-                }
-                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                .padding(.vertical, 8)
-            }
-
-            content
-        }
-        .background(palette.screen.color)
-        .sheet(isPresented: $isHistorySheetPresented) {
-            InboxDecisionHistorySheet(
-                items: allItems,
-                unreadCount: viewModel.unreadCount(in: allItems),
-                onMarkAllRead: {
-                    Task {
-                        if await viewModel.markAllRead(using: workspace.client) {
-                            await workspace.refresh()
-                        }
-                    }
-                },
-                onOpenThread: { item in
-                    isHistorySheetPresented = false
-                    openInboxItemThread(item)
-                }
-            )
-            .environment(\.goatPalette, palette)
-        }
-    }
-
-    private func countAndModeRow(items: [InboxDecisionItem]) -> some View {
-        let countLabel: String = {
-            if workspace.needsYouCount > 0 {
-                return "\(workspace.needsYouCount) need you"
-            }
-            if !items.isEmpty {
-                return "\(items.count) with agents"
-            }
-            return "All caught up"
-        }()
-
-        return HStack(alignment: .center, spacing: 8) {
-            Text(countLabel)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(palette.foregroundMuted.color)
-                .goatTabularDigits()
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 2) {
-                ForEach(InboxViewMode.allCases) { mode in
-                    let isActive = viewModel.viewMode == mode
-                    Button {
-                        withAnimation(.snappy(duration: 0.18)) {
-                            viewModel.viewMode = mode
-                        }
-                    } label: {
-                        Text(mode.rawValue)
-                            .font(.system(size: 12, weight: isActive ? .semibold : .medium))
-                            .foregroundStyle(isActive ? palette.foreground.color : palette.foregroundMuted.color)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(isActive ? palette.card.color : Color.clear)
-                            .clipShape(Capsule())
-                            .frame(minHeight: 32)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isActive ? .isSelected : [])
-                }
-            }
-            .padding(2)
-            .background(palette.groupedCard.color)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-            )
-        }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.top, 2)
-        .padding(.bottom, 4)
-    }
-
-    /// Exact RN single compact capsule filter strip with machine selector, kind selector, and priority pills.
-    private func bucketFilterBar(items: [InboxDecisionItem], machines: [MachineSummary]) -> some View {
-        let snapshot = workspace.snapshot
-        let onlineCount = machines.filter { $0.status == .online }.count
-        let machineLabel: String = {
-            guard !machines.isEmpty else { return "Pair machine" }
-            let selectedName = viewModel.selectedMachineID.flatMap { id in
-                machines.first(where: { $0.id == id })?.name ?? id
-            }
-            let name = selectedName ?? "All machines"
-            return "\(name) · \(onlineCount)/\(machines.count)"
-        }()
-        let machineDotColor: Color = {
-            guard !machines.isEmpty else { return palette.iconMuted.color }
-            if workspace.needsYouCount > 0 { return palette.attention.color }
-            return onlineCount > 0 ? palette.statusOnline.color : palette.iconMuted.color
-        }()
-
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                // Machine selector menu pill (RN InboxTabScreen.tsx:906-919, exact machineID match)
-                Menu {
-                    Button {
-                        viewModel.selectedMachineID = nil
-                        viewModel.focusIndex = 0
-                    } label: {
-                        if viewModel.selectedMachineID == nil {
-                            Label("All machines", systemImage: "checkmark")
-                        } else {
-                            Text("All machines")
-                        }
-                    }
-                    ForEach(machines) { machine in
-                        Button {
-                            viewModel.selectedMachineID = machine.id
-                            viewModel.focusIndex = 0
-                        } label: {
-                            if viewModel.selectedMachineID == machine.id {
-                                Label(machine.name, systemImage: "checkmark")
-                            } else {
-                                Text(machine.name)
-                            }
-                        }
-                    }
-                } label: {
-                    RNCompactChip(
-                        label: machineLabel,
-                        isSelected: viewModel.selectedMachineID != nil,
-                        trailingSymbol: "chevron.down",
-                        isDisabled: machines.count <= 1
-                    ) {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(machineDotColor)
-                                .frame(width: 8, height: 8)
-                                .accessibilityHidden(true)
-                            Image(systemName: viewModel.selectedMachineID == nil && machines.count > 1 ? "server.rack" : "laptopcomputer")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(
-                                    viewModel.selectedMachineID != nil
-                                        ? palette.primaryForeground.color
-                                        : palette.iconMuted.color
-                                )
-                                .accessibilityHidden(true)
-                        }
-                    }
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .disabled(machines.count <= 1)
-                .accessibilityLabel("Inbox machine filter")
-                .accessibilityValue(machineLabel)
-
-                // Request-kind filter menu pill (RN InboxTabScreen.tsx:920-955)
-                Menu {
-                    ForEach(InboxKindFilter.allCases) { kind in
-                        let kindCount = viewModel.count(for: kind, in: items, snapshot: snapshot)
-                        Button {
-                            viewModel.kindFilter = kind
-                            viewModel.focusIndex = 0
-                        } label: {
-                            if viewModel.kindFilter == kind {
-                                Label("\(kind.rawValue) (\(kindCount))", systemImage: "checkmark")
-                            } else {
-                                Text("\(kind.rawValue) (\(kindCount))")
-                            }
-                        }
-                    }
-                } label: {
-                    RNCompactChip(
-                        label: viewModel.kindFilter.rawValue,
-                        isSelected: viewModel.kindFilter != .all,
-                        trailingSymbol: "chevron.down"
-                    )
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .accessibilityLabel("Inbox request type filter")
-                .accessibilityValue(viewModel.kindFilter.rawValue)
-
-                // Priority bucket capsules
-                inboxFilterPill(
-                    title: "All",
-                    count: items.filter { viewModel.matchesMachineAndKind($0, in: snapshot) }.count,
-                    isSelected: viewModel.filterSelection == .allBuckets
-                ) {
-                    viewModel.filterSelection = .allBuckets
-                    viewModel.focusIndex = 0
-                }
-                ForEach(InboxPriorityBucket.allCases) { bucket in
-                    inboxFilterPill(
-                        title: bucket.rawValue,
-                        count: viewModel.count(for: bucket, in: items, snapshot: snapshot),
-                        isSelected: viewModel.filterSelection == .bucket(bucket)
-                    ) {
-                        viewModel.filterSelection = .bucket(bucket)
-                        viewModel.focusIndex = 0
-                    }
-                }
-            }
-            .padding(.leading, GoatTokens.Layout.screenHorizontalPadding)
-            .padding(.trailing, 28)
-            .padding(.top, 2)
-            .padding(.bottom, 8)
-        }
-        .mask(
-            HStack(spacing: 0) {
-                Color.black
-                LinearGradient(
-                    colors: [.black, .clear],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(width: 24)
-            }
-        )
-    }
-
-    private func inboxFilterPill(
-        title: String,
-        count: Int,
-        isSelected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                Text("\(count)")
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foregroundMuted.color)
-                    .goatTabularDigits()
-            }
-            .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(isSelected ? palette.primary.color : palette.groupedCard.color)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        isSelected ? Color.clear : palette.border.color,
-                        lineWidth: GoatTokens.Layout.borderWidth
-                    )
-            )
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        switch workspace.loadState {
-        case .idle, .loading:
-            GoatLoadingSkeletonView(label: "Checking priority inbox", rowCount: 3)
-        case .failed(let message):
-            GoatErrorStateView(
-                symbolName: "tray.fill",
-                title: "Inbox unavailable",
-                message: message,
-                onRetry: { Task { await workspace.refresh() } }
-            )
-        case .loaded(let snapshot):
-            let sections = viewModel.sections(from: snapshot.inboxItems, in: snapshot)
-            if sections.isEmpty {
-                let hasActiveFilters = viewModel.selectedMachineID != nil
-                    || viewModel.kindFilter != .all
-                    || viewModel.filterSelection != .allBuckets
-                GoatEmptyStateView(
-                    symbolName: "tray",
-                    title: hasActiveFilters ? "No matching requests" : "Nothing needs you",
-                    subtitle: hasActiveFilters
-                        ? "Clear the machine or type filter to see all pending requests."
-                        : "Approvals, questions, and sign-in codes from every machine land here.",
-                    actionTitle: hasActiveFilters ? "Clear filters" : nil,
-                    onAction: hasActiveFilters ? { viewModel.clearFilters() } : nil
-                )
-            } else if viewModel.viewMode == .focus, let focused = viewModel.focusedItem(in: snapshot.inboxItems, snapshot: snapshot) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(spacing: 8) {
-                            Text(focused.item.bucket.rawValue)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(palette.foregroundMuted.color)
-                            Spacer()
-                            Text("\(focused.position) of \(focused.total)")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .goatTabularDigits()
-                        }
-                        .padding(.horizontal, 4)
-
-                        decisionCard(for: focused.item)
-
-                        HStack(spacing: 8) {
-                            if focused.total > 1 {
-                                GoatCardActionButton("Next", systemImage: "arrow.right") {
-                                    viewModel.advanceFocus(in: snapshot.inboxItems, snapshot: snapshot)
-                                }
-                            }
-                            GoatCardActionButton("Open thread", systemImage: "arrow.up.right") {
-                                openInboxItemThread(focused.item)
-                            }
-                            Spacer()
-                        }
-                    }
-                    .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                    .padding(.top, 4)
-                    .padding(.bottom, 16)
-                }
-                .scrollIndicators(.hidden)
-                .scrollDismissesKeyboard(.interactively)
-                .refreshable {
-                    await workspace.refresh()
-                }
+            if items.isEmpty && !loading {
+                InboxEmptyState()
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(sections) { section in
-                            VStack(alignment: .leading, spacing: 10) {
-                                InboxBucketSectionHeader(bucket: section.bucket, count: section.items.count)
-                                ForEach(section.items) { item in
-                                    decisionCard(for: item)
+                    VStack(alignment: .leading, spacing: 14) {
+                        countAndMode(countLabel: countLabel, queueCount: items.count)
+                        if inboxFilterStripVisible(queueCount: items.count, machineCount: machines.count) {
+                            filterStrip(items: items, machines: machines, machineFilter: machineFilter)
+                        }
+                        if loading && items.isEmpty {
+                            InboxLoadingSkeleton()
+                        } else if loading {
+                            Text("Checking more requests…")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 32)
+                                .background(palette.groupedCard.color)
+                                .clipShape(Capsule())
+                                .overlay {
+                                    Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                                 }
+                        }
+                        if filtered.isEmpty && !items.isEmpty {
+                            // RN no-match card (InboxTabScreen.tsx:1061-1070).
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("No matching requests")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(palette.foreground.color)
+                                Text("Clear the machine or type filter to see all pending requests.")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(palette.foregroundMuted.color)
                             }
+                            .padding(20)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(palette.card.color)
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                            }
+                        } else if viewModel.viewMode == .focus {
+                            let shown = Set(filtered.map(\.id))
+                            if let focus = viewModel.focusedItem(in: items, matching: { shown.contains($0.id) }) {
+                            InboxFocusView(
+                                viewModel: viewModel,
+                                item: focus.item,
+                                position: focus.position,
+                                total: focus.total,
+                                machineLabel: inboxMachineKey(for: focus.item, machines: machines).label,
+                                queue: items,
+                                shownIDs: shown,
+                                routes: routes,
+                                client: workspace.client,
+                                onRefresh: { await workspace.refresh() },
+                                onOpenThread: { openThread(focus.item) }
+                            )
+                            }
+                        } else {
+                            groupedList(filtered: filtered, machines: machines)
+                        }
+                        if let error = viewModel.actionErrorMessage {
+                            Text(error)
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.danger.color)
                         }
                     }
-                    .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                    .padding(.top, 4)
-                    .padding(.bottom, 16)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 24)
                 }
-                .scrollIndicators(.hidden)
-                .scrollDismissesKeyboard(.interactively)
-                .refreshable {
-                    await workspace.refresh()
+                #if os(iOS)
+                .scrollDismissesKeyboard(.immediately)
+                #endif
+            }
+        }
+        .background(palette.screen.color)
+        // RN renders the inbox body only while it is visible (`inboxVisible = focused && tabActive`,
+        // InboxTabScreen.tsx:337,392-404), so a tab switch or a screen pushed on top unmounts it and flushes
+        // every staged decision (:507-525). Tabs stay mounted here, so the flush follows visibility.
+        .onChange(of: isOnScreen) { _, visible in
+            if !visible { Task { await viewModel.inboxHidden() } }
+        }
+        .onDisappear {
+            Task { await viewModel.inboxHidden() }
+        }
+    }
+
+    private var isOnScreen: Bool {
+        let navigator = workspace.navigator
+        return inboxIsOnScreen(
+            activeSlotIsInbox: navigator.activeSlot == .tab(.inbox),
+            pushedRouteCount: navigator.path.count,
+            presentationCount: navigator.presentations.count,
+            usesColumns: navigator.usesColumns
+        )
+    }
+
+    private func countAndMode(countLabel: String?, queueCount: Int) -> some View {
+        HStack {
+            if let countLabel {
+                Text(countLabel)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .goatTabularDigits()
+            }
+            Spacer(minLength: 8)
+            if inboxShowsModeSwitch(queueCount: queueCount) {
+                HStack(spacing: 0) {
+                    ForEach(InboxViewMode.allCases) { mode in
+                        let active = viewModel.viewMode == mode
+                        Button {
+                            viewModel.viewMode = mode
+                        } label: {
+                            Text(mode.rawValue)
+                                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? palette.foreground.color : palette.foregroundMuted.color)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                .background(active ? palette.card.color : Color.clear)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(2)
+                .background(palette.groupedCard.color)
+                .clipShape(Capsule())
+                .overlay {
+                    Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                 }
             }
         }
     }
 
-    private func decisionCard(for item: InboxDecisionItem) -> some View {
-        InboxDecisionCard(
-            item: item,
-            isBusy: viewModel.inFlightItemIDs.contains(item.id),
-            answerDraft: Binding(
-                get: { viewModel.draftAnswer(for: item.id) },
-                set: { viewModel.setDraftAnswer($0, for: item.id) }
-            ),
-            onApprove: {
-                Task {
-                    if await viewModel.resolve(
-                        item: item,
-                        action: .approve,
-                        using: workspace.client,
-                        authorizer: workspace.biometricAuthorizer
-                    ) {
-                        await workspace.refresh()
+    private func filterStrip(
+        items: [InboxDecisionItem],
+        machines: [MachineSummary],
+        machineFilter: String?
+    ) -> some View {
+        let machineName = machineFilter.flatMap { id in machines.first { $0.id == id }?.name }
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                // RN compact MachinePill (InboxTabScreen.tsx:906-919): the shared native machine pill. With no machine
+                // it leads only to Add Environment, so it is hidden until that screen is registered.
+                if !(machines.isEmpty && !routes.addEnvironmentAvailable()) {
+                WorkspaceMachinePill(
+                    machine: nil,
+                    machines: machines,
+                    selectedMachineName: machineName,
+                    needsYouCount: items.count,
+                    isActive: machineFilter != nil
+                ) {
+                    if machines.isEmpty {
+                        routes.openAddEnvironment?()
+                    } else {
+                        routes.openMachines?()
                     }
                 }
-            },
-            onDeny: {
-                Task {
-                    if await viewModel.resolve(
-                        item: item,
-                        action: .deny,
-                        using: workspace.client,
-                        authorizer: workspace.biometricAuthorizer
-                    ) {
-                        await workspace.refresh()
+                }
+
+                ForEach(InboxKindFilter.allCases) { filter in
+                    let count = filter == .all
+                        ? items.count
+                        : items.filter { filter.matches($0.kind) }.count
+                    if filter == .all || count > 0 {
+                        let active = viewModel.kindFilter == filter
+                        Button {
+                            viewModel.kindFilter = filter
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(filter.rawValue)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(active ? palette.primaryForeground.color : palette.foreground.color)
+                                Text("\(count)")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(active ? palette.primaryForeground.color : palette.foregroundMuted.color)
+                                    .goatTabularDigits()
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .background(active ? palette.primary.color : palette.groupedCard.color)
+                            .clipShape(Capsule())
+                            .overlay {
+                                if !active {
+                                    Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
-            },
-            onAnswer: { answer in
-                Task {
-                    if await viewModel.submitAnswer(itemID: item.id, answer: answer, using: workspace.client) {
-                        await workspace.refresh()
-                    }
-                }
-            },
-            onSnooze: {
-                Task {
-                    if await viewModel.snooze(itemID: item.id, using: workspace.client) {
-                        await workspace.refresh()
-                    }
-                }
-            },
-            onUnsnooze: {
-                Task {
-                    if await viewModel.unsnooze(itemID: item.id, using: workspace.client) {
-                        await workspace.refresh()
-                    }
-                }
-            },
-            onMarkRead: {
-                Task {
-                    if await viewModel.markRead(itemID: item.id, using: workspace.client) {
-                        await workspace.refresh()
-                    }
-                }
-            },
-            onOpenThread: {
-                openInboxItemThread(item)
             }
-        )
+        }
     }
 
-    /// Opens an inbox item's linked thread with its exact disambiguated canonical machine ID, guarding ambiguity.
-    private func openInboxItemThread(_ item: InboxDecisionItem) {
+    private func groupedList(filtered: [InboxDecisionItem], machines: [MachineSummary]) -> some View {
+        let groups = inboxMachineGroups(items: filtered, machines: machines)
+        return VStack(spacing: 12) {
+            ForEach(groups) { group in
+                InboxMachineCard(label: group.label, count: group.items.count) {
+                    ForEach(Array(group.items.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 {
+                            // RN border-t border-border-subtle between rows (InboxTabScreen.tsx:1273,1320).
+                            Rectangle()
+                                .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                                .frame(height: GoatTokens.Layout.borderWidth)
+                        }
+                        if let undo = viewModel.stagedUndoLabels[item.id] {
+                            InboxUndoRow(title: inboxItemTitle(item), undoLabel: undo) {
+                                viewModel.undoStaged(itemID: item.id)
+                            }
+                        } else {
+                            VStack(spacing: 0) {
+                                InboxRowHeader(
+                                    title: inboxItemTitle(item),
+                                    subtitle: "\(inboxKindLabel(for: item)) · \(item.threadTitle ?? "GOAT")",
+                                    accessibilityLabel: "\(inboxItemTitle(item)), \(inboxKindLabel(for: item))",
+                                    isExpanded: viewModel.expandedItemID == item.id
+                                ) {
+                                    viewModel.toggleRow(item.id)
+                                }
+                                if viewModel.expandedItemID != item.id, let error = viewModel.itemErrors[item.id] {
+                                    Text(error)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(palette.danger.color)
+                                        .padding(.horizontal, 16)
+                                        .padding(.bottom, 12)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                if viewModel.expandedItemID == item.id {
+                                    InboxExpandedBody(
+                                        viewModel: viewModel,
+                                        item: item,
+                                        queue: group.items,
+                                        routes: routes,
+                                        client: workspace.client,
+                                        onRefresh: { await workspace.refresh() },
+                                        onOpenThread: { openThread(item) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func openThread(_ item: InboxDecisionItem) {
         switch viewModel.resolveThreadOpen(for: item, in: workspace.snapshot) {
         case .resolved(let threadID, let machineID):
-            workspace.openThread(id: threadID, machineID: machineID)
+            routes.openThread(threadID, machineID)
         case .ambiguous(let message):
             viewModel.reportActionError(message)
         }

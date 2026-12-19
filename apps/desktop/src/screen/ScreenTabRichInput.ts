@@ -3,6 +3,13 @@
 // when targeting rich editors (or Enter on textareas), avoiding Tab focus jumps or form submission
 // on standard <input>/<textarea> controls.
 import type { AutomationReceipt } from "../preview/automation/AutomationPort.ts";
+export {
+  buildVirtualClipboardPasteExpression,
+  dispatchVirtualClipboardPaste,
+  type OopifClipboardSender,
+  type VirtualClipboardPasteInput,
+  type VirtualClipboardPasteResult,
+} from "../preview/automation/virtualClipboardPaste.ts";
 
 export type RichTextStep =
   | { readonly kind: "text"; readonly text: string }

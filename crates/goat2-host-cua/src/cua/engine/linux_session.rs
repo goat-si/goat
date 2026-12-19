@@ -3,22 +3,33 @@
 
 use super::*;
 use crate::cua::driver::LinuxDesktop;
-use crate::cua::permissions::{linux_preflight_next_step, probe_linux_session_gate};
+use crate::cua::permissions::{
+    is_linux_blocking_code, linux_gate_join_error, linux_preflight_next_step,
+    probe_linux_session_gate,
+};
 use std::sync::PoisonError;
 
 #[derive(Default)]
 pub(super) enum LinuxSession {
     #[default]
     Unchecked,
-    Blocked,
+    Blocked(&'static str),
     Admitted(Arc<LinuxDesktop>),
 }
 
 impl CuaAppEngine {
     pub(super) async fn linux_display_probe(&self) -> Result<Arc<LinuxDesktop>, AppReadiness> {
-        let result = tokio::task::spawn_blocking(probe_linux_session_gate)
-            .await
-            .unwrap_or(Err("computer_use_unavailable"));
+        let result = match tokio::task::spawn_blocking(probe_linux_session_gate).await {
+            Ok(res) => res,
+            Err(join_err) => {
+                tracing::warn!(
+                    target: "goat2_host::cua::engine",
+                    error = %join_err,
+                    "Linux session gate task failed"
+                );
+                Err(linux_gate_join_error(join_err))
+            }
+        };
         let mut session = self
             .linux_session
             .lock()
@@ -26,23 +37,36 @@ impl CuaAppEngine {
         if let LinuxSession::Admitted(previous) = &*session
             && result.as_ref().ok() != Some(previous)
         {
-            self.block_linux_display(&mut session);
+            let code = result
+                .as_ref()
+                .err()
+                .map_or("display_unavailable", |e| e.code);
+            self.block_linux_display(&mut session, code);
         }
-        result.map_err(|code| AppReadiness::NotReady {
-            code,
-            next_step: linux_preflight_next_step(code),
+        result.map_err(|err| {
+            tracing::debug!(
+                target: "goat2_host::cua::engine",
+                code = err.code,
+                cause = err.cause,
+                detail = %err.detail,
+                "Linux session gate refused computer use"
+            );
+            AppReadiness::NotReady {
+                code: err.code,
+                next_step: linux_preflight_next_step(err.code),
+            }
         })
     }
 
-    fn block_linux_display(&self, session: &mut LinuxSession) {
-        *session = LinuxSession::Blocked;
+    fn block_linux_display(&self, session: &mut LinuxSession, code: &'static str) {
+        *session = LinuxSession::Blocked(code);
         self.invalidate_readiness();
         // call_inner consumes this through shutdown_driver_cancel_safe before reuse.
         self.restart_driver
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    pub(super) fn record_linux_display(
+    pub(crate) fn record_linux_display(
         &self,
         display: Arc<LinuxDesktop>,
         ready: AppReadiness,
@@ -55,7 +79,7 @@ impl CuaAppEngine {
             AppReadiness::Ready => {
                 // The server may have changed while check_permissions was in flight.
                 if !display.still_current() {
-                    self.block_linux_display(&mut session);
+                    self.block_linux_display(&mut session, "display_unavailable");
                     return AppReadiness::NotReady {
                         code: "display_unavailable",
                         next_step: linux_preflight_next_step("display_unavailable"),
@@ -64,16 +88,15 @@ impl CuaAppEngine {
                 if let LinuxSession::Admitted(previous) = &*session
                     && previous != &display
                 {
-                    self.block_linux_display(&mut session);
+                    self.block_linux_display(&mut session, "display_unavailable");
                 }
                 *session = LinuxSession::Admitted(display);
                 *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some((std::time::Instant::now(), ready.clone()));
             }
-            AppReadiness::NotReady {
-                code: "display_unavailable",
-                ..
-            } => self.block_linux_display(&mut session),
+            AppReadiness::NotReady { code, .. } if is_linux_blocking_code(code) => {
+                self.block_linux_display(&mut session, code);
+            }
             _ => self.invalidate_readiness(),
         }
         ready
@@ -93,8 +116,10 @@ impl CuaAppEngine {
         {
             LinuxSession::Admitted(desktop) => Some(desktop.clone()),
             LinuxSession::Unchecked => None,
-            LinuxSession::Blocked => {
-                return Err(crate::cua::CuaError::Start("Linux display changed".into()));
+            LinuxSession::Blocked(code) => {
+                return Err(crate::cua::CuaError::Start(format!(
+                    "Linux display session blocked ({code})"
+                )));
             }
         };
         match desktop {
@@ -119,21 +144,24 @@ impl CuaAppEngine {
         })
     }
 
-    pub(super) fn linux_display_refusal(&self) -> Option<AppError> {
+    pub(crate) fn linux_display_refusal(&self) -> Option<AppError> {
         let mut session = self
             .linux_session
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        match &*session {
+        let code = match &*session {
             LinuxSession::Unchecked => return None,
             LinuxSession::Admitted(display) if display.still_current() => return None,
-            LinuxSession::Admitted(_) => self.block_linux_display(&mut session),
-            LinuxSession::Blocked => {}
-        }
+            LinuxSession::Admitted(_) => {
+                self.block_linux_display(&mut session, "display_unavailable");
+                "display_unavailable"
+            }
+            LinuxSession::Blocked(code) => *code,
+        };
         Some(not_sent(
-            "display_unavailable",
-            "The Linux display session ended or changed.",
-            linux_preflight_next_step("display_unavailable"),
+            code,
+            "The Linux display session is unavailable or changed.",
+            linux_preflight_next_step(code),
         ))
     }
 }

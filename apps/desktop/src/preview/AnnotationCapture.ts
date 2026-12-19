@@ -4,6 +4,7 @@
 // and cleans up picker state automatically on tab close, navigation, or webContents destruction.
 import { isSensitiveField, REDACTION_REPLACEMENT, redactText } from "@goat2/secret-redaction";
 import { prepareCaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
+import { captureWithExponentialBackoff } from "./captureBackoff.ts";
 import { confirmPreviewPaint } from "./confirmPreviewPaint.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import {
@@ -362,19 +363,30 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
           try {
             await confirmPreviewPaint(session.debugger, port).catch(() => false);
             await redaction.verify();
-            let timer: unknown;
             const captureRect =
               cropRect && cropRect.width > 0 && cropRect.height > 0
                 ? { x: cropRect.x, y: cropRect.y, width: cropRect.width, height: cropRect.height }
                 : undefined;
-            const image = await new Promise<CapturedImageLike>((resolve, reject) => {
-              timer = port.setTimeout(
-                () => reject(new Error(`Annotation capturePage timed out after ${CAPTURE_TIMEOUT_MS}ms`)),
-                CAPTURE_TIMEOUT_MS,
-              );
-              const captureCall = captureRect ? wc.capturePage(captureRect) : wc.capturePage();
-              Promise.resolve(captureCall).then(resolve, reject);
-            }).finally(() => port.clearTimeout(timer));
+            const image = await captureWithExponentialBackoff(
+              () => {
+                let timer: unknown;
+                return new Promise<CapturedImageLike>((resolve, reject) => {
+                  timer = port.setTimeout(
+                    () => reject(new Error(`Annotation capturePage timed out after ${CAPTURE_TIMEOUT_MS}ms`)),
+                    CAPTURE_TIMEOUT_MS,
+                  );
+                  const captureCall = captureRect ? wc.capturePage(captureRect) : wc.capturePage();
+                  Promise.resolve(captureCall).then(resolve, reject);
+                }).finally(() => port.clearTimeout(timer));
+              },
+              {
+                maxAttempts: 2,
+                baseDelayMs: 60,
+                maxDelayMs: 240,
+                shouldRetry: () => !wc.isDestroyed(),
+                sleep: (ms) => new Promise((resolve) => { port.setTimeout(resolve, ms); }),
+              },
+            );
             await redaction.verify();
             if (wc.isDestroyed() || store.get().get(tabId)?.webContentsId !== wc.id) {
               return { screenshot: null, failed: true };

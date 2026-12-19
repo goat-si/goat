@@ -1,0 +1,238 @@
+import SwiftUI
+#if canImport(AVKit)
+import AVKit
+#endif
+
+/// Loads an item into a local or remote URL the viewer can draw: web and exported items as they are, workspace items through
+/// the client.
+@MainActor
+final class ThreadMediaLoader: ObservableObject {
+    let loadWorkspace: (@MainActor @Sendable (String) async throws -> URL)?
+    @Published private(set) var urls: [String: URL] = [:]
+    @Published private(set) var failed: Set<String> = []
+    private var inFlight: [String: Task<URL, any Error>] = [:]
+
+    init(loadWorkspace: (@MainActor @Sendable (String) async throws -> URL)?) {
+        self.loadWorkspace = loadWorkspace
+    }
+
+    func url(for item: ThreadMediaItem) -> URL? {
+        switch item.source {
+        case .web(let url), .localExport(let url): url
+        case .workspace: urls[item.sourceKey]
+        }
+    }
+
+    func hasFailed(_ item: ThreadMediaItem) -> Bool { failed.contains(item.sourceKey) }
+
+    func load(_ item: ThreadMediaItem) async {
+        let key = item.sourceKey
+        guard case .workspace(let path) = item.source, urls[key] == nil, !failed.contains(key), let loadWorkspace else { return }
+        // A thumbnail and a viewer page asking at once share one request.
+        let task = inFlight[key] ?? Task { try await loadWorkspace(path) }
+        inFlight[key] = task
+        do { urls[key] = try await task.value } catch { failed.insert(key) }
+        inFlight[key] = nil
+    }
+}
+
+/// What the media actions need from the feed: the thread's workspace root (for full and relative paths) and the file screen
+/// (for "Open in file viewer"). Captured where the viewer is presented and passed into it explicitly.
+struct ThreadMediaContext {
+    var workspaceRoot: String?
+    var openFile: (@MainActor @Sendable (String, Int?) -> Void)?
+}
+
+/// RN `MediaImagePreview` (`apps/mobile/src/components/MediaImagePreview.tsx`): full screen on black, the gallery paged,
+/// a header with the title, "n / total" when there are several, the media actions, Close and the source caption; double
+/// tap zooms and a downward swipe closes.
+struct ThreadMediaViewer: View {
+    @Environment(\.dismiss) private var dismiss
+    let items: [ThreadMediaItem]
+    @State var index: Int
+    @ObservedObject var loader: ThreadMediaLoader
+    var context = ThreadMediaContext()
+    @State private var dragOffset: CGFloat = 0
+    @State private var zoomed = false
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(1 - min(abs(dragOffset) / 400, 0.6)).ignoresSafeArea()
+            TabView(selection: $index) {
+                ForEach(items) { item in
+                    page(item).tag(item.id)
+                }
+            }
+            #if os(iOS)
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            #endif
+            .offset(y: dragOffset)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 20)
+                    .onChanged { value in
+                        guard !zoomed, abs(value.translation.height) > abs(value.translation.width) else { return }
+                        dragOffset = value.translation.height
+                    }
+                    .onEnded { value in
+                        if !zoomed, abs(value.translation.height) > 120 { dismiss() } else { withAnimation(.snappy) { dragOffset = 0 } }
+                    }
+            )
+            ThreadMediaViewerHeader(
+                items: items, index: index, url: current.flatMap { loader.url(for: $0) }, context: context, onClose: { dismiss() }
+            )
+        }
+    }
+
+    private var current: ThreadMediaItem? { items.first { $0.id == index } }
+
+    @ViewBuilder
+    private func page(_ item: ThreadMediaItem) -> some View {
+        Group {
+            if let url = loader.url(for: item), item.kind == .video {
+                #if canImport(AVKit)
+                ThreadVideoPage(url: url, title: item.title)
+                #endif
+            } else if let url = loader.url(for: item) {
+                ThreadZoomableImage(url: url, title: item.title, zoomed: $zoomed)
+            } else if loader.hasFailed(item) {
+                Text("Image unavailable").foregroundStyle(.white.opacity(0.7))
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task { await loader.load(item) }
+    }
+}
+
+/// The viewer's header: the current item's title, "n / total" when the gallery has several items, the media actions and
+/// Close, then the source caption (RN `MediaSourceCaption`: selectable, at most 88pt tall). RN scrolls a longer caption;
+/// here it stops at five caption lines (about 88pt) with the middle elided, which keeps the file name visible.
+struct ThreadMediaViewerHeader: View {
+    let items: [ThreadMediaItem]
+    let index: Int
+    let url: URL?
+    var context = ThreadMediaContext()
+    let onClose: () -> Void
+
+    private var current: ThreadMediaItem? { items.first { $0.id == index } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(current.map { $0.title.isEmpty ? "Image" : $0.title } ?? "Image")
+                    .font(.body)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if items.count > 1, let position = items.firstIndex(where: { $0.id == index }) {
+                    Text("\(position + 1) / \(items.count)")
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(.black.opacity(0.6)))
+                        .accessibilityLabel("Image \(position + 1) of \(items.count)")
+                }
+                if let current {
+                    ThreadMediaActionsMenu(item: current, url: url, context: context, onOpenFile: onClose)
+                        .foregroundStyle(.white)
+                }
+                Button(action: onClose) {
+                    Image(systemName: "xmark").font(.system(size: 20)).foregroundStyle(.white).frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close image")
+            }
+            .padding(.horizontal, 12)
+            if let caption = current?.caption(workspaceRoot: context.workspaceRoot) {
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .lineLimit(5)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+            }
+        }
+        .background(Color.black.opacity(0.7).ignoresSafeArea(edges: .top))
+    }
+}
+
+#if canImport(AVKit)
+/// A video page; the player lives in state so a re-render (a drag, a page change) does not restart playback.
+private struct ThreadVideoPage: View {
+    let title: String
+    @State private var player: AVPlayer
+
+    init(url: URL, title: String) {
+        self.title = title
+        self._player = State(initialValue: AVPlayer(url: url))
+    }
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .accessibilityLabel(title.isEmpty ? "Video" : title)
+            .onDisappear { player.pause() }
+    }
+}
+#endif
+
+/// One page of the viewer: fitted, pinch and double tap to zoom.
+private struct ThreadZoomableImage: View {
+    let url: URL
+    let title: String
+    @Binding var zoomed: Bool
+    @State private var scale: CGFloat = 1
+    @GestureState private var pinch: CGFloat = 1
+
+    var body: some View {
+        AsyncImage(url: url) { phase in
+            if case .success(let loaded) = phase {
+                loaded.resizable().scaledToFit()
+                    .scaleEffect(min(max(scale * pinch, 1), 6))
+                    .gesture(MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }
+                        .onEnded { value in
+                            scale = min(max(scale * value.magnification, 1), 6)
+                            zoomed = scale > 1
+                        })
+                    .onTapGesture(count: 2) {
+                        withAnimation(.snappy) { scale = scale > 1 ? 1 : 2.5 }
+                        zoomed = scale > 1
+                    }
+                    .accessibilityLabel(title.isEmpty ? "Image" : title)
+            } else if case .failure = phase {
+                Text("Image unavailable").foregroundStyle(.white.opacity(0.7))
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+    }
+}
+
+private struct ThreadMediaViewerPresenter: ViewModifier {
+    @Environment(\.goatOpenFeedFile) private var openFile
+    @Environment(\.threadWorkspaceRoot) private var workspaceRoot
+    @Binding var isPresented: Bool
+    let items: [ThreadMediaItem]
+    let index: Int
+    let loader: ThreadMediaLoader
+
+    func body(content: Content) -> some View {
+        let context = ThreadMediaContext(workspaceRoot: workspaceRoot, openFile: openFile)
+        #if os(iOS)
+        content.fullScreenCover(isPresented: $isPresented) { ThreadMediaViewer(items: items, index: index, loader: loader, context: context) }
+        #else
+        content.sheet(isPresented: $isPresented) { ThreadMediaViewer(items: items, index: index, loader: loader, context: context) }
+        #endif
+    }
+}
+
+extension View {
+    func threadMediaViewer(isPresented: Binding<Bool>, items: [ThreadMediaItem], index: Int, loader: ThreadMediaLoader) -> some View {
+        modifier(ThreadMediaViewerPresenter(isPresented: isPresented, items: items, index: index, loader: loader))
+    }
+}

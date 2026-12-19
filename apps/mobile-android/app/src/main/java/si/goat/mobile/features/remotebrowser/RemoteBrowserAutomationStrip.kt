@@ -23,6 +23,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +39,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.Wave11FText
+import si.goat.mobile.features.wave11f.resolve
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -62,12 +66,17 @@ fun findActiveThreadAutomation(feed: List<AutomationFeedEntry>): ActiveThreadAut
     return ActiveThreadAutomation(false, null, null)
 }
 
-fun automationTitle(target: String?) = if (target.isNullOrEmpty()) "Computer use active" else "Controlling $target"
-fun automationStopLabel(stopping: Boolean) = if (stopping) "Stopping…" else "Emergency stop"
-const val AUTOMATION_STOPPED = "Computer use stopped"
-const val AUTOMATION_RESUME = "Resume on desktop"
+fun automationTitle(target: String?): Wave11FText = if (target.isNullOrEmpty()) {
+    Wave11FText.Res(R.string.w11f_remote_computer_use_active)
+} else {
+    Wave11FText.Res(R.string.w11f_remote_controlling_target, target)
+}
+fun automationStopLabel(stopping: Boolean): Wave11FText = Wave11FText.Res(
+    if (stopping) R.string.w11f_remote_stopping_ellipsis else R.string.w11f_remote_emergency_stop,
+)
+val AUTOMATION_STOPPED: Wave11FText = Wave11FText.Res(R.string.w11f_remote_computer_use_stopped)
+val AUTOMATION_RESUME: Wave11FText = Wave11FText.Res(R.string.w11f_remote_resume_on_desktop)
 private const val STOP_REASON = "Emergency stop requested from mobile"
-private const val STOP_FAILURE = "Could not stop computer use."
 
 fun automationRemoteMachine(machine: RemoteMachineTarget?, threadId: String?): RemoteMachineTarget? {
     if (machine != null) return machine
@@ -105,7 +114,7 @@ enum class AutomationStopStatus { IDLE, STOPPING, STOPPED, ERROR }
 data class AutomationScope(val environmentId: String, val threadId: String?, val nodeId: String?)
 data class AutomationStopState(
     val status: AutomationStopStatus = AutomationStopStatus.IDLE,
-    val error: String? = null,
+    val error: Wave11FText? = null,
     val scope: AutomationScope? = null,
     val stoppedScope: AutomationScope? = null,
 )
@@ -127,7 +136,13 @@ class AutomationStripViewModel(private val client: ComputerUseStopClient) : View
             mutableState.value = AutomationStopState(stoppedScope = mutableState.value.stoppedScope)
             throw cancelled
         } catch (error: Exception) {
-            mutableState.value = AutomationStopState(AutomationStopStatus.ERROR, error.message?.trim()?.takeIf { it.isNotEmpty() } ?: STOP_FAILURE, scope, mutableState.value.stoppedScope)
+            val hostMessage = error.message?.trim()?.takeIf { it.isNotEmpty() }
+            val errorText = if (hostMessage != null) {
+                Wave11FText.Raw(hostMessage)
+            } else {
+                Wave11FText.Res(R.string.w11f_remote_could_not_stop_computer_use)
+            }
+            mutableState.value = AutomationStopState(AutomationStopStatus.ERROR, errorText, scope, mutableState.value.stoppedScope)
         } finally {
             inFlight = false
         }
@@ -182,7 +197,7 @@ fun RemoteBrowserAutomationStrip(
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                text = AUTOMATION_STOPPED,
+                                text = AUTOMATION_STOPPED.resolve(),
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -192,7 +207,7 @@ fun RemoteBrowserAutomationStrip(
                             )
                         }
                         Text(
-                            text = AUTOMATION_RESUME,
+                            text = AUTOMATION_RESUME.resolve(),
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                             color = colors.foregroundMuted,
@@ -212,7 +227,7 @@ fun RemoteBrowserAutomationStrip(
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                text = automationTitle(active.target),
+                                text = automationTitle(active.target).resolve(),
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,
                                 fontWeight = FontWeight.Medium,
@@ -223,6 +238,7 @@ fun RemoteBrowserAutomationStrip(
                         }
                         val stopping = state.status == AutomationStopStatus.STOPPING
                         val buttonTint = if (stopping) colors.foregroundMuted else colors.danger
+                        val stopButtonDescription = stringResource(R.string.w11f_remote_emergency_stop)
                         Surface(
                             onClick = { viewModel.requestStop(environmentId, remote, effectiveThreadId) },
                             enabled = !stopping,
@@ -234,7 +250,7 @@ fun RemoteBrowserAutomationStrip(
                                     minWidth = GoatTokens.MinTouchTarget,
                                     minHeight = GoatTokens.MinTouchTarget,
                                 )
-                                .semantics { contentDescription = "Emergency stop" },
+                                .semantics { contentDescription = stopButtonDescription },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -256,7 +272,7 @@ fun RemoteBrowserAutomationStrip(
                                     )
                                 }
                                 Text(
-                                    text = automationStopLabel(stopping),
+                                    text = automationStopLabel(stopping).resolve(),
                                     fontSize = 13.sp,
                                     lineHeight = 18.sp,
                                     fontWeight = FontWeight.Medium,
@@ -270,7 +286,7 @@ fun RemoteBrowserAutomationStrip(
                 }
                 if (!stopped && state.scope == scope && state.status == AutomationStopStatus.ERROR) {
                     Text(
-                        text = state.error.orEmpty(),
+                        text = state.error?.resolve().orEmpty(),
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         color = colors.danger,

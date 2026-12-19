@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,17 +37,11 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,6 +61,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.ui.components.GoatHairline
+import si.goat.mobile.ui.components.GoatPrimaryButton
+import si.goat.mobile.ui.components.GoatSecondaryButton
+import si.goat.mobile.ui.components.GoatTextField
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -78,23 +75,13 @@ internal fun MemoryEntryKind.iconVector(): ImageVector = when (this) {
     MemoryEntryKind.EPISODE -> Icons.Rounded.History
 }
 
+/** Memory's primary action: the shared capsule (iOS GoatPrimaryButton, MemoryComponents.swift:143). */
 @Composable
 private fun MemoryPrimaryButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    val colors = GoatTheme.colors
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = colors.primary,
-            contentColor = colors.onPrimary,
-            disabledContainerColor = colors.groupedCard,
-            disabledContentColor = colors.foregroundTertiary,
-        ),
-        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-    ) { Text(label) }
+    GoatPrimaryButton(text = label, onClick = onClick, enabled = enabled)
 }
 
+/** Memory's secondary action: the bordered capsule (iOS GoatSecondaryButton, MemoryComponents.swift:320-388). */
 @Composable
 private fun MemorySecondaryButton(
     label: String,
@@ -103,41 +90,8 @@ private fun MemorySecondaryButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val colors = GoatTheme.colors
-    val tint = when {
-        !enabled -> colors.foregroundTertiary
-        isDestructive -> colors.danger
-        else -> colors.foreground
-    }
-    val borderColor = when {
-        !enabled -> colors.border
-        isDestructive -> colors.dangerBorder
-        else -> colors.border
-    }
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(GoatTokens.BorderWidth, borderColor),
-        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-    ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-        }
-        Text(label, color = tint)
-    }
+    GoatSecondaryButton(text = label, onClick = onClick, icon = icon, enabled = enabled, destructive = isDestructive)
 }
-
-@Composable
-private fun memoryFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = GoatTheme.colors.focus,
-    unfocusedBorderColor = GoatTheme.colors.border,
-    focusedContainerColor = GoatTheme.colors.groupedCard,
-    unfocusedContainerColor = GoatTheme.colors.groupedCard,
-    focusedTextColor = GoatTheme.colors.foreground,
-    unfocusedTextColor = GoatTheme.colors.foreground,
-)
 
 /** Fixed 52dp header for the Memory v2 surface with borderless monochrome actions. */
 @Composable
@@ -570,7 +524,6 @@ fun MemoryEditSheetView(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val fieldColors = memoryFieldColors()
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -588,7 +541,7 @@ fun MemoryEditSheetView(
             Text("Edit memory", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             MemoryPrimaryButton(if (draft.isSubmitting) "Queueing..." else "Queue Edit", !draft.isSubmitting, onSubmit)
         }
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
+        GoatHairline()
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(GoatTokens.HeaderEdgePadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -600,37 +553,26 @@ fun MemoryEditSheetView(
             )
             draft.validationError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
             val editable = !draft.isSubmitting
-            OutlinedTextField(
+            // iOS MemoryEditorSheetView inputs: plain fields in a 12pt groupedCard well (MemoryComponents.swift:413-468).
+            GoatTextField(
                 value = draft.title,
                 onValueChange = onTitleChange,
+                placeholder = "Title",
                 enabled = editable,
-                placeholder = { Text("Title", color = colors.foregroundTertiary) },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.titleMedium,
-                shape = RoundedCornerShape(12.dp),
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
             )
-            OutlinedTextField(
+            GoatTextField(
                 value = draft.content,
                 onValueChange = onContentChange,
+                placeholder = "Memory content",
                 enabled = editable,
-                placeholder = { Text("Memory content", color = colors.foregroundTertiary) },
-                textStyle = MaterialTheme.typography.bodyMedium,
-                shape = RoundedCornerShape(12.dp),
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
+                singleLine = false,
+                minLines = 6,
             )
-            OutlinedTextField(
+            GoatTextField(
                 value = draft.tagsText,
                 onValueChange = onTagsTextChange,
+                placeholder = "Tags (comma separated)",
                 enabled = editable,
-                placeholder = { Text("Tags (comma separated)", color = colors.foregroundTertiary) },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium,
-                shape = RoundedCornerShape(12.dp),
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
             )
         }
     }

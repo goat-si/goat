@@ -178,6 +178,64 @@ legacy `#181818` iOS still uses), and Material You dynamic colour stays opt-in.
 - NOT RUN: release build variants.
 - NOT RUN: TalkBack on a device.
 
+## PR 2: Memory restyle and Live View removal
+
+Branch `goat2_nt_android_a4_restyle`, stacked on PR 1 (#6577).
+
+- Memory (look table rows 49-50, no other owner): the private Memory button wrappers now call
+  `GoatPrimaryButton` and `GoatSecondaryButton`, the edit sheet's three `OutlinedTextField`s are
+  `GoatTextField`s (iOS `MemoryEditorSheetView` plain inputs, `MemoryComponents.swift:413-468`), and
+  the two full-width dividers are `GoatHairline`. Behaviour, state and copy are unchanged.
+- Live View (rows 45-47): removed instead of restyled, on the coordinator's call. The screen was
+  invented (session strip, privacy curtain, in-screen controls); RN has the full-screen Browser and
+  Desktop preview that lane 11F built (`ThreadBrowserPreview`, `ThreadDevicePreview`, on the trunk
+  since #6563). Removed: `features/liveview`, the `LIVE_VIEW` route, client and screen-factory
+  lines in `features/gitwrite/M4BRouteRegistry.kt` and `M4BScreenFactory.kt`, and the tests that
+  only served it (the Live View half of `M4BMediaStudioAndLiveViewTests`, now `M4BMediaStudioTests`;
+  four Live View tests and the Live View source scan in `Wave7GM4BDomainSurfacesQualityTest`; the
+  Live View route and constant checks in `M4BParityRegistryAndTokensTests`). Consumers checked with
+  `git grep`: nothing else on the trunk used a Live View type; `features/remotebrowser` only cites RN
+  `liveView*.ts` files in comments.
+- Kept on purpose: the ten `live_view_*` strings in every locale. `Wave8FLocalizationCompletenessTest`
+  requires Android `values/strings.xml` to match the iOS catalog key for key, and the iOS trunk still
+  has Live View. They go when iOS drops them.
+- Test host fix: `ComponentHost.show` keys each call, because `onGloballyPositioned` does not fire when
+  the next content measures the same (the same screen in the other theme rendered 1px).
+- Evidence: `MemoryRestyleRenderTest` renders the entry card, pending queue strip and edit sheet in Light
+  and Dark, and asserts every action is labelled, at least 48dp high, and that the sheet has three
+  editable fields.
+- Observed at `15a8684ecd` (trunk `c711dea5a4` merged in): `:app:testDebugUnitTest
+  :app:assemblePreviewDebug :app:contactSheetPreviewDebug` exit 0, 699 tests per flavor (1 skipped, from
+  the trunk), 12 classes in `contactSheetPreviewDebug`, 0 failures. The run used a private daemon
+  registry (`-Dorg.gradle.daemon.registry.base`) after another lane's `./gradlew --stop` killed two runs.
+- Dark dividers (coordinator, emulator walk on the trunk): `divider` was opaque `#23262D` on the iOS dark
+  card `#24262C` (1.00:1), so row dividers vanished on cards. It is now the iOS `hairlineColor`, the
+  border at 70% (`GoatTokens.swift:181-184`), in the default and the six curated palettes.
+  `DividerContrastTest` asserts it is at least 1.08:1 on the card and on the page in every palette and
+  theme (weakest case 1.084:1, a curated dark card).
+- Lane A6 asks: `GoatHeaderCircleButton(..., selected, destructive)` (RN `AppBarAction.selected` /
+  `destructive`), and a shared header menu, `GoatMenu` / `GoatHeaderMenuButton` with `GoatMenuAction`
+  and `GoatMenuGroup` (RN `AppBarMenuItem`; iOS toolbar `Menu`, `ThreadHeaderToolbar.swift:73-175`).
+  Robolectric neither updates nor draws a popup window after it opens, so `GoatMenuTest` checks the
+  popup opens and tests the rows (`GoatMenuPanel`) in the activity window; the evidence PNG is the
+  panel inside the popup's chrome.
+- Parity pass 5 look rows, each covered in `ComponentBehaviorTest.parityPassFiveRows` or noted:
+  N6-108 state card actions wrap (`FlowRow`); N6-109 `GoatListRow` titles wrap; N6-110 a disabled
+  `GoatSwitchRow` dims its label and symbol, multiline `GoatTextField` placeholders use `maxLines`;
+  N6-111 `GoatFilterPill(enabled)` with the iOS disabled look, `GoatSearchField` has no autocorrect and
+  an `autoFocus` flag; N6-112 `GoatModalSheet(properties)`, `GoatComposerSendButton(sendIcon)` for the
+  offline outbox glyph, `GoatComposerFieldText` keyboard options, actions and `onTextLayout`; N6-113
+  static chips announce no selection, the chip ripple is clipped, header circles sit 16dp from the edge
+  like iOS. Kept: no spinner in `GoatLoadingSkeleton` (headless render OOM, see above). N6-114 waits
+  for the owner (Material You primary mapping).
+- U5-26 and U2-29 (parity pass 5) are behaviour rows and stay open with their owners: the Memory screen
+  is the M4B editor where RN shows the host memory browser in the Library segment
+  (`features/library/HostMemoryBrowser.tsx`, `LibraryTabScreen.tsx:451-478`), and Library has no
+  Memory segment (`ui/features/library/LibraryScreen.kt`, lane A2). This lane's brief changes look
+  only; #6605 restyles the existing Memory pieces and claims neither row.
+- NOT RUN: drawing the open popup (Robolectric does not draw popup windows); emulator or device check; independent review of PR 2 (Memory is a look-only change and the
+  Live View change is a deletion; the lane review limit was spent on PR 1).
+
 ## Look table: what each stock Material surface calls
 
 Coordinator parity pass 3, table "A4 look table", trunk `5454b173fc`. Paths are under

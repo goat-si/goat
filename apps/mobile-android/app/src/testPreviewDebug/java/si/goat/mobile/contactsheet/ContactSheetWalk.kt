@@ -21,14 +21,17 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, shot, _ -> ui.click("Bots"); ui.assertShows("Android Release Bot"); shot("02-bots") },
     { ui, shot, _ -> ui.click("Inbox, 2 waiting"); ui.assertShows("Approve preview release build check"); shot("03-inbox") },
     { ui, shot, _ -> ui.click("Library"); ui.assertShows("Workspace library"); shot("04-library") },
-    { ui, shot, _ -> ui.click("Pull Requests"); ui.assertShows("fix(relay): tighten reconnect backoff jitter"); shot("05-pull-requests") },
-    { ui, shot, _ -> ui.click("#6436"); ui.assertShows("Inspect Diff (18 files)"); shot("06-pull-request-detail") },
-    { ui, shot, _ -> ui.click("Inspect Diff (18 files)"); ui.assertShows("Changed files"); shot("07-diff-viewer") },
+    { ui, shot, _ -> ui.click("Pull Requests"); ui.assertShows("All PRs"); shot("05-pull-requests") },
+    { ui, shot, _ -> ui.click("Android inline review and decisions"); ui.assertShows("Overview"); shot("06-pull-request-detail") },
+    { ui, shot, _ -> ui.click("Activity"); ui.assertShows("Could the word diff skip whitespace-only changes?"); shot("07-pull-request-activity") },
     // RN's Library has no Archive section, so the walk no longer opens the Threads archive from it (pass-3 N1-03).
     { ui, _, back -> back(); back(); ui.assertShows("Workspace library") },
     { ui, shot, _ -> ui.click("Account menu"); ui.assertShows("Pull requests"); shot("14-account-menu") },
-    // Pair a machine opens lane A5's Add Environment over Settings. The demo has a saved hub, so RN titles the
-    // pairing page "Change machine" (connectHubIntent.ts:6-16).
+    // Pair a machine opens lane A5's Add Environment. The demo has a saved hub, so RN titles the pairing page
+    // "Change machine" (connectHubIntent.ts:6-16).
     { ui, shot, _ -> ui.click("Pair a machine"); ui.assertShows("Change machine"); shot("15-pairing") },
-    { ui, _, back -> back(); back(); ui.assertShows("Workspace library") },
+    // With the Settings list registered, RN openSettings puts the page above it (settings-navigation.ts:73-92),
+    // so Back returns to the Settings list first, then to the Library.
+    { ui, shot, back -> back(); ui.assertShows("Search settings"); shot("16-settings") },
+    { ui, _, back -> back(); ui.assertShows("Workspace library") },
 )

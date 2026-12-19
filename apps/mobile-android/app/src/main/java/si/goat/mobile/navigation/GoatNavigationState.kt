@@ -70,9 +70,6 @@ class GoatShellViewModel : ViewModel() {
      */
     var launchLinkTaken: Boolean = false
 
-    /** Debug demo launch only: the demo core client, kept so a recreated activity shows the same demo data. */
-    var demoClient: GoatCoreClient? = null
-
     override fun onCleared() {
         navigation.clear()
     }

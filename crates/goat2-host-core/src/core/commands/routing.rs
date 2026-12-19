@@ -726,6 +726,14 @@ pub(super) async fn remote_control_command(
         return Err(command_error(Reason::InvalidRequest, "not a remote command").into());
     };
     if let Command::SendInput {
+        workspace_strategy: Some(s),
+        ..
+    } = &frame
+    {
+        goat2_host_ports::mcp::remote_dispatch::reject_send_input_repo_source(s)
+            .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
+    }
+    if let Command::SendInput {
         expected_pool_owner: Some(expected),
         ..
     } = &frame

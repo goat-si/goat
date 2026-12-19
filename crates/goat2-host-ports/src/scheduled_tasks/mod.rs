@@ -8,6 +8,7 @@
 //! This crate holds the model (records, store, time); the runner and its gate stay in goat2-host
 //! (PART_HOT Wave 2 W2-ports), which re-exports everything here at `crate::scheduled_tasks`.
 
+mod contract_views;
 pub mod edit;
 pub mod gateway_sync;
 #[cfg(test)]
@@ -15,11 +16,14 @@ mod gateway_sync_tests;
 pub mod guards;
 pub mod quiet_endings;
 pub mod run_log;
+pub mod semantic_filter;
 pub mod service;
 pub mod store;
 pub mod time;
 pub mod timing;
+pub mod webhook_dry_run;
 mod webhook_model;
+pub mod webhook_routing;
 pub mod webhook_template;
 pub mod ws_webhooks;
 
@@ -37,6 +41,9 @@ pub use timing::{
     defer_into_active_hours, stagger_offset_ms,
 };
 pub use webhook_model::*;
+pub use webhook_routing::{
+    StoredSemanticFilter, StoredWebhookDeliveryMode, StoredWebhookRouting, WebhookRoutingPatch,
+};
 
 /// SQLite filename inside `<dataDir>`.
 pub const SCHEDULED_TASKS_DB_FILE: &str = "scheduled-tasks.sqlite";
@@ -474,6 +481,7 @@ impl TaskRecord {
             gate_script: self.gate_script.clone(),
             gate_timeout_ms: self.gate_timeout_ms,
             timing: (self.timing != StoredTiming::default()).then(|| self.timing.clone()),
+            webhook_routing: None,
         }
     }
 }
@@ -523,6 +531,9 @@ pub struct TaskView {
     /// Stagger opt-out and `activeHours`, present only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<StoredTiming>,
+    /// Webhook routing (semantic filter, delivery mode), present only when set (B-06).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_routing: Option<StoredWebhookRouting>,
 }
 
 /// Immediate outcome returned by `ScheduledTaskService::run_now`.
@@ -591,6 +602,8 @@ pub struct CreateTaskRequest {
     pub creator_cwd: Option<String>,
     pub gate_script: Option<String>,
     pub gate_timeout_ms: Option<u64>,
+    /// Webhook routing (semantic filter, delivery mode); only for webhook schedules (B-06).
+    pub webhook_routing: Option<StoredWebhookRouting>,
 }
 
 impl Default for CreateTaskRequest {
@@ -613,6 +626,7 @@ impl Default for CreateTaskRequest {
             creator_cwd: None,
             gate_script: None,
             gate_timeout_ms: None,
+            webhook_routing: None,
         }
     }
 }
@@ -672,6 +686,11 @@ pub struct UpdateTaskRequest {
     pub gate_script: Option<Option<String>>,
     /// Optional gate script timeout ms (`None` = keep, `Some(None)` = clear, `Some(Some(ms))` = set).
     pub gate_timeout_ms: Option<Option<u64>>,
+    /// Webhook routing (`None` = keep, `Some(None)` = clear, `Some(Some(r))` = replace). A change to
+    /// a non-webhook schedule always clears it (B-06).
+    pub webhook_routing: Option<Option<StoredWebhookRouting>>,
+    /// Field-level routing change applied to the stored routing under the store lock (MCP updates).
+    pub webhook_routing_patch: Option<WebhookRoutingPatch>,
 }
 
 impl std::fmt::Debug for UpdateTaskRequest {
@@ -912,54 +931,6 @@ impl From<LastRunRecord> for goat2_contracts::ScheduledTaskLastRun {
             completed_at: value.completed_at,
             error: value.error,
             notification_suppressed: value.notification_suppressed,
-        }
-    }
-}
-
-impl From<TaskView> for goat2_contracts::ScheduledTaskView {
-    fn from(value: TaskView) -> Self {
-        Self {
-            routine_mode: value.routine_mode,
-            scheduled_task_id: value.scheduled_task_id,
-            title: value.title,
-            prompt: value.prompt,
-            enabled: value.enabled,
-            project_id: value.project_id,
-            bound_thread_id: value.bound_thread_id,
-            fresh_session: value.fresh_session,
-            schedule: value.schedule.into(),
-            notification_policy: value.notification_policy.into(),
-            next_run_at: value.next_run_at,
-            last_run_status: value.last_run_status.into(),
-            last_run: value.last_run.map(Into::into),
-            recent_runs: value.recent_runs.into_iter().map(Into::into).collect(),
-            recent_runs_incomplete: value.recent_runs_incomplete,
-            last_run_error: value.last_run_error,
-            run_count: value.run_count,
-            last_run_at: value.last_run_at,
-            webhook_url: value.webhook_url,
-            webhook_url_unavailable_reason: value.webhook_url_unavailable_reason,
-            webhook_signature: value.webhook_signature,
-            webhook_signature_secret_ref: value.webhook_signature_secret_ref,
-            webhook_auth: value.webhook_auth,
-            webhook_path: value.webhook_path.map(|p| p.0),
-            capture_mode: value.capture_mode,
-            gate_script: value.gate_script,
-            gate_timeout_ms: value.gate_timeout_ms.and_then(|ms| u32::try_from(ms).ok()),
-        }
-    }
-}
-
-impl From<RunNowOutcome> for goat2_contracts::ScheduledTaskRunResult {
-    fn from(value: RunNowOutcome) -> Self {
-        Self {
-            scheduled_task_id: value.scheduled_task_id,
-            firing_id: value.firing_id,
-            thread_id: value.thread_id,
-            link: value.link,
-            run_id: value.run_id,
-            dispatch_status: value.dispatch_status,
-            task: value.task.into(),
         }
     }
 }

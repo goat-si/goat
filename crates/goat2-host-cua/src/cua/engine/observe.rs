@@ -951,6 +951,12 @@ impl CuaAppEngine {
                         }
                     }
                 }
+                let image = remote_proxy_guard::cap_remote_screenshot_if_needed(
+                    &ctx.thread,
+                    inner.bound.get_mut(&key),
+                    &mut value,
+                    image,
+                );
                 if image.is_none()
                     && let Some(map) = value.as_object_mut()
                 {

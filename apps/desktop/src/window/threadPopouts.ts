@@ -15,6 +15,7 @@ import {
 import { resolvePopoutWindowChromeOptions, sanitizeDisplayWorkAreas } from "./linuxChromePolicy.ts";
 import { mainWindowWebPreferences } from "./mainWindowWebPreferences.ts";
 import { createRendererRecovery } from "./rendererLoadPolicy.ts";
+import { createSubframeNavigationGuard, isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
 import {
   createThreadPopoutManager,
   THREAD_POPOUT_MIN_SIZE,
@@ -113,20 +114,31 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     webPreferences: { ...mainWindowWebPreferences(deps.preload), webviewTag: false },
   });
   const contents = win.webContents;
-  contents.setWindowOpenHandler(({ url }) => {
-    void deps.openExternalIfSafe(url);
+  contents.setWindowOpenHandler((details) => {
+    if (isTrustedMainFrameWindowOpen(contents, details as never, deps.isAppUrl)) void deps.openExternalIfSafe(details.url);
+    else deps.log("thread popout: stopped untrusted window.open");
     return { action: "deny" };
   });
   const ownUrl = threadPopoutUrl(deps.applicationUrl, request);
-  const guard = (kind: "navigate" | "redirect") => (event: { preventDefault(): void }, url: string) => {
-    const target = threadPopoutNavigation(url, ownUrl, deps.isAppUrl);
-    if (target === "stay") return;
-    event.preventDefault();
-    if (kind === "redirect" || target === "refuse") deps.log("thread popout: stopped a " + kind + " away from its page; nothing was opened");
-    else if (target === "main-window") deps.openAppUrl(url);
-    else void deps.openExternalIfSafe(url);
-  };
+  const guard =
+    (kind: "navigate" | "redirect") =>
+    (event: { preventDefault(): void; readonly isMainFrame?: boolean }, url: string) => {
+      if (event.isMainFrame === false) {
+        if (!deps.isAppUrl(url)) {
+          event.preventDefault();
+          deps.log("thread popout: stopped a subframe navigation away from its page; nothing was opened");
+        }
+        return;
+      }
+      const target = threadPopoutNavigation(url, ownUrl, deps.isAppUrl);
+      if (target === "stay") return;
+      event.preventDefault();
+      if (kind === "redirect" || target === "refuse") deps.log("thread popout: stopped a " + kind + " away from its page; nothing was opened");
+      else if (target === "main-window") deps.openAppUrl(url);
+      else void deps.openExternalIfSafe(url);
+    };
   contents.on("will-navigate", guard("navigate"));
+  contents.on("will-frame-navigate", createSubframeNavigationGuard({ isAppUrl: deps.isAppUrl, log: (m) => deps.log(`thread popout: ${m}`) }));
   contents.on("will-redirect", guard("redirect"));
   // #5630: trackpad scroll end, the update quit past beforeunload, wheel zoom and its traffic lights, as the main window.
   attachAppWindowLifecycle(win, {

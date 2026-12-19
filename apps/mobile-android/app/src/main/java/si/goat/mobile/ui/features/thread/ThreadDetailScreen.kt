@@ -67,7 +67,6 @@ import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
-import si.goat.mobile.features.pullrequests.PullRequestsScreen
 import si.goat.mobile.features.terminal.TerminalScreen
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
@@ -77,7 +76,6 @@ enum class ThreadDevSurfaceSheet {
     DIFF,
     FILES,
     TERMINAL,
-    PULL_REQUESTS,
 }
 
 /**
@@ -96,6 +94,8 @@ fun ThreadDetailScreen(
     draftStore: ThreadDraftStore? = null,
     isPreviewDemoActive: Boolean = false,
     modifier: Modifier = Modifier,
+    /** Opens the thread's linked pull requests (RN ThreadPullRequests sheet); null hides the PRs pill. */
+    onOpenPullRequests: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val uiScope = rememberCoroutineScope()
@@ -147,18 +147,6 @@ fun ThreadDetailScreen(
                 threadId = threadId,
                 coreClient = coreClient,
                 onNavigateBack = { activeDevSheet = null },
-                modifier = modifier,
-            )
-            return
-        }
-        ThreadDevSurfaceSheet.PULL_REQUESTS -> {
-            PullRequestsScreen(
-                coreClient = coreClient,
-                onNavigateBack = { activeDevSheet = null },
-                onJumpToDiff = {
-                    pendingDiffScope = DiffScope.BRANCH_BASE
-                    activeDevSheet = ThreadDevSurfaceSheet.DIFF
-                },
                 modifier = modifier,
             )
             return
@@ -217,7 +205,7 @@ fun ThreadDetailScreen(
             },
             onOpenFiles = { activeDevSheet = ThreadDevSurfaceSheet.FILES },
             onOpenTerminal = { activeDevSheet = ThreadDevSurfaceSheet.TERMINAL },
-            onOpenPullRequests = { activeDevSheet = ThreadDevSurfaceSheet.PULL_REQUESTS },
+            onOpenPullRequests = onOpenPullRequests,
         )
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -395,7 +383,7 @@ private fun ThreadDevSurfaceToolbarStrip(
     onOpenDiff: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
-    onOpenPullRequests: () -> Unit,
+    onOpenPullRequests: (() -> Unit)?,
 ) {
     Row(
         modifier = Modifier
@@ -408,7 +396,7 @@ private fun ThreadDevSurfaceToolbarStrip(
         DevToolPillButton("Diff", Icons.Rounded.Code, onOpenDiff)
         DevToolPillButton("Files", Icons.Rounded.Folder, onOpenFiles)
         DevToolPillButton("Terminal", Icons.Rounded.Terminal, onOpenTerminal)
-        DevToolPillButton("PRs", Icons.Rounded.CallMerge, onOpenPullRequests)
+        if (onOpenPullRequests != null) DevToolPillButton("PRs", Icons.Rounded.CallMerge, onOpenPullRequests)
     }
 }
 

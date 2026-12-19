@@ -8,9 +8,10 @@ import SwiftUI
 public struct DecisionHistoryScreenView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: DecisionHistoryViewModel
-    private let onPairMachine: () -> Void
+    /// Nil hides Pair machine (its Add Environment destination is not registered yet).
+    private let onPairMachine: (() -> Void)?
 
-    public init(viewModel: DecisionHistoryViewModel, onPairMachine: @escaping () -> Void = {}) {
+    public init(viewModel: DecisionHistoryViewModel, onPairMachine: (() -> Void)? = nil) {
         self.viewModel = viewModel
         self.onPairMachine = onPairMachine
     }
@@ -34,9 +35,9 @@ public struct DecisionHistoryScreenView: View {
 public struct DecisionHistoryContent: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: DecisionHistoryViewModel
-    private let onPairMachine: () -> Void
+    private let onPairMachine: (() -> Void)?
 
-    public init(viewModel: DecisionHistoryViewModel, onPairMachine: @escaping () -> Void = {}) {
+    public init(viewModel: DecisionHistoryViewModel, onPairMachine: (() -> Void)? = nil) {
         self.viewModel = viewModel
         self.onPairMachine = onPairMachine
     }
@@ -52,7 +53,9 @@ public struct DecisionHistoryContent: View {
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
-                    GoatPrimaryButton(DecisionHistoryRules.pairMachineTitle, isFullWidth: true, action: onPairMachine)
+                    if let onPairMachine {
+                        GoatPrimaryButton(DecisionHistoryRules.pairMachineTitle, isFullWidth: true, action: onPairMachine)
+                    }
                 }
             case .disconnected:
                 Text(DecisionHistoryRules.disconnectedMessage)
