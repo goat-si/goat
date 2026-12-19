@@ -227,6 +227,17 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
         fileName: String?,
         mimeType: String?
     ) async throws -> MediaDownloadedFile
+    // Provider accounts (Settings lane): apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:225-243.
+    func loadProviderAccounts(environmentID: String) async throws -> SettingsProviderEnvironment
+    func subscribeProviderAuth(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error>
+    func startProviderAuth(environmentID: String, instanceID: String, methodID: String?) async throws -> SettingsProviderAuthState
+    func respondProviderAuth(environmentID: String, instanceID: String, flowID: String, interactionID: String, response: SettingsProviderAuthResponse) async throws -> SettingsProviderAuthState
+    func completeProviderAuth(environmentID: String, instanceID: String, flowID: String, callbackURL: String) async throws -> SettingsProviderAuthState
+    func cancelProviderAuth(environmentID: String, instanceID: String, flowID: String) async throws -> SettingsProviderAuthState
+    func logoutProviderAuth(environmentID: String, instanceID: String) async throws -> SettingsProviderAuthState
+    func removeProviderAuthMethod(environmentID: String, instanceID: String, methodID: String) async throws -> SettingsProviderAuthState
+    func mutateProviderInstance(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment
+    func refreshProviderStatus(environmentID: String, instanceID: String) async throws -> SettingsProviderEnvironment
 }
 
 public extension GoatCoreClientProtocol {
