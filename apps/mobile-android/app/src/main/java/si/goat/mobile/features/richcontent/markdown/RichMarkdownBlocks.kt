@@ -110,7 +110,7 @@ private fun parseRichBlocksInternal(
                 val foldBudget = remaining
                 val parsedChildren = parseRichBlocksInternal(
                     markdown = segment.body,
-                    baseOffset = baseOffset + segment.sourceOffset,
+                    baseOffset = baseOffset + segment.bodyOffset,
                     detailsDepth = detailsDepth + 1,
                     streaming = streaming,
                     genUiBudget = foldBudget,
