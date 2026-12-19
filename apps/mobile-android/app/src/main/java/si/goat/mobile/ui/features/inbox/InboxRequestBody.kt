@@ -1,8 +1,6 @@
 package si.goat.mobile.ui.features.inbox
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,6 +17,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 
 /** RN InboxTabScreen.tsx:1115-1200, 1375-1584. */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun InboxRequestBody(
     item: InboxQueueItem,
     focus: Boolean,
@@ -46,7 +45,7 @@ fun InboxRequestBody(
                 val capability = if (focus) item.responseCapability == InboxResponseCapability.LIVE
                     else item.responseCapability in listOf(null, InboxResponseCapability.LIVE)
                 val options = if (focus) inboxFocusApprovalOptions(item) else item.groupedApprovalOptions
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     options.forEach { option ->
                         val label = if (!focus) groupedApprovalLabel(option) else option.label
                         GoatInboxActionPill(label, option.decision == "accept", enabled = enabled && capability) { onApprove(option.decision) }
