@@ -1,6 +1,8 @@
 package si.goat.mobile.features.richcontent.livehtml
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveVisualBlocksTest {
@@ -198,5 +200,145 @@ class LiveVisualBlocksTest {
             ),
             segments,
         )
+    }
+
+    private fun genUiFence(code: String, language: String = "genui", title: String? = null): String {
+        val titleAttr = if (title != null) """ title="$title"""" else ""
+        return "```$language$titleAttr\n$code\n```"
+    }
+
+    // RN liveVisualBlocks.test.ts: "matches both web fence names and keeps streaming and source-offset metadata"
+    @Test
+    fun extractsGenUiAndInteractiveCardFencesWithStreamingAndOffsets() {
+        val input = "Before\n${genUiFence("""{"version":1}""", "interactive-card", "Release")}\nAfter"
+        assertEquals(
+            listOf(
+                LiveVisualBlockSegment.Markdown(markdown = "Before\n", sourceOffset = 0),
+                LiveVisualBlockSegment.GenUi(
+                    code = """{"version":1}""",
+                    language = "interactive-card",
+                    title = "Release",
+                    closed = true,
+                    isFinal = true,
+                    sourceOffset = 7,
+                ),
+                LiveVisualBlockSegment.Markdown(markdown = "After", sourceOffset = input.length - 5),
+            ),
+            splitLiveVisualBlocks(input, streaming = true),
+        )
+
+        val streaming = "```genui\n{\"version\":1"
+        assertEquals(
+            listOf(
+                LiveVisualBlockSegment.GenUi(
+                    code = "{\"version\":1",
+                    language = "genui",
+                    title = null,
+                    closed = false,
+                    isFinal = false,
+                    sourceOffset = 0,
+                ),
+            ),
+            splitLiveVisualBlocks(streaming, streaming = true),
+        )
+
+        val finalized = splitLiveVisualBlocks(streaming, streaming = false)
+        assertEquals(
+            LiveVisualBlockSegment.GenUi(
+                code = "{\"version\":1",
+                language = "genui",
+                title = null,
+                closed = false,
+                isFinal = true,
+                sourceOffset = 0,
+            ),
+            finalized[0],
+        )
+
+        // Case-insensitive language + tilde fence + up to 3 leading spaces
+        val upper = "   ~~~GENUI title=Summary\n{\"version\":1}\n   ~~~"
+        assertEquals(
+            listOf(
+                LiveVisualBlockSegment.GenUi(
+                    code = "{\"version\":1}",
+                    language = "genui",
+                    title = "Summary",
+                    closed = true,
+                    isFinal = true,
+                    sourceOffset = 0,
+                ),
+            ),
+            splitLiveVisualBlocks(upper, streaming = false),
+        )
+    }
+
+    // RN liveVisualBlocks.test.ts: "leaves a GenUI example inside a longer outer fence as Markdown"
+    @Test
+    fun leavesGenUiNestedInsideLongerOuterFenceAsMarkdown() {
+        val input = "````markdown\n${genUiFence("{}")}\n````"
+        assertEquals(
+            listOf(LiveVisualBlockSegment.Markdown(markdown = input, sourceOffset = 0)),
+            splitLiveVisualBlocks(input),
+        )
+    }
+
+    // RN liveVisualBlocks.test.ts: "renders at most eight cards and returns the ninth to a read-only Markdown code block"
+    @Test
+    fun capsGenUiAtEightCardsPerMessageAndLeavesNinthAsMarkdown() {
+        val input = (0 until MAX_GENUI_CARDS_PER_MESSAGE + 1).joinToString("\n") { idx ->
+            genUiFence("""{"card":$idx}""")
+        }
+        val segments = splitLiveVisualBlocks(input)
+        assertEquals(8, segments.count { it is LiveVisualBlockSegment.GenUi })
+        val last = segments.last() as LiveVisualBlockSegment.Markdown
+        assertTrue(last.markdown.contains("```genui\n{\"card\":8}\n```"))
+    }
+
+    // RN liveVisualBlocks.test.ts: "caps aggregate GenUI source at 256 KiB of UTF-8 bytes"
+    @Test
+    fun capsAggregateGenUiSourceAt256KiBOfUtf8Bytes() {
+        val first = "a".repeat(MAX_GENUI_SOURCE_BYTES_PER_MESSAGE - 3)
+        val input = "${genUiFence(first)}\n${genUiFence("bbbb")}"
+        val segments = splitLiveVisualBlocks(input)
+        val firstSeg = segments.first() as LiveVisualBlockSegment.GenUi
+        assertEquals(first, firstSeg.code)
+        assertTrue(segments.last() is LiveVisualBlockSegment.Markdown)
+
+        val multibyte = "가".repeat(87_382)
+        assertTrue(multibyte.length < MAX_GENUI_SOURCE_BYTES_PER_MESSAGE)
+        assertTrue(multibyte.encodeToByteArray().size > MAX_GENUI_SOURCE_BYTES_PER_MESSAGE)
+        assertEquals(
+            listOf(LiveVisualBlockSegment.Markdown(markdown = genUiFence(multibyte), sourceOffset = 0)),
+            splitLiveVisualBlocks(genUiFence(multibyte)),
+        )
+    }
+
+    // RN liveVisualBlocks.test.ts: "hands a later piece only what the earlier pieces left"
+    @Test
+    fun genUiBudgetAfterHandsLaterPiecesOnlyRemainingBudget() {
+        val eight = (0 until 8).joinToString("\n") { n ->
+            "```genui\n{\"version\":1,\"cardId\":\"c$n\",\"root\":{\"type\":\"text\",\"id\":\"t\",\"text\":\"x\"}}\n```\n"
+        }
+        val afterFirst = genUiBudgetAfter(eight, GENUI_MESSAGE_BUDGET)
+        assertEquals(0, afterFirst.cards)
+        val second = splitLiveVisualBlocks(eight, streaming = false, budget = afterFirst)
+        assertEquals(0, second.count { it is LiveVisualBlockSegment.GenUi })
+        val first = splitLiveVisualBlocks(eight, streaming = false, budget = GENUI_MESSAGE_BUDGET)
+        assertEquals(8, first.count { it is LiveVisualBlockSegment.GenUi })
+    }
+
+    // RN liveVisualBlocks.test.ts: "builds a fallback fence the card source cannot close"
+    @Test
+    fun fencedCodeBlockUsesFenceLongerThanInnerBacktickRunsAndSanitizesInfo() {
+        val source = "x\n```\n![tracker](https://example.invalid/p.png)\n````` y"
+        val block = fencedCodeBlock("genui", source)
+        val lines = block.split("\n")
+        val fence = lines.first().removeSuffix("genui")
+        assertEquals("`".repeat(6), fence)
+        assertEquals(fence, lines.last())
+        for (line in lines.subList(1, lines.size - 1)) {
+            assertFalse(line.trim() == fence)
+        }
+        assertEquals("```genui\na\n```", fencedCodeBlock("ge`nui\n\r", "a"))
     }
 }

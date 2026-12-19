@@ -1,0 +1,267 @@
+package si.goat.mobile.features.richcontent.genui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * Trust-boundary tests for the strict JSON reader, forbidden keys, UTF-8 payload byte cap,
+ * nesting depth, node count cap, and `validateGenUiRelativePath`.
+ */
+class GenUiTrustBoundaryTest {
+
+    @Test
+    fun rejectsMalformedJsonTrailingContentNulBytesDuplicateKeysNonFiniteAndLoneSurrogates() {
+        val cases = listOf(
+            "{bad" to "invalid_json",
+            """{"version":1,"cardId":"c","root":{"type":"divider","id":"d"}} trailing""" to "invalid_json",
+            """{"version":1,"cardId":"c","root":{"type":"divider","id":"d"},}""" to "invalid_json",
+            """{"version":1,"cardId":"c","title":"a\u0000b","root":{"type":"divider","id":"d"}}""" to "invalid_control_char",
+            "{\"version\":1,\"cardId\":\"c\",\"title\":\"a\u0000b\",\"root\":{\"type\":\"divider\",\"id\":\"d\"}}" to "invalid_control_char",
+            """{"version":1,"version":1,"cardId":"c","root":{"type":"divider","id":"d"}}""" to "duplicate_key",
+            """{"version":1,"cardId":"c","initialState":{"x":1,"x":2},"root":{"type":"divider","id":"d"}}""" to "duplicate_key",
+            """{"version":1,"cardId":"c","root":{"type":"divider","id":"d","id":"d2"}}""" to "duplicate_key",
+            """{"version":1,"cardId":"c","initialState":{"n":1e999},"root":{"type":"divider","id":"d"}}""" to "invalid_number",
+            """{"version":1,"cardId":"c","title":"\uD800","root":{"type":"divider","id":"d"}}""" to "invalid_json",
+            "[]" to "invalid_root",
+            "42" to "invalid_root",
+            "null" to "invalid_root",
+        )
+        for ((json, expectedCode) in cases) {
+            val result = parseGenUiCard(json)
+            assertTrue("Expected failure for $json, got $result", result is GenUiParseResult.Failure)
+            assertEquals("Wrong code for $json", expectedCode, (result as GenUiParseResult.Failure).code)
+        }
+    }
+
+    @Test
+    fun rejectsAllForbiddenKeysAtRootNestedAndCaseVariants() {
+        val variants = listOf(
+            "__proto__", "__PROTO__", "__Proto__",
+            "constructor", "Constructor", "CONSTRUCTOR",
+            "prototype", "Prototype", "PROTOTYPE",
+            "tostring", "toString", "TOSTRING",
+            "valueof", "valueOf", "VALUEOF",
+            "hasownproperty", "hasOwnProperty", "HASOWNPROPERTY",
+        )
+        for (key in variants) {
+            // Root extra object key
+            val rootKey = parseGenUiCard("""{"version":1,"cardId":"c","$key":1,"root":{"type":"divider","id":"d"}}""")
+            assertEquals("root key $key", "forbidden_key", (rootKey as GenUiParseResult.Failure).code)
+            assertFalse("root key $key should not be incomplete", rootKey.incomplete)
+
+            // Nested inside initialState
+            val stateKey = parseGenUiCard("""{"version":1,"cardId":"c","initialState":{"$key":true},"root":{"type":"divider","id":"d"}}""")
+            assertEquals("state key $key", "forbidden_key", (stateKey as GenUiParseResult.Failure).code)
+
+            // Nested inside node object as extra property
+            val nodeKey = parseGenUiCard("""{"version":1,"cardId":"c","root":{"type":"divider","id":"d","$key":"x"}}""")
+            assertEquals("node key $key", "forbidden_key", (nodeKey as GenUiParseResult.Failure).code)
+
+            // Used as identifier value (cardId, node.id)
+            val cardIdRes = parseGenUiCard("""{"version":1,"cardId":"$key","root":{"type":"divider","id":"d"}}""")
+            assertEquals("cardId $key", "forbidden_key", (cardIdRes as GenUiParseResult.Failure).code)
+
+            val nodeIdRes = parseGenUiCard("""{"version":1,"cardId":"c","root":{"type":"divider","id":"$key"}}""")
+            assertEquals("nodeId $key", "forbidden_key", (nodeIdRes as GenUiParseResult.Failure).code)
+
+            assertFalse("isValidGenUiIdentifier($key)", isValidGenUiIdentifier(key))
+        }
+    }
+
+    @Test
+    fun enforcesExactUtf8ByteCapAt65536And65537WithMultibyteText() {
+        // Build a valid card whose UTF-8 byte size is tuned with 3-byte Korean characters (`가`)
+        // across multiple key_value items (so each string stays well under 4,096 chars).
+        fun buildPayloadWithExtraBytes(targetTotalBytes: Int): String {
+            val prefix = """{"version":1,"cardId":"cap","root":{"type":"key_value","id":"kv","items":["""
+            val suffix = """]}}"""
+            val itemOverhead = """{"key":"k00","value":""},""".encodeToByteArray().size
+            val items = mutableListOf<String>()
+            var idx = 0
+            // Fill with multibyte 3-byte chars (`가`) chunks of 1000 chars = 3000 UTF-8 bytes each
+            while (true) {
+                val commasSoFar = if (items.isEmpty()) 0 else items.size - 1
+                val baseLen = prefix.encodeToByteArray().size + suffix.encodeToByteArray().size +
+                    items.sumOf { it.encodeToByteArray().size } + commasSoFar
+                val remaining = targetTotalBytes - baseLen
+                if (remaining <= 3_100) {
+                    // Add final item with exact remaining bytes (using `가` + ASCII `a` padding)
+                    val k = "k%02d".format(idx)
+                    val shell = """{"key":"$k","value":""}"""
+                    val comma = if (items.isEmpty()) 0 else 1
+                    val need = remaining - shell.encodeToByteArray().size - comma
+                    val hanCount = need / 3
+                    val asciiPad = need % 3
+                    val v = "가".repeat(hanCount) + "a".repeat(asciiPad)
+                    items.add("""{"key":"$k","value":"$v"}""")
+                    break
+                }
+                val k = "k%02d".format(idx)
+                items.add("""{"key":"$k","value":"${"가".repeat(1_000)}"}""")
+                idx += 1
+            }
+            return prefix + items.joinToString(",") + suffix
+        }
+
+        val exact65536 = buildPayloadWithExtraBytes(65_536)
+        assertEquals(65_536, exact65536.encodeToByteArray().size)
+        assertTrue("Expected UTF-16 length < 65536", exact65536.length < 65_536)
+        val okResult = parseGenUiCard(exact65536)
+        assertTrue("Expected 65,536 UTF-8 bytes to pass, got $okResult", okResult is GenUiParseResult.Ok)
+
+        val over65537 = buildPayloadWithExtraBytes(65_537)
+        assertEquals(65_537, over65537.encodeToByteArray().size)
+        assertTrue("Expected UTF-16 length < 65536", over65537.length < 65_536)
+        val failResult = parseGenUiCard(over65537)
+        assertEquals("payload_too_large", (failResult as GenUiParseResult.Failure).code)
+    }
+
+    @Test
+    fun enforcesNodeNestingDepthAt8AndRejects9AndJsonReaderDepthAt64AndRejects65() {
+        fun nestedStack(depth: Int): String {
+            var inner = """{"type":"divider","id":"leaf"}"""
+            for (d in depth - 1 downTo 1) {
+                inner = """{"type":"stack","id":"s$d","children":[$inner]}"""
+            }
+            return """{"version":1,"cardId":"depth-$depth","root":$inner}"""
+        }
+
+        val depth8 = parseGenUiCard(nestedStack(8))
+        assertTrue("Expected node depth 8 to pass, got $depth8", depth8 is GenUiParseResult.Ok)
+
+        val depth9 = parseGenUiCard(nestedStack(9))
+        assertEquals("max_depth_exceeded", (depth9 as GenUiParseResult.Failure).code)
+
+        // Nested tabs (deepest valid JSON container structure: 7 tabs + leaf table = node depth 8, JSON depth 32)
+        fun nestedTabs(depth: Int): String {
+            var inner = """{"type":"table","id":"leaf","columns":[{"key":"a","label":"A"}],"rows":[["1"]]}"""
+            for (d in depth - 1 downTo 1) {
+                inner = """{"type":"tabs","id":"t$d","tabs":[{"id":"p$d","label":"P$d","children":[$inner]}]}"""
+            }
+            return """{"version":1,"cardId":"tabs-depth-$depth","root":$inner}"""
+        }
+        val tabsDepth8 = parseGenUiCard(nestedTabs(8))
+        assertTrue("Expected nested tabs depth 8 to pass, got $tabsDepth8", tabsDepth8 is GenUiParseResult.Ok)
+        val tabsDepth9 = parseGenUiCard(nestedTabs(9))
+        assertEquals("max_depth_exceeded", (tabsDepth9 as GenUiParseResult.Failure).code)
+
+        // JSON container nesting bound in strict JSON reader: MAX_JSON_DEPTH (64) vs 65
+        val json64 = "[".repeat(MAX_JSON_DEPTH) + "]".repeat(MAX_JSON_DEPTH)
+        val parsed64 = parseStrictGenUiJson(json64)
+        assertTrue(parsed64 is GenUiJsonValue.Arr)
+
+        val json65 = "[".repeat(MAX_JSON_DEPTH + 1) + "]".repeat(MAX_JSON_DEPTH + 1)
+        try {
+            parseStrictGenUiJson(json65)
+            fail("Expected JSON depth 65 to be rejected")
+        } catch (e: GenUiValidationException) {
+            assertEquals("max_depth_exceeded", e.code)
+        }
+        val cardDepth65 = parseGenUiCard(json65)
+        assertEquals("max_depth_exceeded", (cardDepth65 as GenUiParseResult.Failure).code)
+    }
+
+    @Test
+    fun enforcesNodeCountAt256AndRejects257() {
+        fun cardWithNodes(totalNodes: Int): String {
+            // 1 root stack + (totalNodes - 1) divider children
+            val children = (1 until totalNodes).joinToString(",") { """{"type":"divider","id":"d$it"}""" }
+            return """{"version":1,"cardId":"nodes-$totalNodes","root":{"type":"stack","id":"root","children":[$children]}}"""
+        }
+
+        val ok256 = parseGenUiCard(cardWithNodes(256))
+        assertTrue("Expected 256 nodes to pass, got $ok256", ok256 is GenUiParseResult.Ok)
+
+        val fail257 = parseGenUiCard(cardWithNodes(257))
+        assertEquals("max_nodes_exceeded", (fail257 as GenUiParseResult.Failure).code)
+    }
+
+    @Test
+    fun validatesRelativePathsExhaustively() {
+        val accepted = listOf(
+            "src/main.kt" to "src/main.kt",
+            "docs/~draft.md" to "docs/~draft.md",
+            "a/b/c.txt" to "a/b/c.txt",
+            "src\\main.kt" to "src/main.kt",
+            "a".repeat(512) to "a".repeat(512),
+            // 170 Korean chars = 510 UTF-8 bytes + 2 ASCII = 512 UTF-8 bytes
+            ("가".repeat(170) + "ab") to ("가".repeat(170) + "ab"),
+        )
+        for ((input, expected) in accepted) {
+            assertEquals("Expected accept for $input", expected, validateGenUiRelativePath(input))
+        }
+
+        val rejectedUnsafe = listOf(
+            "~",
+            "~/x",
+            "~user/file.txt",
+            "http:foo/bar",
+            "https://example.com/a",
+            "file:etc/passwd",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "custom+scheme-1.0:foo",
+            "../",
+            "../secret",
+            "./",
+            "./file.txt",
+            "a/../b",
+            "a/./b",
+            ".",
+            "..",
+            "a/.",
+            "a/..",
+            "C:",
+            "C:/Windows/win.ini",
+            "c:\\Windows\\win.ini",
+            "Z:file.txt",
+            "\\etc\\passwd",
+            "..\\etc\\passwd",
+            "a\\..\\b",
+            "a\\\\b",
+            "/etc/passwd",
+            "//server/share",
+            "a//b",
+            "a/",
+            "a/%2e%2e/b",
+            "a/%2E%2E/b",
+            "a%2fb",
+            "a%2Fb",
+            "a%5cb",
+            "a%5Cb",
+        )
+        for (path in rejectedUnsafe) {
+            try {
+                validateGenUiRelativePath(path)
+                fail("Expected unsafe_path for <$path>")
+            } catch (e: GenUiValidationException) {
+                assertEquals("Wrong code for <$path>", "unsafe_path", e.code)
+            }
+        }
+
+        val rejectedInvalid = listOf(
+            "",
+            "a".repeat(513),
+            // 171 Korean chars = 513 UTF-8 bytes (> 512 bytes in Rust even though 171 UTF-16 chars)
+            "가".repeat(171),
+            "a\u0000b",
+            "a\u0001b",
+            "a\tb",
+            "a\nb",
+            "a\rb",
+            "a\u001fb",
+            "a\u007fb",
+        )
+        for (path in rejectedInvalid) {
+            try {
+                validateGenUiRelativePath(path)
+                fail("Expected invalid_path for <$path>")
+            } catch (e: GenUiValidationException) {
+                assertEquals("Wrong code for <$path>", "invalid_path", e.code)
+            }
+        }
+    }
+}
