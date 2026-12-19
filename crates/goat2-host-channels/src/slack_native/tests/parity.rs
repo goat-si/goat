@@ -249,6 +249,8 @@ async fn parity_of_the_socket_mode_conversation() {
         let chatter = json!({ "type": "message", "channel": "C0OPEN", "channel_type": "channel",
             "user": "U0ALICE", "text": "chatter", "ts": "1.000002" });
         s.mock.push(events_api("env-2", "Ev0002", chatter));
+        s.inbound().await;
+        s.answer_inbound(true).await;
         s.ack().await;
         let mention = json!({ "type": "app_mention", "channel": "C0OPEN", "user": "U0ALICE",
             "text": "<@U0BOT|goat> ship **it**", "ts": "1.000003",

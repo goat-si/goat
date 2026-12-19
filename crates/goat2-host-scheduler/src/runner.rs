@@ -5,7 +5,6 @@ mod thread_defaults;
 mod watch;
 mod webhook;
 
-#[cfg(test)]
 pub(crate) use dispatch::WebhookFiring;
 
 use std::ops::Deref;
@@ -205,6 +204,7 @@ impl Runner {
             Arc::new(runner).ticker_loop(host_clone).await;
         });
         host.track(&handle);
+        self.start_app_events(host);
     }
 }
 

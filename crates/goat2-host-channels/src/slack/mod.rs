@@ -510,6 +510,7 @@ pub struct SlackChannelManager {
     connections: Mutex<BTreeMap<String, StoredSlackConnection>>,
     granted_scopes: Mutex<BTreeMap<String, Vec<String>>>,
     last_maintenance_at_ms: AtomicU64,
+    app_event_sink: crate::app_event_sink::AppEventSinkSlot,
 }
 
 impl SlackChannelManager {
@@ -558,6 +559,7 @@ impl SlackChannelManager {
             connections: Mutex::new(BTreeMap::new()),
             granted_scopes: Mutex::new(BTreeMap::new()),
             last_maintenance_at_ms: AtomicU64::new(0),
+            app_event_sink: crate::app_event_sink::AppEventSinkSlot::default(),
         }
     }
 
@@ -604,7 +606,13 @@ impl SlackChannelManager {
             connections: Mutex::new(restored),
             granted_scopes: Mutex::new(BTreeMap::new()),
             last_maintenance_at_ms: AtomicU64::new(0),
+            app_event_sink: crate::app_event_sink::AppEventSinkSlot::default(),
         })
+    }
+
+    /// The late-bound destination for app events authorized by this manager.
+    pub fn app_event_sink_slot(&self) -> crate::app_event_sink::AppEventSinkSlot {
+        self.app_event_sink.clone()
     }
 
     /// Installs a pluggable [`SlackTokenVerifier`] invoked on token configuration and `test_ping`.

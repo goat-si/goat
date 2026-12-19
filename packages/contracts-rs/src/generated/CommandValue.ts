@@ -4,6 +4,8 @@ import type { AcpRegistryListSessionsResult } from "./AcpRegistryListSessionsRes
 import type { AcpRegistryManagedBinaryUninstallResult } from "./AcpRegistryManagedBinaryUninstallResult.ts";
 import type { AcpRegistryPrepareResult } from "./AcpRegistryPrepareResult.ts";
 import type { AcpRegistrySearchResult } from "./AcpRegistrySearchResult.ts";
+import type { AppEventAttemptView } from "./AppEventAttemptView.ts";
+import type { AppEventCatalogItem } from "./AppEventCatalogItem.ts";
 import type { ArtifactDeletedValue } from "./ArtifactDeletedValue.ts";
 import type { ArtifactDetailValue } from "./ArtifactDetailValue.ts";
 import type { ArtifactListValue } from "./ArtifactListValue.ts";
@@ -129,6 +131,7 @@ import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { PullRequestViewedFiles } from "./PullRequestViewedFiles.ts";
 import type { PullRequestWorkflowRuns } from "./PullRequestWorkflowRuns.ts";
 import type { RequestId } from "./RequestId.ts";
+import type { RotateWebhookTokenResult } from "./RotateWebhookTokenResult.ts";
 import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
@@ -585,6 +588,10 @@ scheduledTaskDeleted?: boolean,
  */
 scheduledTaskRun?: ScheduledTaskRunResult,
 /**
+ * Result of `rotate_scheduled_task_webhook_token`.
+ */
+scheduledTaskWebhookRotation?: RotateWebhookTokenResult,
+/**
  * Result of `list_webhook_deliveries`.
  */
 webhookDeliveries?: Array<ScheduledTaskWebhookDelivery>,
@@ -592,6 +599,18 @@ webhookDeliveries?: Array<ScheduledTaskWebhookDelivery>,
  * Result of `test_webhook_task` and `replay_webhook_delivery`: the id of the queued request.
  */
 webhookDeliveryId?: string,
+/**
+ * Result of `list_app_event_catalog`.
+ */
+appEventCatalog?: Array<AppEventCatalogItem>,
+/**
+ * Result of `list_app_event_attempts`.
+ */
+appEventAttempts?: Array<AppEventAttemptView>,
+/**
+ * Result of `test_app_event_task`: the attempt the test event produced.
+ */
+appEventAttempt?: AppEventAttemptView,
 /**
  * Result of `list_bot_waits`.
  */

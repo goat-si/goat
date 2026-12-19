@@ -5,8 +5,8 @@ use crate::cloud_auth::{
     CLOUD_TOKENS_SECRET_KEY, CloudAuthConfig, CloudAuthError, CloudAuthSession, CloudSessionState,
     DpopHashProvider, DpopProofInput, DpopProofRequest, OriginPolicy, PureSha256,
     RefreshStartOutcome, RefreshTicket, StoredCloudTokens, base64url_decode_strict,
-    base64url_encode, compute_access_token_hash, compute_jwk_thumbprint, mint_dpop_proof,
-    normalize_dpop_htu, validate_oauth_callback,
+    base64url_encode, compute_access_token_hash, compute_jwk_thumbprint,
+    is_allowed_oauth_redirect_uri, mint_dpop_proof, normalize_dpop_htu, validate_oauth_callback,
 };
 use crate::contracts::{
     CoreContractError, DpopPublicKeyJwk, DpopSigner, DpopSignerError, ES256_COMPACT_SIGNATURE_LEN,
@@ -430,4 +430,64 @@ fn oauth_callback_rejects_duplicate_params_and_session_debug_redacts_nonces() {
         crate::cloud_auth::TokenVault::save_session_for(&store, "goat.cloud.default", &tokens),
         Err(CloudAuthError::Contract(CoreContractError::Conflict { .. }))
     ));
+}
+
+#[test]
+fn oauth_redirect_uri_allows_native_schemes_and_rejects_lookalikes() {
+    for allowed in [
+        "goat2://oauth/callback",
+        "goat2-dev://oauth/callback",
+        "goat2-preview://oauth/callback",
+        "goat2-native://oauth/callback",
+        "goat2-native-dev://oauth/callback",
+    ] {
+        assert!(
+            is_allowed_oauth_redirect_uri(allowed),
+            "expected redirect URI {allowed:?} to be allowed"
+        );
+    }
+
+    let expected_state = "abcdefghijklmnop12345678";
+    for scheme in ["goat2-native", "goat2-native-dev"] {
+        let redirect = format!("{scheme}://oauth/callback");
+        let callback = format!("{redirect}?state={expected_state}&handoff=handoff-native-1");
+        let ok = validate_oauth_callback(&callback, &redirect, expected_state)
+            .expect("native scheme callback should succeed");
+        assert_eq!(ok.code.as_str(), "handoff-native-1");
+    }
+
+    // Mismatched scheme between callback URL and expected redirect URI must fail.
+    assert!(matches!(
+        validate_oauth_callback(
+            "goat2-native-dev://oauth/callback?state=abcdefghijklmnop12345678&handoff=h1",
+            "goat2-native://oauth/callback",
+            expected_state,
+        ),
+        Err(CloudAuthError::InvalidCallback { .. })
+    ));
+
+    // Legacy `goat`, look-alikes, ports, queries, fragments, userinfo, and wrong hosts/paths must fail.
+    for rejected in [
+        "goat://oauth/callback",
+        "goat2-native-evil://oauth/callback",
+        "goat2-nativedev://oauth/callback",
+        "goat2-native.dev://oauth/callback",
+        "goat2-native://oauth:8080/callback",
+        "goat2-native-dev://oauth:8080/callback",
+        "goat2-native://oauth/callback?x=1",
+        "goat2-native-dev://oauth/callback?x=1",
+        "goat2-native://user@oauth/callback",
+        "goat2-native://user:pass@oauth/callback",
+        "goat2-native://oauth/callback#frag",
+        "goat2-native://oauth/other",
+        "goat2-native://oauth/callback/",
+        "goat2-native://other/callback",
+        "goat2-native://",
+        "goat2-native-dev://oauth/other",
+    ] {
+        assert!(
+            !is_allowed_oauth_redirect_uri(rejected),
+            "expected redirect URI {rejected:?} to be rejected"
+        );
+    }
 }

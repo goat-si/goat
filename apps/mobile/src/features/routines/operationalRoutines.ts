@@ -24,13 +24,16 @@ export function isGoat2PairedPhonePresentation(
 }
 
 /**
- * Creating routines on mobile is only available for environments whose transport supports
- * structural scheduled-task mutations; paired GOAT 2 phone sessions are operational-only.
+ * Creating routines on mobile requires a structurally writable transport. A paired GOAT 2 phone
+ * session qualifies only when its host capability and settings write grant both allow it.
  */
-export function canCreateRoutinesInTargets(
-  targets: ReadonlyArray<TargetPresentationLike>,
+export function canCreateRoutinesInTargets<Target extends TargetPresentationLike>(
+  targets: ReadonlyArray<Target>,
+  canUseGoat2Target: (target: Target) => boolean = () => false,
 ): boolean {
-  return targets.some((target) => !isGoat2PairedPhonePresentation(target));
+  return targets.some(
+    (target) => !isGoat2PairedPhonePresentation(target) || canUseGoat2Target(target),
+  );
 }
 
 export interface RoutineRunConfirmationCopy {

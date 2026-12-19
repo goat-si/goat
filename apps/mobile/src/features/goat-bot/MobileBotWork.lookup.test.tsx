@@ -218,6 +218,7 @@ vi.mock("../../state/channels", () => ({
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     scheduledTasksLive: () => "routines",
+    upsertScheduledTask: { permissionAtom: () => "permission" },
     setScheduledTaskEnabled: {
       label: "set enabled",
       permissionAtom: () => "permission",

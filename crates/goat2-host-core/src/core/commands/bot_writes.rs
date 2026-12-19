@@ -61,6 +61,9 @@ pub(super) fn protected(host: &Host, frame: &Command) -> Result<bool, CommandErr
         }
         Command::DeleteScheduledTask {
             scheduled_task_id, ..
+        }
+        | Command::RotateScheduledTaskWebhookToken {
+            scheduled_task_id, ..
         } => existing(scheduled_task_id)?,
         Command::BotChannel { request, .. } => !matches!(
             request,
@@ -220,6 +223,74 @@ mod tests {
                 .is_some()
         );
         assert!(host.command(create("unbound", false)).await.is_ok());
+        host.shutdown().await;
+    }
+
+    /// Review r5 P1: a bot-bound webhook routine's rotation swapped before its receipt; a bot-write
+    /// freeze refuses the retry (brain_fenced) without recording it, so after the thaw the same
+    /// request completes without a second secret instead of replaying the freeze.
+    #[tokio::test]
+    async fn a_frozen_rotation_retry_is_never_recorded_and_completes_after_the_thaw() {
+        use goat2_host_ports::scheduled_tasks::{
+            CreateTaskRequest, StoredNotificationPolicy, StoredSchedule, StoredWebhookSignature,
+            pending_rotations,
+        };
+        let (host, dir) = make_host().await;
+        let bot = host.bot(&BotId::new("goat")).unwrap();
+        let svc = host.scheduled_tasks().clone();
+        let id = svc
+            .create_task(CreateTaskRequest {
+                project_id: "default".into(),
+                title: "Bot hook".into(),
+                prompt: "Check the deploy".into(),
+                enabled: true,
+                bound_thread_id: Some(bot.session_thread_id.to_string()),
+                schedule: StoredSchedule::Webhook {
+                    signature: Some(StoredWebhookSignature {
+                        header: "x-sig".into(),
+                        prefix: None,
+                        encoding: None,
+                        required: Some(true),
+                        secret_set: false,
+                        secret_ref: None,
+                        scheme: None,
+                    }),
+                    max_delivery_age_minutes: None,
+                    dedupe: None,
+                    filters: None,
+                    allow_checks_without_pull_request: None,
+                    capture_mode: None,
+                },
+                notification_policy: StoredNotificationPolicy::AllRuns,
+                webhook_secret: Some("first-secret".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .scheduled_task_id;
+        let data_dir = host.inner.opts.data_dir.clone();
+        pending_rotations::rotate_webhook_token(&data_dir, &svc, "rot-f", &id).unwrap();
+        let digest = svc.get_task(&id).unwrap().unwrap().webhook_secret_digest;
+        let rotate = || Command::RotateScheduledTaskWebhookToken {
+            req_id: "rot-f".into(),
+            client_request_id: "rot-f".into(),
+            scheduled_task_id: id.clone(),
+        };
+        host.bot_admission().freeze(dir.path()).unwrap();
+        let error = host.command(rotate()).await.unwrap_err();
+        assert_eq!(error.reason, "brain_fenced");
+        host.bot_admission().thaw(dir.path()).unwrap();
+        let done = host
+            .command(rotate())
+            .await
+            .unwrap()
+            .scheduled_task_webhook_rotation
+            .unwrap();
+        assert_eq!(done.webhook_secret_once, None);
+        assert!(done.secret_already_revealed);
+        assert_eq!(
+            svc.get_task(&id).unwrap().unwrap().webhook_secret_digest,
+            digest
+        );
         host.shutdown().await;
     }
 

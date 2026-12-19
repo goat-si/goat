@@ -882,3 +882,78 @@ async fn sim13_emergency_stop_device_isolates_device_a_from_device_b_while_all_s
         "unresumed usb-b must remain paused after partial resume of sim-a"
     );
 }
+
+/// #6618: pausing a device through the engine/adapter pause path must surface in
+/// `is_device_stopped` (so DeviceService UI and `describe()` agree with the lock), refuse
+/// `claim_control` with `control_paused`, and clear only on explicit resume.
+#[tokio::test]
+async fn adapter_pause_surfaces_in_is_device_stopped_until_resumed_and_preserves_estop() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let dev = "mock-ios-01";
+
+    assert!(!adapter.is_device_stopped(dev));
+    let _lease = adapter.claim_control(dev, "agent-1").await.unwrap();
+
+    adapter.pause(dev).await.expect("pause must succeed");
+    assert!(
+        adapter.is_device_stopped(dev),
+        "engine pause must surface in is_device_stopped so UI/describe never disagree with lock"
+    );
+    let err = adapter
+        .claim_control(dev, "agent-2")
+        .await
+        .expect_err("paused device must reject claim_control");
+    assert_eq!(err.error_code(), "control_paused");
+
+    adapter.resume(dev).await.expect("resume must succeed");
+    assert!(
+        !adapter.is_device_stopped(dev),
+        "explicit resume must clear paused visibility"
+    );
+    let lease2 = adapter
+        .claim_control(dev, "agent-2")
+        .await
+        .expect("claim_control must succeed after resume");
+    assert!(lease2.control_epoch > 0);
+}
+
+/// R1-P1 regressions (#6618):
+/// 1) Read-only pause latching is strictly monotonic: an active pause is never cleared until
+///    explicit resume.
+/// 2) `emergency_stop_device` on an unregistered sidecar device when no sidecar is active must
+///    not wedge `engine.paused_devices` or spawn a sidecar on `resume_device_best_effort`.
+#[tokio::test]
+async fn r1_p1_monotonic_pause_latch_and_unregistered_device_best_effort_resume() {
+    // 1) Unregistered device emergency stop with no active sidecar -> best-effort resume clears cleanly.
+    let adapter = Goat2PhoneAdapter::default();
+    let dev = "emulator-5554";
+    let _report = adapter.emergency_stop_device(dev).await;
+    assert!(adapter.is_device_stopped(dev));
+    assert!(
+        !adapter.command_engine().is_device_paused(dev),
+        "unregistered device must not be wedged in CommandEngine::paused_devices"
+    );
+    let resumed = adapter
+        .resume_device_best_effort(dev)
+        .await
+        .expect("resume_device_best_effort must succeed without spawning sidecar");
+    assert!(resumed);
+    assert!(
+        !adapter.has_active_sidecar().await,
+        "resume_device_best_effort must not spawn an unsolicited sidecar"
+    );
+    assert!(
+        !adapter.is_device_stopped(dev),
+        "best-effort resume must clear paused visibility completely"
+    );
+
+    // 2) Sidecar pause latch is monotonic until explicit resume.
+    adapter.latch_sidecar_paused(dev);
+    assert!(adapter.is_device_stopped(dev));
+    // Re-latching is idempotent; explicit resume clears it.
+    adapter.latch_sidecar_paused(dev);
+    assert!(adapter.is_device_stopped(dev));
+    adapter.resume_device_best_effort(dev).await.unwrap();
+    assert!(!adapter.is_device_stopped(dev));
+}

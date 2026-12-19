@@ -84,6 +84,7 @@ export function ScheduledTaskContextSections({
   onPickModel,
   onPickBranch,
   baseBranch,
+  fixedRunContext = false,
 }: {
   readonly draft: Draft;
   readonly baseBranch: string | null;
@@ -95,6 +96,12 @@ export function ScheduledTaskContextSections({
   readonly locked: boolean;
   readonly onPickModel: () => void;
   readonly onPickBranch: () => void;
+  /**
+   * A GOAT 2 host sets where and with what a routine runs: its bound thread's model and folder, or
+   * the machine's default model in the project folder. Its frames carry no model or workspace, so
+   * those pickers are not offered, and a saved routine keeps its project.
+   */
+  readonly fixedRunContext?: boolean;
 }) {
   const gt = useSafeGT();
   if (draft.task?.goatBotRoutine === true)
@@ -113,6 +120,37 @@ export function ScheduledTaskContextSections({
         </Text>
       </SettingsSection>
     );
+  if (fixedRunContext) {
+    const projectTitle =
+      projects.find((project) => project.id === draft.projectId)?.title ??
+      (projects.length ? gt("Choose project") : gt("No projects available"));
+    return (
+      <SettingsSection title={gt("Context")}>
+        {draft.task ? (
+          <PickerRow label={gt("Project")} value={projectTitle} onPress={() => undefined} disabled />
+        ) : (
+          <SelectRow
+            label={gt("Project")}
+            value={projectTitle}
+            actions={projects.map((project) => ({
+              id: project.id,
+              title: project.title,
+              state: project.id === draft.projectId ? "on" : undefined,
+            }))}
+            onSelect={(id) => {
+              const project = projects.find((item) => item.id === id);
+              if (project) setDraft(withProject(draft, project.id, false));
+            }}
+          />
+        )}
+        <Text className="border-t border-border-subtle px-4 py-3 text-sm text-foreground-muted">
+          {gt(
+            "Runs with the bound thread's model and folder, or this machine's default model in the project folder.",
+          )}
+        </Text>
+      </SettingsSection>
+    );
+  }
   const modelOptions = buildModelOptions(config, null, undefined, draft.projectId);
   return (
     <>

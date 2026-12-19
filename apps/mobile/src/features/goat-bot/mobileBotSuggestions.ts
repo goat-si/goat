@@ -5,7 +5,8 @@ export type MobileBotSettingsPage =
   | "SettingsEnvironments"
   | "SettingsEnvironmentNew"
   | "SettingsGoatBot"
-  | "SettingsChannels";
+  | "SettingsChannels"
+  | "SettingsScheduledTasks";
 
 /**
  * Route params for a page Home opens. Pairing from Home always adds a computer: without an intent the pairing

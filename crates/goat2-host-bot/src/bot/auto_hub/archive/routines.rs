@@ -1,6 +1,6 @@
 //! Portable timers bound to transferred chats. Webhook credentials, shell gates,
 //! launch directories and projects cannot follow a chat onto another computer.
-//! A routine with a gate script or a webhook trigger is local-only: it stays on the
+//! A routine with a gate script, a webhook or an app event trigger is local-only: it stays on the
 //! computer that holds it and runs there while that computer is the Hub. Every copy
 //! and move leaves it out, so it can never hold back the bot's other routines (#6215).
 //! A computer that installs its own archive (late-solo adoption) rebinds them.
@@ -32,9 +32,10 @@ pub(super) struct Routine {
     updated: i64,
 }
 
-/// A gate script runs local code and a webhook holds local credentials.
+/// A gate script runs local code, a webhook holds local credentials, and an app event routine
+/// listens to connections (chat, email relay, repository, sidecar) that exist only here.
 fn local_only(task: &TaskRecord) -> bool {
-    task.gate_script.is_some() || task.schedule.is_webhook()
+    task.gate_script.is_some() || task.schedule.is_webhook() || task.schedule.is_app_event()
 }
 
 pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Vec<Routine>> {
@@ -120,6 +121,7 @@ pub(super) fn validate(tasks: &[Routine], map: &Mapping) -> ResultOf<()> {
         if !ids.insert(&t.id)
             || !map.threads.contains_key(&t.thread)
             || t.schedule.is_webhook()
+            || t.schedule.is_app_event()
             || t.status == LastRunStatus::Running
             || t.schedule.clone().validate_and_normalize().is_err()
             || t.count > i64::MAX as u64

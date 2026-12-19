@@ -33,6 +33,9 @@ pub fn is_durable_receipt_command(command: &Command) -> bool {
                 | Command::GitPreparePullRequestThread { .. }
                 | Command::GitPull { .. }
                 | Command::CreateProject { .. }
+                // A new webhook secret: a late repeat (even after a restart) answers the scrubbed
+                // receipt, never a second secret (W2-B09).
+                | Command::RotateScheduledTaskWebhookToken { .. }
                 // New folder: a late repeat must never make a folder again after it was moved or removed.
                 | Command::WorkspaceCreateDirectory { .. }
                 | Command::CreateDirectory { .. }

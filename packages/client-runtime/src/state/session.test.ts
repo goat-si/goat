@@ -557,6 +557,10 @@ describe("environment session state", () => {
           runtime,
           WS_METHODS.scheduledTasksRotateWebhookToken,
         );
+        const rotateWebhookSecretPerm = createCommandPermissions(
+          runtime,
+          WS_METHODS.scheduledTasksRotateWebhookSecret,
+        );
         const storageCleanupPerm = createCommandPermissions(
           runtime,
           WS_METHODS.serverRunStorageCleanup,
@@ -596,6 +600,11 @@ describe("environment session state", () => {
         expect(registry.get(resumeCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
         expect(registry.get(penResumeCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
         expect(registry.get(cloneProjectPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        // Routine writes and a signing-secret rotation reach owner phones with settings:write
+        // (W2-B09); URL token rotation stays at the desktop (W1-A).
+        expect(registry.get(rotateWebhookSecretPerm.permissionAtom(penTarget.environmentId))).toBe(
+          true,
+        );
         expect(registry.get(rotateWebhookPerm.permissionAtom(penTarget.environmentId))).toBe(false);
         expect(registry.get(storageCleanupPerm.permissionAtom(penTarget.environmentId))).toBe(false);
         expect(registry.get(previewFramesPerm.permissionAtom(penTarget.environmentId))).toBe(false);
