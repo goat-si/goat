@@ -10,6 +10,11 @@ public struct GoatBotFullNavigation {
     public var openChannels: @MainActor () -> Void
     /// Whether Settings › Channels can open; the Home sheet's Channels action shows only then (P7T1a-05).
     public var channelsAvailable: @MainActor () -> Bool
+    /// R16-15: closes Home and pushes Settings › Scheduled tasks over the chat, so Back returns to the bot
+    /// (GoatBotScreen.tsx:709-720,1042-1049).
+    public var openScheduledTasks: @MainActor () -> Void
+    /// Whether Settings › Scheduled tasks can open. A routine's Edit shows only then.
+    public var scheduledTasksAvailable: @MainActor () -> Bool
 
     public init(
         openArtifact: @escaping @MainActor (GoatBotArtifactRef) -> Void = { _ in },
@@ -17,7 +22,9 @@ public struct GoatBotFullNavigation {
         openURL: @escaping @MainActor (URL) -> Void = { _ in },
         openHome: @escaping @MainActor () -> Void = {},
         openChannels: @escaping @MainActor () -> Void = {},
-        channelsAvailable: @escaping @MainActor () -> Bool = { true }
+        channelsAvailable: @escaping @MainActor () -> Bool = { true },
+        openScheduledTasks: @escaping @MainActor () -> Void = {},
+        scheduledTasksAvailable: @escaping @MainActor () -> Bool = { false }
     ) {
         self.openArtifact = openArtifact
         self.openThread = openThread
@@ -25,6 +32,8 @@ public struct GoatBotFullNavigation {
         self.openHome = openHome
         self.openChannels = openChannels
         self.channelsAvailable = channelsAvailable
+        self.openScheduledTasks = openScheduledTasks
+        self.scheduledTasksAvailable = scheduledTasksAvailable
     }
 }
 
@@ -103,6 +112,8 @@ public final class GoatBotFullViewModel {
     public var routinesShowAll = false
     public internal(set) var expandedRoutineIDs: Set<String> = []
     public internal(set) var openRunByRoutineID: [String: String] = [:]
+    /// R16-10, R16-11: routine create, edit and delete (access, the check-in draft, delete confirmation and errors).
+    public internal(set) var routineEdit = GoatBotRoutineEditState()
 
     // MARK: Internals
 
@@ -225,6 +236,7 @@ public final class GoatBotFullViewModel {
         openRunByRoutineID = [:]
         expandedRoutineIDs = []
         routinesShowAll = false
+        routineEdit = GoatBotRoutineEditState()
         switchChat(to: target.chats.first?.id, clearRows: true)
         reloadHome()
     }

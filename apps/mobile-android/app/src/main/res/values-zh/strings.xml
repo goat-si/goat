@@ -402,4 +402,7 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="goat_bot_routine_delete_title">删除例程？</string>
+    <string name="goat_bot_routine_delete_failed">无法删除此例程：%1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">可在“编辑”中轮换签名密钥。</string>
 </resources>

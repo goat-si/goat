@@ -402,4 +402,7 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="goat_bot_routine_delete_title">Удалить процедуру?</string>
+    <string name="goat_bot_routine_delete_failed">Не удалось удалить эту процедуру: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Смените секрет подписи в разделе «Изменить».</string>
 </resources>

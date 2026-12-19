@@ -402,4 +402,7 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="goat_bot_routine_delete_title">루틴을 삭제할까요?</string>
+    <string name="goat_bot_routine_delete_failed">루틴을 삭제할 수 없어요: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">편집에서 서명 비밀값을 교체할 수 있어요.</string>
 </resources>

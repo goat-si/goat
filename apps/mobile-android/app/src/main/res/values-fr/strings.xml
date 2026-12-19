@@ -402,4 +402,7 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="goat_bot_routine_delete_title">Supprimer la routine ?</string>
+    <string name="goat_bot_routine_delete_failed">Impossible de supprimer cette routine : %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Renouvelez son secret de signature depuis Modifier.</string>
 </resources>

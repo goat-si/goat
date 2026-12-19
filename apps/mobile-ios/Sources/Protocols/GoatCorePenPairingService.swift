@@ -71,6 +71,7 @@ extension CutoverGatedGoatCoreClient: PenPairingLiveClient {
     }
 
     public func cancelActivePenPairing() {
+        guard cutoverGate.allowsClientStartupSync else { return }
         (underlying as? any PenPairingLiveClient)?.cancelActivePenPairing()
     }
 }

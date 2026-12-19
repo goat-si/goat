@@ -467,6 +467,10 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     case paletteSearchingMessages = "palette_searching_messages"
     case paletteUntitledThread = "palette_untitled_thread"
     case paletteUsage = "palette_usage"
+    // MARK: - GOAT Bot routines (RN MobileBotRoutines.tsx)
+    case goatBotRoutineDeleteTitle = "goat_bot_routine_delete_title"
+    case goatBotRoutineDeleteFailed = "goat_bot_routine_delete_failed"
+    case goatBotRoutineRotateFromEdit = "goat_bot_routine_rotate_from_edit"
 
     /// Canonical English fallback value used if the key is absent from the active bundle table.
     public var defaultValue: String {
@@ -827,6 +831,9 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
         case .paletteSearchingMessages: return "Searching messages…"
         case .paletteUntitledThread: return "Untitled thread"
         case .paletteUsage: return "Usage"
+        case .goatBotRoutineDeleteTitle: return "Delete routine?"
+        case .goatBotRoutineDeleteFailed: return "Couldn't delete this routine: %@"
+        case .goatBotRoutineRotateFromEdit: return "Rotate its signing secret from Edit."
         }
     }
 }
