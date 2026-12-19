@@ -78,6 +78,8 @@ response (`InboxTabScreen.tsx:640-670,1217-1222`;
 preview client. A headless remote-route regression is written and pending.
 Failed staged responses remain visible beneath collapsed rows, as at
 `InboxTabScreen.tsx:1352-1360`; a headless regression is written and pending.
+Resolved requests no longer retain stale errors; that regression failed before
+the change and passed in the standalone run.
 Approval options wrap as in `InboxTabScreen.tsx:1395-1447`, so long provider
 labels remain visible without a separate horizontal scroll.
 Focused option checks also cover permission, computer-use, sign-in and custom

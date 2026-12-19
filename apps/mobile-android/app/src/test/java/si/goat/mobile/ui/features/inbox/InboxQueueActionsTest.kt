@@ -84,6 +84,9 @@ class InboxQueueActionsTest {
         actions.submit(question); runCurrent()
         assertNotNull(actions.answers(question))
         assertEquals("Could not send answer.", actions.actions.value.errors["q"])
+        client.inboxQueue.value = InboxQueueSnapshot()
+        runCurrent()
+        assertNull(actions.actions.value.errors["q"])
     }
 
     @Test fun questionCannotMoveMachinesBeforeSubmissionDispatch() = runTest {

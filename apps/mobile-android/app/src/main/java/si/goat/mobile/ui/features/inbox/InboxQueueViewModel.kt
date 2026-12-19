@@ -48,8 +48,11 @@ class InboxQueueViewModel(
     init {
         scope.launch {
             client.inboxQueue.collect { queue ->
-                val live = (queue.items + listOfNotNull(queue.checkingItem)).map(::draftKey).toSet()
-                state.update { it.copy(drafts = it.drafts.filterKeys { key -> key in live }) }
+                val items = queue.items + listOfNotNull(queue.checkingItem)
+                val live = items.map(::draftKey).toSet()
+                val liveIds = items.map { it.id }.toSet()
+                state.update { it.copy(drafts = it.drafts.filterKeys { key -> key in live },
+                    errors = it.errors.filterKeys { id -> id in liveIds }) }
             }
         }
     }
@@ -186,14 +189,20 @@ class InboxQueueViewModel(
                     is CoreActionResult.Unavailable -> result.reason
                     is CoreActionResult.QueuedOffline -> result.message
                 }
-                state.update { it.copy(errors = if (error == null) it.errors - id else it.errors + (id to error)) }
+                setError(id, error)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                state.update { it.copy(errors = it.errors + (id to (e.message?.trim()?.takeIf(String::isNotEmpty) ?: "Could not send answer."))) }
+                setError(id, e.message?.trim()?.takeIf(String::isNotEmpty) ?: "Could not send answer.")
             } finally { state.update { it.copy(busy = it.busy - id) } }
         }
         sends += job
         job.invokeOnCompletion { sends -= job }
+    }
+
+    private fun setError(id: String, error: String?) {
+        val queue = client.inboxQueue.value
+        val stillPresent = queue.items.any { it.id == id } || queue.checkingItem?.id == id
+        state.update { it.copy(errors = if (error == null || !stillPresent) it.errors - id else it.errors + (id to error)) }
     }
 
     /** RN flushes pending approvals on tab blur/unmount (InboxTabScreen.tsx:507-524). */
