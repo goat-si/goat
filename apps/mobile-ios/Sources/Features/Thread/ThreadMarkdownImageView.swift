@@ -29,16 +29,11 @@ struct ThreadMarkdownImage: Equatable {
     /// one pass. The regex retried from every '!' and was quadratic on a long line of '![' (iOS parity pass 19 P19G-02).
     /// A failed attempt cannot succeed from any start before the point where it failed, so the scan resumes there; a
     /// destination run that ended without ')' fails every later attempt whose destination starts inside it.
-    /// `\s` is ICU's: tab, LF, FF, CR and the Z categories.
+    /// `\s` is ICU's: the Unicode White_Space property (U+0085 and U+000B included). Every White_Space scalar is one UTF-16 unit.
     static func imageMatches(in text: String, counter: inout MarkdownScanCounter) -> [(range: NSRange, alt: String, source: String)] {
         let units = Array(text.utf16)
         func isSpace(_ unit: UInt16) -> Bool {
-            if unit == 0x09 || unit == 0x0A || unit == 0x0C || unit == 0x0D { return true }
-            guard let scalar = Unicode.Scalar(unit) else { return false }
-            switch scalar.properties.generalCategory {
-            case .spaceSeparator, .lineSeparator, .paragraphSeparator: return true
-            default: return false
-            }
+            Unicode.Scalar(unit)?.properties.isWhitespace ?? false
         }
         var matches: [(range: NSRange, alt: String, source: String)] = []
         var deadDestinationEnd = -1
