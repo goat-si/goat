@@ -15,47 +15,54 @@ public struct GoatBotRoutinesAndApprovalsView: View {
         }
         .background(palette.screen.color.ignoresSafeArea())
         .scrollContentBackground(.hidden)
-        .confirmationDialog(
-            viewModel.pendingRunConfirmation?.title ?? "",
-            // Dismissal runs the cancel-role button; the setter stays empty so Confirm still finds the pending run.
-            isPresented: Binding(get: { viewModel.pendingRunConfirmation != nil }, set: { _ in }),
-            titleVisibility: .visible
-        ) {
-            if let confirmation = viewModel.pendingRunConfirmation {
-                Button(confirmation.confirmText) {
-                    Task { await viewModel.confirmRunNow() }
-                }
-                Button(confirmation.cancelText, role: .cancel) {
-                    viewModel.cancelRunNow()
-                }
-            }
-        } message: {
-            Text(viewModel.pendingRunConfirmation?.message ?? "")
-        }
-        // RN Dialog.confirm, destructive (MobileBotRoutines.tsx:285-295).
-        .confirmationDialog(
-            viewModel.routineEdit.pendingDelete?.title ?? "",
-            isPresented: Binding(
-                get: { viewModel.deleteConfirmationPresented },
-                set: { viewModel.deleteConfirmationPresented = $0 }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let confirmation = viewModel.routineEdit.pendingDelete {
-                Button(confirmation.confirmText, role: .destructive) {
-                    Task { await viewModel.confirmDeleteRoutine(confirmation) }
-                }
-                Button(confirmation.cancelText, role: .cancel) {
-                    viewModel.cancelDeleteRoutine()
-                }
-            }
-        } message: {
-            Text(viewModel.routineEdit.pendingDelete?.message ?? "")
-        }
+        // RN Dialog.confirm is a system alert with Cancel (Dialog.tsx:10-19). A confirmation dialog in this sheet is drawn
+        // as a popover without Cancel on iOS 27.
+        .goatBotConfirmAlert(
+            viewModel.pendingRunConfirmation,
+            alert: \.alert,
+            onDismiss: { viewModel.cancelRunNow() },
+            onConfirm: { confirmation in Task { await viewModel.confirmRunNow(confirmation) } }
+        )
+        .goatBotConfirmAlert(
+            viewModel.routineEdit.pendingDelete,
+            alert: \.alert,
+            onDismiss: { viewModel.cancelDeleteRoutine() },
+            onConfirm: { confirmation in Task { await viewModel.confirmDeleteRoutine(confirmation) } }
+        )
         .task {
             if viewModel.homePhase == .idle {
                 viewModel.reloadHome()
             }
+        }
+    }
+}
+
+extension View {
+    /// Presents `item` as a system alert built from its GoatBotConfirmAlert. Cancel, or the alert closing any other
+    /// way, calls `onDismiss`. The confirm action gets the item it was shown for.
+    func goatBotConfirmAlert<Item>(
+        _ item: Item?,
+        alert: @escaping (Item) -> GoatBotConfirmAlert,
+        onDismiss: @escaping () -> Void,
+        onConfirm: @escaping (Item) -> Void
+    ) -> some View {
+        self.alert(
+            item.map { alert($0).title } ?? "",
+            isPresented: Binding(get: { item != nil }, set: { if !$0 { onDismiss() } }),
+            presenting: item
+        ) { shown in
+            ForEach(Array(alert(shown).actions.enumerated()), id: \.offset) { _, action in
+                switch action.role {
+                case .cancel:
+                    Button(action.title, role: .cancel, action: onDismiss)
+                case .destructive:
+                    Button(action.title, role: .destructive) { onConfirm(shown) }
+                case .standard:
+                    Button(action.title) { onConfirm(shown) }
+                }
+            }
+        } message: { shown in
+            Text(alert(shown).message)
         }
     }
 }

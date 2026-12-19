@@ -166,7 +166,13 @@ extension GoatBotFullViewModel {
     public func cancelRunNow() { pendingRunConfirmation = nil }
 
     public func confirmRunNow() async {
-        guard let confirmation = pendingRunConfirmation, let bot else { return }
+        guard let confirmation = pendingRunConfirmation else { return }
+        await confirmRunNow(confirmation)
+    }
+
+    /// The alert's Run action, for the routine it confirms; the alert closes before or after its action runs.
+    public func confirmRunNow(_ confirmation: GoatBotRunConfirmation) async {
+        guard let bot else { return }
         pendingRunConfirmation = nil
         let routineID = confirmation.routineID
         guard let routine = routines.first(where: { $0.id == routineID }), routine.showsRunNow,
