@@ -36,4 +36,6 @@
     <string name="bot_profile_circle">Круг</string>
     <string name="bot_profile_rounded">Скруглённый</string>
     <string name="bot_profile_square">Квадрат</string>
+    <string name="bot_profile_generating">Генерация…</string>
+    <string name="bot_profile_uploading">Загрузка…</string>
 </resources>

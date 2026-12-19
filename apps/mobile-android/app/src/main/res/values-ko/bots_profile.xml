@@ -36,4 +36,6 @@
     <string name="bot_profile_circle">원형</string>
     <string name="bot_profile_rounded">둥근 사각형</string>
     <string name="bot_profile_square">사각형</string>
+    <string name="bot_profile_generating">생성 중…</string>
+    <string name="bot_profile_uploading">업로드 중…</string>
 </resources>

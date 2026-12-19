@@ -36,4 +36,6 @@
     <string name="bot_profile_circle">Círculo</string>
     <string name="bot_profile_rounded">Arredondado</string>
     <string name="bot_profile_square">Quadrado</string>
+    <string name="bot_profile_generating">Gerando…</string>
+    <string name="bot_profile_uploading">Enviando…</string>
 </resources>

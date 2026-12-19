@@ -36,4 +36,6 @@
     <string name="bot_profile_circle">Cercle</string>
     <string name="bot_profile_rounded">Arrondi</string>
     <string name="bot_profile_square">Carré</string>
+    <string name="bot_profile_generating">Génération…</string>
+    <string name="bot_profile_uploading">Importation…</string>
 </resources>

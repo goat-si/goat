@@ -15,4 +15,6 @@
     <string name="bot_profile_circle">Circle</string>
     <string name="bot_profile_rounded">Rounded</string>
     <string name="bot_profile_square">Square</string>
+    <string name="bot_profile_generating">Generating…</string>
+    <string name="bot_profile_uploading">Uploading…</string>
 </resources>
