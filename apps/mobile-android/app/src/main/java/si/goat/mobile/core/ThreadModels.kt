@@ -11,8 +11,6 @@ enum class ThreadMessageKind(val wireName: String) {
     ASSISTANT("assistant"),
     TOOL("tool"),
     SYSTEM("system"),
-    APPROVAL("approval"),
-    ASK("ask"),
     DIFF("diff"),
 }
 
@@ -36,27 +34,6 @@ data class DiffPayload(
     val additions: Int,
     val deletions: Int,
     val hunkLines: List<String>,
-)
-
-enum class InlineDecisionState {
-    PENDING,
-    APPROVED,
-    DENIED,
-}
-
-data class InlineApprovalPayload(
-    val approvalId: String,
-    val title: String,
-    val command: String,
-    val riskLabel: String,
-    val decisionState: InlineDecisionState = InlineDecisionState.PENDING,
-)
-
-data class InlineAskPayload(
-    val askId: String,
-    val question: String,
-    val options: List<String>,
-    val selectedAnswer: String? = null,
 )
 
 enum class AttachmentKind(val label: String) {
@@ -127,8 +104,6 @@ data class ThreadFeedItem(
     val isStreaming: Boolean = false,
     val toolCall: ToolCallPayload? = null,
     val diff: DiffPayload? = null,
-    val approval: InlineApprovalPayload? = null,
-    val ask: InlineAskPayload? = null,
     val attachments: List<ComposerAttachment> = emptyList(),
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */

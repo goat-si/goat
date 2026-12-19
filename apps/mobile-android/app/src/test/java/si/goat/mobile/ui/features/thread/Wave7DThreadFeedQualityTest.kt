@@ -28,9 +28,6 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.DiffPayload
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.InlineApprovalPayload
-import si.goat.mobile.core.InlineAskPayload
-import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.ThreadDetailSnapshot
 import si.goat.mobile.core.ThreadFeedItem
@@ -334,77 +331,6 @@ class Wave7DThreadFeedQualityTest {
                 )
             }
         }
-    }
-
-    // ---- P1-1: Denied approval never painted green; resolved statuses stay neutral monochrome ----
-
-    @Test
-    fun approvalDecisionStylingNeverPaintsDeniedGreenAndKeepsResolvedStatesMonochrome() {
-        listOf(GoatTokens.LightColors, GoatTokens.DarkColors).forEach { palette ->
-            val approved = approvalDecisionVisualStyle(InlineDecisionState.APPROVED, palette)
-            val denied = approvalDecisionVisualStyle(InlineDecisionState.DENIED, palette)
-
-            assertNotEquals("denied must never use statusOnline green", palette.statusOnline, denied.foreground)
-            assertEquals("denied stays neutral foreground ink (DESIGN.md §1.2)", palette.foreground, denied.foreground)
-            assertEquals("approved stays quiet monochrome (PHIL-02/03)", palette.foregroundMuted, approved.foreground)
-            assertTrue("approved contrast >= 4.5:1", contrast(approved.foreground, palette.card) >= 4.5)
-            assertTrue("denied contrast >= 4.5:1", contrast(denied.foreground, palette.card) >= 4.5)
-        }
-    }
-
-    @Test
-    fun toolCallStatusStylingKeepsDoneRunningAndFailedNeutralMonochrome() {
-        listOf(GoatTokens.LightColors, GoatTokens.DarkColors).forEach { palette ->
-            val running = toolCallStatusVisualStyle(ToolCallStatus.RUNNING, palette)
-            val succeeded = toolCallStatusVisualStyle(ToolCallStatus.SUCCEEDED, palette)
-            val failed = toolCallStatusVisualStyle(ToolCallStatus.FAILED, palette)
-
-            assertEquals(palette.foreground, running.foreground)
-            assertEquals(palette.foregroundMuted, succeeded.foreground)
-            assertNotEquals("done tool call must not use chromatic green", palette.statusOnline, succeeded.foreground)
-            assertEquals("failed tool status stays neutral ink per DESIGN.md §1.2", palette.foreground, failed.foreground)
-        }
-    }
-
-    // ---- P1-3: ThreadFeedRow preserves body & attachments alongside interactive payloads ----
-
-    @Test
-    fun threadFeedRowPlanPreservesBodyAttachmentsAndAllInteractivePayloads() {
-        val attachment = ComposerAttachment("att-1", "patch.diff", AttachmentKind.DIFF, "4 KB")
-        val itemWithApprovalAndBody = ThreadFeedItem(
-            id = "msg-5",
-            kind = ThreadMessageKind.APPROVAL,
-            authorLabel = "Release Bot",
-            body = "Please verify this build command before release.",
-            timestampLabel = "1m",
-            approval = InlineApprovalPayload(
-                approvalId = "appr-1",
-                title = "Run release check",
-                command = "./gradlew check",
-                riskLabel = "Build verification",
-            ),
-            attachments = listOf(attachment),
-        )
-
-        val plan = resolveThreadFeedRowPlan(itemWithApprovalAndBody, hasStreamingDelta = false)
-        assertTrue("body must not be dropped when approval payload is present", plan.showBody)
-        assertTrue("attachments must not be dropped when approval payload is present", plan.showAttachments)
-        assertTrue(plan.showApproval)
-        assertFalse(plan.isUserBubble)
-
-        val compositeItem = ThreadFeedItem(
-            id = "msg-composite",
-            kind = ThreadMessageKind.ASSISTANT,
-            authorLabel = "Assistant",
-            body = "Ran checks and produced a diff.",
-            timestampLabel = "now",
-            toolCall = ToolCallPayload("gradle", "./gradlew test", "Passed", "OK", ToolCallStatus.SUCCEEDED, "2s"),
-            diff = DiffPayload("Main.kt", 1, 1, listOf("-old", "+new")),
-        )
-        val compositePlan = resolveThreadFeedRowPlan(compositeItem, hasStreamingDelta = false)
-        assertTrue(compositePlan.showBody)
-        assertTrue(compositePlan.showToolCall)
-        assertTrue(compositePlan.showDiff)
     }
 
     // ---- Contrast & source helpers ----

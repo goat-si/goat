@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.ui.components.GoatCircleIconButton
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
 import si.goat.mobile.ui.theme.GoatTheme
 
 /** Reply chrome geometry (iOS `ThreadRNFeedStyle`; RN `renderMessageEntry.tsx`). */
@@ -206,9 +206,7 @@ internal fun ThreadAssistantReader(text: String, onOpenThreadLink: ((String) -> 
                 .navigationBarsPadding(),
         ) {
             Row(Modifier.fillMaxWidth().padding(end = 8.dp), horizontalArrangement = Arrangement.End) {
-                GoatCircleIconButton(onClick = onClose, contentDescription = "Close") {
-                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
+                GoatHeaderCircleButton(icon = Icons.Rounded.Close, contentDescription = "Close", onClick = onClose)
             }
             SelectionContainer(Modifier.weight(1f)) {
                 Column(

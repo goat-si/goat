@@ -86,7 +86,7 @@ class ThreadFeedController(
             connectionState = connection.toThreadConnectionPhase(),
         )
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
-        val source = ThreadFeedSourceResolver.resolve(snapshot.feed, snapshot.items, snapshot.isStreaming)
+        val source = ThreadFeedSourceResolver.resolve(snapshot.feed, snapshot.items, snapshot.isStreaming).copy(outbox = snapshot.outbox)
         feedState.observeLatestRun(source.latestRun)
         val rows = feedState.rows(source)
         val approvals = snapshot.pendingApprovals
@@ -157,27 +157,32 @@ class ThreadFeedController(
     /** Sends one decision for a request still pending; a "no longer open" refusal closes the card. */
     fun respondToApproval(requestId: String, decision: ProviderApprovalDecision) {
         val ui = uiState.value
-        val approval = ui.approval ?: return
-        val pendingIds = setOf(approval.requestId)
-        if (!canRespondToApproval(approval, ui.canOperateThread, ui.respondingRequestId != null,
-                ui.approvalClosed, pendingIds) || approval.requestId != requestId) return
+        if (ui.approval?.requestId != requestId) return
+        val snapshot = coreClient.observeThread(threadId).value ?: return
+        val approval = snapshot.pendingApprovals.firstOrNull { it.requestId == requestId } ?: return
+        if (!canRespondToApproval(approval, snapshot.canOperateThread, local.value.respondingRequestId != null,
+                ui.approvalClosed, setOf(requestId))) return
         respond(requestId) { coreClient.respondToApproval(threadId, requestId, decision) }
     }
 
     /** "Submit answers" sends every answered question at once (RN `PendingUserInputCard.tsx:230-236`). */
     fun submitUserInput() {
         val ui = uiState.value
-        val request = ui.question ?: return
-        val answers = ui.questionAnswers ?: return
-        if (!canRespondToUserInput(request, ui.canOperateThread, ui.respondingRequestId != null, false,
-                setOf(request.requestId))) return
+        val selectedId = ui.question?.requestId ?: return
+        val snapshot = coreClient.observeThread(threadId).value ?: return
+        val request = snapshot.pendingUserInputs.firstOrNull { it.requestId == selectedId } ?: return
+        val answers = requests.answersOrNull(request) ?: return
+        if (!canRespondToUserInput(request, snapshot.canOperateThread, local.value.respondingRequestId != null, false, setOf(selectedId))) return
         respond(request.requestId) { coreClient.submitUserInput(threadId, request.requestId, answers) }
     }
 
     /** "Dismiss without answering", only for dismissible requests (RN `PendingUserInputCard.tsx:237-244`). */
     fun dismissUserInput() {
-        val request = uiState.value.question?.takeIf { it.dismissible } ?: return
-        if (uiState.value.respondingRequestId != null) return
+        val ui = uiState.value
+        val selectedId = ui.question?.requestId ?: return
+        val snapshot = coreClient.observeThread(threadId).value ?: return
+        val request = snapshot.pendingUserInputs.firstOrNull { it.requestId == selectedId && it.dismissible } ?: return
+        if (!canRespondToUserInput(request, snapshot.canOperateThread, local.value.respondingRequestId != null, false, setOf(selectedId))) return
         respond(request.requestId) { coreClient.dismissUserInput(threadId, request.requestId) }
     }
 

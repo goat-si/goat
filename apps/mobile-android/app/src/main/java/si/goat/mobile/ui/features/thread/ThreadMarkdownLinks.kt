@@ -61,7 +61,6 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.InlineApprovalPayload
 import si.goat.mobile.core.ThreadFeedItem
 import si.goat.mobile.core.ThreadMessageKind
 import si.goat.mobile.ui.theme.GoatColorTokens

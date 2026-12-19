@@ -30,7 +30,14 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import si.goat.mobile.core.ThreadFeedSubagentStatus
 import si.goat.mobile.core.ThreadMessageKind
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import si.goat.mobile.ui.adaptive.goatChatColumn
+import si.goat.mobile.ui.components.GoatEmptyState
+import si.goat.mobile.ui.components.GoatErrorState
+import si.goat.mobile.ui.components.GoatLoadingSkeleton
 import si.goat.mobile.ui.components.rememberGoatHaptics
+import si.goat.mobile.ui.theme.GoatType
 import si.goat.mobile.ui.theme.GoatTheme
 
 /** Everything the feed can do; null actions are hidden (lane rule: unregistered destinations stay hidden). */
@@ -97,7 +104,7 @@ internal fun ThreadFeedList(
         reverseLayout = true,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
-        modifier = modifier.fillMaxSize().then(tapToDismiss),
+        modifier = modifier.goatChatColumn().fillMaxSize().then(tapToDismiss),
     ) {
         items(items = reversed, key = { it.key }, contentType = { it::class }) { row ->
             ThreadFeedRowView(
@@ -142,7 +149,7 @@ private fun ThreadFeedRowView(
                     ThreadAssistantFooter(
                         onCopy = { onCopy(row.key, item.body) },
                         onFork = actions.onFork?.let { fork -> { fork(item.id) } },
-                        onRead = if (row.canRead) ({ onRead(item.body) }) else null,
+                        onRead = if (row.canRead) ({ onRead(row.responseText) }) else null,
                     )
                 } else {
                     null
@@ -253,7 +260,10 @@ internal fun subagentStatusSummary(counts: Map<ThreadFeedSubagentStatus, Int>): 
     ).joinToString(" · ")
 }
 
-/** RN `ThreadFeedPlaceholder`: centred title, detail and an optional Retry (`ThreadFeed.tsx:718-754`). */
+/**
+ * RN `ThreadFeedPlaceholder` (`ThreadFeed.tsx:718-754`) on lane A4's shared states (look rows 19-20): the first
+ * load is a skeleton under RN's two lines, an unavailable thread its title and detail with Retry where RN offers it.
+ */
 @Composable
 private fun ThreadFeedPlaceholder(
     title: String,
@@ -263,12 +273,21 @@ private fun ThreadFeedPlaceholder(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (loading) CircularProgressIndicator(color = colors.foregroundMuted, strokeWidth = 2.dp)
-            Text(title, style = PendingTitleStyle.copy(textAlign = TextAlign.Center), color = colors.foreground)
-            Text(detail, style = PendingBodyStyle.copy(textAlign = TextAlign.Center), color = colors.foregroundMuted)
-            onRetry?.let { TextButton(onClick = it) { Text("Retry", color = colors.foreground) } }
+    when {
+        loading -> Column(modifier.fillMaxSize().padding(top = 24.dp)) {
+            Text(
+                detail,
+                style = GoatType.Caption.copy(textAlign = TextAlign.Center),
+                color = colors.foregroundMuted,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            )
+            GoatLoadingSkeleton(label = title)
+        }
+        onRetry != null -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            GoatErrorState(title = title, message = detail, onRetry = onRetry)
+        }
+        else -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            GoatEmptyState(icon = Icons.Outlined.ChatBubbleOutline, title = title, subtitle = detail)
         }
     }
 }

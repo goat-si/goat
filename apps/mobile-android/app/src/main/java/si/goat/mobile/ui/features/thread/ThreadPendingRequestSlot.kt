@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.ui.adaptive.goatChatColumn
 import si.goat.mobile.ui.theme.GoatTheme
 
 /**
@@ -24,7 +25,7 @@ internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: Threa
     val colors = GoatTheme.colors
     val maxQuestionHeight = (LocalConfiguration.current.screenHeightDp * 0.6f).dp
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
+        modifier = Modifier.goatChatColumn().padding(horizontal = 16.dp).padding(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (approval != null && feed.approvalPresentation != null) {

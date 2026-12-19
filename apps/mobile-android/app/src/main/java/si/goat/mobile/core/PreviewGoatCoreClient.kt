@@ -75,6 +75,8 @@ class PreviewGoatCoreClient(
     fun emitStreamingDelta(threadId: String, delta: String) =
         threadStore.emitStreamingDelta(threadId, delta)
 
+    internal fun updatePreviewSnapshot(snapshot: ThreadDetailSnapshot) = threadStore.updatePreviewSnapshot(snapshot)
+
     fun setOfflineMode(offline: Boolean) = hostStore.setOfflineMode(offline)
 
     fun simulateConnectionState(state: CoreConnectionState) = hostStore.simulateConnectionState(state)
@@ -253,8 +255,7 @@ class PreviewGoatCoreClient(
             return CoreActionResult.Rejected("Inbox item already resolved.")
         }
         if (target.kind == InboxItemKind.APPROVAL) {
-            val pending = observeThread(target.threadId).value?.pendingApprovals?.any { it.requestId == itemId } == true
-            val result = if (pending) threadStore.respondToApproval(target.threadId, itemId, if (approve) ProviderApprovalDecision.ACCEPT else ProviderApprovalDecision.DECLINE) else threadStore.respondToInlineApproval(target.threadId, itemId, approve)
+            val result = threadStore.respondToApproval(target.threadId, itemId, if (approve) ProviderApprovalDecision.ACCEPT else ProviderApprovalDecision.DECLINE)
             if (result !is CoreActionResult.Accepted) return result
         }
         resolveInboxDecision(itemId, target.threadId, if (approve) "Approved" else "Denied")
@@ -271,7 +272,8 @@ class PreviewGoatCoreClient(
         }
         if (target.kind == InboxItemKind.QUESTION) {
             val request = observeThread(target.threadId).value?.pendingUserInputs?.find { it.requestId == itemId }
-            val result = if (request != null) threadStore.submitUserInput(target.threadId, itemId, request.questions.associate { it.id to listOf(trimmed) }, false) else threadStore.answerInlineAsk(target.threadId, itemId, trimmed)
+            val result = request?.let { threadStore.submitUserInput(target.threadId, itemId, it.questions.associate { question -> question.id to listOf(trimmed) }, false) }
+                ?: CoreActionResult.Rejected("Question no longer open.")
             if (result !is CoreActionResult.Accepted) return result
         }
         resolveInboxDecision(itemId, target.threadId, "Answered: $trimmed")
@@ -389,32 +391,6 @@ class PreviewGoatCoreClient(
     }
 
     override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = threadStore.loadOlderThreadHistory(threadId)
-
-    override suspend fun respondToInlineApproval(
-        threadId: String,
-        approvalId: String,
-        approve: Boolean,
-    ): CoreActionResult {
-        val hasPendingRequest = observeThread(threadId).value?.pendingApprovals?.any { it.requestId == approvalId } == true
-        val result = if (hasPendingRequest) threadStore.respondToApproval(threadId, approvalId, if (approve) ProviderApprovalDecision.ACCEPT else ProviderApprovalDecision.DECLINE) else threadStore.respondToInlineApproval(threadId, approvalId, approve)
-        if (result is CoreActionResult.Accepted) {
-            resolveInboxDecision(approvalId, threadId, if (approve) "Approved" else "Denied")
-        }
-        return result
-    }
-
-    override suspend fun answerInlineAsk(
-        threadId: String,
-        askId: String,
-        answer: String,
-    ): CoreActionResult {
-        val request = observeThread(threadId).value?.pendingUserInputs?.find { it.requestId == askId }
-        val result = if (request != null) threadStore.submitUserInput(threadId, askId, request.questions.associate { it.id to listOf(answer.trim()) }, false) else threadStore.answerInlineAsk(threadId, askId, answer)
-        if (result is CoreActionResult.Accepted) {
-            resolveInboxDecision(askId, threadId, "Answered: ${answer.trim()}")
-        }
-        return result
-    }
 
     override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult =
         threadStore.retryOutboxItem(threadId, outboxId)

@@ -41,8 +41,8 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.PendingUserInput
 import si.goat.mobile.core.RequestResponseCapability
 import si.goat.mobile.core.UserInputQuestion
-import si.goat.mobile.ui.components.GoatSurface
-import si.goat.mobile.ui.components.GoatPill
+import si.goat.mobile.ui.components.GoatCard
+import si.goat.mobile.ui.components.GoatTextField
 import si.goat.mobile.ui.theme.GoatTheme
 
 /** Draft read-outs the card renders; the view model owns the drafts (RN `use-selected-thread-requests.ts:300-333`). */
@@ -78,7 +78,12 @@ internal fun ThreadPendingQuestionCard(
     val count = request.questions.size
     val countLabel = if (count == 1) "1 question" else "$count questions"
     if (collapsed) {
-        GoatPill(modifier = Modifier.fillMaxWidth(), containerColor = colors.card, verticalPadding = 4.dp) {
+        GoatCard(
+            modifier = Modifier.fillMaxWidth(),
+            radius = 24.dp,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -94,13 +99,14 @@ internal fun ThreadPendingQuestionCard(
                 Icon(Icons.Rounded.KeyboardArrowUp, null, tint = colors.foregroundTertiary, modifier = Modifier.size(16.dp))
             }
             onStop?.let { StopPill(enabled = canOperateThread, onClick = it) }
+          }
         }
         return
     }
     val canRespond = request.responseCapability != RequestResponseCapability.NOT_RESUMABLE
     val disabled = responding || !canRespond
-    GoatSurface(shape = RoundedCornerShape(PendingCardRadius), modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    GoatCard(radius = PendingCardRadius, modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(
                     modifier = Modifier
@@ -143,7 +149,7 @@ internal fun ThreadPendingQuestionCard(
                 primary = canSubmit,
                 enabled = canOperateThread && !disabled && canSubmit,
                 onClick = onSubmit,
-                modifier = Modifier.fillMaxWidth(),
+                fullWidth = true,
             )
             if (request.dismissible) {
                 TextButton(onClick = onDismiss, enabled = !responding, modifier = Modifier.fillMaxWidth()) {
@@ -216,30 +222,16 @@ private fun QuestionBlock(
     }
 }
 
-/** RN `CustomAnswerInput.tsx:30-40`: "Or type a custom answer", min 54 high, rounded 16. */
+/** RN `CustomAnswerInput.tsx:30-40`: "Or type a custom answer", multi-line (A4 look row 23). */
 @Composable
 private fun CustomAnswerField(value: String, enabled: Boolean, onValueChange: (String) -> Unit) {
-    val colors = GoatTheme.colors
-    val shape = RoundedCornerShape(16.dp)
-    BasicTextField(
+    GoatTextField(
         value = value,
         onValueChange = onValueChange,
+        placeholder = "Or type a custom answer",
         enabled = enabled,
-        textStyle = PendingBodyStyle.copy(color = colors.foreground),
-        cursorBrush = SolidColor(colors.foreground),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .background(colors.groupedCard, shape)
-            .border(BorderStroke(1.dp, colors.border), shape)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .semantics { contentDescription = "Or type a custom answer" },
-        decorationBox = { inner ->
-            Box {
-                if (value.isEmpty()) Text("Or type a custom answer", style = PendingBodyStyle, color = colors.foregroundTertiary)
-                inner()
-            }
-        },
+        singleLine = false,
+        minLines = 2,
     )
 }
 

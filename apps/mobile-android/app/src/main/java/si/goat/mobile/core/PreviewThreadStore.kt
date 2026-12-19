@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * In-memory thread detail, streaming delta, inline approval/ask, and offline outbox store backing
+ * In-memory thread detail, streaming delta, pending requests, and offline outbox store backing
  * [PreviewGoatCoreClient]. Strictly for deterministic tests and explicit Preview/Demo mode.
  */
 internal class PreviewThreadStore(
@@ -41,6 +41,10 @@ internal class PreviewThreadStore(
     fun putThread(threadId: String, snapshot: ThreadDetailSnapshot) {
         threadFlows[threadId] = MutableStateFlow(snapshot)
         streamingFlows.putIfAbsent(threadId, MutableStateFlow(""))
+    }
+
+    fun updatePreviewSnapshot(snapshot: ThreadDetailSnapshot) {
+        getOrCreateFlow(snapshot.threadId).value = snapshot
     }
 
     fun emitStreamingDelta(threadId: String, delta: String) {
@@ -240,11 +244,7 @@ internal class PreviewThreadStore(
             val request = current.pendingApprovals.find { it.requestId == requestId } ?: return CoreActionResult.Rejected("Approval no longer open.")
             if (request.responseCapability != RequestResponseCapability.LIVE || !current.canOperateThread || !isConnectedProvider()) return CoreActionResult.Unavailable("This connection cannot respond to approvals.")
             if (resolveApprovalPresentation(request).options.none { it.decision == decision }) return CoreActionResult.Rejected("Approval option not available.")
-            val approved = decision == ProviderApprovalDecision.ACCEPT || decision == ProviderApprovalDecision.ACCEPT_FOR_SESSION
-            flow.value = current.copy(pendingApprovals = current.pendingApprovals.filterNot { it.requestId == requestId }, items = current.items.map { item ->
-                val approval = item.approval
-                if (approval?.approvalId == requestId) item.copy(approval = approval.copy(decisionState = if (approved) InlineDecisionState.APPROVED else InlineDecisionState.DENIED)) else item
-            })
+            flow.value = current.copy(pendingApprovals = current.pendingApprovals.filterNot { it.requestId == requestId })
         }
         return CoreActionResult.Accepted
     }
@@ -265,11 +265,7 @@ internal class PreviewThreadStore(
                         (!question.allowCustomAnswer && values.any { value -> question.options.none { (it.value ?: it.label.trim()) == value } })
                 }) return CoreActionResult.Rejected("Invalid answer.")
             }
-            val answer = answers?.values?.flatten()?.joinToString(", ")
-            flow.value = current.copy(pendingUserInputs = current.pendingUserInputs.filterNot { it.requestId == requestId }, items = current.items.filterNot { dismiss && it.ask?.askId == requestId }.map { item ->
-                val ask = item.ask
-                if (ask?.askId == requestId && answer != null) item.copy(ask = ask.copy(selectedAnswer = answer)) else item
-            })
+            flow.value = current.copy(pendingUserInputs = current.pendingUserInputs.filterNot { it.requestId == requestId })
         }
         return CoreActionResult.Accepted
     }
@@ -300,67 +296,9 @@ internal class PreviewThreadStore(
         return CoreActionResult.Accepted
     }
 
-    fun respondToInlineApproval(
-        threadId: String,
-        approvalId: String,
-        approve: Boolean,
-    ): CoreActionResult {
-        val flow = threadFlows[threadId] ?: return CoreActionResult.Rejected("Thread not found.")
-        val existing = flow.value?.items?.firstOrNull { it.approval?.approvalId == approvalId }?.approval
-            ?: return CoreActionResult.Rejected("Approval not found.")
-        if (existing.decisionState != InlineDecisionState.PENDING) {
-            return CoreActionResult.Rejected("Approval already resolved.")
-        }
-        val targetDecision = if (approve) InlineDecisionState.APPROVED else InlineDecisionState.DENIED
-        flow.update { current ->
-            current?.copy(
-                items = current.items.map { item ->
-                    val approval = item.approval
-                    if (approval != null && approval.approvalId == approvalId) {
-                        item.copy(approval = approval.copy(decisionState = targetDecision))
-                    } else {
-                        item
-                    }
-                },
-            )
-        }
-        return CoreActionResult.Accepted
-    }
-
-    fun answerInlineAsk(threadId: String, askId: String, answer: String): CoreActionResult {
-        val trimmed = answer.trim()
-        if (trimmed.isEmpty()) {
-            return CoreActionResult.Rejected("Select or type an answer first.")
-        }
-        val flow = threadFlows[threadId] ?: return CoreActionResult.Rejected("Thread not found.")
-        val existing = flow.value?.items?.firstOrNull { it.ask?.askId == askId }?.ask
-            ?: return CoreActionResult.Rejected("Question not found.")
-        if (existing.selectedAnswer != null) {
-            return CoreActionResult.Rejected("Question already answered.")
-        }
-        flow.update { current ->
-            current?.copy(
-                items = current.items.map { item ->
-                    val ask = item.ask
-                    if (ask != null && ask.askId == askId) {
-                        item.copy(ask = ask.copy(selectedAnswer = trimmed))
-                    } else {
-                        item
-                    }
-                },
-            )
-        }
-        return CoreActionResult.Accepted
-    }
-
     fun hasPendingDecisions(threadId: String): Boolean {
         val snapshot = threadFlows[threadId]?.value
-        if (snapshot?.pendingApprovals?.isNotEmpty() == true || snapshot?.pendingUserInputs?.isNotEmpty() == true) return true
-        val items = snapshot?.items.orEmpty()
-        return items.any {
-            it.approval?.decisionState == InlineDecisionState.PENDING ||
-                (it.ask != null && it.ask.selectedAnswer == null)
-        }
+        return snapshot?.pendingApprovals?.isNotEmpty() == true || snapshot?.pendingUserInputs?.isNotEmpty() == true
     }
 
     fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult {

@@ -28,9 +28,6 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.DiffPayload
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.InlineApprovalPayload
-import si.goat.mobile.core.InlineAskPayload
-import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.ThreadDetailSnapshot
 import si.goat.mobile.core.ThreadFeedItem
@@ -64,11 +61,11 @@ class Wave7DThreadStateRegressionTest {
         }
 
         val vm = ThreadViewModel("thread-m3b", client, backgroundScope)
-        assertTrue(vm.uiState.value.items.size >= 6)
+        assertTrue(vm.uiState.value.items.size >= 4)
 
         // Transient disconnect retains cached rows
         liveFlow.value = null
-        assertTrue(vm.uiState.value.items.size >= 6)
+        assertTrue(vm.uiState.value.items.size >= 4)
         assertEquals(ThreadFeedLoadState.Ready, vm.uiState.value.feedLoadState)
 
         // Explicit invalidation IMMEDIATELY clears displayed feed & transitions to Error (no draft emit needed)
@@ -84,182 +81,19 @@ class Wave7DThreadStateRegressionTest {
         val liveFlow = MutableStateFlow(base.observeThread("thread-m3b").value)
         val client = object : GoatCoreClient by base {
             override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = liveFlow
-            override suspend fun answerInlineAsk(
-                threadId: String,
-                askId: String,
-                answer: String,
-            ): CoreActionResult {
+            override suspend fun respondToApproval(threadId: String, requestId: String, decision: si.goat.mobile.core.ProviderApprovalDecision): CoreActionResult {
                 liveFlow.value = null
                 return CoreActionResult.Unavailable("Connection lost")
             }
         }
-
         val vm = ThreadViewModel("thread-m3b", client, backgroundScope)
+        val controller = ThreadFeedController("thread-m3b", client, backgroundScope)
         val loadedCount = vm.uiState.value.items.size
-        assertTrue(loadedCount >= 6)
-
-        vm.updateAskDraft("ask-privacy-1", "Keep safe generic")
-        vm.submitAskAnswer("ask-privacy-1")
-
-        assertEquals(
-            "transient disconnect during action failure must NEVER wipe loaded rows",
-            loadedCount,
-            vm.uiState.value.items.size,
-        )
-        assertEquals("Connection lost", vm.uiState.value.actionErrors["ask-privacy-1"])
-        assertEquals("Keep safe generic", vm.uiState.value.draftAskAnswers["ask-privacy-1"])
+        assertTrue(loadedCount >= 4)
+        controller.respondToApproval("appr-release-1", si.goat.mobile.core.ProviderApprovalDecision.ACCEPT)
+        assertEquals(loadedCount, vm.uiState.value.items.size)
+        assertEquals("Connection lost", controller.uiState.value.errorMessage)
     }
-
-    @Test
-    fun inlineAskDoubleSubmitPreservesNewerDraftTypedWhileInFlight() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
-        val gate = CompletableDeferred<CoreActionResult>()
-        val calls = AtomicInteger(0)
-        val client = object : GoatCoreClient by base {
-            override suspend fun answerInlineAsk(
-                threadId: String,
-                askId: String,
-                answer: String,
-            ): CoreActionResult {
-                calls.incrementAndGet()
-                return gate.await()
-            }
-        }
-
-        val vm = ThreadViewModel("thread-m3b", client, backgroundScope)
-        vm.updateAskDraft("ask-privacy-1", "one")
-        vm.submitAskAnswer("ask-privacy-1")
-        assertTrue("ask-privacy-1" in vm.uiState.value.inFlightActionIds)
-
-        // Rapid double-submit blocked
-        vm.submitAskAnswer("ask-privacy-1")
-        assertEquals(1, calls.get())
-
-        // User edits draft while request is still suspended
-        vm.updateAskDraft("ask-privacy-1", "two")
-        gate.complete(CoreActionResult.Accepted)
-
-        assertFalse("ask-privacy-1" in vm.uiState.value.inFlightActionIds)
-        assertEquals(
-            "late acknowledgment must NOT delete newer draft typed while in flight",
-            "two",
-            vm.uiState.value.draftAskAnswers["ask-privacy-1"],
-        )
-    }
-
-    @Test
-    fun cancelledScopeNeverLeaksInFlightActionReservation() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
-        val draftStore = ThreadDraftStore()
-        val cancelledScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
-        val vm = ThreadViewModel("thread-m3b", base, cancelledScope, draftStore)
-
-        cancelledScope.cancel()
-        vm.updateAskDraft("ask-privacy-1", "draft")
-        vm.submitAskAnswer("ask-privacy-1")
-        vm.respondToApproval("appr-release-1", approve = false)
-
-        assertTrue(
-            "cancelled scope must never leave orphaned inFlightActionIds",
-            draftStore.get("thread-m3b").inFlightActionIds.isEmpty(),
-        )
-    }
-
-    @Test
-    fun protectedApprovalFailsClosedWithoutBiometricAuthAndAllowsAuthorizedOrDeny() =
-        runTest(UnconfinedTestDispatcher()) {
-            val base = PreviewGoatCoreClient()
-            val calls = AtomicInteger(0)
-            val trackingClient = object : GoatCoreClient by base {
-                override suspend fun respondToInlineApproval(
-                    threadId: String,
-                    approvalId: String,
-                    approve: Boolean,
-                ): CoreActionResult {
-                    calls.incrementAndGet()
-                    return base.respondToInlineApproval(threadId, approvalId, approve)
-                }
-            }
-
-            val failClosedVm = ThreadViewModel(
-                threadId = "thread-m3b",
-                coreClient = trackingClient,
-                scope = backgroundScope,
-                biometricPolicy = { true },
-            )
-            failClosedVm.respondToApproval("appr-release-1", approve = true)
-            assertEquals("fail-closed gate must block core approval call", 0, calls.get())
-            assertFalse("appr-release-1" in failClosedVm.uiState.value.inFlightActionIds)
-            assertNotNull(failClosedVm.uiState.value.actionErrors["appr-release-1"])
-            assertTrue(failClosedVm.uiState.value.items.isNotEmpty())
-
-            // Denying a protected approval does NOT require biometric unlock
-            failClosedVm.respondToApproval("appr-release-1", approve = false)
-            assertEquals("deny must succeed without biometric prompt", 1, calls.get())
-
-            // Authorized biometric gate allows protected approval through
-            val freshBase = PreviewGoatCoreClient()
-            val freshCalls = AtomicInteger(0)
-            val freshClient = object : GoatCoreClient by freshBase {
-                override suspend fun respondToInlineApproval(
-                    threadId: String,
-                    approvalId: String,
-                    approve: Boolean,
-                ): CoreActionResult {
-                    freshCalls.incrementAndGet()
-                    return freshBase.respondToInlineApproval(threadId, approvalId, approve)
-                }
-            }
-            val authorizedVm = ThreadViewModel(
-                threadId = "thread-m3b",
-                coreClient = freshClient,
-                scope = backgroundScope,
-                biometricGate = ThreadApprovalBiometricGate { ApprovalBiometricOutcome.Authorized },
-                biometricPolicy = { true },
-            )
-            authorizedVm.respondToApproval("appr-release-1", approve = true)
-            assertEquals(1, freshCalls.get())
-            assertNull(authorizedVm.uiState.value.actionErrors["appr-release-1"])
-        }
-
-    @Test
-    fun biometricPolicyDetectsProtectedRiskLabelsAndRetryPreservesDenyDirection() =
-        runTest(UnconfinedTestDispatcher()) {
-            val baseApproval = InlineApprovalPayload("a1", "Title", "cmd", "Build verification")
-            assertFalse(approvalRequiresBiometric(baseApproval))
-            assertTrue(approvalRequiresBiometric(baseApproval.copy(riskLabel = "High risk")))
-            assertTrue(approvalRequiresBiometric(baseApproval.copy(riskLabel = "Production deploy")))
-            assertTrue(approvalRequiresBiometric(baseApproval.copy(riskLabel = "Biometric required")))
-            assertTrue(approvalRequiresBiometric(baseApproval.copy(riskLabel = "Destructive shell")))
-
-            val base = PreviewGoatCoreClient()
-            val decisions = mutableListOf<Boolean>()
-            var failFirst = true
-            val client = object : GoatCoreClient by base {
-                override suspend fun respondToInlineApproval(
-                    threadId: String,
-                    approvalId: String,
-                    approve: Boolean,
-                ): CoreActionResult {
-                    decisions += approve
-                    if (failFirst) {
-                        failFirst = false
-                        return CoreActionResult.Unavailable("Temporary network drop")
-                    }
-                    return base.respondToInlineApproval(threadId, approvalId, approve)
-                }
-            }
-
-            val vm = ThreadViewModel("thread-m3b", client, backgroundScope)
-            vm.respondToApproval("appr-release-1", approve = false)
-            assertEquals(listOf(false), decisions)
-            assertNotNull(vm.uiState.value.actionErrors["appr-release-1"])
-
-            // Retry must preserve the original Deny decision (never flip to Approve!)
-            vm.retryApproval("appr-release-1")
-            assertEquals(listOf(false, false), decisions)
-            assertNull(vm.uiState.value.actionErrors["appr-release-1"])
-        }
 
     @Test
     fun feedLoadStateTransitionsCleanlyBetweenLoadingErrorAndReady() = runTest(UnconfinedTestDispatcher()) {

@@ -24,7 +24,6 @@ import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.OutboxStatus
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.SuggestionTrigger
@@ -281,14 +280,8 @@ class ThreadViewModelAndParserTest {
             vm.applySuggestion(vm.uiState.value.autocompleteSuggestions.first { it.title == "/review" })
             assertEquals("/review ", vm.uiState.value.draftText)
 
-            // Inline Approval + Inline Ask sync BOTH thread feed AND inbox badge count!
-            assertEquals(2, client.workspace.value.needsYouCount)
-            vm.respondToApproval("appr-release-1", approve = true)
-            assertEquals(1, client.workspace.value.needsYouCount)
-            val approvedCard = vm.uiState.value.items.first { it.approval?.approvalId == "appr-release-1" }
-            assertEquals(InlineDecisionState.APPROVED, approvedCard.approval?.decisionState)
-
-            vm.submitAskAnswer("ask-privacy-1", explicitAnswer = "Safe generic (Recommended)")
+            assertEquals(CoreActionResult.Accepted, client.respondToApproval("thread-m3b", "appr-release-1", si.goat.mobile.core.ProviderApprovalDecision.ACCEPT))
+            assertEquals(CoreActionResult.Accepted, client.submitUserInput("thread-m3b", "ask-privacy-1", mapOf("privacy" to listOf("Safe generic (Recommended)"))))
             assertEquals(0, client.workspace.value.needsYouCount)
             assertFalse(client.workspace.value.threads.first { it.id == "thread-m3b" }.needsAttention)
 

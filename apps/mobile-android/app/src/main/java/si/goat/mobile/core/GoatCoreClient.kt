@@ -89,18 +89,6 @@ interface GoatCoreClient {
     suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?>
     suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult
 
-    suspend fun respondToInlineApproval(
-        threadId: String,
-        approvalId: String,
-        approve: Boolean,
-    ): CoreActionResult
-
-    suspend fun answerInlineAsk(
-        threadId: String,
-        askId: String,
-        answer: String,
-    ): CoreActionResult
-
     suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult
 
     suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult

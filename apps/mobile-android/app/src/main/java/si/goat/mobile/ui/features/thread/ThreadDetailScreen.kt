@@ -71,7 +71,7 @@ import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
 import si.goat.mobile.features.pullrequests.PullRequestsScreen
 import si.goat.mobile.features.terminal.TerminalScreen
-import si.goat.mobile.ui.components.GoatCircleIconButton
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -406,9 +406,12 @@ private fun JumpToBottomPill(
     modifier: Modifier = Modifier,
 ) {
     // Scroll to end (RN floating-working-control.tsx; the floating control itself is lane 12G's and replaces this).
-    GoatCircleIconButton(onClick = onClick, contentDescription = "Scroll to end", modifier = modifier, circleSize = 40.dp) {
-        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(20.dp))
-    }
+    GoatHeaderCircleButton(
+        icon = Icons.Rounded.KeyboardArrowDown,
+        contentDescription = "Scroll to end",
+        onClick = onClick,
+        modifier = modifier,
+    )
 }
 
 /**

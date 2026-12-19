@@ -151,23 +151,6 @@ class UnboundGoatCoreClient(
     override suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> = CoreActionResult.Unavailable(unboundReason) to null
     override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
 
-    override suspend fun respondToInlineApproval(
-        threadId: String,
-        approvalId: String,
-        approve: Boolean,
-    ): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun answerInlineAsk(
-        threadId: String,
-        askId: String,
-        answer: String,
-    ): CoreActionResult {
-        if (answer.isBlank()) {
-            return CoreActionResult.Rejected("Select or type an answer first.")
-        }
-        return CoreActionResult.Unavailable(unboundReason)
-    }
-
     override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult =
         CoreActionResult.Unavailable(unboundReason)
 

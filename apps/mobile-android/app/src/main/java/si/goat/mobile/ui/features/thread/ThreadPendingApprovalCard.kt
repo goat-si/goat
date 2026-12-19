@@ -40,8 +40,9 @@ import si.goat.mobile.core.ApprovalPresentation
 import si.goat.mobile.core.PendingApproval
 import si.goat.mobile.core.ProviderApprovalDecision
 import si.goat.mobile.core.RequestResponseCapability
-import si.goat.mobile.ui.components.GoatSurface
-import si.goat.mobile.ui.components.GoatPill
+import si.goat.mobile.ui.components.GoatCard
+import si.goat.mobile.ui.components.GoatPillButton
+import si.goat.mobile.ui.components.GoatPrimaryButton
 import si.goat.mobile.ui.theme.GoatTheme
 
 internal val PendingCardRadius = 20.dp
@@ -59,12 +60,12 @@ internal fun ThreadPendingRequestPager(index: Int, count: Int, label: String, on
     if (count <= 1) return
     val colors = GoatTheme.colors
     val position = (index + 1).coerceIn(1, count)
-    GoatPill(
+    GoatCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        containerColor = colors.card,
-        verticalPadding = 2.dp,
+        radius = 16.dp,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 2.dp),
     ) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = PendingBadgeStyle, color = colors.foregroundMuted, modifier = Modifier.weight(1f))
         PagerArrow(Icons.Rounded.KeyboardArrowLeft, "Previous request", enabled = position > 1, onClick = onPrev)
         Text(
@@ -74,6 +75,7 @@ internal fun ThreadPendingRequestPager(index: Int, count: Int, label: String, on
             modifier = Modifier.sizeIn(minWidth = 44.dp).padding(horizontal = 4.dp),
         )
         PagerArrow(Icons.Rounded.KeyboardArrowRight, "Next request", enabled = position < count, onClick = onNext)
+      }
     }
 }
 
@@ -115,8 +117,8 @@ internal fun ThreadPendingApprovalCard(
     val canRespond = approval.responseCapability == RequestResponseCapability.LIVE
     val disabled = !canRespond || responding || closed || !canOperateThread
     val warning = presentation.options.firstNotNullOfOrNull { it.warning }
-    GoatSurface(shape = RoundedCornerShape(PendingCardRadius), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    GoatCard(radius = PendingCardRadius, modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Outlined.Shield, null, tint = colors.warning, modifier = Modifier.size(13.dp))
@@ -180,7 +182,7 @@ internal fun ThreadPendingApprovalCard(
     }
 }
 
-/** RN `Button` compact: primary is the ink fill, secondary the tonal surface. */
+/** RN `Button` compact: the accept decision is the primary button, the rest pill buttons (A4 look rows 22-23). */
 @Composable
 internal fun PendingActionButton(
     label: String,
@@ -188,25 +190,11 @@ internal fun PendingActionButton(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    fullWidth: Boolean = false,
 ) {
-    val colors = GoatTheme.colors
-    val shape = RoundedCornerShape(16.dp)
     if (primary) {
-        Button(
-            onClick = onClick,
-            enabled = enabled,
-            shape = shape,
-            colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-            modifier = modifier.heightIn(min = 44.dp),
-        ) { Text(label, style = PendingBodyStyle.copy(fontWeight = FontWeight.SemiBold)) }
+        GoatPrimaryButton(text = label, onClick = onClick, modifier = modifier, enabled = enabled, fullWidth = fullWidth)
     } else {
-        OutlinedButton(
-            onClick = onClick,
-            enabled = enabled,
-            shape = shape,
-            border = BorderStroke(1.dp, colors.border),
-            colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.groupedCard, contentColor = colors.foreground),
-            modifier = modifier.heightIn(min = 44.dp),
-        ) { Text(label, style = PendingBodyStyle.copy(fontWeight = FontWeight.SemiBold)) }
+        GoatPillButton(text = label, onClick = onClick, modifier = modifier, enabled = enabled, fullWidth = fullWidth)
     }
 }

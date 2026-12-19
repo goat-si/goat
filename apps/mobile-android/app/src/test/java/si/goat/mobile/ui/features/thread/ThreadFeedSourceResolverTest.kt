@@ -35,6 +35,18 @@ class ThreadFeedSourceResolverTest {
         assertEquals("Used 1 tool and changed 1 file", group.summary)
     }
 
+    @Test fun legacyMessageKeepsBodyAndAttachmentsWithWork() {
+        val attachment = ComposerAttachment("att", "patch.diff", AttachmentKind.DIFF, "4 KB")
+        val item = ThreadFeedItem("a", ThreadMessageKind.ASSISTANT, "Bot", "Ran checks", "now",
+            toolCall = ToolCallPayload("test", "test", "Done", "ok", ToolCallStatus.SUCCEEDED, "1s"),
+            diff = DiffPayload("file.kt", 1, 1, listOf("-old", "+new")), attachments = listOf(attachment))
+        val source = ThreadFeedSourceResolver.resolve(null, listOf(item), false)
+        val message = source.entries.filterIsInstance<ThreadFeedSourceEntry.Message>().single().message.item
+        assertEquals("Ran checks", message.body)
+        assertEquals(listOf(attachment), message.attachments)
+        assertEquals(2, source.entries.filterIsInstance<ThreadFeedSourceEntry.Activity>().size)
+    }
+
     @Test fun mergingEarlierHistoryKeepsItBeforeTheExistingFeed() {
         val old = ThreadFeedItem("old", ThreadMessageKind.USER, "You", "Earlier", "earlier")
         val current = ThreadFeedItem("new", ThreadMessageKind.USER, "You", "Current", "now")

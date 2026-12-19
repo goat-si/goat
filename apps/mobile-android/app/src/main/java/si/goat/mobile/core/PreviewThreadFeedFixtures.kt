@@ -7,7 +7,17 @@ internal fun previewThreadFeed(items: List<ThreadFeedItem>): ThreadFeedSource {
     val reply = items.first { it.id == "msg-6" }
     fun work(id: String, run: String, kind: ThreadFeedItemKind, label: String, at: Long, action: ThreadFeedToolAction = ThreadFeedToolAction.OTHER, failed: Boolean = false, subagent: ThreadFeedSubagent? = null) =
         ThreadFeedSourceEntry.Activity(ThreadFeedActivity(id, base + at, run, kind = kind, lifecycle = if (failed) ThreadFeedLifecycle.FAILED else ThreadFeedLifecycle.COMPLETED, action = action, label = label, indicatesFailure = failed, subagent = subagent))
-    val completedReply = ThreadFeedItem("demo-reply", ThreadMessageKind.ASSISTANT, "Assistant", "The initial checks are complete.", "5m")
+    val completedReply = ThreadFeedItem(
+        "demo-reply", ThreadMessageKind.ASSISTANT, "Assistant",
+        """The initial Android verification is complete. The thread screen now groups work by turn, so the conversation remains readable while the details of each tool call stay available on demand.
+
+The layout was checked at narrow and wide window sizes. The feed, pending requests, and composer remain aligned in the same chat column. Long messages wrap within the available width, while controls keep their labels and touch targets.
+
+The preview also exercises the request flow. An approval can be answered from the thread or from Inbox, and either action clears the corresponding pending request. A question stays open while its options are selected; submitting the answers or dismissing the request clears the card.
+
+The remaining work is to review the running turn and inspect the failed check. Expand the work log to see the individual operations and their details before deciding whether another run is needed.""".trimIndent(),
+        "5m",
+    )
     return ThreadFeedSource(
         entries = listOf(
             ThreadFeedSourceEntry.Message(ThreadFeedMessage(prompt, "run-settled", createdAt = base + 1000)),

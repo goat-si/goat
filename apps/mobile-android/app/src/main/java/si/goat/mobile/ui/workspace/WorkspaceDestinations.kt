@@ -49,6 +49,11 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             threadId = checkNotNull(route.threadRef).threadId,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
+            onOpenThread = if (navigator.canOpen(GoatRouteName.Thread)) { id ->
+                val environmentId = coreClient.workspace.value.threads.firstOrNull { it.id == id }?.environmentId
+                    ?: checkNotNull(route.threadRef).environmentId
+                navigator.navigate(GoatRoute.Thread(GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef(environmentId, id))))
+            } else null,
             draftStore = draftStore,
             isPreviewDemoActive = isPreviewDemoActive,
         )

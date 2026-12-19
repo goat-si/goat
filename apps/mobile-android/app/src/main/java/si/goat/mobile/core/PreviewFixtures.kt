@@ -388,31 +388,6 @@ internal object PreviewFixtures {
                     isStreaming = true,
                 ),
                 ThreadFeedItem(
-                    id = "msg-5",
-                    kind = ThreadMessageKind.APPROVAL,
-                    authorLabel = "Approval required",
-                    body = "Run unsigned preview release build and 16 KB alignment check.",
-                    timestampLabel = "1m",
-                    approval = InlineApprovalPayload(
-                        approvalId = "appr-release-1",
-                        title = "Run release APK verification",
-                        command = "./gradlew :app:assemblePreviewRelease --no-daemon",
-                        riskLabel = "Build verification",
-                    ),
-                ),
-                ThreadFeedItem(
-                    id = "msg-4",
-                    kind = ThreadMessageKind.ASK,
-                    authorLabel = "Question",
-                    body = "Confirm lock-screen privacy default for preview builds.",
-                    timestampLabel = "2m",
-                    ask = InlineAskPayload(
-                        askId = "ask-privacy-1",
-                        question = "Default lock-screen notification visibility?",
-                        options = listOf("Safe generic (Recommended)", "Thread title only"),
-                    ),
-                ),
-                ThreadFeedItem(
                     id = "msg-3",
                     kind = ThreadMessageKind.DIFF,
                     authorLabel = "Diff preview",

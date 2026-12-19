@@ -1,5 +1,11 @@
 package si.goat.mobile.ui.features.thread
 
+import androidx.compose.runtime.setValue
+
+import androidx.compose.runtime.mutableStateOf
+
+import androidx.compose.runtime.LaunchedEffect
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,7 +67,6 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.InlineApprovalPayload
 import si.goat.mobile.core.ThreadFeedItem
 import si.goat.mobile.core.ThreadMessageKind
 import si.goat.mobile.ui.theme.GoatColorTokens
@@ -74,14 +79,6 @@ internal val THREAD_REF_CHIP_RADIUS = 6.dp
 internal const val USER_BUBBLE_MAX_WIDTH_FRACTION = 0.85f
 internal const val THREAD_REF_CHIP_KEY_PREFIX = "goat_thread_ref_"
 internal const val THREAD_REF_MAX_LABEL_CHARS = 28
-
-/**
- * Optional composition-local handler for navigating to `goat-thread://v1/<id>` references.
- * When absent (and no explicit `onOpenThreadLink` callback is provided), tapping a thread
- * reference chip copies the reference safely instead of delegating an unregistered custom URI
- * scheme to Android's `LocalUriHandler` (which would throw `ActivityNotFoundException`).
- */
-internal val LocalThreadLinkNavigator = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
 @Composable
 internal fun StreamingBodyLeaf(
@@ -201,17 +198,30 @@ internal fun CodeBlockCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                 )
-                IconButton(
-                    onClick = onCopy,
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = "Copy $label snippet",
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) {
+                    if (copied) {
+                        kotlinx.coroutines.delay(1_200)
+                        copied = false
+                    }
                 }
+                // A4 look row 21: the copy control is the shared chip ("Copy", then "Copied").
+                si.goat.mobile.ui.components.GoatChip(
+                    label = if (copied) "Copied" else "Copy",
+                    leading = {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = null,
+                            tint = colors.foregroundMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                    onClick = {
+                        onCopy()
+                        copied = true
+                    },
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
             Text(
