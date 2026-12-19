@@ -7,6 +7,9 @@ struct ThreadMcpAppView: View {
     @Environment(\.threadMcpAppFeed) private var feed
     @Environment(\.threadMcpAppFeedGeneration) private var feedGeneration
     @ObservedObject private var pool = LiveHtmlWebViewPoolCoordinator.shared
+    #if canImport(UIKit)
+    @Environment(\.threadMcpAppAlerts) private var alerts
+    #endif
     @StateObject private var runtime: ThreadMcpAppRuntime
     /// This view copy's claim on its pool slot.
     @State private var poolHolder = UUID()
@@ -56,9 +59,14 @@ struct ThreadMcpAppView: View {
         .frame(height: runtime.height)
         .onAppear {
             pool.acquire(slotID: slotID, holder: poolHolder)
-            pool.reportVisibility(slotID: slotID, holder: poolHolder, isVisible: true)
+        }
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            pool.reportVisibility(slotID: slotID, holder: poolHolder, isVisible: visible)
         }
         .task(id: pool.isActive(slotID: slotID)) {
+            #if canImport(UIKit)
+            runtime.confirmationPresenter = alerts
+            #endif
             if pool.isActive(slotID: slotID) { await runtime.start() } else { runtime.stop() }
         }
         .onChange(of: reference) { _, next in Task { await runtime.refresh(reference: next) } }
@@ -69,9 +77,11 @@ struct ThreadMcpAppView: View {
             pool.reportVisibility(slotID: slotID, holder: poolHolder, isVisible: false)
             pool.release(slotID: slotID, holder: poolHolder)
         }
+        #if !canImport(UIKit)
         .sheet(item: $runtime.confirmation, onDismiss: { runtime.sheetDismissed() }) { confirmation in
             ThreadMcpAppConfirmationView(confirmation: confirmation, answer: runtime.answer)
         }
+        #endif
     }
 
     private func reload() {

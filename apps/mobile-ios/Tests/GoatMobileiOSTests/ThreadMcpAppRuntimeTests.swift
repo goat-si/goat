@@ -12,7 +12,42 @@ final class ThreadMcpAppRuntimeTests: XCTestCase {
             self.completion = completion; return true
         }
         var onDismiss: (() -> Void)?
-        func dismiss() { onDismiss?() }
+        func dismiss(id: UUID) { onDismiss?() }
+    }
+
+    private final class DismissingPresenter: ThreadMcpAppConfirmationPresenter {
+        var canPresent = true
+        var answers: [Bool] = []
+
+        func present(_ request: ThreadMcpAppConfirmation, completion: @escaping @MainActor (Bool) -> Void) -> Bool {
+            guard canPresent else { return false }
+            let reply = ThreadMcpAppAlertReply(id: request.id) { [weak self] answer in
+                self?.answers.append(answer)
+                completion(answer)
+            }
+            if request.action == "Send" {
+                reply.finish(false)
+                reply.finish(true)
+            } else if request.action == "Allow" {
+                reply.finish(true)
+                reply.finish(false)
+            }
+            // Save drops the alert without any action or delegate callback.
+            return true
+        }
+        func dismiss(id: UUID) {}
+    }
+
+    func testLostAlertDismissalAndUnavailableHostReleaseEachPendingRequest() async throws {
+        let presenter = DismissingPresenter()
+        let runtime = try await runtime()
+        runtime.confirmationPresenter = presenter
+        for action in ["Save", "Open", "Send", "Allow"] {
+            presenter.canPresent = action != "Open"
+            let answer = await runtime.ask(ThreadMcpAppConfirmation(title: "Preview", detail: "", action: action))
+            XCTAssertEqual(answer, action == "Allow", action)
+        }
+        XCTAssertEqual(presenter.answers, [false, false, true])
     }
 
     func testConfirmationUsesPresenterAndStopDeclines() async {
