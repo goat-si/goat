@@ -57,7 +57,6 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.thread.ComposerAttachPickerSheet
 import si.goat.mobile.ui.features.thread.ComposerModelPickerSheet
 import si.goat.mobile.ui.features.thread.ThreadComposerBar
 import si.goat.mobile.ui.features.thread.ThreadUiState
@@ -82,7 +81,6 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store
     val project = draft.projectRef()?.let { resolveDraftProject(catalog, it) }
     var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
-    var showAttachPicker by rememberSaveable { mutableStateOf(false) }
     val isTop = (navigator.topRoute as? GoatRoute.Thread)?.target == GoatThreadTarget.Draft(draft)
 
     DisposableEffect(requestId) {
@@ -196,7 +194,8 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store
             },
             onStop = {},
             onOpenModelPicker = { showModelPicker = true },
-            onOpenAttachPicker = { showAttachPicker = true },
+            // As on lane A9's head: the legacy attach picker is gone with lane A8's composer menu.
+            onOpenAttachPicker = null,
             onRemoveAttachment = { controller.removeAttachment(requestId, it) },
         )
     }
@@ -208,13 +207,6 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store
             selection = selection,
             onSelect = { controller.setSelection(requestId, it) },
             onDismiss = { showModelPicker = false },
-        )
-    }
-    if (showAttachPicker) {
-        ComposerAttachPickerSheet(
-            isPreviewDemoActive = isPreviewDemoActive,
-            onAddAttachment = { name, kind, size -> controller.addAttachment(requestId, name, kind, size) },
-            onDismiss = { showAttachPicker = false },
         )
     }
     alert?.let { NewTaskAlertDialog(it) { alert = null } }
