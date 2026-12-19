@@ -36,6 +36,7 @@ import si.goat.mobile.core.GitStackedActionRequest
 import si.goat.mobile.core.GitThreadCapabilities
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GitWorktreeMutationOutcome
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -65,7 +66,7 @@ class GitActionRunnerSurvivalTest {
             stackedActionGate = pushGate,
         )
         val screenScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val controller = GitOverviewController(ref, host, screenScope)
+        val controller = GitOverviewController(ref, host, screenScope, prCalls = host)
         controller.load()
         advanceUntilIdle()
 
@@ -104,7 +105,7 @@ class GitActionRunnerSurvivalTest {
             stackedActionGate = prGate,
         )
         val screenScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val controller = GitOverviewController(ref, host, screenScope)
+        val controller = GitOverviewController(ref, host, screenScope, prCalls = host)
         controller.load()
         advanceUntilIdle()
 
@@ -133,7 +134,7 @@ class GitActionRunnerSurvivalTest {
             pullGate = pullGate,
         )
         val screenScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val controller = GitOverviewController(ref, host, screenScope)
+        val controller = GitOverviewController(ref, host, screenScope, prCalls = host)
         controller.load()
         advanceUntilIdle()
 
@@ -176,7 +177,7 @@ class GitActionRunnerSurvivalTest {
             linkPrGate = linkGate,
         )
         val linkScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val linkController = GitOverviewController(ref, host, linkScope)
+        val linkController = GitOverviewController(ref, host, linkScope, prCalls = host)
         linkController.load()
         advanceUntilIdle()
 
@@ -198,7 +199,7 @@ class GitActionRunnerSurvivalTest {
         val unlinkGate = CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>()
         host.unlinkPrGate = unlinkGate
         val unlinkScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val unlinkController = GitOverviewController(ref, host, unlinkScope)
+        val unlinkController = GitOverviewController(ref, host, unlinkScope, prCalls = host)
         unlinkController.load()
         advanceUntilIdle()
 
@@ -216,7 +217,7 @@ class GitActionRunnerSurvivalTest {
         val watchGate = CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>()
         host.watchPrGate = watchGate
         val watchScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val watchController = GitOverviewController(ref, host, watchScope)
+        val watchController = GitOverviewController(ref, host, watchScope, prCalls = host)
         watchController.load()
         advanceUntilIdle()
 
@@ -435,8 +436,8 @@ class GitActionRunnerSurvivalTest {
 
         val scopeA = CoroutineScope(SupervisorJob() + testDispatcher)
         val scopeB = CoroutineScope(SupervisorJob() + testDispatcher)
-        val controllerA = GitOverviewController(refA, hostA, scopeA)
-        val controllerB = GitOverviewController(refB, hostB, scopeB)
+        val controllerA = GitOverviewController(refA, hostA, scopeA, prCalls = hostA)
+        val controllerB = GitOverviewController(refB, hostB, scopeB, prCalls = hostB)
         controllerA.load()
         controllerB.load()
         advanceUntilIdle()
@@ -497,7 +498,7 @@ private class SuspendingGitHostCalls(
     var linkPrGate: CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>? = null,
     var unlinkPrGate: CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>? = null,
     var watchPrGate: CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>? = null,
-) : GitHostCalls {
+) : GitHostCalls, PullRequestCoreCalls {
     var stackedCallsStarted = 0; var stackedCallsCompleted = 0
     var pullCallsStarted = 0; var pullCallsCompleted = 0
     var listBranchesCallsStarted = 0
@@ -571,29 +572,32 @@ private class SuspendingGitHostCalls(
         return result
     }
 
-    override suspend fun linkThreadPullRequest(
-        environmentId: String, threadId: String, reference: String,
-    ): CoreValueResult<GitThreadStatusSnapshot> {
+    /** A successful gate also becomes the status the follow-up refresh reads, as the host would report it. */
+    private suspend fun awaitPrGate(gate: CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>?): CoreValueResult<Unit> =
+        when (val result = gate?.await() ?: CoreValueResult.Success(status)) {
+            is CoreValueResult.Success -> { status = result.value; CoreValueResult.Success(Unit) }
+            is CoreValueResult.Failure -> result
+        }
+
+    override suspend fun linkThreadPullRequest(environmentId: String, threadId: String, input: String): CoreValueResult<Unit> {
         linkPrCallsStarted += 1
-        val result = linkPrGate?.await() ?: CoreValueResult.Success(status)
+        val result = awaitPrGate(linkPrGate)
         linkPrCallsCompleted += 1
         return result
     }
 
-    override suspend fun unlinkThreadPullRequest(
-        environmentId: String, threadId: String, host: String, repository: String, number: Int,
-    ): CoreValueResult<GitThreadStatusSnapshot> {
+    override suspend fun unlinkThreadPullRequest(environmentId: String, threadId: String, url: String): CoreValueResult<Unit> {
         unlinkPrCallsStarted += 1
-        val result = unlinkPrGate?.await() ?: CoreValueResult.Success(status)
+        val result = awaitPrGate(unlinkPrGate)
         unlinkPrCallsCompleted += 1
         return result
     }
 
-    override suspend fun setThreadPullRequestWatching(
-        environmentId: String, threadId: String, host: String, repository: String, number: Int, watching: Boolean,
-    ): CoreValueResult<GitThreadStatusSnapshot> {
+    override suspend fun setThreadPullRequestWatch(
+        environmentId: String, threadId: String, url: String, watching: Boolean,
+    ): CoreValueResult<Unit> {
         watchPrCallsStarted += 1
-        val result = watchPrGate?.await() ?: CoreValueResult.Success(status)
+        val result = awaitPrGate(watchPrGate)
         watchPrCallsCompleted += 1
         return result
     }

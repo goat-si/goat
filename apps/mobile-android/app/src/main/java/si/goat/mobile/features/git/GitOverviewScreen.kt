@@ -51,6 +51,7 @@ import si.goat.mobile.features.domainkit.DomainRowDivider
 import si.goat.mobile.features.domainkit.DomainSection
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatTheme
@@ -69,6 +70,8 @@ class GitOverviewController(
     private val ref: GoatThreadRef,
     private val gitHostCalls: GitHostCalls,
     private val scope: CoroutineScope,
+    /** Lane A7's linked-PR host calls (RN useLinkedPullRequestActions.ts:47-50). */
+    private val prCalls: PullRequestCoreCalls,
     private val actionStore: GitActionStateStore = GitActionStateStore,
 ) {
     private val _uiState = MutableStateFlow(GitOverviewUiState())
@@ -124,10 +127,10 @@ class GitOverviewController(
 
     fun linkPullRequest(reference: String, onAlert: (String, String) -> Unit) {
         val term = changeRequestTerminologyFor(_uiState.value.status?.sourceControlProviderKind)
-        val deferred = actionStore.runnerFor(ref).linkPullRequest(gitHostCalls, reference, term)
+        val deferred = actionStore.runnerFor(ref).linkPullRequest(prCalls, gitHostCalls, reference, term)
         scope.launch {
             when (val result = deferred.await()) {
-                is CoreValueResult.Success -> _uiState.update { it.copy(status = result.value) }
+                is CoreValueResult.Success -> result.value?.let { fresh -> _uiState.update { it.copy(status = fresh) } }
                 is CoreValueResult.Failure -> onAlert("Couldn't link this ${term.singular}", result.message)
             }
         }
@@ -135,10 +138,10 @@ class GitOverviewController(
 
     fun unlinkPullRequest(pr: GitLinkedPullRequest, onAlert: (String, String) -> Unit) {
         val term = changeRequestTerminologyFor(_uiState.value.status?.sourceControlProviderKind)
-        val deferred = actionStore.runnerFor(ref).unlinkPullRequest(gitHostCalls, pr, term)
+        val deferred = actionStore.runnerFor(ref).unlinkPullRequest(prCalls, gitHostCalls, pr, term)
         scope.launch {
             when (val result = deferred.await()) {
-                is CoreValueResult.Success -> _uiState.update { it.copy(status = result.value) }
+                is CoreValueResult.Success -> result.value?.let { fresh -> _uiState.update { it.copy(status = fresh) } }
                 is CoreValueResult.Failure -> onAlert("Couldn't unlink this ${term.singular}", result.message)
             }
         }
@@ -146,13 +149,14 @@ class GitOverviewController(
 
     fun toggleWatchPullRequest(pr: GitLinkedPullRequest, onAlert: (String, String) -> Unit) {
         val deferred = actionStore.runnerFor(ref).setPullRequestWatching(
+            prCalls = prCalls,
             gitHostCalls = gitHostCalls,
             pr = pr,
             watching = !pr.isWatching,
         )
         scope.launch {
             when (val result = deferred.await()) {
-                is CoreValueResult.Success -> _uiState.update { it.copy(status = result.value) }
+                is CoreValueResult.Success -> result.value?.let { fresh -> _uiState.update { it.copy(status = fresh) } }
                 is CoreValueResult.Failure -> onAlert("Couldn't change watching", result.message)
             }
         }
@@ -176,7 +180,7 @@ fun GitOverviewDestination(
 
     val scope = rememberCoroutineScope()
     val controller = remember(route.ref, coreClient) {
-        GitOverviewController(route.ref, coreClient, scope)
+        GitOverviewController(route.ref, coreClient, scope, prCalls = coreClient)
     }
     val uiState by controller.uiState.collectAsState()
     val actionSnapshot by GitActionStateStore.state.collectAsState()

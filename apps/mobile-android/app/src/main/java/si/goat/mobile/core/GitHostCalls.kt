@@ -15,9 +15,9 @@ package si.goat.mobile.core
  * - [switchGitBranch]: `vcsEnvironment.switchRef` (`use-selected-thread-git-actions.ts:300`)
  * - [createGitBranch]: `vcsEnvironment.createRef` (`use-selected-thread-git-actions.ts:337`)
  * - [createGitWorktree]: `vcsEnvironment.createWorktree` (`use-selected-thread-git-actions.ts:378`)
- * - [linkThreadPullRequest]: `threadEnvironment.linkPullRequest` (`useLinkedPullRequestActions.ts:47`)
- * - [unlinkThreadPullRequest]: `threadEnvironment.unlinkPullRequest` (`useLinkedPullRequestActions.ts:48`)
- * - [setThreadPullRequestWatching]: `threadEnvironment.watchPullRequest` (`useLinkedPullRequestActions.ts:49`)
+ *
+ * Linking, unlinking and watching a thread's pull requests (`threadEnvironment.linkPullRequest`,
+ * `unlinkPullRequest`, `watchPullRequest`) use lane A7's `PullRequestCoreCalls`: one host call per RN call.
  */
 interface GitHostCalls {
     suspend fun loadGitStatus(
@@ -65,29 +65,6 @@ interface GitHostCalls {
         baseBranch: String,
         newBranch: String,
     ): CoreValueResult<GitWorktreeMutationOutcome> = hostCallNotAttached()
-
-    suspend fun linkThreadPullRequest(
-        environmentId: String,
-        threadId: String,
-        reference: String,
-    ): CoreValueResult<GitThreadStatusSnapshot> = hostCallNotAttached()
-
-    suspend fun unlinkThreadPullRequest(
-        environmentId: String,
-        threadId: String,
-        host: String,
-        repository: String,
-        number: Int,
-    ): CoreValueResult<GitThreadStatusSnapshot> = hostCallNotAttached()
-
-    suspend fun setThreadPullRequestWatching(
-        environmentId: String,
-        threadId: String,
-        host: String,
-        repository: String,
-        number: Int,
-        watching: Boolean,
-    ): CoreValueResult<GitThreadStatusSnapshot> = hostCallNotAttached()
 }
 
 /** Deterministic in-memory demo data for the preview and demo launch only. */
@@ -375,76 +352,6 @@ class PreviewGitHostCalls : GitHostCalls {
         )
         statuses[k] = updated
         return CoreValueResult.Success(GitWorktreeMutationOutcome(newBranch, path, updated))
-    }
-
-    override suspend fun linkThreadPullRequest(
-        environmentId: String,
-        threadId: String,
-        reference: String,
-    ): CoreValueResult<GitThreadStatusSnapshot> {
-        val k = key(environmentId, threadId)
-        val current = statusFor(environmentId, threadId)
-        val digits = reference.trim().removePrefix("#").toIntOrNull()
-        val number = digits ?: Regex("/pull/(\\d+)").find(reference)?.groupValues?.get(1)?.toIntOrNull()
-            ?: return CoreValueResult.Failure("Use a pull request URL, 123, or #123.")
-        val repo = current.repositoryName ?: "goat-si/goat"
-        val host = current.repositoryHost ?: "github.com"
-        val link = GitLinkedPullRequest(
-            host = host,
-            repository = repo,
-            number = number,
-            url = "https://$host/$repo/pull/$number",
-            title = "Linked pull request #$number",
-            state = "open",
-        )
-        val updated = current.copy(
-            linkedPullRequests = current.linkedPullRequests.filterNot {
-                it.host == host && it.repository == repo && it.number == number
-            } + link,
-        )
-        statuses[k] = updated
-        return CoreValueResult.Success(updated)
-    }
-
-    override suspend fun unlinkThreadPullRequest(
-        environmentId: String,
-        threadId: String,
-        host: String,
-        repository: String,
-        number: Int,
-    ): CoreValueResult<GitThreadStatusSnapshot> {
-        val k = key(environmentId, threadId)
-        val current = statusFor(environmentId, threadId)
-        val updated = current.copy(
-            linkedPullRequests = current.linkedPullRequests.filterNot {
-                it.host == host && it.repository == repository && it.number == number
-            },
-        )
-        statuses[k] = updated
-        return CoreValueResult.Success(updated)
-    }
-
-    override suspend fun setThreadPullRequestWatching(
-        environmentId: String,
-        threadId: String,
-        host: String,
-        repository: String,
-        number: Int,
-        watching: Boolean,
-    ): CoreValueResult<GitThreadStatusSnapshot> {
-        val k = key(environmentId, threadId)
-        val current = statusFor(environmentId, threadId)
-        val updated = current.copy(
-            linkedPullRequests = current.linkedPullRequests.map { item ->
-                if (item.host == host && item.repository == repository && item.number == number) {
-                    item.copy(isWatching = watching)
-                } else {
-                    item
-                }
-            },
-        )
-        statuses[k] = updated
-        return CoreValueResult.Success(updated)
     }
 
     companion object {

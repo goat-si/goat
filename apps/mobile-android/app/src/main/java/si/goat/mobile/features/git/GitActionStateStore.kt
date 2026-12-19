@@ -26,6 +26,7 @@ import si.goat.mobile.core.GitStackedActionOutcome
 import si.goat.mobile.core.GitStackedActionRequest
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GitWorktreeMutationOutcome
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -381,64 +382,64 @@ class GitThreadActionRunner internal constructor(
     }
 
     fun linkPullRequest(
+        prCalls: PullRequestCoreCalls,
         gitHostCalls: GitHostCalls,
         reference: String,
         terminology: ChangeRequestTerminology,
-    ): Deferred<CoreValueResult<GitThreadStatusSnapshot>> = runPrMutation(
+    ): Deferred<CoreValueResult<GitThreadStatusSnapshot?>> = runPrMutation(
+        gitHostCalls = gitHostCalls,
         operationLabel = "Linking ${terminology.singular}",
         failureTitle = "Couldn't link this ${terminology.singular}",
     ) {
-        gitHostCalls.linkThreadPullRequest(ref.environmentId, ref.threadId, reference)
+        prCalls.linkThreadPullRequest(ref.environmentId, ref.threadId, reference)
     }
 
     fun unlinkPullRequest(
+        prCalls: PullRequestCoreCalls,
         gitHostCalls: GitHostCalls,
         pr: GitLinkedPullRequest,
         terminology: ChangeRequestTerminology,
-    ): Deferred<CoreValueResult<GitThreadStatusSnapshot>> = runPrMutation(
+    ): Deferred<CoreValueResult<GitThreadStatusSnapshot?>> = runPrMutation(
+        gitHostCalls = gitHostCalls,
         operationLabel = "Unlinking ${terminology.singular}",
         failureTitle = "Couldn't unlink this ${terminology.singular}",
     ) {
-        gitHostCalls.unlinkThreadPullRequest(
-            ref.environmentId,
-            ref.threadId,
-            pr.host,
-            pr.repository,
-            pr.number,
-        )
+        prCalls.unlinkThreadPullRequest(ref.environmentId, ref.threadId, pr.url)
     }
 
     fun setPullRequestWatching(
+        prCalls: PullRequestCoreCalls,
         gitHostCalls: GitHostCalls,
         pr: GitLinkedPullRequest,
         watching: Boolean,
-    ): Deferred<CoreValueResult<GitThreadStatusSnapshot>> = runPrMutation(
+    ): Deferred<CoreValueResult<GitThreadStatusSnapshot?>> = runPrMutation(
+        gitHostCalls = gitHostCalls,
         operationLabel = if (watching) "Watching pull request" else "Stopping watch",
         failureTitle = "Couldn't change watching",
     ) {
-        gitHostCalls.setThreadPullRequestWatching(
-            ref.environmentId,
-            ref.threadId,
-            pr.host,
-            pr.repository,
-            pr.number,
-            watching = watching,
-        )
+        prCalls.setThreadPullRequestWatch(ref.environmentId, ref.threadId, pr.url, watching)
     }
 
+    /**
+     * Runs a linked-PR mutation (lane A7's host call), then reloads the git status the overview shows.
+     * Success carries the fresh status, or null when the reload failed (the overview reloads on the revision bump).
+     */
     private fun runPrMutation(
+        gitHostCalls: GitHostCalls,
         operationLabel: String,
         failureTitle: String,
-        call: suspend () -> CoreValueResult<GitThreadStatusSnapshot>,
-    ): Deferred<CoreValueResult<GitThreadStatusSnapshot>> = runTracked(
+        call: suspend () -> CoreValueResult<Unit>,
+    ): Deferred<CoreValueResult<GitThreadStatusSnapshot?>> = runTracked(
         label = operationLabel,
         failureTitle = failureTitle,
     ) {
         when (val result = call()) {
             is CoreValueResult.Success -> {
-                store.recordLatestStatus(ref, result.value)
+                val refreshed = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = true)
+                val status = (refreshed as? CoreValueResult.Success)?.value
+                if (status != null) store.recordLatestStatus(ref, status)
                 store.bumpStatusRevision(ref)
-                result
+                CoreValueResult.Success(status)
             }
             is CoreValueResult.Failure -> {
                 store.showError(ref, result.message, title = failureTitle)
