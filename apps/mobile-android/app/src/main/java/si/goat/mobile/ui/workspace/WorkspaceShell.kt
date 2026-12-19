@@ -64,7 +64,6 @@ import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
 import si.goat.mobile.features.wave11f.wave11fServicesFor
 import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceRoot
 import si.goat.mobile.ui.components.GoatFloatingDockLayout
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.features.threads.ThreadsScreen
 import si.goat.mobile.ui.theme.GoatTheme
 
@@ -94,8 +93,8 @@ fun GoatWorkspaceApp(
     navigation: GoatNavigationState = remember { GoatNavigationState() },
     modifier: Modifier = Modifier,
 ) {
-    val draftStore = remember(coreClient) { ThreadDraftStore() }
     val holder: WorkspaceTabViewModelsHolder = viewModel()
+    val draftStore = holder.draftStore(coreClient)
     val tabs = holder.models(coreClient, cutoverStateFlow, isPreviewDemoActive)
     val latestRetry by rememberUpdatedState(onRetryCutover)
     SideEffect {

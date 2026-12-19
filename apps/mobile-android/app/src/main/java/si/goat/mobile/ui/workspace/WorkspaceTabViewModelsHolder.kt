@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.workspace
 
+import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,19 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
     private var client: GoatCoreClient? = null
     private var cutoverFlow: StateFlow<CutoverMigrationState>? = null
     private var models: WorkspaceTabViewModels? = null
+
+    private var draftClient: GoatCoreClient? = null
+    private var drafts: ThreadDraftStore? = null
+
+    /**
+     * Unsent thread drafts of this core client, kept above activity recreation (rotation, a theme change) like RN's
+     * draft store, which lives for the app session (App.tsx:323; pass-13 N14-308). A new client starts empty.
+     */
+    fun draftStore(coreClient: GoatCoreClient): ThreadDraftStore {
+        drafts?.takeIf { draftClient === coreClient }?.let { return it }
+        draftClient = coreClient
+        return ThreadDraftStore().also { drafts = it }
+    }
 
     var openThread: (String) -> Unit = {}
     var retryCutover: () -> Unit = {}
