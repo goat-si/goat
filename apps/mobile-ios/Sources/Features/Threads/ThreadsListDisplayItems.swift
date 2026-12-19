@@ -67,21 +67,22 @@ enum ThreadsListDisplayItems {
             result += priorityRows.map { .row($0) }
         }
 
-        let showsThreadsDivider = !priorityRows.isEmpty && !activeRows.isEmpty
-        if !pending.isEmpty || pendingError != nil {
+        // RN threadListV2ListItems.ts:351-364: under Priority, "Threads" heads the Unsent rows and the active rows,
+        // drawn when either follows; the Unsent rows come before the active rows.
+        let hasUnsent = !pending.isEmpty || pendingError != nil
+        if !priorityRows.isEmpty && (hasUnsent || !activeRows.isEmpty) {
+            result.append(.threadsDivider)
+        }
+        if hasUnsent {
             result.append(.unsentHeader)
             for (index, draft) in pending.enumerated() {
                 let nextIsPending = index + 1 < pending.count || pendingError != nil
-                let nextIsDirectThreadRow = !showsThreadsDivider && !activeRows.isEmpty
-                result.append(.pending(draft, showTrailingDivider: nextIsPending || nextIsDirectThreadRow))
+                // A hairline before the next Unsent row or the first active row (:396-401).
+                result.append(.pending(draft, showTrailingDivider: nextIsPending || !activeRows.isEmpty))
             }
             if let pendingError {
                 result.append(.pendingLoadError(pendingError))
             }
-        }
-
-        if showsThreadsDivider {
-            result.append(.threadsDivider)
         }
         result += activeRows.map { .row($0) }
 
