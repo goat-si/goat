@@ -31,6 +31,11 @@ final class GenUiJSONTests: XCTestCase {
         XCTAssertEqual(state?.initialState["a"], .number(2), "the map keeps the last value")
         let intents = spec(card(#""intents":{"i":{"kind":"dismiss"},"i":{"kind":"reset_state"}},"#))
         XCTAssertEqual(intents?.intents["i"], .resetState)
+        // serde reads every map entry before keeping the last, so a malformed earlier duplicate still refuses the card.
+        XCTAssertNotNil(code(card(#""initialState":{"a":{"x":1},"a":1},"#)), "a shadowed state value that is not a state value")
+        XCTAssertNotNil(code(card(#""intents":{"i":{"kind":"launch"},"i":{"kind":"dismiss"}},"#)), "a shadowed unknown intent kind")
+        XCTAssertNotNil(code(card(#""intents":{"i":{"kind":"open_file","relativePath":"../x"},"i":{"kind":"dismiss"}},"#)),
+                        "native also applies the safety rules to a shadowed entry, stricter than serde's shape check")
     }
 
     /// Integer fields take only integer literals (serde u8/u32); RN's Number.isInteger also takes 1.0 and 1e0.
