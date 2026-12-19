@@ -30,7 +30,10 @@ public struct LibraryTabView: View {
 
     private var machines: [MachineSummary] { workspace.snapshot?.machines ?? [] }
     private var activeMachine: MachineSummary? {
-        model.activeMachine(in: machines, sharedID: workspace.snapshot?.activeMachine?.id)
+        let shared = LibrarySharedSelection(workspace: workspace)
+        return model.activeMachine(
+            in: machines, sharedID: shared.id, revision: shared.revision, threads: workspace.snapshot?.threads ?? []
+        )
     }
     private var libraryClient: any GoatLibraryClientProtocol { GoatLibraryClientResolver.resolve(workspace.client) }
     private var segment: LibrarySegment { workspace.librarySegment }
@@ -96,10 +99,17 @@ public struct LibraryTabView: View {
             let model = model
             let owner = workspace
             owner.libraryMachinePick = { [weak owner] id in
-                model.chooseMachine(id, sharedID: owner?.snapshot?.activeMachine?.id)
+                guard let owner else { return }
+                let shared = LibrarySharedSelection(workspace: owner)
+                model.chooseMachine(id, sharedID: shared.id, revision: shared.revision)
             }
             owner.librarySelectedMachineID = { [weak owner] in
-                model.activeMachine(in: owner?.snapshot?.machines ?? [], sharedID: owner?.snapshot?.activeMachine?.id)?.id
+                guard let owner else { return nil }
+                let shared = LibrarySharedSelection(workspace: owner)
+                return model.activeMachine(
+                    in: owner.snapshot?.machines ?? [], sharedID: shared.id, revision: shared.revision,
+                    threads: owner.snapshot?.threads ?? []
+                )?.id
             }
         }
         .onChange(of: isArtifactOpen) { wasOpen, isOpen in

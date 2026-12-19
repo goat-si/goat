@@ -168,13 +168,21 @@ public struct UsageLimitWindow: Sendable, Equatable, Identifiable {
     public var usedPercent: Double
     public var resetsAt: Date?
     public var windowDurationMins: Double?
+    public var kind: String?
+    public var restoresPercent: Double?
+    public var observedAt: Date?
+    public var exhausted: Bool?
 
-    public init(id: String, label: String, usedPercent: Double, resetsAt: Date? = nil, windowDurationMins: Double? = nil) {
+    public init(id: String, label: String, usedPercent: Double, resetsAt: Date? = nil, windowDurationMins: Double? = nil, kind: String? = nil, restoresPercent: Double? = nil, observedAt: Date? = nil, exhausted: Bool? = nil) {
         self.id = id
         self.label = label
         self.usedPercent = usedPercent
         self.resetsAt = resetsAt
         self.windowDurationMins = windowDurationMins
+        self.kind = kind
+        self.restoresPercent = restoresPercent
+        self.observedAt = observedAt
+        self.exhausted = exhausted
     }
 
     /// `packages/shared/src/usageLimits.ts:640-655`.
@@ -206,6 +214,10 @@ public struct UsageResetCredits: Sendable, Equatable {
     public var expiresIn: String?
     public var canManage: Bool
 
+    /// RN UsageLimitsSection.tsx:280-303.
+    public var showsAction: Bool { availableCount > 0 }
+    public func actionDisabled(busy: Bool) -> Bool { busy || !canManage }
+
     public init(availableCount: Int, expiresIn: String? = nil, canManage: Bool = false) {
         self.availableCount = availableCount
         self.expiresIn = expiresIn
@@ -227,6 +239,8 @@ public struct UsageLimitAccount: Sendable, Equatable, Identifiable {
     public var resetCredits: UsageResetCredits?
     public var signedInLabels: [String]
     public var sourceLabel: String?
+    public var zeroSpendCap: Bool?
+    public var checkedAt: Date?
 
     public init(
         id: String,
@@ -241,7 +255,9 @@ public struct UsageLimitAccount: Sendable, Equatable, Identifiable {
         windows: [UsageLimitWindow] = [],
         resetCredits: UsageResetCredits? = nil,
         signedInLabels: [String] = [],
-        sourceLabel: String? = nil
+        sourceLabel: String? = nil,
+        zeroSpendCap: Bool? = nil,
+        checkedAt: Date? = nil
     ) {
         self.id = id
         self.provider = provider
@@ -256,6 +272,8 @@ public struct UsageLimitAccount: Sendable, Equatable, Identifiable {
         self.resetCredits = resetCredits
         self.signedInLabels = signedInLabels
         self.sourceLabel = sourceLabel
+        self.zeroSpendCap = zeroSpendCap
+        self.checkedAt = checkedAt
     }
 }
 
@@ -381,6 +399,10 @@ public struct UsageSnapshot: Sendable, Equatable {
     public var fleetProviders: [UsageProviderAmount]
     public var fleetDaily: [UsageBucket]
     public var fleetHourly: [UsageBucket]
+    /// Scoped machine ledgers, keyed by machine ID (RN ledger/UsageLedgerScope.tsx:180-210).
+    public var peerLedgers: [String: UsageEnvironmentRecord]
+    /// Fleet readings have no local account actions (RN UsagePeerLimits.tsx:13-15).
+    public var peerLimits: [String: [UsageLimitAccount]]
 
     public init(
         environments: [UsageEnvironmentRecord] = [],
@@ -395,7 +417,9 @@ public struct UsageSnapshot: Sendable, Equatable {
         fleetTotals: UsageTotals? = nil,
         fleetProviders: [UsageProviderAmount] = [],
         fleetDaily: [UsageBucket] = [],
-        fleetHourly: [UsageBucket] = []
+        fleetHourly: [UsageBucket] = [],
+        peerLedgers: [String: UsageEnvironmentRecord] = [:],
+        peerLimits: [String: [UsageLimitAccount]] = [:]
     ) {
         self.environments = environments
         self.peers = peers
@@ -410,6 +434,8 @@ public struct UsageSnapshot: Sendable, Equatable {
         self.fleetProviders = fleetProviders
         self.fleetDaily = fleetDaily
         self.fleetHourly = fleetHourly
+        self.peerLedgers = peerLedgers
+        self.peerLimits = peerLimits
     }
 
     public static let noEnvironments = UsageSnapshot()

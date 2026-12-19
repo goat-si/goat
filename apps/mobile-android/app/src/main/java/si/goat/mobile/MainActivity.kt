@@ -14,6 +14,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
 import si.goat.mobile.navigation.GoatShellViewModel
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.theme.GoatPaletteTheme
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
             ?.also { demoClients.client = it }
         activeCoreClient = demoClient ?: app.coreClient
         val client = activeCoreClient
+        attachSubscriptionUsageWidgetCoordinator(activity = this, coreClient = client)
         // RN opens the launch link once per process (App.tsx:231-257, getInitialURL), not again on recreation.
         if (!shell.launchLinkTaken) {
             shell.launchLinkTaken = true
@@ -72,9 +74,9 @@ class MainActivity : ComponentActivity() {
                     navigation = shell.navigation,
                 )
             }
-            val resolvedPaletteId = GoatThemePalettes.resolve(preferences.themeId).id
+            val resolvedPaletteId = GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id
             when {
-                preferences.isMaterialYouActive(Build.VERSION.SDK_INT) -> {
+                preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT) -> {
                     GoatNativeTheme(
                         darkTheme = darkTheme,
                         dynamicColor = true,

@@ -10,8 +10,8 @@ public struct SettingsPageContext {
     public let identity: GoatAppIdentity
     /// The paired machines as the hub last loaded them (Archived threads' environment menu).
     public let machines: @MainActor () -> [SettingsMachineRecord]
-    /// The pairing lane's fleet sheet (Machines pill, RN FleetSwitcherSheet). Nil until that sheet is mounted.
-    public let onOpenFleet: (@MainActor () -> Void)?
+    /// The pairing lane's fleet sheet (Machines pill, RN FleetSwitcherSheet). Nil: the pill stays a summary.
+    public let fleetSheet: SettingsFleetSheetBuilder?
     /// True when the app navigator presents these pages: its modal layers bring their own NavigationStack, and a
     /// second one nested inside crashes SwiftUI, so Legal then draws without its own.
     public let hostedByNavigator: Bool
@@ -24,7 +24,7 @@ public struct SettingsPageContext {
         preferences: SettingsPreferences,
         identity: GoatAppIdentity,
         machines: @escaping @MainActor () -> [SettingsMachineRecord],
-        onOpenFleet: (@MainActor () -> Void)? = nil,
+        fleetSheet: SettingsFleetSheetBuilder? = nil,
         hostedByNavigator: Bool = false,
         canOpenExternal: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false }
     ) {
@@ -34,7 +34,7 @@ public struct SettingsPageContext {
         self.preferences = preferences
         self.identity = identity
         self.machines = machines
-        self.onOpenFleet = onOpenFleet
+        self.fleetSheet = fleetSheet
     }
 }
 
@@ -99,18 +99,17 @@ extension SettingsPageDestinations {
             .settingsClientStorage: { _, _ in AnyView(SettingsStatefulPage(SettingsClientStorageViewModel(
                 service: LibraryClientStorageService(client: context.client, identity: context.identity)
             )) { SettingsClientStoragePage(model: $0) }) },
-            .settingsEnvironments: { _, open in AnyView(SettingsStatefulPage(SettingsMachinesViewModel(
-                client: GoatCoreMachinesClient(client: context.client), canOpen: context.canOpenExternal,
-                onOpen: open, onOpenFleet: context.onOpenFleet
-            )) { SettingsMachinesPage(model: $0) }) },
-            .settingsEnvironmentDetail: { request, _ in AnyView(SettingsStatefulPage(SettingsMachineDetailViewModel(
-                environmentID: request.params["environmentId"] ?? "", client: GoatCoreMachinesClient(client: context.client)
-            )) { SettingsMachineDetailPage(model: $0) }) },
             .settingsArchive: { _, _ in AnyView(SettingsStatefulPage(SettingsArchivedThreadsViewModel(
                 source: GoatClientArchivedThreadsSource(client: context.client), machines: context.machines()
             )) { SettingsArchivedThreadsPage(model: $0) }) },
             .settingsLegal: { _, _ in AnyView(SettingsLegalModalHost(embedsStack: !context.hostedByNavigator)) },
         ]
+        // GOAT Bot settings ship separately; Channels and Connectors are complete (pass 5/7, PR5a).
+        for (name, builder) in botSettingsBuilders(context) where name == .settingsGoatBot || name == .settingsChannels || name == .settingsConnectors {
+            builders[name] = builder
+        }
+        builders[.settingsEnvironments] = machinesBuilder(context)
+        builders[.settingsEnvironmentDetail] = machineDetailBuilder(context)
         builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {
             SettingsProjectGroupingPage(model: $0, onOpen: open)
         }) }
@@ -126,6 +125,39 @@ extension SettingsPageDestinations {
         )) { SettingsNotificationsPage(model: $0) }) }
         #endif
         return SettingsPageDestinations(builders: builders)
+    }
+
+    /// Paired hosts ("Machines") with its fleet sheet presenter.
+    @MainActor
+    private static func machinesBuilder(_ context: SettingsPageContext) -> Builder {
+        { (_: SettingsRouteRequest, open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> AnyView in
+            let make = { () -> SettingsMachinesPageState in
+                let fleet: SettingsFleetSheetPresenter? = context.fleetSheet == nil ? nil : SettingsFleetSheetPresenter()
+                var openFleet: (@MainActor () -> Void)?
+                if let fleet {
+                    openFleet = { fleet.open() }
+                }
+                let model = SettingsMachinesViewModel(
+                    client: GoatCoreMachinesClient(client: context.client), canOpen: context.canOpenExternal,
+                    onOpen: open, onOpenFleet: openFleet
+                )
+                return SettingsMachinesPageState(model: model, fleet: fleet)
+            }
+            return AnyView(SettingsStatefulPage(make()) { state in
+                SettingsMachinesPage(model: state.model, fleet: state.fleet, fleetSheet: context.fleetSheet)
+            })
+        }
+    }
+
+    /// One machine's detail; Add route opens Add Environment once it is registered.
+    @MainActor
+    private static func machineDetailBuilder(_ context: SettingsPageContext) -> Builder {
+        { (request: SettingsRouteRequest, open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> AnyView in
+            AnyView(SettingsStatefulPage(SettingsMachineDetailViewModel(
+                environmentID: request.params["environmentId"] ?? "", client: GoatCoreMachinesClient(client: context.client),
+                canOpen: context.canOpenExternal, onOpen: open
+            )) { SettingsMachineDetailPage(model: $0) })
+        }
     }
 }
 

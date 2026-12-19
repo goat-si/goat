@@ -6,7 +6,6 @@ final class LibrarySettingsTests: XCTestCase {
     @MainActor
     func testNotificationPrivacyDefaultsToSafeGenericAndAppearanceUpdatesWorkspace() async {
         let client = PreviewGoatCoreClient()
-        let workspace = WorkspaceViewModel(client: client, identity: .preview)
         let libraryVM = LibraryViewModel()
 
         await libraryVM.load(using: client, identity: .preview)
@@ -18,14 +17,10 @@ final class LibrarySettingsTests: XCTestCase {
         await libraryVM.updateNotificationPrivacy(.senderAndTitle, using: client)
         XCTAssertEqual(libraryVM.notificationPrivacy, .senderAndTitle)
 
-        // Appearance update propagates cleanly to WorkspaceViewModel
+        // Appearance update saves (the app root reads the saved appearance from SettingsPreferences).
         let saved = await libraryVM.updateAppearance(.dark, using: client)
         XCTAssertEqual(saved, .dark)
-        if let saved {
-            workspace.applyAppearance(saved)
-        }
-        XCTAssertEqual(workspace.appearancePreference, .dark)
-        XCTAssertEqual(workspace.appearancePreference.colorScheme, .dark)
+        XCTAssertEqual(saved?.colorScheme, .dark)
     }
 
     @MainActor

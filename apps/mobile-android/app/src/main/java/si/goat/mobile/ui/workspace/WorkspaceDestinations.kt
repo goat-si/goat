@@ -5,6 +5,8 @@ import androidx.compose.runtime.remember
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.devicepreview.DevicePreviewDestination
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
+import si.goat.mobile.features.devicepreview.isGoatEntryOnTop
+import si.goat.mobile.features.domainkit.registerGitNotesMediaDestinations
 import si.goat.mobile.features.goatbotfull.registerGoatBot
 import si.goat.mobile.features.newtask.NewTaskDraftDestination
 import si.goat.mobile.features.newtask.registerNewTaskDestinations
@@ -20,6 +22,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.features.newtask.startNewTask
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.pairing.registerPairingDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
@@ -55,6 +58,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             onNavigateBack = { navigator.goBack() },
             draftStore = draftStore,
             isPreviewDemoActive = isPreviewDemoActive,
+            routeEnvironmentId = checkNotNull(route.threadRef).environmentId,
             onOpenPullRequests = GoatRoute.ThreadPullRequests(checkNotNull(route.threadRef))
                 .takeIf { navigator.canDraw(it) }
                 ?.let { sheet -> { navigator.navigate(sheet) } },
@@ -66,6 +70,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     registerPullRequestDestinations(coreClient, draftStore)
     registerSettingsSuite(coreClient) // Wave 12F: Settings list and pages (N3-01)
     registerGoatBot(coreClient) // Wave 12F: GoatBot chat (N2-09)
+    registerGitNotesMediaDestinations(coreClient) // Lane A8: Git sheets, Notes, Media studio
     if (remoteBrowserSource != null) {
         register(GoatRouteName.ThreadBrowserPreview) { route ->
             val browserRoute = route as GoatRoute.ThreadBrowserPreview
@@ -82,10 +87,13 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         register(GoatRouteName.ThreadDevicePreview) { route ->
             val deviceRoute = route as GoatRoute.ThreadDevicePreview
             val navigator = LocalGoatNavigator.current
+            val entryKey = LocalGoatEntryKey.current
             DevicePreviewDestination(
                 threadId = deviceRoute.ref.threadId,
                 source = devicePreviewSource,
                 initialDeviceKey = deviceRoute.deviceKey,
+                // RN useIsFocused (DevicePreviewRouteScreen.tsx:105,132): a sheet or page over the preview unfocuses it.
+                isFocused = isGoatEntryOnTop(navigator.stack, entryKey),
             ) { navigator.goBack() }
         }
     }

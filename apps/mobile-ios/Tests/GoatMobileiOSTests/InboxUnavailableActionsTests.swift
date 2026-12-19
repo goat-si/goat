@@ -16,11 +16,14 @@ final class InboxUnavailableActionsTests: XCTestCase {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
-    /// P4S3-06: no per-question answer call yet, so no option rows, custom answer or Submit answers.
+    /// P4S3-06: the answer controls follow the answer call. The app's routes now provide it
+    /// (answerDecision(decisionID:answers:), #6551); routes without it show no controls and send nothing.
     func testQuestionAnswerControlsNeedTheAnswerCall() async throws {
-        XCTAssertNil(routes.answerUserInput)
+        XCTAssertNotNil(routes.answerUserInput)
         let body = try source("InboxRowBodies.swift")
         XCTAssertTrue(body.contains("let canAnswer = routes.answerUserInput != nil"))
+        var withoutCall = routes
+        withoutCall.answerUserInput = nil
         let model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
         let question = InboxDecisionItem(
             id: "q1", threadID: "t", kind: .userInput, title: "Pick", summary: "", sourceLabel: "m", ageLabel: "now",
@@ -28,7 +31,7 @@ final class InboxUnavailableActionsTests: XCTestCase {
             questions: [InboxQuestion(id: "a", header: "H", question: "Q", options: [InboxQuestionOption(label: "A")])]
         )
         model.questionSelections[InboxViewModel.draftKey(itemID: "q1", questionID: "a")] = ["A"]
-        let sent = await model.submitAnswers(item: question, routes: routes)
+        let sent = await model.submitAnswers(item: question, routes: withoutCall)
         XCTAssertFalse(sent)
         XCTAssertNil(model.itemErrors["q1"], "Nothing to send is not an error the person caused")
     }

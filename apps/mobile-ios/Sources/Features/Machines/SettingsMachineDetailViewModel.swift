@@ -2,9 +2,9 @@ import Foundation
 import Observation
 
 /// Environment detail (SettingsEnvironmentDetailRouteScreen.tsx:68-400).
-/// GOAT version, providers, Computer Use, routes, and direct connection stay hidden:
-/// they need host config this client does not return (the RN blocks render only when that data exists,
-/// SettingsEnvironmentDetailRouteScreen.tsx:375-409 and EnvironmentRoutesSection.tsx:90).
+/// GOAT version, providers, Computer Use and direct connection stay hidden: they need host config this client
+/// does not return (the RN blocks render only when that data exists, SettingsEnvironmentDetailRouteScreen.tsx:375-409).
+/// Routes lists the one saved route the client reports, with Add route (EnvironmentRoutesSection.tsx:131-239).
 @Observable
 @MainActor
 public final class SettingsMachineDetailViewModel {
@@ -14,12 +14,21 @@ public final class SettingsMachineDetailViewModel {
     public private(set) var actionError: String?
 
     @ObservationIgnored private let client: any SettingsMachinesClienting
+    @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
+    @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     private var loaded = false
     private var records: [SettingsMachineRecord] = []
 
-    public init(environmentID: String, client: any SettingsMachinesClienting) {
+    public init(
+        environmentID: String,
+        client: any SettingsMachinesClienting,
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false },
+        onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void = { _ in }
+    ) {
         self.environmentID = environmentID
         self.client = client
+        self.canOpen = canOpen
+        self.onOpen = onOpen
     }
 
     public func load() async {
@@ -41,7 +50,24 @@ public final class SettingsMachineDetailViewModel {
     public var showsGoatVersion: Bool { false }
     public var showsProviders: Bool { false }
     public var showsComputerUse: Bool { false }
-    public var showsRoutes: Bool { false }
+    public var showsRoutes: Bool { machine != nil }
+
+    /// Saved routes (EnvironmentRoutesSection.tsx RouteRow). The client reports one route per machine; it is
+    /// "In use" while the machine is connected. Edit and per-route Remove need more than one route (RN :146, :226).
+    /// The "Your permissions" disclosure needs the session's scopes, which the client does not expose.
+    public var routes: [SettingsMachineRouteRow] {
+        guard let machine, let kind = machine.routeKind else { return [] }
+        return [SettingsMachineRouteRow(kind: kind, hostAddress: machine.hostAddress, inUse: machine.isOnline)]
+    }
+
+    /// Add route opens Add Environment for this machine (SettingsEnvironmentDetailRouteScreen.tsx:364-369).
+    public var showsAddRoute: Bool { machine != nil && canOpen(.settingsEnvironmentNew) }
+    public var addRouteTitle: String { "Add route" }
+
+    public func addRoute() {
+        guard showsAddRoute else { return }
+        onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["routeFor": environmentID]))
+    }
     public var showsDirectConnection: Bool { false }
 
     public var connection: SettingsMachineRowModel? {
@@ -105,5 +131,38 @@ public final class SettingsMachineDetailViewModel {
         } catch {
             actionError = SettingsHostErrorText.message(error)
         }
+    }
+}
+
+/// One saved route (packages/goat2-client/runtime/connection/routes.ts connectionRouteLabel / connectionRouteKind,
+/// EnvironmentRoutesSection.tsx ROUTE_ICONS).
+public struct SettingsMachineRouteRow: Identifiable, Equatable, Sendable {
+    public let label: String
+    public let symbol: String
+    public let address: String?
+    public let inUse: Bool
+    public var id: String { label + (address ?? "") }
+
+    public init(kind: ConnectionRouteKind, hostAddress: String, inUse: Bool) {
+        switch kind {
+        case .directLAN:
+            label = "LAN"
+            symbol = "wifi"
+            address = hostAddress.isEmpty ? nil : hostAddress
+        case .tailscaleDirect:
+            label = "Tailscale"
+            symbol = "point.3.connected.trianglepath.dotted"
+            address = hostAddress.isEmpty ? nil : hostAddress
+        case .penRelay:
+            // A GOAT 2 phone's Pen route has no host name or address (routes.ts:203-205, 239-245).
+            label = "Pen"
+            symbol = "globe"
+            address = nil
+        }
+        self.inUse = inUse
+    }
+
+    public var accessibilityLabel: String {
+        ([label, address, inUse ? "In use" : nil, "Route 1 of 1"] as [String?]).compactMap { $0 }.joined(separator: ", ")
     }
 }

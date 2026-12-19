@@ -105,7 +105,101 @@ public final class MediaStudioSessionCache {
     }
 }
 
+/// Normalized picked photo ready for upload as a Media Studio reference (`MobileMediaPromptCapsule.tsx:76-87`).
+public struct MediaStudioPickedImage: Sendable, Equatable {
+    public let data: Data
+    public let mimeType: String
+    public let previewURL: String?
+
+    public init(data: Data, mimeType: String, previewURL: String? = nil) {
+        self.data = data
+        self.mimeType = mimeType
+        self.previewURL = previewURL
+    }
+}
+
 public extension MediaStudioViewModel {
+    /// Maximum references accepted by the photo picker, matching RN `PROVIDER_SEND_TURN_MAX_ATTACHMENTS`
+    /// in `pickComposerImages` (`apps/mobile/src/lib/composerImages.ts:987,1038`).
+    static let maxPhotoPickerReferences = 100
+
+    /// Remaining slots available for the multi-select photo picker (accounting for in-flight uploads).
+    var remainingPhotoPickerSlots: Int {
+        max(0, Self.maxPhotoPickerReferences - (draft.references.count + reservedReferenceSlots))
+    }
+
+    /// Uploads a batch of picked photos sequentially via `enqueueReferenceUploads`, matching RN `pickPhotos`
+    /// (`MobileMediaPromptCapsule.tsx:76-87`).
+    @discardableResult
+    func uploadReferences(_ pickedImages: [MediaStudioPickedImage]) async -> Bool {
+        let task = enqueueReferenceUploads(pickedImages) { $0 }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// Runs a tracked, cancellable reference-upload batch on `MediaStudioViewModel`, cancelled automatically
+    /// by `dispose()`. Enforces `maxPhotoPickerReferences` per item so early decode/upload failures do not
+    /// starve trailing valid items of remaining slots.
+    @discardableResult
+    func enqueueReferenceUploads<Item: Sendable>(
+        _ items: [Item],
+        resolve: @escaping @Sendable (Item) async throws -> MediaStudioPickedImage?
+    ) -> Task<Bool, Never> {
+        let token = UUID()
+        let task = Task { @MainActor [weak self] () -> Bool in
+            defer { self?.uploadTasks.removeValue(forKey: token) }
+            guard let self, !Task.isCancelled, !self.disposed else { return false }
+            guard !items.isEmpty else { return true }
+            guard self.remainingPhotoPickerSlots > 0 else {
+                self.capsuleHint = "Could not add image"
+                return false
+            }
+
+            var allSucceeded = true
+            for item in items {
+                guard !Task.isCancelled, !self.disposed else { return false }
+                guard self.remainingPhotoPickerSlots > 0 else {
+                    self.capsuleHint = "Could not add image"
+                    allSucceeded = false
+                    break
+                }
+                let picked: MediaStudioPickedImage?
+                do {
+                    picked = try await resolve(item)
+                } catch is CancellationError {
+                    return false
+                } catch {
+                    if !Task.isCancelled && !self.disposed {
+                        self.capsuleHint = "Could not add image"
+                    }
+                    allSucceeded = false
+                    continue
+                }
+                guard !Task.isCancelled, !self.disposed else { return false }
+                guard let picked else {
+                    self.capsuleHint = "Could not add image"
+                    allSucceeded = false
+                    continue
+                }
+                let ok = await self.uploadReference(
+                    data: picked.data,
+                    mimeType: picked.mimeType,
+                    previewURL: picked.previewURL
+                )
+                if !ok {
+                    if Task.isCancelled || self.disposed { return false }
+                    allSucceeded = false
+                }
+            }
+            return allSucceeded
+        }
+        uploadTasks[token] = task
+        return task
+    }
+
     // MARK: - Providers Sheet Mutations
 
     func toggleProvider(_ provider: String, enabled: Bool) async {

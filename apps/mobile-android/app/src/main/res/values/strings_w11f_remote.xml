@@ -18,6 +18,10 @@
     <string name="w11f_device_shut_down">Shut down device</string>
     <string name="w11f_device_connecting">Connecting to device...</string>
     <string name="w11f_device_retry">Retry</string>
+    <string name="w11f_device_retry_host">Retry %1$s</string>
+    <string name="w11f_device_check_tool_versions">Check device tool versions</string>
+    <string name="w11f_device_tool_versions">Device tool versions</string>
+    <string name="w11f_device_reload_stream">Reload stream</string>
     <string name="w11f_remote_computer_use_active">Computer use active</string>
     <string name="w11f_remote_controlling_target">Controlling %1$s</string>
     <string name="w11f_remote_stopping_ellipsis">Stopping…</string>

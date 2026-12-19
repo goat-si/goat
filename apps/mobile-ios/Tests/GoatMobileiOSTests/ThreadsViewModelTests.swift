@@ -9,9 +9,8 @@ final class ThreadsViewModelTests: XCTestCase {
     private let destinations = ThreadsTabDestinations(openMachines: {}, addConnection: {})
 
     private func row(_ id: String, client: PreviewGoatCoreClient, vm: ThreadsViewModel) async throws -> ThreadListRowModel {
-        let snapshot = try await client.loadWorkspaceSnapshot()
-        await vm.loadOlderThreads(snapshot: snapshot, client: client)
-        let threads = vm.allThreads(snapshot: snapshot)
+        await F.loadHostPage(vm, client)
+        let threads = vm.listedThreads(snapshot: nil)
         await vm.loadLifecycle(threads: threads, client: client)
         for shelf in ThreadListShelf.allCases { vm.toggleShelf(shelf) }
         return try XCTUnwrap(vm.layout(threads: threads, selectedThreadID: nil).rows.first { $0.id == id })
@@ -67,10 +66,19 @@ final class ThreadsViewModelTests: XCTestCase {
     /// U1-11: with Terminals on, RN's dock pill is New terminal (`WorkspaceMuseDock.tsx:149-168`).
     func testDockComposeOpensNewTerminalWhileTerminalsAreShown() {
         let vm = F.viewModel()
-        XCTAssertEqual(vm.composeTarget(terminalRouteAvailable: true), .newThread)
+        XCTAssertEqual(vm.composeTarget(terminalRouteAvailable: true, newTerminalAvailable: true), .newThread)
         vm.toggleTerminals()
-        XCTAssertEqual(vm.composeTarget(terminalRouteAvailable: true), .newTerminal)
-        XCTAssertEqual(vm.composeTarget(terminalRouteAvailable: false), .newThread, "no roster without the route")
+        XCTAssertEqual(vm.composeTarget(terminalRouteAvailable: true, newTerminalAvailable: true), .newTerminal)
+        XCTAssertEqual(vm.composeTarget(terminalRouteAvailable: false, newTerminalAvailable: true), .newThread,
+                       "no roster without the route")
+    }
+
+    /// P7T2b-05: RN's dock is New terminal only with a terminal launcher (`terminalComposer` needs `onNewTerminal`,
+    /// `WorkspaceMuseDock.tsx:149-152`); without one the tap starts New thread, never a no-op.
+    func testDockComposeStaysNewThreadWithoutATerminalLauncher() {
+        let vm = F.viewModel()
+        vm.toggleTerminals()
+        XCTAssertEqual(vm.composeTarget(terminalRouteAvailable: true, newTerminalAvailable: false), .newThread)
     }
 
     func testRenameRejectsEmptyAndRenamesThroughTheClient() async throws {
@@ -171,18 +179,20 @@ final class ThreadsViewModelTests: XCTestCase {
         XCTAssertFalse(vm.lifecycle.calls.isEmpty)
     }
 
-    func testAFailedOlderPageStaysRetryable() async throws {
+    func testAFailedHostPageStaysRetryable() async throws {
         let client = PreviewGoatCoreClient()
         let vm = F.viewModel()
-        let snapshot = try await client.loadWorkspaceSnapshot()
         client.forcedError = .rpcFailure(message: "offline")
-        await vm.loadOlderThreads(snapshot: snapshot, client: client)
-        XCTAssertTrue(vm.olderLoadFailed)
-        XCTAssertTrue(vm.hasOlderThreads(snapshot: snapshot))
+        await F.loadHostPage(vm, client)
+        XCTAssertTrue(vm.pager.failed)
+        XCTAssertTrue(vm.listedThreads(snapshot: nil).isEmpty, "no fallback list without the host")
+        let token = vm.reloadToken
+        vm.showMore()
+        XCTAssertEqual(vm.reloadToken, token + 1, "Retry asks the host again")
         client.forcedError = nil
-        await vm.loadOlderThreads(snapshot: snapshot, client: client)
-        XCTAssertFalse(vm.olderLoadFailed)
-        XCTAssertFalse(vm.olderThreads.isEmpty)
+        await F.loadHostPage(vm, client)
+        XCTAssertFalse(vm.pager.failed)
+        XCTAssertFalse(vm.listedThreads(snapshot: nil).isEmpty)
     }
 
     func testNextSnoozeWakeIsTheEarliestPendingOne() async throws {
@@ -190,7 +200,7 @@ final class ThreadsViewModelTests: XCTestCase {
         let vm = ThreadsViewModel(preferences: F.viewModel().preferences, tabFilter: ThreadsTabFilterStore(),
                                   effects: ThreadsPlatformEffects(copy: { _ in }, lightImpact: {}))
         _ = try await row("thr-page2-markdown", client: client, vm: vm)
-        let wake = try XCTUnwrap(vm.nextSnoozeWake(threads: vm.olderThreads))
+        let wake = try XCTUnwrap(vm.nextSnoozeWake(threads: vm.listedThreads(snapshot: nil)))
         XCTAssertGreaterThan(wake, Date())
         let tick = vm.clockTick
         vm.snoozeWakeReached()
@@ -201,7 +211,7 @@ final class ThreadsViewModelTests: XCTestCase {
         var copied: [String] = []
         let vm = F.viewModel(copied: { copied.append($0) })
         let thread = ThreadSummary(id: "t1", title: "Fix [login]\nflow", projectName: "goat", machineName: "m",
-                                   previewText: "", updatedRelativeLabel: "1m", runState: .idle, unreadCount: 0, isPinned: false)
+                                   previewText: "", runState: .idle, unreadCount: 0, isPinned: false)
         let model = ThreadListRowModel(thread: thread, lifecycle: ThreadListLifecycle(), variant: .card, snoozed: false,
                                        pinned: false, canMoveUp: false, canMoveDown: false)
         await vm.perform(.copyThread, on: model, client: PreviewGoatCoreClient(), destinations: destinations, refresh: {})

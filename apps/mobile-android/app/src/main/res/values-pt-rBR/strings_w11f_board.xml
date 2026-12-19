@@ -51,4 +51,8 @@
     <string name="w11f_board_handoff_details">Detalhes da transferência</string>
     <string name="w11f_board_open_thread">Abrir thread</string>
     <string name="w11f_board_back">Voltar</string>
+    <string name="w11f_board_manage_live_work">Gerenciar trabalho em andamento</string>
+    <string name="w11f_board_stop">Parar</string>
+    <string name="w11f_board_force_stop">Forçar parada</string>
+    <string name="w11f_board_dismiss">Dispensar</string>
 </resources>

@@ -18,6 +18,10 @@
     <string name="w11f_device_shut_down">Выключить устройство</string>
     <string name="w11f_device_connecting">Подключение к устройству...</string>
     <string name="w11f_device_retry">Повторить</string>
+    <string name="w11f_device_retry_host">Повторить %1$s</string>
+    <string name="w11f_device_check_tool_versions">Проверить версии инструментов устройства</string>
+    <string name="w11f_device_tool_versions">Версии инструментов устройства</string>
+    <string name="w11f_device_reload_stream">Перезагрузить поток</string>
     <string name="w11f_remote_computer_use_active">Управление компьютером активно</string>
     <string name="w11f_remote_controlling_target">Управление: %1$s</string>
     <string name="w11f_remote_stopping_ellipsis">Остановка…</string>

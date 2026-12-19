@@ -65,6 +65,9 @@ public struct FleetUIState: Sendable, Equatable, Codable {
 @MainActor
 public final class FleetUIStore {
     public private(set) var state: FleetUIState
+    /// +1 whenever the shared selection changes, so a Library-only pick lasts only until the next shared
+    /// selection (RN fleetUi.selectionRevision, fleetModel.ts:636-644). In memory only, like RN.
+    public private(set) var selectionRevision: UInt64 = 0
     @ObservationIgnored private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {
@@ -90,6 +93,7 @@ public final class FleetUIStore {
 
     private func apply(_ next: FleetUIState) {
         guard next != state else { return }
+        if next.selectedEnvironmentId != state.selectedEnvironmentId { selectionRevision &+= 1 }
         state = next
         if let data = try? JSONEncoder().encode(next) {
             defaults.set(String(decoding: data, as: UTF8.self), forKey: FleetModel.storageKey)
@@ -134,5 +138,18 @@ extension FleetUIStore {
         }
         select(environmentId)
         return environmentId.map(MachinesSheetPick.shared) ?? .allMachines
+    }
+}
+
+/// What Library reads as the shared selection: the Machines sheet's choice and its revision, not the
+/// workspace's active machine (RN LibraryTabScreen.tsx:154-185; nil = All machines).
+@MainActor
+public struct LibrarySharedSelection {
+    public let id: String?
+    public let revision: UInt64
+
+    public init(workspace: WorkspaceViewModel) {
+        id = workspace.fleetUI.selectedEnvironmentId
+        revision = workspace.fleetUI.selectionRevision
     }
 }

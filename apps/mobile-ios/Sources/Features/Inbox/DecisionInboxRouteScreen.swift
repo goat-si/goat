@@ -122,9 +122,14 @@ public struct DecisionInboxRouteScreen: View {
     }
 
     private var pairMachine: (() -> Void)? {
-        let navigator = workspace.navigator
+        Self.pairMachine(workspace.navigator)
+    }
+
+    /// P7T1a-08: RN pushes Add Environment with intent hub over the decision history
+    /// (SettingsDecisionInboxRouteScreen.tsx:87, `navigate("SettingsEnvironmentNew", { intent: "hub" })`).
+    static func pairMachine(_ navigator: GoatNavigator) -> (() -> Void)? {
         guard navigator.canOpen(.settingsEnvironmentNew),
-              let route = GoatRoute.settingsPageRoute(.settingsEnvironmentNew) else { return nil }
-        return { navigator.openSettings(route) }
+              let route = GoatRoute.settingsPageRoute(.settingsEnvironmentNew, GoatRouteParams(["intent": "hub"])) else { return nil }
+        return { navigator.navigate(route) }
     }
 }
