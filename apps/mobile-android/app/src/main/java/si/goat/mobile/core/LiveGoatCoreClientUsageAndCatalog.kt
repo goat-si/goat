@@ -453,7 +453,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             "low" -> "low"
             "medium", "med" -> "medium"
             "high" -> "high"
-            "max", "xhigh" -> "max"
+            "xhigh" -> "xhigh"
+            "max" -> "max"
             else -> null
         }
 

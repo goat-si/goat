@@ -218,6 +218,14 @@ internal class LiveGoatCoreClientPairing(
         return qr.direct.firstOrNull()?.takeIf { it.isNotBlank() } ?: qr.nodeId.takeIf { it.isNotBlank() }
     }
 
+    fun inspectPenInviteNodeId(rawPayload: String): String? {
+        val compiledRelays = runCatching { bridge.compiledRelays() }
+            .getOrDefault(penChannel.compiledDefaultRelays())
+        val parsed = PairingLinkParser.parse(rawPayload, compiledRelays, clockMs() / 1000L)
+        val qr = ((parsed as? PairingParseResult.Valid)?.payload as? ParsedPairingPayload.PenQr)?.qr ?: return null
+        return qr.nodeId.takeIf { it.isNotBlank() }
+    }
+
     suspend fun runPenPairingForHost(
         rawPayload: String,
         onView: (PenPairingView) -> Unit,

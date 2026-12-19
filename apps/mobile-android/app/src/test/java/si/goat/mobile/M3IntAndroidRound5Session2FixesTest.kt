@@ -159,6 +159,9 @@ class M3IntAndroidRound5Session2FixesTest {
             ),
             attemptLines.take(3),
         )
+        // Stop backoff timer before exiting runTest so advanceUntilIdle teardown does not loop.
+        client.disconnectHost("env-demo")
+        runCurrent()
     }
 
     @Test
@@ -252,14 +255,14 @@ class M3IntAndroidRound5Session2FixesTest {
         runCurrent()
         assertFalse("run.finished on epoch 2 must clear isStreaming", threadFlow.value!!.isStreaming)
 
-        // Blank isFinal delta also clears isStreaming.
+        // Blank isFinal delta (with empty delta buffer + empty activeMarkdown) also clears isStreaming.
         bridge.emitChange(
             NativeClientChange(
                 kind = NativeChangeKind.VISIBLE_THREAD_DELTA,
                 environmentId = "env-demo",
                 threadId = "thr-r2",
                 itemId = "stream-3",
-                text = "chunk",
+                text = "",
                 isFinal = false,
                 revision = 24L,
             ),
@@ -319,6 +322,26 @@ class M3IntAndroidRound5Session2FixesTest {
         )
         assertEquals(CoreActionResult.Accepted, client.pairingHost.cancelAccountSignIn())
         assertNull(client.pairingHost.accountSession.value.error)
+
+        // Verify CutoverGatedGoatCoreClient forwards beginAccountSignIn/cancelAccountSignIn in real APKs.
+        val gated = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            cutoverState = MutableStateFlow(CutoverMigrationState.NoLegacyData),
+            underlyingProvider = { client },
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+        runCurrent()
+        val gatedRes = gated.pairingHost.beginAccountSignIn()
+        runCurrent()
+        assertTrue(gatedRes is CoreActionResult.Unavailable)
+        assertFalse(
+            "CutoverGatedGoatCoreClient must forward beginAccountSignIn and surface error on accountSession",
+            gated.pairingHost.accountSession.value.error.isNullOrBlank(),
+        )
+        assertEquals(CoreActionResult.Accepted, gated.pairingHost.cancelAccountSignIn())
+        runCurrent()
+        assertNull(gated.pairingHost.accountSession.value.error)
 
         // N11-207: verifyPenRoute rejects QR from a different nodeId and accepts the matching machine.
         val sameQr = buildPenQrV2Link(seed = 1)
@@ -438,7 +461,7 @@ class M3IntAndroidRound5Session2FixesTest {
 
         val widgetSnap = buildWidgetSnapshot(environments = data.environments, nowEpochMs = 1_766_112_510_000L)
         assertNotNull("Home-screen widget must show paired provider state, not unpaired", widgetSnap.providers)
-        assertTrue(widgetSnap.providers!!.any { it.provider == UsageProviderKind.CLAUDE })
+        assertTrue(widgetSnap.providers!!.any { it.name == UsageProviderKind.CLAUDE.widgetLabel })
     }
 
     @Test
@@ -507,9 +530,10 @@ class M3IntAndroidRound5Session2FixesTest {
         bridge: FakeNativeClientBridge,
         dispatcher: TestDispatcher,
     ): LiveGoatCoreClient {
-        bridge.pairPollResponses.add(
+        bridge.pairPollResponses.addLast(
             PenPairingHttpResponse(200, """{"deviceId":"dev-1","environmentId":"env-demo","label":"Demo Mac"}"""),
         )
+        if (bridge.rpcResponder == null) bridge.rpcResponder = { true to "{}" }
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV,
             bridge = bridge,
@@ -517,7 +541,7 @@ class M3IntAndroidRound5Session2FixesTest {
             ioDispatcher = dispatcher,
             clockMs = { 1_766_112_510_000L },
         )
-        client.pairingHost.runPenPairing(PenPairingRequest.Payload(buildPenQrV2Link(seed = 1))) {}
+        assertEquals(CoreActionResult.Accepted, client.submitPairingLink(buildPenQrV2Link(seed = 1)))
         bridge.emitChange(
             NativeClientChange(
                 kind = NativeChangeKind.SOCKET_STATE_CHANGED,
@@ -534,15 +558,24 @@ class M3IntAndroidRound5Session2FixesTest {
 
     private fun buildPenQrV2Link(seed: Int): String {
         val out = ByteArrayOutputStream()
-        val nodeId = ByteArray(16) { (seed + it).toByte() }
-        val pub = ByteArray(32) { (seed + 0x20 + it).toByte() }
-        val psk = ByteArray(32) { (seed + 0x40 + it).toByte() }
-        out.write(2); out.write(0); out.write(nodeId); out.write(pub); out.write(psk)
-        val relay = "https://relay.goat.dev".toByteArray(StandardCharsets.UTF_8)
-        out.write(1); out.write(relay.size and 0xFF); out.write(relay)
-        val direct = "192.168.1.44:7843".toByteArray(StandardCharsets.UTF_8)
-        out.write(1); out.write(direct.size and 0xFF); out.write(direct)
-        val token = PairingLinkParser.encodeBase64Url(out.toByteArray())
-        return "goat2-native-dev://pair?pen=$token"
+        out.write(2)
+        out.write(ByteArray(16) { (seed + it).toByte() })
+        out.write(ByteArray(32) { (seed + 16 + it).toByte() })
+        out.write(ByteArray(32) { (seed + 48 + it).toByte() })
+        val expiresAt = 1_766_112_510L + 600L
+        out.write(((expiresAt ushr 24) and 0xFF).toInt())
+        out.write(((expiresAt ushr 16) and 0xFF).toInt())
+        out.write(((expiresAt ushr 8) and 0xFF).toInt())
+        out.write((expiresAt and 0xFF).toInt())
+        val relay = "wss://158-180-76-7.sslip.io".toByteArray(StandardCharsets.US_ASCII)
+        out.write(1)
+        out.write(relay.size)
+        out.write(relay)
+        out.write(1)
+        out.write(4)
+        out.write(byteArrayOf(100, 64, 1, (seed and 0xFF).toByte()))
+        out.write((47021 ushr 8) and 0xFF)
+        out.write(47021 and 0xFF)
+        return "goat2-dev://pair?pen=${PairingLinkParser.encodeBase64Url(out.toByteArray())}"
     }
 }

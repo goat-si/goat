@@ -13,7 +13,6 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.LiveGoatCoreClientPairing
-import si.goat.mobile.core.PairingLinkParser
 import si.goat.mobile.core.WorkspaceSnapshot
 
 /**
@@ -114,11 +113,8 @@ internal class LivePairingHost(
             ?.nodeId
             ?: target
         val resolvedNodeId = when {
-            !payload.isNullOrBlank() -> {
-                val parsed = PairingLinkParser.parse(payload)
-                    ?: return "This QR code is not a valid Pen pairing invite."
-                parsed.nodeId
-            }
+            !payload.isNullOrBlank() -> pairingController.inspectPenInviteNodeId(payload)
+                ?: return "This QR code is not a valid Pen pairing invite."
             !resumeNodeId.isNullOrBlank() -> resumeNodeId.trim()
             else -> return null
         }

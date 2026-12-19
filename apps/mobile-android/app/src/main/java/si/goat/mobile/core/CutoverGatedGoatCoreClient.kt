@@ -179,6 +179,21 @@ class CutoverGatedGoatCoreClient(
 
         override suspend fun setPullRequestRouting(environmentId: String, routing: PullRequestRouting): CoreActionResult =
             gatedAction { it.pairingHost.setPullRequestRouting(environmentId, routing) }
+
+        override suspend fun beginAccountSignIn(): CoreActionResult =
+            gatedAction { it.pairingHost.beginAccountSignIn() }
+
+        override suspend fun continueAccountSignIn(): CoreActionResult =
+            gatedAction { it.pairingHost.continueAccountSignIn() }
+
+        override suspend fun cancelAccountSignIn(): CoreActionResult =
+            gatedAction { it.pairingHost.cancelAccountSignIn() }
+
+        override suspend fun connectAccountMachine(nodeId: String): CoreActionResult =
+            gatedAction { it.pairingHost.connectAccountMachine(nodeId) }
+
+        override suspend fun signOutAccount(): CoreActionResult =
+            gatedAction { it.pairingHost.signOutAccount() }
     }
 
     override val workspace: StateFlow<WorkspaceSnapshot> = combine(cutoverState, resolvedClientFlow) { state, client ->
