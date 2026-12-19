@@ -62,3 +62,26 @@ Checks on the merged head (trunk `5c9f9d827f`): `swift build --build-tests -Xswi
 NOT RUN: iPad; keyboard plus pending-card position (waits on the composer lane's #6702); live host producers
 for agents and background work (`LiveGoatCoreClient` from #6568 does not implement them and
 `DeferredLiveGoatCoreClient` does not forward them).
+
+## Pass 13 and 14 rows (branch goat2_nt_ios_s6l_pass13)
+
+- P13G-01: Background work rows open a thread only for subagents (RN `threadExecution.ts:814`), play the selection
+  haptic, read as one VoiceOver stop, and check the route by name in render and the exact route on tap (P14C-03).
+- P13G-02: the background label measures against the 760 pt chat column (RN `layout.ts:34`).
+- P13G-04/-05: the toast's spinner is not a VoiceOver stop, Close is RN's 48 pt `IconButton`, the toast mounts on the
+  screen column and comes first in VoiceOver order, and Open PR opens the URL outside the app without an in-app route.
+- P14B-05: Link, Unlink and Watch PR change the Git status revision; Commit, Push, Pull, the header quick actions,
+  the confirmation and the branch and worktree actions already did.
+- P14C-01: closed on #6719 (`8b6d56aca5`). P14C-02: Queue, previews and side chat open on the resolved machine.
+- P14C-04: an agent row without a model reads "Not reported" (RN `subagentDisplay.ts:79-83`); a failed detail is
+  the adaptive rose.
+- P12A-08: Agents child open plays the selection haptic; a loaded empty thread is ready (RN
+  `threadContentPresentation.ts:22-25`). Still open: the iPad thread inspector (shell lane).
+- Keeper walk of #6719: (1) the toast is reachable by VoiceOver on M3-A (`ThreadGitToastAccessibilityTests`, passes
+  with the toast on the feed or on the column, so it guards the route rather than proving a fix) and a tap on Open PR
+  opens the pull request; Phone Use's `observe()` omits the toast over a scrolled feed (backlog P2). (2) RN dismisses
+  a success toast after 5 s even with Open PR (`use-vcs-action-state.ts:28,55-60`); native matches. (3) Demo agents
+  open their own child threads with their own feed and no agents; the device and browser counts follow every thread
+  by the Live Surfaces lane's design. (4) A background Stop interrupts the demo's working agents in the open list.
+
+NOT RUN: iPad; live host; the band move (waits on #6702).
