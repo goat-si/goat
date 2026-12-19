@@ -65,6 +65,8 @@ extension PreviewGoatCoreClient {
         _ = try await stopThreadRun(threadID: threadID)
         try await previewDemoPause(.seconds(1.5))
         backgroundWork.stop(threadID, update: .init(items: [], parentBusy: false, canOperateThread: true))
+        // The host interrupts the turn's agents with it, so an open Agents list stops showing them as working.
+        agentChildren.publish(previewAgentRoster(environmentID: environmentID, threadID: threadID), for: threadID)
     }
 
     /// A pause only in the demo launch; tests and previews run without the launch argument and return at once.

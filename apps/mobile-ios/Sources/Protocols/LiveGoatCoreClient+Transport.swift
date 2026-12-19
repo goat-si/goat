@@ -125,7 +125,7 @@ extension LiveGoatCoreClient {
     }
 
     func emitInitialHostSubscriptions(environmentID: String, socketID: String) {
-        for topic in ["subscribe_cards", "subscribe_projects", "subscribe_providers", "subscribe_inbox", "subscribe_fleet", "subscribe_host_status"] {
+        for topic in ["subscribe_cards", "subscribe_projects", "subscribe_providers", "subscribe_inbox", "subscribe_fleet", "subscribe_host_status", "subscribe_settings"] {
             try? bridge.subscribeTopic(
                 socketID: socketID,
                 environmentID: environmentID,
@@ -183,6 +183,11 @@ extension LiveGoatCoreClient {
     }
 
     private func refreshBotsAsync(environmentID: String) {
+        let gen = lock.withLock { () -> UInt64 in
+            let next = (botsCacheGenerationByEnv[environmentID] ?? 0) &+ 1
+            botsCacheGenerationByEnv[environmentID] = next
+            return next
+        }
         Task { [weak self] in
             guard let self else { return }
             if let raw = try? await self.performCanonicalRPC(
@@ -191,8 +196,14 @@ extension LiveGoatCoreClient {
                 paramsJSON: "{}",
                 clientRequestID: UUID().uuidString
             ) {
-                self.lock.withLock { self.cachedBotsRawJSONByEnv[environmentID] = raw }
-                self.notifyWorkspaceChanged()
+                let applied = self.lock.withLock { () -> Bool in
+                    guard self.botsCacheGenerationByEnv[environmentID] == gen else { return false }
+                    self.cachedBotsRawJSONByEnv[environmentID] = raw
+                    return true
+                }
+                if applied {
+                    self.notifyWorkspaceChanged()
+                }
             }
         }
     }

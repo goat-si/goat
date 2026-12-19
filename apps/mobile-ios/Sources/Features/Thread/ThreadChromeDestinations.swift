@@ -42,7 +42,7 @@ public struct ThreadChromeDestinations {
     public var openChangeRequestInProject: ((_ url: String, _ projectId: String) -> Bool)?
     /// Opens another thread on this thread's machine, e.g. the side chat a /side or /btw command started
     /// (RN `useSideChatCommand.ts` opens `{ environmentId: thread.environmentId, threadId }` with `useOpenLinkedThread`).
-    public var openThread: ((_ threadId: String) -> Void)?
+    public var openThread: ((_ threadId: String, _ environmentID: String) -> Void)?
     /// The floating working control's segments (device, browser, agents, queue).
     public var floating = ThreadFloatingControlDestinations()
 
@@ -68,7 +68,7 @@ public struct ThreadChromeDestinations {
         startNewTask: (() -> Void)? = nil,
         openHistorySearch: ((String) -> Void)? = nil,
         openChangeRequestInProject: ((_ url: String, _ projectId: String) -> Bool)? = nil,
-        openThread: ((_ threadId: String) -> Void)? = nil
+        openThread: ((_ threadId: String, _ environmentID: String) -> Void)? = nil
     ) {
         self.openReview = openReview
         self.openGitOverview = openGitOverview
