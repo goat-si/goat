@@ -271,3 +271,10 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   Bots contact-sheet task passed 1 test with no skips and generated 18 inspected images.
   NOT RUN: the opt-in Wave12G render, emulator/device UI (worker brief forbids it), live-host
   behavior (unbound client) and independent review (lead owns it).
+- 2026-12-19: trunk advanced during verification; merged `d8123ac490` in `6f6f05bc65`,
+  preserving its shared component changes. The locked full gate exited 0: Debug and Release
+  each reported 756 tests, 0 failures, 0 errors and 1 existing opt-in Wave12G skip; Debug
+  assembly succeeded. `:app:contactSheetPreviewDebug --tests
+  si.goat.mobile.contactsheet.BotsContactSheetTest` passed 1 test with no skips, and all 18
+  regenerated Light/Dark in-shell images were inspected. Changed Kotlin files peak at 571 lines.
+  NOT RUN: the opt-in Wave12G render, emulator/device UI, live host, and independent review.
