@@ -210,6 +210,62 @@ struct SettingsProjectOverviewTests {
         #expect(readUnloadedListedThreadCount(members: [member], threads: loadedThreads, olderSettledByEnvironment: exactTotals) == .known(3))
     }
 
+    @Test func removalCountExcludesSubagentsAndNonSettledOldThreadsAndUsesUnknownWordingWhenMissing() {
+        let member = SettingsProjectOverviewMember(
+            projectID: "p1", environmentID: "studio", title: "goat", hasCustomTitle: false,
+            workspaceRoot: "/src/goat"
+        )
+        let env = SettingsProjectOverviewEnvironment(
+            id: "studio", label: "Studio", displayURL: nil,
+            isConnected: true, canOperate: true, canReadFilesystem: true, canWriteSettings: true,
+            supportsProjectOrganization: true, supportsProjectSettingsOverrides: true,
+            defaultProjectScripts: [], projectSettingsFolded: true
+        )
+        let oneUnloaded = [
+            "studio": SettingsProjectOlderSettledState(
+                environmentID: "studio", beforeMs: 1_000,
+                countsByProjectID: ["p1": 1], sideChatCountsByProjectID: ["p1": 0]
+            )
+        ]
+
+        // Reviewer's example: 1 unloaded top-level thread + 1 loaded old subagent => expect 1 (not 0).
+        let oldSubagent = SettingsProjectOverviewThread(
+            environmentID: "studio", projectID: "p1", isSubagent: true, isSideChat: false, settledAtMs: 500
+        )
+        let subagentUnloaded = readUnloadedListedThreadCount(
+            members: [member], threads: [oldSubagent], olderSettledByEnvironment: oneUnloaded
+        )
+        #expect(subagentUnloaded == .known(1))
+        let subagentPlan = SettingsProjectOverviewRemovalPlanner.plan(
+            members: [member], environments: [env], groupMemberCount: 1, hasOtherMembers: false,
+            displayName: "goat", threads: [oldSubagent], unloadedThreadCount: subagentUnloaded
+        )
+        #expect(subagentPlan.threadCount == 1)
+        #expect(subagentPlan.confirmationMessage.hasPrefix("Remove project \"goat\" and delete its 1 thread?"))
+
+        // Non-settled old thread (settledAtMs < beforeMs, without settledOverride == "settled") is not subtracted.
+        let nonSettledOldThread = SettingsProjectOverviewThread(
+            environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: false, settledAtMs: 500
+        )
+        let nonSettledUnloaded = readUnloadedListedThreadCount(
+            members: [member], threads: [nonSettledOldThread], olderSettledByEnvironment: oneUnloaded
+        )
+        #expect(nonSettledUnloaded == .known(1))
+
+        // Unknown-count wording when the host gives no older-settled count.
+        let missingCount = readUnloadedListedThreadCount(
+            members: [member], threads: [], olderSettledByEnvironment: nil
+        )
+        #expect(missingCount == .unknown)
+        let missingPlan = SettingsProjectOverviewRemovalPlanner.plan(
+            members: [member], environments: [env], groupMemberCount: 1, hasOtherMembers: false,
+            displayName: "goat", threads: [], unloadedThreadCount: missingCount
+        )
+        #expect(missingPlan.threadCount == nil)
+        #expect(missingPlan.confirmationMessage.hasPrefix("Remove project \"goat\" and delete its threads?"))
+        #expect(missingPlan.confirmationMessage.contains("Those threads and any archived threads are deleted from GOAT. Provider sessions are kept."))
+    }
+
     @Test func scriptConfigurationAndMenuLabelMatchRNProjectScripts() {
         let setup = SettingsProjectActionScript(
             id: "s1", name: "Bootstrap", command: "pnpm install", icon: "play",
