@@ -286,10 +286,11 @@ internal class WorkspaceShellScenarios(
         // Library is the demo tab whose list is taller than the window.
         ui.click("Library")
         fun descendants(node: SemanticsNode): List<SemanticsNode> = node.children.flatMap { listOf(it) + descendants(it) }
-        fun libraryList() = scrollables().single { list -> descendants(list).any { node -> ui.labelsOf(node).any { it == "Workspace library" } } }
-        libraryList().config[SemanticsActions.ScrollBy].action!!.invoke(0f, 100_000f)
+        // The Library list, found by its first section title before scrolling moves that title out of the list.
+        val listId = scrollables().single { list -> descendants(list).any { node -> ui.labelsOf(node).any { it == "Workspace library" } } }.id
+        scrollables().single { it.id == listId }.config[SemanticsActions.ScrollBy].action!!.invoke(0f, 100_000f)
         ui.settle()
-        val list = libraryList()
+        val list = scrollables().single { it.id == listId }
         val lastBottom = descendants(list).maxOf { it.boundsInRoot.bottom }
         val dockTop = ui.topOf("Bots")
         assertTrue(
