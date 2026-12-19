@@ -26,6 +26,38 @@ val hasReleaseSigning = releaseKeystorePath != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
 
+val includeSharedNativeLibs = providers
+    .gradleProperty("goatIncludeSharedNativeLibs")
+    .map(String::toBoolean)
+    .orElse(false)
+    .get()
+
+// Native UniFFI Kotlin bindings & .so locations (used directly when standalone, or via
+// `:goat-pen-core` when `-PgoatIncludeSharedNativeLibs=true` to avoid duplicate classes).
+val repoRootDir = rootDir.parentFile?.parentFile
+val goatPenRsModuleDir = repoRootDir?.let { File(it, "apps/mobile/modules/goat-pen-rs") }
+val configuredBindingsDir = readConfigValue("goatPenRsBindingsDir", "GOAT_PEN_RS_BINDINGS_DIR")
+    ?.let { File(it) }
+    ?: listOfNotNull(
+        goatPenRsModuleDir?.let { File(it, "android/bindings") },
+        goatPenRsModuleDir?.let { File(it, "generated") },
+    ).firstOrNull { File(it, "expo/modules/goatpenrs/core/goat_client_core.kt").isFile }
+val configuredJniLibsDir = readConfigValue("goatPenRsJniLibsDir", "GOAT_PEN_RS_JNILIBS_DIR")
+    ?.let { File(it) }
+    ?: goatPenRsModuleDir?.let { File(it, "android/src/main/jniLibs") }
+val hasStandaloneUniFfiBindings = configuredBindingsDir != null &&
+    File(configuredBindingsDir, "expo/modules/goatpenrs/core/goat_client_core.kt").isFile
+
+// Emulator + physical device ABI matrix: `x86_64` is required for the `goat-dev` Android
+// emulator alongside `arm64-v8a` for physical devices.
+val configuredNativeAbis = readConfigValue("goatPenRsAbis", "GOAT_PEN_RS_ANDROID_ABIS")
+    ?.split(",")
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+val defaultRequiredNativeAbis = listOf("arm64-v8a", "x86_64")
+val requiredNativeAbis = configuredNativeAbis?.takeIf { it.isNotEmpty() }
+    ?: defaultRequiredNativeAbis
+
 // RN Dev client (`apps/mobile`, expo-template-bare-minimum@58.0.40) signs debug APKs with its own
 // `android/app/debug.keystore` (alias `androiddebugkey`, SHA-1 5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`),
 // NOT the machine-local `~/.android/debug.keystore` used by AGP's default debug signingConfig.
@@ -56,18 +88,41 @@ val devCutoverDebugKeyPassword = readConfigValue(
 
 android {
     namespace = "si.goat.mobile"
-    compileSdk = 35
+    compileSdk = 36
+    ndkVersion = rootProject.extra["ndkVersion"] as String
 
     defaultConfig {
         applicationId = "si.goat.goat2.native"
         minSdk = 24
-        targetSdk = 35
+        targetSdk = 36
         versionCode = configuredVersionCode
         versionName = configuredVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+        if (!configuredNativeAbis.isNullOrEmpty()) {
+            ndk {
+                abiFilters += configuredNativeAbis
+            }
+        }
+    }
+
+    val hasSharedPenCoreModule = rootProject.findProject(":goat-pen-core") != null
+
+    sourceSets {
+        getByName("main") {
+            // Gate standalone UniFFI sources on `:goat-pen-core` absence so `:app` and
+            // `:goat-pen-core` never compile duplicate `expo.modules.goatpenrs.core.*` classes.
+            if (!hasSharedPenCoreModule) {
+                if (hasStandaloneUniFfiBindings) {
+                    java.srcDir(configuredBindingsDir!!)
+                }
+                if (configuredJniLibsDir != null && configuredJniLibsDir.isDirectory) {
+                    jniLibs.srcDir(configuredJniLibsDir)
+                }
+            }
         }
     }
 
@@ -199,12 +254,25 @@ dependencies {
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.security.crypto)
+    implementation(libs.androidx.biometric)
     // Fold and hinge posture for the adaptive workspace (ui/adaptive/WindowFoldObserver.kt only).
     implementation(libs.androidx.window)
     implementation(libs.kotlinx.coroutines.android)
 
     // Pinned 16 KB page-aligned JNA runtime required for UniFFI Rust bindings (M1-INT).
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+
+    if (includeSharedNativeLibs) {
+        if (findProject(":goat-platform-core") != null) {
+            implementation(project(":goat-platform-core"))
+        }
+        if (findProject(":goat-thread-feed-core") != null) {
+            implementation(project(":goat-thread-feed-core"))
+        }
+        if (findProject(":goat-pen-core") != null) {
+            implementation(project(":goat-pen-core"))
+        }
+    }
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
@@ -220,6 +288,45 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.kotlinx.coroutines.test)
+}
+
+// Verifies standalone or shared UniFFI bindings + .so libraries (including `x86_64` for the
+// `goat-dev` emulator and `arm64-v8a` for physical devices) when `-PgoatRequireNativeFfi=true`.
+val requireNativeFfi = providers
+    .gradleProperty("goatRequireNativeFfi")
+    .map(String::toBoolean)
+    .orElse(false)
+    .get()
+
+val verifyGoatNativeFfiArtifacts = tasks.register("verifyGoatNativeFfiArtifacts") {
+    group = "verification"
+    description = "Verifies UniFFI Kotlin bindings and libgoat2_client_ffi.so exist for all required ABIs (default: arm64-v8a, x86_64)."
+    inputs.property("requiredNativeAbis", requiredNativeAbis)
+    doLast {
+        val missing = mutableListOf<String>()
+        if (!hasStandaloneUniFfiBindings) {
+            missing += "Kotlin UniFFI bindings (expo/modules/goatpenrs/core/goat_client_core.kt)"
+        }
+        val jniDir = configuredJniLibsDir
+        for (abi in requiredNativeAbis) {
+            val soFile = jniDir?.let { File(it, "$abi/libgoat2_client_ffi.so") }
+            if (soFile == null || !soFile.isFile) {
+                missing += "$abi/libgoat2_client_ffi.so (${soFile?.path ?: "unconfigured jniLibs dir"})"
+            }
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "app: missing native FFI artifacts: ${missing.joinToString(", ")}. " +
+                    "Build them with GOAT_PEN_RS_ANDROID_ABIS=${requiredNativeAbis.joinToString(",")} " +
+                    "apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh android.",
+            )
+        }
+    }
+}
+
+if (requireNativeFfi && rootProject.findProject(":goat-pen-core") == null) {
+    tasks.matching { it.name.startsWith("assemble") || it.name.startsWith("bundle") }
+        .configureEach { dependsOn(verifyGoatNativeFfiArtifacts) }
 }
 
 // Attach the RN Dev debug keystore ONLY to the `devCutoverDebug` variant (never release, never preview/dev/production).

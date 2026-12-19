@@ -16,7 +16,6 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.pairing.openAddEnvironment
 
 /**
  * Registers RN's GoatBot route (Stack.tsx:815; opened from BotsTabScreen.tsx:495-511 and the bot list):
@@ -73,11 +72,9 @@ fun openGoatBotHomeTarget(navigator: GoatNavigator, target: GoatBotHomeActionTar
         if (!navigator.canOpen(GoatRouteName.SettingsGoatBot)) false else navigator.push(target.route)
     }
     is GoatBotHomeActionTarget.PairComputer -> {
-        if (!navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {
-            false
-        } else {
-            navigator.openAddEnvironment(target.intent)
-        }
+        // RN pushes the pairing route over the bot chat, so Back returns to the chat (GoatBotScreen.tsx:704-716,
+        // MobileBotWork.tsx:529); openAddEnvironment would open the Settings list under it.
+        if (!navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) false else navigator.push(target.route)
     }
     is GoatBotHomeActionTarget.OpenThread -> {
         if (!navigator.canDraw(target.route)) false else navigator.selectDetail(target.route)
