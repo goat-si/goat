@@ -12,7 +12,7 @@ pub use goat2_host_core::bot::{
     model_policy, models, notes, registry, routing, tools, untrusted,
 };
 
-pub(crate) mod auto_hub;
+pub mod auto_hub;
 /// One board frame to a Pen 2 peer (`board/1`); `board.*` on a remote-owned board uses it too.
 pub use auto_hub::board_wake::board_peer_rpc;
 pub mod board_collab;

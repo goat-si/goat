@@ -158,6 +158,12 @@ describe("GOAT 2 scheduled task methods", () => {
     expect(webhook.webhook?.hasSecret).toBe(true);
   });
 
+  it("uses the host ingress path when a webhook routine has no public URL", () => {
+    const local = adaptGoat2ScheduledTaskView({ ...WEBHOOK_VIEW, webhookUrl: null });
+    expect(local.webhook?.path).toBe("/v1/hooks/task-hook");
+    expect(local.webhook?.url).toBeNull();
+  });
+
   it("lists routines, sends enabled-only updates, and runs now while publishing live stream updates", async () => {
     let tasks = [SAMPLE_VIEW, INTERVAL_VIEW];
     const host = makeHostDouble({

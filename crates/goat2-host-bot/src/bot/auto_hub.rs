@@ -26,6 +26,7 @@ mod rank;
 #[cfg(test)]
 pub(crate) mod tests;
 mod transfer;
+pub mod webhook_transfer;
 
 use formation::Assignment;
 use rank::{Rank, winner};
