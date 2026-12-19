@@ -29,6 +29,13 @@ public final class ThreadBackgroundStopStore {
 }
 
 extension ThreadFloatingControlLogic {
+    /// RN `CHAT_CONTENT_MAX_WIDTH` (`layout.ts:34`).
+    static let chatContentMaxWidth: CGFloat = 760
+
+    /// RN measures the background label against the composer width capped at the chat column
+    /// (`ThreadDetailScreen.tsx:899-902`), so a wide iPad window does not let the label run past the column.
+    static func availableWidth(measured: CGFloat) -> CGFloat { min(measured, chatContentMaxWidth) }
+
     /// RN gates the background status on a ready thread, not on its message count (`ThreadDetailScreen.tsx:887-895`).
     static func isBackgroundReady(_ state: ThreadDetailLoadState) -> Bool {
         if case .loaded = state { return true }
