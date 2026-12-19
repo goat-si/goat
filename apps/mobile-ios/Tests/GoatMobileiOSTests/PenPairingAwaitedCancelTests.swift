@@ -123,4 +123,32 @@ final class PenPairingAwaitedCancelTests: XCTestCase {
         XCTAssertEqual(pen.pairCalls.count, 1, "the attempt that waited for the cancel is stale after leaving")
         pen.release()
     }
+
+    /// With #6748 the live cancel closes the attempt's host handle. A new link while a live attempt is open closes that
+    /// handle once, and the new attempt opens only after the close (RN :234-245, :410-411).
+    func testANewLinkClosesTheLiveHandleOnceBeforeTheNextAttemptOpens() async throws {
+        let live = PenFieldPairingStatesTests.HeldLive()
+        let client = PreviewGoatCoreClient()
+        let model = PairingViewModel(
+            client: GoatCorePairingClient(client), identity: .preview, route: AddEnvironmentRoute(),
+            services: PairingServices(
+                pen: GoatCorePenPairingService(client: client, live: live, previewSettle: .seconds(5)),
+                approvalScan: { _ in .notApprovalQR }, camera: SpyCameraAccess(), clipboard: SpyClipboard(),
+                hubStore: SpyHubStore(), isNetworkOffline: { false }
+            )
+        )
+        await model.load()
+        model.penLinkChanged(first)
+        for _ in 0..<200 where !live.holding { await Task.yield() }
+        XCTAssertEqual(live.wire, ["open A"])
+
+        model.penLinkChanged(second)
+        for _ in 0..<400 where !live.wire.contains("open B") { await Task.yield() }
+        XCTAssertEqual(live.wire, ["open A", "close A", "open B"], "one close, then the next attempt")
+        XCTAssertEqual(model.displayedPenView, .requesting, "the new attempt is the one on screen")
+
+        model.teardown()
+        await model.activePenTask?.value
+        XCTAssertEqual(live.wire, ["open A", "close A", "open B", "close B"], "leaving closes the open handle")
+    }
 }
