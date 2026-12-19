@@ -2,7 +2,7 @@
   "schema": "goat.rn-golden.v1",
   "rnSha": "35886fd52328040b7a7b5bcd89ec75abc388f8bf",
   "app": "apps/mobile (React Native, GOAT 2 Dev variant, Debug dev client with Metro)",
-  "generatedAt": "2026-12-19T04:54:32.804Z",
+  "generatedAt": "2026-12-19T04:54:48.949Z",
   "layout": "rn-golden/35886fd52328/<ios-phone|ios-pad|android>/<light|dark>/<route>--<state>.png; recordings under <platform>/motion/",
   "notes": [
     "captures: one entry per capture (route is the React Navigation route name). captured:false entries carry the reason the state could not be produced.",
