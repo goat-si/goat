@@ -262,8 +262,12 @@ class M3IntAndroidRound5FixesTest {
 
         // N12-301 (4-param answerInlineAsk) + N13-311 (answers map + optimistic snapshot update).
         val attach = listOf(ComposerAttachment(id = "att-1", name = "log.txt", kind = AttachmentKind.FILE, sizeLabel = "1 KB"))
+        val beforeAnswerRpcs = bridge.sentRpcs.count { it.method == "resolve_request" }
         val ansRes = client.answerInlineAsk("env-demo::thr-1", "req-q1", "Staging", attach)
-        assertEquals("answerInlineAsk must succeed", CoreActionResult.Accepted, ansRes)
+        assertTrue("Attached answers must be rejected", ansRes is CoreActionResult.Rejected)
+        assertEquals(beforeAnswerRpcs, bridge.sentRpcs.count { it.method == "resolve_request" })
+        assertEquals(null, threadFlow.value!!.items.first().ask?.selectedAnswer)
+        assertEquals(CoreActionResult.Accepted, client.answerInlineAsk("env-demo::thr-1", "req-q1", "Staging"))
         val resolveJson = JSONObject(bridge.sentRpcs.last { it.method == "resolve_request" }.paramsJson)
         assertEquals("Staging", resolveJson.getJSONObject("answers").getString("q_target"))
         assertEquals("Optimistic ask update must mark selectedAnswer immediately", "Staging", threadFlow.value!!.items.first().ask?.selectedAnswer)

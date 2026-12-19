@@ -369,7 +369,14 @@ class LiveGoatCoreClient(
         askId: String,
         answer: String,
         attachments: List<ComposerAttachment>,
-    ): CoreActionResult = actions.answerInlineAsk(threadId, askId, answer, attachments)
+    ): CoreActionResult {
+        if (attachments.isNotEmpty()) {
+            return CoreActionResult.Rejected(
+                "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread.",
+            )
+        }
+        return actions.answerInlineAsk(threadId, askId, answer, attachments)
+    }
 
     override suspend fun dismissInlineAsk(threadId: String, askId: String): CoreActionResult =
         actions.dismissInlineAsk(threadId, askId)
