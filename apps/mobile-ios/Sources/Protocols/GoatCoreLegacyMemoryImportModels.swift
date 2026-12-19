@@ -195,11 +195,31 @@ public struct GoatCoreLegacyMemoryImportReceipt: Codable, Equatable, Sendable {
         try c.encode(state, forKey: .state); try c.encode(items, forKey: .items); try c.encode(remaining, forKey: .remaining)
     }
 }
-public struct GoatCoreLegacyMemoryImportBaseline: Codable, Equatable, Sendable {
+public struct GoatCoreLegacyMemoryImportBaseline: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let sourceItemKey: String
     public let sourceFingerprint: String
     public let scope: GoatCoreLegacyMemoryScope
     public let locallyEdited: Bool
+    public init(sourceItemKey: String, sourceFingerprint: String, scope: GoatCoreLegacyMemoryScope, locallyEdited: Bool) {
+        self.sourceItemKey = sourceItemKey; self.sourceFingerprint = sourceFingerprint; self.scope = scope; self.locallyEdited = locallyEdited
+    }
+    public var description: String { "Memory import baseline (details redacted)" }
+    public var debugDescription: String { description }
+    private var valid: Bool { GoatCoreMemoryWireValidation.isKey(sourceItemKey) && GoatCoreMemoryWireValidation.isDigest(sourceFingerprint) }
+    private enum Keys: String, CodingKey { case sourceItemKey, sourceFingerprint, scope, locallyEdited }
+    public init(from decoder: any Decoder) throws {
+        try GoatCoreMemoryWireValidation.rejectUnknown(decoder, allowed: ["sourceItemKey", "sourceFingerprint", "scope", "locallyEdited"])
+        let c = try decoder.container(keyedBy: Keys.self)
+        sourceItemKey = try c.decode(String.self, forKey: .sourceItemKey); sourceFingerprint = try c.decode(String.self, forKey: .sourceFingerprint)
+        scope = try c.decode(GoatCoreLegacyMemoryScope.self, forKey: .scope); locallyEdited = try c.decode(Bool.self, forKey: .locallyEdited)
+        guard valid else { throw DecodingError.dataCorruptedError(forKey: .sourceFingerprint, in: c, debugDescription: "Invalid Memory import baseline") }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        guard valid else { throw EncodingError.invalidValue(description, .init(codingPath: encoder.codingPath, debugDescription: "Invalid Memory import baseline")) }
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(sourceItemKey, forKey: .sourceItemKey); try c.encode(sourceFingerprint, forKey: .sourceFingerprint)
+        try c.encode(scope, forKey: .scope); try c.encode(locallyEdited, forKey: .locallyEdited)
+    }
 }
 public enum GoatCoreLegacyMemoryImportInput: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public var description: String { "Memory import request (details redacted)" }
