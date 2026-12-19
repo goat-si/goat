@@ -19,9 +19,24 @@ suspend fun resolveThreadPullRequestRoute(
 ): GoatRoute.PullRequest? {
     val links = (prCalls.loadThreadPullRequests(ref.environmentId, ref.threadId) as? CoreValueResult.Success)?.value
         ?: return null
-    val link = links.firstOrNull { it.url == url } ?: return null
-    val projectId = link.projectId ?: return null
-    return GoatRoute.PullRequest(ref.environmentId, projectId, link.repository, link.number)
+    links.firstOrNull { it.url == url }?.let { link ->
+        val projectId = link.projectId ?: return null
+        return GoatRoute.PullRequest(ref.environmentId, projectId, link.repository, link.number)
+    }
+    // RN resolves any change request of the thread's project repository; the project comes from a linked pull
+    // request in the same repository (the thread's project).
+    val (repository, number) = parsePullRequestUrl(url) ?: return null
+    val projectId = links.firstOrNull { it.repository.equals(repository, ignoreCase = true) && it.projectId != null }
+        ?.projectId ?: return null
+    return GoatRoute.PullRequest(ref.environmentId, projectId, repository, number)
+}
+
+/** `owner/repo` and the number of a GitHub pull request or GitLab merge request URL, else null. */
+internal fun parsePullRequestUrl(url: String): Pair<String, Int>? {
+    val match = Regex("""^https?://[^/]+/(.+?)/(?:-/)?(?:pull|merge_requests)/(\d+)(?:[/?#].*)?$""").find(url.trim())
+        ?: return null
+    val number = match.groupValues[2].toIntOrNull() ?: return null
+    return match.groupValues[1] to number
 }
 
 /**
