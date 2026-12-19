@@ -35,6 +35,7 @@ import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
+import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -45,7 +46,7 @@ fun LibraryScreen(
     cutoverStateFlow: StateFlow<CutoverMigrationState>,
     onRetryCutover: () -> Unit,
     // RN `openSettings(navigation, "SettingsEnvironmentNew", { intent })`; null while that page is unregistered.
-    onOpenPairing: ((intent: String?) -> Unit)?,
+    onOpenPairing: ((intent: ConnectHubIntent?) -> Unit)?,
     isPreviewDemoActive: Boolean = false,
     onTogglePreviewDemo: (() -> Unit)? = null,
     selectedSectionOverride: LibrarySectionId? = null,

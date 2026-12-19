@@ -40,6 +40,7 @@ internal class WorkspaceShellScenarios(
         newThreadAndTheMachinePillGoThroughTheNavigator()
         unregisteredDestinationsHaveNoControlsAndHiddenTabsShowNoSheets()
         libraryPairAnotherMachineAddsAServerAndTheTabPairButtonsChangeTheMachine()
+        theUsageWidgetLinkOpensUsageOnLimitsColdAndWarm()
         ShellEvidenceCaptures(ui, launch, removeWindowsExcept).captureAll()
     }
 
@@ -76,10 +77,22 @@ internal class WorkspaceShellScenarios(
         assertFalse(ui.isShowing("Change machine"))
         ui.assertShows("paired hosts online")
         ui.assertShows("Pull requests")
-        // Settings (pass-3 N1-04) and Pair a machine (lane A5) are registered; Usage and Account wait for theirs.
+        // Settings (pass-3 N1-04), Pair a machine (lane A5) and Usage (lane A13) are registered; Account and
+        // Paired hosts wait for their screens.
         assertTrue(ui.describeClickables().contains("Settings"))
         assertTrue(ui.describeClickables().contains("Pair a machine"))
-        assertFalse(ui.describeClickables().contains("Usage"))
+        assertTrue(ui.describeClickables().contains("Usage"))
+        assertFalse(ui.describeClickables().contains("Paired hosts"))
+        // Usage opens over the Settings list (openSettings, AccountMenuPopover.tsx:326): Back returns to Settings.
+        ui.click("Usage")
+        val stack = ViewModelProvider(controller.get())[si.goat.mobile.navigation.GoatShellViewModel::class.java].navigation.stack
+        assertEquals(
+            listOf(si.goat.mobile.navigation.GoatRouteName.Settings, si.goat.mobile.navigation.GoatRouteName.SettingsUsage),
+            stack.map { it.route.name },
+        )
+        back(controller)
+        back(controller)
+        ui.click("Account menu")
         back(controller)
         assertFalse(ui.describeClickables().contains("Close account menu"))
         ui.click("Account menu")
@@ -211,6 +224,32 @@ internal class WorkspaceShellScenarios(
         ui.click("Pair a machine")
         ui.assertShows("Change machine")
         close(controller)
+    }
+
+    /**
+     * Pass-5 N6-103: the usage widget fires <app scheme>://settings/usage?tab=limits (UsageScreen.kt usageWidgetDeepLinkUrl).
+     * The link opens Usage with its tab param from a cold start and on the running app.
+     */
+    private fun theUsageWidgetLinkOpensUsageOnLimitsColdAndWarm() {
+        val link = "${si.goat.mobile.BuildConfig.APP_SCHEME}://settings/usage?tab=limits"
+        fun topRoute(controller: ActivityController<MainActivity>) =
+            ViewModelProvider(controller.get())[si.goat.mobile.navigation.GoatShellViewModel::class.java].navigation.stack.last().route
+        val usage = checkNotNull(si.goat.mobile.navigation.GoatRoute.settingsPageRoute(
+            si.goat.mobile.navigation.GoatRouteName.SettingsUsage,
+            si.goat.mobile.navigation.GoatRouteParams(mapOf("tab" to "limits")),
+        ))
+        val cold = launch(link)
+        assertEquals(usage, topRoute(cold))
+        ui.assertShows("Usage")
+        close(cold)
+
+        val warm = launch(null)
+        ui.assertShows("Android Release Bot")
+        warm.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+        ui.settle()
+        assertEquals(usage, topRoute(warm))
+        ui.assertShows("Usage")
+        close(warm)
     }
 
     private fun phonesRequestPortrait() {

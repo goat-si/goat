@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.BotSummary
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -194,7 +195,7 @@ private fun WorkspaceTabBody(
 ) {
     // Entry points whose RN route has no registered screen are hidden (null), never a substitute (pass-3 N1-03).
     // RN's pairing entry is Add Environment over Settings (BotsTabScreen.tsx:768-770).
-    val openPairing: ((String?) -> Unit)? = pairingEntryWithIntent(navigator)
+    val openPairing: ((ConnectHubIntent?) -> Unit)? = pairingEntryWithIntent(navigator)
     val openBot: ((BotSummary) -> Unit)? = botCardAction(navigator)
     // Only sections with a registered RN destination are navigable; RN's Library has no Archive section
     // (LibraryTabScreen.tsx:383-385), so the old switch to the Threads archive filter is gone.
@@ -366,7 +367,7 @@ internal fun TabContentHost(
     onRetryCutover: () -> Unit,
     isPreviewDemoActive: Boolean,
     onTogglePreviewDemo: (() -> Unit)?,
-    onOpenPairing: ((intent: String?) -> Unit)?,
+    onOpenPairing: ((intent: ConnectHubIntent?) -> Unit)?,
     onOpenThread: (String) -> Unit,
     onSelectBot: ((BotSummary) -> Unit)?,
     onSelectLibrarySection: (LibrarySectionId?) -> Unit,

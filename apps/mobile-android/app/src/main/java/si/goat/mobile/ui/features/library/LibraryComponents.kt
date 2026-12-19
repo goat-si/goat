@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.features.library
 
+import si.goat.mobile.core.pairing.ConnectHubIntent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -142,7 +143,7 @@ internal fun ConnectedMachinesCard(
     onSwitchHost: (String) -> Unit,
     onDisconnectHost: (String) -> Unit,
     onRemoveHost: (String) -> Unit,
-    onOpenPairing: ((intent: String?) -> Unit)?,
+    onOpenPairing: ((intent: ConnectHubIntent?) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     Surface(
@@ -179,7 +180,7 @@ internal fun ConnectedMachinesCard(
             if (onOpenPairing != null) {
                 Button(
                     // RN "Pair another machine" adds a machine (SettingsEnvironmentsRouteScreen.tsx:271).
-                    onClick = { onOpenPairing(PAIRING_INTENT_ADD_SERVER) },
+                    onClick = { onOpenPairing(ConnectHubIntent.ADD_SERVER) },
                     shape = RoundedCornerShape(GoatTokens.CardRadius),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.primary,
@@ -350,6 +351,3 @@ private fun LibrarySectionIcon(
         )
     }
 }
-
-/** RN's `intent: "add-server"` for Add Environment (connectHubIntent.ts:4): pair another machine, keep the current one. */
-const val PAIRING_INTENT_ADD_SERVER = "add-server"
