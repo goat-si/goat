@@ -45,17 +45,19 @@ struct SettingsOAuthSchemeTests {
         #expect(silent.error == "Request failed.")
     }
 
-    /// Slack and Discord return through the channels bridge, which accepts only goat2 until it is redeployed.
-    @Test func channelSignInWaitsForTheBridge() {
+    /// Slack and Discord return through the channels bridge, which accepts goat2-native and goat2-native-dev since its
+    /// redeploy from goat2 d5287d171323, so channel sign-in follows only the schemes this build registers.
+    @Test func channelSignInFollowsTheRegisteredScheme() {
         func channels(_ scheme: String) -> SettingsBotChannelsModel {
             SettingsBotChannelsModel(load: { .noComputer }, callbackScheme: scheme,
                                      acceptsScheme: { GoatDeepLink.acceptsScheme($0, registered: [scheme]) })
         }
         #expect(channels("goat2").canConnect(.slack))
-        #expect(!channels("goat2-native").canConnect(.slack))
-        #expect(!channels("goat2-native-dev").canConnect(.discord))
+        #expect(channels("goat2-native").canConnect(.slack))
+        #expect(channels("goat2-native-dev").canConnect(.discord))
         #expect(channels("goat2-native-dev").canConnect(.telegram))
         let unregistered = SettingsBotChannelsModel(load: { .noComputer }, callbackScheme: "goat2", acceptsScheme: { _ in false })
         #expect(!unregistered.canConnect(.slack))
+        #expect(unregistered.canConnect(.telegram), "Telegram links by code and needs no return URL")
     }
 }
