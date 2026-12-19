@@ -245,6 +245,7 @@ const HARD_SECURITY_SIGNAL_KEYS: &[&str] = &[
     "blockedBundle",
     "secure_pin_keypad",
     "securePinKeypad",
+    "locked",
     "device_locked",
     "deviceLocked",
     "hard_security",
@@ -292,7 +293,7 @@ fn is_android_scan_transition_signal_strict(detail: &Value) -> bool {
     if !secure_pkgs.is_empty() {
         return false;
     }
-    if platform.get("locked") == Some(&Value::Bool(true)) {
+    if platform.get("locked") != Some(&Value::Bool(false)) {
         return false;
     }
     let scan_incomplete = platform.get("s3SecurityScanIncomplete") == Some(&Value::Bool(true))

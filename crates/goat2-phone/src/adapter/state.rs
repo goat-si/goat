@@ -608,6 +608,70 @@ impl Goat2PhoneAdapter {
         }
     }
 
+    pub(crate) async fn observe_sidecar_with_transition_retries<F, Fut>(
+        &self,
+        device_id: &str,
+        max_retries: usize,
+        retry_delay: std::time::Duration,
+        mut observe_once: F,
+    ) -> (CommandReceipt, u64)
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = CommandReceipt>,
+    {
+        let curtain_refusal = || CommandReceipt {
+            verdict: CommandVerdict::Refused,
+            effect: ActionEffect::NotSent,
+            snapshot_id: None,
+            error_code: Some("privacy_curtain_active".to_owned()),
+            nothing_sent: true,
+            detail: json!({
+                "method": "phone.observe",
+                "reason": "privacy curtain active or changed during observe",
+                "privacyCurtainActive": true,
+                "elements": [],
+            }),
+        };
+        let has_explicit_curtain = || {
+            self.privacy_curtain.is_global_curtain()
+                || self.privacy_curtain.active_hold_count(device_id) > 0
+        };
+
+        let initial_curtain = self.privacy_curtain.snapshot(device_id);
+        let mut capture_started_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        if has_explicit_curtain() {
+            return (curtain_refusal(), capture_started_gen);
+        }
+
+        let mut attempt = 0usize;
+        loop {
+            if attempt > 0 {
+                let pre_retry = self.privacy_curtain.snapshot(device_id);
+                if has_explicit_curtain() || pre_retry.active || pre_retry != initial_curtain {
+                    return (curtain_refusal(), capture_started_gen);
+                }
+                capture_started_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            }
+            let mut current = observe_once().await;
+            crate::refusal::normalize_policy_denied_receipt(&mut current);
+            let curtain_after = self.privacy_curtain.snapshot(device_id);
+            if has_explicit_curtain()
+                || (!initial_curtain.active
+                    && (curtain_after.active || curtain_after != initial_curtain))
+            {
+                return (curtain_refusal(), capture_started_gen);
+            }
+            if initial_curtain.active
+                || attempt >= max_retries
+                || !self.should_retry_sidecar_observe(device_id, &current).await
+            {
+                return (current, capture_started_gen);
+            }
+            attempt += 1;
+            tokio::time::sleep(retry_delay).await;
+        }
+    }
+
     /// Captures a fresh observation, optionally asking the sidecar for an inline PNG screenshot
     /// (`includeImage: true`) subject to caller-side fail-closed privacy checks.
     pub async fn observe_with_image(
@@ -623,40 +687,28 @@ impl Goat2PhoneAdapter {
         let device_id = target.device_id.clone();
         // Stamp observation generation BEFORE dispatching the capture so a response that arrives
         // after a concurrent taint or TouchCancel release can never pass as a post-release capture.
-        let mut capture_started_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut receipt = if self.use_sidecar_for(&device_id).await {
+        let (mut receipt, capture_started_gen) = if self.use_sidecar_for(&device_id).await {
             self.note_sidecar_device(&device_id);
-            let mut attempt = 0usize;
-            loop {
-                if attempt > 0 {
-                    capture_started_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                }
-                let curtain_before = self.privacy_curtain.snapshot(&device_id);
-                let mut current = match self
-                    .sidecar
-                    .observe_with_image(&target, include_image)
-                    .await
-                {
-                    Ok(r) => r,
-                    Err(err) => sidecar_error_receipt("phone.observe", &err, false),
-                };
-                crate::refusal::normalize_policy_denied_receipt(&mut current);
-                let curtain_after = self.privacy_curtain.snapshot(&device_id);
-                if attempt >= OBSERVE_TRANSITION_MAX_RETRIES
-                    || curtain_before.active
-                    || curtain_after.active
-                    || curtain_after != curtain_before
-                    || !self
-                        .should_retry_sidecar_observe(&device_id, &current)
+            self.observe_sidecar_with_transition_retries(
+                &device_id,
+                OBSERVE_TRANSITION_MAX_RETRIES,
+                OBSERVE_TRANSITION_RETRY_DELAY,
+                || async {
+                    match self
+                        .sidecar
+                        .observe_with_image(&target, include_image)
                         .await
-                {
-                    break current;
-                }
-                attempt += 1;
-                tokio::time::sleep(OBSERVE_TRANSITION_RETRY_DELAY).await;
-            }
+                    {
+                        Ok(r) => r,
+                        Err(err) => sidecar_error_receipt("phone.observe", &err, false),
+                    }
+                },
+            )
+            .await
         } else {
-            self.engine.execute_one(target, PhoneCommand::Observe).await
+            let gen_before = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let r = self.engine.execute_one(target, PhoneCommand::Observe).await;
+            (r, gen_before)
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if receipt.verdict == CommandVerdict::Confirmed {

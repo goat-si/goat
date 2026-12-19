@@ -61,10 +61,13 @@ pub fn extract_embedded_policy_subcode(detail: &serde_json::Value) -> Option<&'s
         "accessibility_busy" => Some("accessibility_busy"),
         _ => None,
     };
-    if let Some(code) = detail.get("code").and_then(serde_json::Value::as_str)
-        && let Some(matched) = allowlisted(code)
+    if let Some(code) = detail
+        .get("code")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        return Some(matched);
+        return allowlisted(code);
     }
     for key in ["error", "reason"] {
         let Some(text) = detail.get(key).and_then(serde_json::Value::as_str) else {
@@ -72,7 +75,8 @@ pub fn extract_embedded_policy_subcode(detail: &serde_json::Value) -> Option<&'s
         };
         let lower = text.trim().to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("policy denied (")
-            && let Some((token, _)) = rest.split_once(')')
+            && let Some((token, tail)) = rest.split_once(')')
+            && (tail.is_empty() || tail.starts_with(':'))
             && let Some(matched) = allowlisted(token)
         {
             return Some(matched);

@@ -1308,4 +1308,167 @@ async fn sidecar_observe_transition_retry_allows_proven_transition_and_rejects_l
             .should_retry_sidecar_observe("emulator-5690", &s1_bracket_transition())
             .await
     );
+
+    // P2 defense-in-depth: authoritative detail.code prevents fallback into detail.error,
+    // and malformed delimiter after ')' is rejected.
+    assert_eq!(
+        crate::extract_embedded_policy_subcode(&json!({
+            "code": "hard_denied_app",
+            "error": "policy denied (window_offscreen_transition): active_window_bounds_exceed_viewport_tolerance"
+        })),
+        None
+    );
+    assert_eq!(
+        crate::extract_embedded_policy_subcode(&json!({
+            "error": "policy denied (window_offscreen_transition) trailing text"
+        })),
+        None
+    );
+    assert_eq!(
+        crate::extract_embedded_policy_subcode(&json!({
+            "error": "policy denied (window_offscreen_transition): active_window_bounds_exceed_viewport_tolerance"
+        })),
+        Some("window_offscreen_transition")
+    );
+
+    // P2 defense-in-depth: nested curtainSignals.locked: true must fail closed.
+    let mut nested_locked = s1_bracket_transition();
+    nested_locked.detail["curtainSignals"]["locked"] = json!(true);
+    adapter
+        .privacy_curtain()
+        .set_device_curtain("emulator-5690", false);
+    assert!(
+        !adapter
+            .should_retry_sidecar_observe("emulator-5690", &nested_locked)
+            .await
+    );
+}
+
+/// R1-P1 regression: host `PrivacyCurtainGate` activation or ABA toggle during
+/// `observe_sidecar_with_transition_retries` backoff must abort fail-closed without dispatching a
+/// second capture and must never return live AX elements.
+#[tokio::test(start_paused = true)]
+async fn sidecar_observe_retry_fails_closed_on_host_curtain_activation_and_aba_toggle() {
+    let transient = || {
+        let mut r = observation(json!([]));
+        r.detail["foregroundBundle"] = json!("com.android.settings");
+        r.detail["privacyCurtainActive"] = json!(true);
+        r.detail["secureScreenDetected"] = json!(true);
+        r.detail["surfaceAttested"] = json!(false);
+        r.detail["hasPasswordField"] = json!(false);
+        r.detail["curtainSignals"] = json!({
+            "customPinKeypad": false,
+            "locked": false,
+            "secureScreenDetected": true,
+            "tierBMaskUnresolvable": false,
+            "platform": {
+                "locked": false,
+                "reason": "security_scan_incomplete",
+                "s1DexSecureWindowPackages": [],
+                "s1DexWindowSecure": false,
+                "s1ForegroundBracketMismatch": false,
+                "s1WindowManagerFlagSecure": false,
+                "s2KeyguardOrBiometric": false,
+                "s3OmittedPasswordNode": false,
+                "s3SecurityScanIncomplete": true,
+                "s4BlackFrameWhileDisplayOn": false,
+                "transientTransition": false
+            }
+        });
+        r
+    };
+
+    // 1) Host EmergencyStop / hold raised during retry backoff -> aborts before 2nd capture.
+    let (adapter, _) = Goat2PhoneAdapter::with_mock_default();
+    let curtain = adapter.privacy_curtain();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_c = Arc::clone(&calls);
+    let curtain_c = Arc::clone(&curtain);
+    tokio::spawn(async move {
+        // discipline-allow: test-fixed-sleep virtual tokio clock (start_paused = true); orders curtain raise inside retry backoff
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        curtain_c.set_global_curtain(true);
+    });
+    let (receipt, _) = adapter
+        .observe_sidecar_with_transition_retries(
+            "emulator-5690",
+            4,
+            Duration::from_millis(200),
+            || {
+                calls_c.fetch_add(1, Ordering::SeqCst);
+                let f = transient();
+                async move { f }
+            },
+        )
+        .await;
+    assert_eq!(receipt.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        receipt.error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+    assert_eq!(receipt.detail["elements"], json!([]));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "must not dispatch 2nd capture under curtain"
+    );
+
+    // 2) ABA toggle (false -> true -> false) during retry backoff -> aborts before 2nd capture.
+    let (adapter_aba, _) = Goat2PhoneAdapter::with_mock_default();
+    let curtain_aba = adapter_aba.privacy_curtain();
+    let calls_aba = Arc::new(AtomicUsize::new(0));
+    let calls_aba_c = Arc::clone(&calls_aba);
+    tokio::spawn(async move {
+        // discipline-allow: test-fixed-sleep virtual tokio clock (start_paused = true); orders ABA curtain toggle inside retry backoff
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        curtain_aba.set_device_curtain("emulator-5690", true);
+        curtain_aba.set_device_curtain("emulator-5690", false);
+    });
+    let (receipt_aba, _) = adapter_aba
+        .observe_sidecar_with_transition_retries(
+            "emulator-5690",
+            4,
+            Duration::from_millis(200),
+            || {
+                calls_aba_c.fetch_add(1, Ordering::SeqCst);
+                let f = transient();
+                async move { f }
+            },
+        )
+        .await;
+    assert_eq!(receipt_aba.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        receipt_aba.error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+    assert_eq!(
+        calls_aba.load(Ordering::SeqCst),
+        1,
+        "ABA toggle must abort before dispatching 2nd capture"
+    );
+
+    // 3) Clean recovery when no host curtain fires: attempt 0 transient -> attempt 1 clear.
+    let (adapter_ok, _) = Goat2PhoneAdapter::with_mock_default();
+    let calls_ok = Arc::new(AtomicUsize::new(0));
+    let calls_ok_c = Arc::clone(&calls_ok);
+    let (receipt_ok, _) = adapter_ok
+        .observe_sidecar_with_transition_retries(
+            "emulator-5690",
+            4,
+            Duration::from_millis(200),
+            || {
+                let n = calls_ok_c.fetch_add(1, Ordering::SeqCst);
+                let frame = if n == 0 {
+                    transient()
+                } else {
+                    let mut c = observation(labelled("Ready"));
+                    c.detail["surfaceAttested"] = json!(true);
+                    c
+                };
+                async move { frame }
+            },
+        )
+        .await;
+    assert_eq!(receipt_ok.verdict, CommandVerdict::Confirmed);
+    assert_eq!(calls_ok.load(Ordering::SeqCst), 2);
 }
