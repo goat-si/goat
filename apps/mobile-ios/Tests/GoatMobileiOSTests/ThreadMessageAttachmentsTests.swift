@@ -1,0 +1,301 @@
+import CoreGraphics
+import Foundation
+import SwiftUI
+import XCTest
+@testable import GoatMobileiOSCore
+
+final class ThreadMessageAttachmentsTests: XCTestCase {
+    func testThreadMessageItemAttachmentsDefaultAndRoundTrip() throws {
+        let plain = ThreadMessageItem(
+            id: "msg-plain",
+            role: .user,
+            authorLabel: "You",
+            body: "No attachments here.",
+            timestampLabel: "",
+            isStreaming: false
+        )
+        XCTAssertTrue(plain.attachments.isEmpty)
+
+        let image = ThreadMessageAttachment(
+            id: "att-img-1",
+            kind: .image,
+            name: "sim-failure.png",
+            mimeType: "image/png",
+            sizeBytes: 248_320,
+            source: .snapShot(
+                capturedAt: "2026-12-19T12:00:00Z",
+                appName: "Simulator",
+                windowTitle: "GOAT Dev iPhone",
+                accessibleText: "Build error banner",
+                appIdentifier: "com.apple.iphonesimulator"
+            )
+        )
+        let file = ThreadMessageAttachment(
+            id: "att-file-1",
+            kind: .file,
+            name: "build-report.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 1_572_864,
+            source: .pastedText
+        )
+        let unknown = ThreadMessageAttachment(
+            id: "att-unk-1",
+            kind: .unknown("audio"),
+            name: "voice-note.m4a",
+            mimeType: "audio/mp4",
+            sizeBytes: 42_000
+        )
+
+        let withAttachments = ThreadMessageItem(
+            id: "msg-attached",
+            role: .user,
+            authorLabel: "You",
+            body: "See attached.",
+            timestampLabel: "",
+            isStreaming: false,
+            attachments: [image, file, unknown]
+        )
+        XCTAssertEqual(withAttachments.attachments, [image, file, unknown])
+
+        let replaced = withAttachments.replacing(body: "Updated text")
+        XCTAssertEqual(replaced.body, "Updated text")
+        XCTAssertEqual(replaced.attachments, [image, file, unknown])
+
+        let encoded = try JSONEncoder().encode([image, file, unknown])
+        let decoded = try JSONDecoder().decode([ThreadMessageAttachment].self, from: encoded)
+        XCTAssertEqual(decoded, [image, file, unknown])
+        XCTAssertEqual(Set(decoded).count, 3)
+        XCTAssertEqual(decoded[2].kind, .unknown("audio"))
+        XCTAssertEqual(decoded[2].kind.rawType, "audio")
+    }
+
+    func testPreviewFixturesDemoMessageHasImageAndFileAttachments() async throws {
+        // Question threads stay untouched so existing message-count tests never move.
+        XCTAssertEqual(PreviewGoatCoreFixtures.sampleMessagesByThreadID["thr-ios-scaffold"]?.count, 3)
+        XCTAssertEqual(PreviewGoatCoreFixtures.sampleMessagesByThreadID["thr-keychain"]?.count, 1)
+
+        let nightlyMessages = try XCTUnwrap(
+            PreviewGoatCoreFixtures.sampleMessagesByThreadID["thr-ci-nightly"],
+            "Expected PreviewGoatCoreFixtures to seed thr-ci-nightly with a demo attachment message"
+        )
+        let demoMessage = try XCTUnwrap(
+            nightlyMessages.first(where: { $0.role == .user && !$0.attachments.isEmpty }),
+            "Expected a user message with attachments on thr-ci-nightly"
+        )
+        XCTAssertTrue(
+            demoMessage.attachments.contains(where: { $0.kind == .image }),
+            "Demo user message must include an image attachment"
+        )
+        XCTAssertTrue(
+            demoMessage.attachments.contains(where: { $0.kind == .file }),
+            "Demo user message must include a file attachment"
+        )
+
+        let detail = try await PreviewGoatCoreClient().loadThreadDetail(threadID: "thr-ci-nightly")
+        let loaded = try XCTUnwrap(detail.messages.first(where: { $0.id == demoMessage.id }))
+        XCTAssertEqual(loaded.attachments, demoMessage.attachments)
+    }
+
+    @MainActor
+    func testAttachmentsViewEntriesAndRNLabels() {
+        let file = ThreadMessageAttachment(
+            id: "att-file-1",
+            kind: .file,
+            name: "nightly-build-report.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 1_572_864
+        )
+        let image = ThreadMessageAttachment(
+            id: "att-img-1",
+            kind: .image,
+            name: "nightly-sim-failure.png",
+            mimeType: "image/png",
+            sizeBytes: 248_320
+        )
+        let unknown = ThreadMessageAttachment(
+            id: "att-unk-1",
+            kind: .unknown("calendar"),
+            name: "release-window.ics",
+            mimeType: "text/calendar",
+            sizeBytes: 2_048
+        )
+
+        let entries = ThreadMessageAttachmentsView.entries(for: [file, image, unknown], navigator: nil)
+        XCTAssertEqual(entries.count, 3)
+        // RN renders images first (collage), then non-image attachments in order.
+        XCTAssertEqual(entries.map(\.id), ["att-img-1", "att-file-1", "att-unk-1"])
+
+        if entries.count == 3 {
+            XCTAssertEqual(entries[0].title, "nightly-sim-failure.png")
+            XCTAssertNil(entries[0].subtitle)
+            XCTAssertEqual(entries[0].placeholderLabel, "Image unavailable")
+            XCTAssertEqual(entries[0].accessibilityLabel, "nightly-sim-failure.png")
+
+            XCTAssertEqual(entries[1].title, "nightly-build-report.pdf")
+            XCTAssertEqual(entries[1].subtitle, "PDF · 1.5 MB")
+            XCTAssertNil(entries[1].placeholderLabel)
+            XCTAssertEqual(entries[1].accessibilityLabel, "nightly-build-report.pdf")
+            XCTAssertEqual(entries[1].accessibilityValue, "PDF, 1.5 MB")
+
+            XCTAssertEqual(entries[2].title, "release-window.ics")
+            XCTAssertNil(entries[2].subtitle)
+            XCTAssertNil(entries[2].placeholderLabel)
+            XCTAssertEqual(entries[2].accessibilityLabel, "release-window.ics")
+        }
+
+        // RN MessageImageCollage layout modes.
+        XCTAssertEqual(ThreadMessageAttachmentsView.collageMode(imageCount: 1), .single)
+        XCTAssertEqual(ThreadMessageAttachmentsView.collageMode(imageCount: 2), .pair)
+        XCTAssertEqual(ThreadMessageAttachmentsView.collageMode(imageCount: 3), .triple)
+        XCTAssertEqual(ThreadMessageAttachmentsView.collageMode(imageCount: 4), .grid)
+        XCTAssertEqual(ThreadMessageAttachmentsView.collageMode(imageCount: 5), .grid)
+
+        // RN formatAttachmentSize edge cases.
+        XCTAssertEqual(ThreadMessageAttachmentsView.formatSize(0), "0 bytes")
+        XCTAssertEqual(ThreadMessageAttachmentsView.formatSize(1), "1 KB")
+        XCTAssertEqual(ThreadMessageAttachmentsView.formatSize(1_024), "1 KB")
+        XCTAssertEqual(ThreadMessageAttachmentsView.formatSize(1_025), "2 KB")
+        XCTAssertEqual(ThreadMessageAttachmentsView.formatSize(1_023 * 1_024 + 512), "1.0 MB")
+        XCTAssertEqual(ThreadMessageAttachmentsView.formatSize(1_572_864), "1.5 MB")
+
+        // RN fileTypeLabel rules.
+        XCTAssertEqual(
+            ThreadMessageAttachmentsView.fileTypeLabel(
+                for: ThreadMessageAttachment(id: "f1", kind: .file, name: "trace.log", mimeType: "text/plain", sizeBytes: 100)
+            ),
+            "LOG"
+        )
+        XCTAssertEqual(
+            ThreadMessageAttachmentsView.fileTypeLabel(
+                for: ThreadMessageAttachment(id: "f2", kind: .file, name: "Makefile", mimeType: "text/plain", sizeBytes: 100)
+            ),
+            "File"
+        )
+        XCTAssertEqual(
+            ThreadMessageAttachmentsView.fileTypeLabel(
+                for: ThreadMessageAttachment(id: "f3", kind: .file, name: "report.bin", mimeType: "application/pdf; charset=binary", sizeBytes: 100)
+            ),
+            "PDF"
+        )
+    }
+
+    @MainActor
+    func testAttachmentsTapRequiresRegisteredThreadAttachmentRoute() throws {
+        let ref = GoatThreadRef(environmentId: "cc-linux-01", threadId: "thr-ci-nightly")
+        let image = ThreadMessageAttachment(id: "att-img-1", kind: .image, name: "sim.png", mimeType: "image/png", sizeBytes: 12_000)
+        let file = ThreadMessageAttachment(id: "att-file-1", kind: .file, name: "log.txt", mimeType: "text/plain", sizeBytes: 4_096)
+        let unknown = ThreadMessageAttachment(id: "att-unk-1", kind: .unknown("custom"), name: "blob.dat", mimeType: "application/octet-stream", sizeBytes: 128)
+
+        // No navigator -> not tappable.
+        XCTAssertNil(ThreadMessageAttachmentsView.tapRoute(for: image, navigator: nil, threadRef: ref))
+        XCTAssertNil(ThreadMessageAttachmentsView.tapRoute(for: file, navigator: nil, threadRef: ref))
+
+        // Navigator without .threadAttachment registered -> canOpen is false -> not tappable.
+        let closedRegistry = GoatDestinationRegistry()
+        closedRegistry.register(.thread) { _ in EmptyView() }
+        let closedNavigator = GoatNavigator(registry: closedRegistry, effects: .none) { _ in }
+        XCTAssertTrue(closedNavigator.navigate(.thread(.existing(ref))))
+        XCTAssertFalse(closedNavigator.canOpen(.threadAttachment))
+        XCTAssertNil(ThreadMessageAttachmentsView.tapRoute(for: image, navigator: closedNavigator))
+        XCTAssertNil(ThreadMessageAttachmentsView.tapRoute(for: file, navigator: closedNavigator))
+
+        // Navigator with .threadAttachment registered -> image and file open the route; unknown stays non-tappable.
+        let openRegistry = GoatDestinationRegistry()
+        openRegistry.register(.thread) { _ in EmptyView() }
+        openRegistry.register(.threadAttachment) { _ in EmptyView() }
+        let openNavigator = GoatNavigator(registry: openRegistry, effects: .none) { _ in }
+        XCTAssertTrue(openNavigator.navigate(.thread(.existing(ref))))
+        XCTAssertTrue(openNavigator.canOpen(.threadAttachment))
+
+        let imageRoute = ThreadMessageAttachmentsView.tapRoute(for: image, navigator: openNavigator)
+        let fileRoute = ThreadMessageAttachmentsView.tapRoute(for: file, navigator: openNavigator)
+        XCTAssertEqual(imageRoute, .threadAttachment(ref, attachmentId: image.id))
+        XCTAssertEqual(fileRoute, .threadAttachment(ref, attachmentId: file.id))
+        XCTAssertNil(ThreadMessageAttachmentsView.tapRoute(for: unknown, navigator: openNavigator))
+
+        let openEntries = ThreadMessageAttachmentsView.entries(for: [image, file, unknown], navigator: openNavigator)
+        XCTAssertEqual(openEntries.count, 3)
+        if openEntries.count == 3 {
+            XCTAssertEqual(openEntries[0].accessibilityLabel, "Open sim.png")
+            XCTAssertEqual(openEntries[1].accessibilityLabel, "Open log.txt")
+            XCTAssertEqual(openEntries[2].accessibilityLabel, "blob.dat")
+            XCTAssertEqual(openEntries[0].tapRoute, imageRoute)
+            XCTAssertEqual(openEntries[1].tapRoute, fileRoute)
+            XCTAssertNil(openEntries[2].tapRoute)
+        }
+
+        let unwrappedFileRoute = try XCTUnwrap(fileRoute)
+        XCTAssertTrue(openNavigator.navigate(unwrappedFileRoute))
+        XCTAssertEqual(openNavigator.path.last, unwrappedFileRoute)
+    }
+
+    @MainActor
+    func testUserBubbleWithAttachmentsRendersTallerThanTextOnlyBubble() throws {
+        let baseMessage = ThreadMessageItem(
+            id: "msg-text-only",
+            role: .user,
+            authorLabel: "You",
+            body: "Compare the simulator screenshot against the build log.",
+            timestampLabel: "",
+            isStreaming: false
+        )
+        let attachedMessage = ThreadMessageItem(
+            id: "msg-with-attachments",
+            role: .user,
+            authorLabel: "You",
+            body: baseMessage.body,
+            timestampLabel: "",
+            isStreaming: false,
+            attachments: [
+                ThreadMessageAttachment(
+                    id: "att-img-1",
+                    kind: .image,
+                    name: "nightly-sim-failure.png",
+                    mimeType: "image/png",
+                    sizeBytes: 248_320
+                ),
+                ThreadMessageAttachment(
+                    id: "att-file-1",
+                    kind: .file,
+                    name: "nightly-build-report.pdf",
+                    mimeType: "application/pdf",
+                    sizeBytes: 1_572_864
+                ),
+            ]
+        )
+
+        for (palette, scheme) in [(GoatColorPalette.light, ColorScheme.light), (GoatColorPalette.dark, ColorScheme.dark)] {
+            let plainImage = try renderBubble(baseMessage, palette: palette, scheme: scheme)
+            let attachedImage = try renderBubble(attachedMessage, palette: palette, scheme: scheme)
+            XCTAssertGreaterThan(
+                attachedImage.height,
+                plainImage.height + 100,
+                "User bubble with attachments must render taller than text-only bubble in \(scheme)"
+            )
+        }
+    }
+
+    @MainActor
+    private func renderBubble(
+        _ message: ThreadMessageItem,
+        palette: GoatColorPalette,
+        scheme: ColorScheme
+    ) throws -> CGImage {
+        let view = ThreadMessageCardView(
+            message: message,
+            streamingTail: nil,
+            askDraftText: .constant(""),
+            onResolveApproval: { _, _ in },
+            onAnswerAsk: { _, _ in }
+        )
+        .padding(16)
+        .frame(width: 390, alignment: .trailing)
+        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
+        .environment(\.goatPalette, palette)
+        .environment(\.colorScheme, scheme)
+
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        return try XCTUnwrap(renderer.cgImage, "Expected ImageRenderer to produce CGImage for \(message.id)")
+    }
+}
