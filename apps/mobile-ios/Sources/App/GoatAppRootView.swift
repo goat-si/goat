@@ -40,6 +40,7 @@ public struct GoatAppRootView: View {
             .preferredColorScheme(appearance.colorScheme)
             .settingsTextSize(appearance.dynamicTypeSize)
             .tint(palette.focus.color)
+            .settingsMemoryUndoObserver(workspace: workspaceViewModel)
             .onChange(of: scenePhase) { _, phase in
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: draftStore)
             }
