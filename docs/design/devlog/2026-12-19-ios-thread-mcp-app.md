@@ -1,7 +1,7 @@
 # iOS thread feed: MCP apps (ThreadMcpApp)
 
 Lane S7, branch `goat2_nt_ios_s7_mcp_app`. Class C4: a new client contract, and untrusted HTML that can ask the host to run tools,
-send messages, open links and save files. Status: PLAN round 2 (round 1 audit FAIL: trust boundary, contract, races).
+send messages, open links and save files. Status: PLAN round 3 (rounds 1 and 2: FAIL; see the amendments at the end, which win over the sections above).
 
 ## RN behavior to match
 
@@ -110,3 +110,52 @@ changes.
 5. UI and route, demo app, headless renders (inline app, a confirmation), then a simulator pass of the demo app on the shared iPhone
    simulator through Phone Use: confirmations, fullscreen in and out, a forged message from the demo page. A paired live client pass
    waits for the FFI binding (NOT RUN until then).
+
+## Round 3 amendments (round 2 audit: FAIL, four P1)
+
+**Split.** This PR ships the inline app only: `availableDisplayModes` is `["inline"]`, so `ui/request-display-mode` always answers
+`inline` and no fullscreen path exists. Fullscreen comes in its own PR: it needs the route to carry the validated pair of producing
+thread and conversation thread (RN keeps them apart, `McpAppFullscreenScreen.tsx:26-58`), so it starts with a route change agreed with
+the shell lane. The sections above on fullscreen apply to that PR, not this one.
+
+**CSP and egress.** The GOAT 2 asset server serves every HTML asset with its fixed `HTML_CSP` (`goat2-host-assets`: `connect-src blob:
+data:`, `frame-src 'none'`), remote machines included; RN's `injectMcpAppCsp` does not apply. Native follows the host: the
+navigation policy allows the outer document, `about:blank` and the exact minted app URL only; declared frame domains are not opened (the
+CSP forbids frames anyway); `hostCapabilities.sandbox` still reports what the app declared, as RN does. Camera, microphone and
+geolocation are denied (`WKUIDelegate` media capture returns deny).
+
+**Contract, exact.** `GoatCoreMcpAppClient` stays a separate protocol; `CutoverGatedGoatCoreClient` does not conform, so nothing
+claims the feature until the FFI owners bind it (and forward it through that wrapper).
+
+```swift
+public struct GoatMcpAppMachine: Sendable, Equatable { let nodeID: String; let name: String }   // closed MachineRef {nodeId, name}
+public struct GoatMcpAppTarget: Sendable, Equatable { let threadID: String; let itemID: String; let machine: GoatMcpAppMachine? }
+public enum GoatMcpAppRequest: Sendable, Equatable {
+    case callTool(name: String, arguments: Data)    // JSON object
+    case toolInfo(name: String)
+    case readResource(uri: String)
+    case updateModelContext(conversationThreadID: String, content: Data?, structuredContent: Data?) // nil = field absent
+}
+func mcpAppRequest(_ target: GoatMcpAppTarget, _ request: GoatMcpAppRequest) async throws -> Data
+func mcpAppAssetURL(threadID: String, machine: GoatMcpAppMachine?, attachmentID: String) async throws -> GoatMcpAppAssetURL
+func mcpAppToolCall(threadID: String, machine: GoatMcpAppMachine?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall
+```
+
+Wire (client frames, `subscribe/client_frame_providers_bots.rs`):
+- `{"type":"mcp_app_request","reqId","clientRequestId","threadId","itemId","request":{"op":"call_tool","name","arguments"}, "machine"?}`;
+  the other ops are `tool_info {name}`, `read_resource {uri}`, `update_model_context {conversationThreadId, content?, structuredContent?}`
+  (`mcp_app.rs:17-45`, `deny_unknown_fields`). Answer `command_result`: `mcpCallTool`, `mcpToolInfo`, `mcpReadResource`, or ok;
+  `error.reason` one of `McpAppRequestErrorReason` (`mcp_app.rs:86-96`) mapped to `GoatCoreError.mcpAppRefused(reason:)`; an older
+  remote machine answers `remote_outdated`.
+- `{"type":"create_asset_url","reqId","clientRequestId","threadId","machine"?,"attachmentId"}` -> `assetUrl {relativeUrl, expiresAt}`
+  (`:762-785`, `mcp_app.rs:108-125`); the client joins `relativeUrl` to the host it is connected to.
+- The producing call: the existing `get_turn_item {threadId, itemId, runId?}` (`:729`) returns the bounded item; the client reads its
+  `input` and `output.result` (nil while it runs). Absent fields stay absent; the contract has no JSON null for them.
+
+**Late results.** The inline view asks for the producing call when the host is created and again whenever the feed's entry for that
+item changes (its lifecycle or revision), and hands each answer to `setToolCall`, which sends the input once and the result once
+(`host.ts:436-447`, RN subscribes to the item the same way, `McpAppWebView.tsx:416-428`).
+
+**Activation.** `active` comes from the outer relay only. In this PR no request depends on it (no fullscreen); links, messages,
+downloads and non-read-only tools always ask, so a missing `navigator.userActivation` fails closed. The simulator pass checks the relay
+with a forged message from the demo page.
