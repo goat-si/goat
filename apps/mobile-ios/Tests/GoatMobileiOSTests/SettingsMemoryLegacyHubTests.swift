@@ -76,4 +76,17 @@ struct SettingsMemoryLegacyHubTests {
         #expect(saved.payload?.text == "Synthetic memory body")
     }
 
+    @Test func wellFormedCredentialCanBeInstalledBeforeRemoteConnection() async throws {
+        let client = PreviewGoatCoreClient()
+        let install = GoatCoreLegacyMemoryHubUpdateInput(requestId: "00000000-0000-4000-8000-000000000078", expectedVersion: 1,
+            action: .installCredential(hubEnvironmentId: "synthetic-other-hub", endpoint: "https://hub.example.test",
+                memorySpaceId: space, credential: String(repeating: "z", count: 43)))
+        let result = try await client.updateLegacyMemoryHubSettings(environmentID: device, input: install)
+        guard case .member(let hubID, let endpoint, _, let installedSpace) = result.view.settings else {
+            Issue.record("Expected member settings"); return
+        }
+        #expect(hubID == "synthetic-other-hub" && endpoint == "https://hub.example.test" && installedSpace == space)
+        #expect(result.credential == nil)
+    }
+
 }
