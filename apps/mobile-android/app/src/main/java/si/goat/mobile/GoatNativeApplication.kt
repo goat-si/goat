@@ -16,6 +16,9 @@ import si.goat.mobile.core.SharedPreferencesAppPreferencesStore
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.cutover.AndroidEncryptedSecretStore
 import si.goat.mobile.cutover.AndroidKeyStoreLookup
+import si.goat.mobile.cutover.CutoverHydrationResult
+import si.goat.mobile.cutover.CutoverMachineHydrator
+import si.goat.mobile.cutover.CutoverPairedMachineStore
 import si.goat.mobile.cutover.KeyStoreLookup
 import si.goat.mobile.cutover.LegacyExpoSecureStoreMigrator
 import si.goat.mobile.cutover.LocalCatalogMetadataProvider
@@ -30,6 +33,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * and diagnostics so cutover failures are never silently conflated with "no legacy data".
  */
 sealed interface CutoverMigrationState {
+    /** True ONLY after cutover has cleanly completed or confirmed there is no legacy RN data. */
+    val allowsClientStartup: Boolean
+        get() = this is NoLegacyData || this is Completed
+
     data object Pending : CutoverMigrationState
 
     data object Running : CutoverMigrationState
@@ -73,10 +80,39 @@ class GoatNativeApplication : Application() {
     val cutoverMigrationState: StateFlow<CutoverMigrationState> =
         _cutoverMigrationState.asStateFlow()
 
+    private val _cutoverHydrationResult = MutableStateFlow<CutoverHydrationResult?>(null)
+    val cutoverHydrationResult: StateFlow<CutoverHydrationResult?> =
+        _cutoverHydrationResult.asStateFlow()
+
+    /** Synchronous pre-cutover guard mirroring iOS `BootstrapCutoverGate.allowsClientStartupSync`. */
+    val isCutoverAllowedSync: Boolean
+        get() = _cutoverMigrationState.value.allowsClientStartup
+
     override fun onCreate() {
         super.onCreate()
         lifecycleDriver.attach(this)
         scheduleLegacySecureStoreMigration()
+    }
+
+    /**
+     * Hydrates migrated RN paired machines into [CutoverPairedMachineStore] strictly post-cutover.
+     * Refuses all pre-cutover states (`Pending`, `Running`, `Incomplete`, `Failed`) with zero
+     * [SecureSecretStore] or SQLite access.
+     */
+    fun hydrateMigratedMachinesPostCutover(
+        secretStore: SecureSecretStore,
+        localCatalogMetadataProvider: LocalCatalogMetadataProvider? = SQLiteCatalogMetadataProvider.forContext(this),
+    ): CutoverHydrationResult {
+        val state = _cutoverMigrationState.value
+        val result = CutoverMachineHydrator.hydrateIfNeeded(
+            cutoverState = state,
+            store = CutoverPairedMachineStore(secretStore),
+            localCatalogMetadataProvider = localCatalogMetadataProvider,
+        )
+        if (state.allowsClientStartup) {
+            _cutoverHydrationResult.value = result
+        }
+        return result
     }
 
     /**
@@ -114,6 +150,7 @@ class GoatNativeApplication : Application() {
         localCatalogMetadataProvider: LocalCatalogMetadataProvider = SQLiteCatalogMetadataProvider.forContext(this),
     ) {
         if (!migrationRunning.compareAndSet(false, true)) return
+        _cutoverHydrationResult.value = null
         _cutoverMigrationState.value = CutoverMigrationState.Running
 
         appScope.launch(dispatcher) {
@@ -138,10 +175,20 @@ class GoatNativeApplication : Application() {
                     localCatalogMetadataProvider = localCatalogMetadataProvider,
                 )
                 val report = migrator.migrateIfNeeded()
-                _cutoverMigrationState.value = if (report.isCleanSuccess) {
-                    CutoverMigrationState.Completed(report)
+                if (report.isCleanSuccess) {
+                    val completed = CutoverMigrationState.Completed(report)
+                    val hydration = CutoverMachineHydrator.hydrateIfNeeded(
+                        cutoverState = completed,
+                        store = CutoverPairedMachineStore(targetStore),
+                        localCatalogMetadataProvider = localCatalogMetadataProvider,
+                    )
+                    _cutoverHydrationResult.value = hydration
+                    _cutoverMigrationState.value = completed
                 } else {
-                    CutoverMigrationState.Incomplete(report = report, retryable = true)
+                    _cutoverMigrationState.value = CutoverMigrationState.Incomplete(
+                        report = report,
+                        retryable = true,
+                    )
                 }
             } catch (error: Throwable) {
                 val category = error::class.simpleName ?: "CutoverMigrationException"
