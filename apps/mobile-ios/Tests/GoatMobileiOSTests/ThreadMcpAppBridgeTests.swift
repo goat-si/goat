@@ -69,6 +69,37 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         await runtime.requestedTeardown(generation: runtime.generation)
         XCTAssertEqual(runtime.status, .navigated)
     }
+
+    private func revisionlessRuntime(_ client: TestMcpClient) -> ThreadMcpAppRuntime {
+        let model = ThreadDetailViewModel(threadID: "conversation", client: PreviewGoatCoreClient())
+        let reference = GoatMcpAppReference(attachmentID: "asset", server: "server", tool: "tool",
+            resourceURI: "ui://example", sourceThreadID: "source", itemID: "item")
+        return ThreadMcpAppRuntime(client: client, viewModel: model, environmentID: nil, reference: reference,
+                                   slotID: "test-\(UUID().uuidString)", openURL: { _ in true })
+    }
+
+    /// Independent review P2-7: a result read while no host exists is not counted as delivered, so it is read again.
+    func testAResultReadWithoutAHostIsReadAgain() async throws {
+        let client = TestMcpClient()
+        await client.provideResult()
+        let runtime = revisionlessRuntime(client)
+        let reference = GoatMcpAppReference(attachmentID: "asset", server: "server", tool: "tool",
+            resourceURI: "ui://example", sourceThreadID: "source", itemID: "item")
+        await runtime.refresh(reference: reference)
+        await runtime.refresh(reference: reference)
+        let reads = await client.toolCallCount()
+        XCTAssertEqual(reads, 2)
+    }
+
+    /// Independent review P2-3: a stopped document is never `.ready` without a web view (a blank gap in the feed).
+    func testAStoppedDocumentShowsLoading() async throws {
+        let runtime = revisionlessRuntime(TestMcpClient())
+        await runtime.start()
+        XCTAssertEqual(runtime.status, .ready)
+        runtime.stop()
+        XCTAssertEqual(runtime.status, .loading)
+        XCTAssertNil(runtime.coordinator)
+    }
 }
 
 private actor TestMcpClient: GoatCoreMcpAppClient {
