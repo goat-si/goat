@@ -46,6 +46,11 @@ final class ThreadGitToastAccessibilityTests: XCTestCase {
         let finished = reachableLabels(host, settle: 0.6)
         XCTAssertTrue(finished.contains("Pull request created"), "Finished toast is not reachable. Reachable: \(finished)")
         XCTAssertTrue(finished.contains("Open PR"), "Open PR is not reachable. Reachable: \(finished)")
+
+        store.recordFailure(title: "Push failed", description: "Remote rejected", for: ref)
+        let failed = reachableLabels(host, settle: 0.6)
+        XCTAssertTrue(failed.contains { $0.hasPrefix("Push failed") }, "Failure toast is not reachable. Reachable: \(failed)")
+        XCTAssertTrue(failed.contains("Dismiss message"), "Close is not reachable. Reachable: \(failed)")
         #else
         throw XCTSkip("Needs UIKit accessibility (iOS Simulator)")
         #endif
