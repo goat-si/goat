@@ -413,7 +413,7 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
         // must lazily resolve post-cutover via resolveProjectsManagerClientPostCutover().
         let envs = try await projectsClient.loadEnvironments()
         XCTAssertEqual(bridgeCreatedCount.value, 1)
-        XCTAssertEqual(envs.map(\.environmentID), ["env-alpha"])
+        XCTAssertEqual(envs.map(\.id), ["env-alpha"])
 
         let snapshot = try await gatedClient.loadWorkspaceSnapshot()
         XCTAssertEqual(bridgeCreatedCount.value, 1)
