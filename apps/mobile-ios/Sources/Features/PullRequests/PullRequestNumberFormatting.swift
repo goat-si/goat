@@ -25,6 +25,15 @@ public enum PullRequestNumberFormatting {
         "#\(number) \u{00B7} \(position) of \(total)"
     }
 
+    public static func stackLayerStatusLabel(state: PrState, isDraft: Bool) -> String {
+        switch state {
+        case .merged: return "Merged"
+        case .closed: return "Closed"
+        case .draft: return "Draft"
+        case .open: return isDraft ? "Draft" : "Open"
+        }
+    }
+
     public static func lineRange(start: Int, end: Int) -> String {
         "\(start)\u{2013}\(end)"
     }
