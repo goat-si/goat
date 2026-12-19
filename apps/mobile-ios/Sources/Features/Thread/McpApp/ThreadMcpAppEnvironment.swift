@@ -31,5 +31,6 @@ extension EnvironmentValues {
 }
 
 func threadMcpEnvironmentID(machineID: String?, summaryMachineID: String) -> String? {
-    machineID
+    let resolved = machineID ?? summaryMachineID
+    return resolved.isEmpty ? nil : resolved
 }
