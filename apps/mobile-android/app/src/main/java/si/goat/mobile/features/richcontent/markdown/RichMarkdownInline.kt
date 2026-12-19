@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -7,6 +8,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import si.goat.mobile.features.richcontent.math.INLINE_MATH_ID_PREFIX
+import si.goat.mobile.features.richcontent.math.isRenderableInlineMath
+import si.goat.mobile.features.richcontent.math.matchInlineMath
 import si.goat.mobile.navigation.GoatDeepLink
 
 /** Colours inline Markdown uses: link, inline code ink and its background. */
@@ -47,18 +51,23 @@ fun inlineMarkdown(
     allowFileLinks: Boolean = false,
     canOpenAppLink: (GoatDeepLink) -> Boolean = { false },
     canOpenThreadLink: (threadId: String) -> Boolean = { false },
+    mathEnabled: Boolean = false,
 ): AnnotatedString {
     val builder = AnnotatedString.Builder()
-    appendInline(builder, text, colors, LinkRules(allowFileLinks, canOpenAppLink, canOpenThreadLink))
+    appendInline(builder, text, colors, LinkRules(allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled))
     return builder.toAnnotatedString()
 }
 
 const val LINK_TAG = "rich-link"
 
+/** Annotation over an inline formula's placeholder; its item is the TeX ([MarkdownText] sizes and draws it). */
+const val INLINE_MATH_TAG = "rich-inline-math"
+
 private class LinkRules(
     val allowFileLinks: Boolean,
     val canOpenAppLink: (GoatDeepLink) -> Boolean,
     val canOpenThreadLink: (String) -> Boolean,
+    val mathEnabled: Boolean,
 )
 
 /**
@@ -158,6 +167,18 @@ private fun appendInline(
                 continue
             }
         }
+        if (c == '$' && rules.mathEnabled) {
+            // RN md4c latexMath (EnrichedMarkdownText.tsx:314-317): inline formulas when math rendering is on (N9-104).
+            val span = matchInlineMath(text, i)
+            if (span != null && isRenderableInlineMath(span.tex)) {
+                flush()
+                builder.pushStringAnnotation(INLINE_MATH_TAG, span.tex)
+                builder.appendInlineContent(INLINE_MATH_ID_PREFIX + span.tex, span.tex)
+                builder.pop()
+                i = span.end
+                continue
+            }
+        }
         val delimiter = when {
             text.startsWith("**", i) -> "**"
             text.startsWith("__", i) && wordBoundaryBefore(text, i) -> "__"
@@ -189,7 +210,7 @@ private fun appendInline(
     flush()
 }
 
-private const val ESCAPABLE = "\\`*_{}[]()#+-.!|~<>"
+private const val ESCAPABLE = "\\`*_{}[]()#+-.!|~<>\$"
 
 private fun String.countRun(start: Int, char: Char): Int {
     var n = 0

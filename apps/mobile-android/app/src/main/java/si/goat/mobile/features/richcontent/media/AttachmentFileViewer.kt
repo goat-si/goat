@@ -228,3 +228,22 @@ internal fun buildAttachmentSubtitle(
         prefix
     }
 }
+
+/** The name and size an attachment screen's header shows. */
+internal data class AttachmentHeader(val name: String, val sizeBytes: Long)
+
+/**
+ * The loaded file's name and size, else the ones the route carries (RN reads its route params from the first frame,
+ * AttachmentFileScreen.tsx:60-70), else [defaultTitle] and no size. So the header names the file while it loads and
+ * after a failed load (audit N9-103).
+ */
+internal fun resolveAttachmentHeader(
+    payloadName: String?,
+    payloadSizeBytes: Long?,
+    routeName: String?,
+    routeSizeBytes: Long?,
+    defaultTitle: String,
+): AttachmentHeader = AttachmentHeader(
+    name = payloadName?.takeIf { it.isNotBlank() } ?: routeName?.takeIf { it.isNotBlank() } ?: defaultTitle,
+    sizeBytes = payloadSizeBytes ?: routeSizeBytes ?: 0L,
+)
