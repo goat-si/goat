@@ -4,6 +4,7 @@ import XCTest
 
 @MainActor
 final class ThreadMcpAppBridgeTests: XCTestCase {
+    private final class BindingState { var value: String? = "old"; var opened = false }
     func testToolInfoMustBeCallable() async throws {
         let client = TestMcpClient()
         let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", machine: nil),
@@ -24,6 +25,27 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         catch { XCTAssertEqual((error as? ThreadMcpAppHostRefusal)?.message, "Invalid tool information.") }
         let calls = await client.calls()
         XCTAssertEqual(calls, [.toolInfo(name: "tool")])
+    }
+
+    func testToolCannotRunAfterDocumentChangesDuringConfirmation() async throws {
+        let client = TestMcpClient(info: "{\"callable\":true,\"readOnly\":false}")
+        let state = BindingState()
+        let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", machine: nil),
+            server: "server", conversationID: "conversation", binding: { state.value },
+            confirm: { _ in state.value = "new"; return true }, send: { _ in }, open: { _ in true }, share: { _, _ in true })
+        do { _ = try await bridge.callTool("tool", arguments: [:]); XCTFail("stale document must be refused") } catch { }
+        let calls = await client.calls()
+        XCTAssertEqual(calls, [.toolInfo(name: "tool")])
+    }
+
+    func testLinkCannotOpenAfterDocumentChangesDuringConfirmation() async {
+        let state = BindingState()
+        let bridge = ThreadMcpAppBridge(client: TestMcpClient(), target: .init(threadID: "source", itemID: "item", machine: nil),
+            server: "server", conversationID: "conversation", binding: { state.value },
+            confirm: { _ in state.value = "new"; return true }, send: { _ in },
+            open: { _ in state.opened = true; return true }, share: { _, _ in true })
+        do { try await bridge.openLink("https://example.test"); XCTFail("stale document must be refused") } catch { }
+        XCTAssertFalse(state.opened)
     }
 
     func testRevisionlessToolCallRefreshesUntilResult() async throws {

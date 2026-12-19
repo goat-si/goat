@@ -28,8 +28,18 @@ final class ThreadMcpAppBridge {
         return object
     }
 
+    private func currentBinding() throws -> String {
+        guard let current = binding() else { throw ThreadMcpAppHostRefusal(message: "The app is no longer active.") }
+        return current
+    }
+    private func requireBinding(_ expected: String) throws {
+        guard binding() == expected else { throw ThreadMcpAppHostRefusal(message: "The app is no longer active.") }
+    }
+
     func callTool(_ name: String, arguments: [String: Any]) async throws -> [String: Any] {
+        let original = try currentBinding()
         let info = try object(await client.mcpAppRequest(target, .toolInfo(name: name)))
+        try requireBinding(original)
         guard let callableValue = info["callable"] as? NSNumber, CFGetTypeID(callableValue) == CFBooleanGetTypeID(),
               let readOnlyValue = info["readOnly"] as? NSNumber, CFGetTypeID(readOnlyValue) == CFBooleanGetTypeID() else {
             throw ThreadMcpAppHostRefusal(message: "Invalid tool information.")
@@ -37,18 +47,25 @@ final class ThreadMcpAppBridge {
         let callable = callableValue.boolValue, readOnly = readOnlyValue.boolValue
         try await gates.authorizeTool(name: name, title: info["title"] as? String, arguments: arguments,
                                       callable: callable, readOnly: readOnly)
+        try requireBinding(original)
         let data = try JSONSerialization.data(withJSONObject: arguments)
         return try object(await client.mcpAppRequest(target, .callTool(name: name, arguments: data)))
     }
 
     func readResource(_ uri: String) async throws -> [String: Any] {
-        try object(await client.mcpAppRequest(target, .readResource(uri: uri)))
+        let original = try currentBinding()
+        let result = try object(await client.mcpAppRequest(target, .readResource(uri: uri)))
+        try requireBinding(original)
+        return result
     }
 
     func openLink(_ text: String) async throws {
-        guard let url = try await gates.authorizeLink(text), await open(url) else {
+        let original = try currentBinding()
+        guard let url = try await gates.authorizeLink(text) else {
             throw ThreadMcpAppHostRefusal(message: "The link could not be opened.")
         }
+        try requireBinding(original)
+        guard await open(url) else { throw ThreadMcpAppHostRefusal(message: "The link could not be opened.") }
     }
 
     func sendMessage(_ text: String) async throws {
@@ -58,14 +75,18 @@ final class ThreadMcpAppBridge {
     }
 
     func updateContext(content: [Any]?, structured: [String: Any]?) async throws {
+        _ = try currentBinding()
         let blocks = try content.map { try JSONSerialization.data(withJSONObject: $0) }
         let object = try structured.map { try JSONSerialization.data(withJSONObject: $0) }
         _ = try await client.mcpAppRequest(target, .updateModelContext(conversationThreadID: conversationID, content: blocks, structuredContent: object))
     }
 
     func download(_ files: [ThreadMcpAppDownload]) async throws {
+        let original = try currentBinding()
         try await gates.authorizeDownload(names: files.map(\.name))
+        try requireBinding(original)
         for file in files {
+            try requireBinding(original)
             let bytes: Data
             switch file.source {
             case .embedded(let data): bytes = data
@@ -78,6 +99,7 @@ final class ThreadMcpAppBridge {
                 bytes = data
             }
             try gates.checkDownloadSize(bytes.count, name: file.name)
+            try requireBinding(original)
             guard try await share(bytes, file.name) else { throw ThreadMcpAppHostRefusal(message: "Sharing is not available on this device.") }
         }
     }
