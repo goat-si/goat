@@ -10,8 +10,8 @@ export const GOAT2_SOURCE_REPO = "goat-si/goat";
 export const GOAT2_APPLE_TEAM_ID = "U9ATA49N28";
 export const DEFAULT_ED25519_SIGNING_KEY_ENV = "GOAT2_RELEASE_ED25519_PRIVATE_KEY";
 export { LINUX_MAX_GLIBC_VERSION, LINUX_MAX_GLIBC_VERSION_STRING, LINUX_MAX_GLIBCXX_VERSION, LINUX_MAX_GLIBCXX_VERSION_STRING, LINUX_MAX_CXXABI_VERSION, LINUX_MAX_CXXABI_VERSION_STRING, MACOS_MAX_MINOS_VERSION, MACOS_MAX_MINOS_VERSION_STRING, MACOS_SERVER_NODE_MAX_MINOS_VERSION, MACOS_SERVER_NODE_MAX_MINOS_VERSION_STRING, WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS } from "./verify-abi-floor.ts";
-export { GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, parseIncludeLinuxCuaEnv, serverCuaDriverBinaries, serverCuaDriverEntries, serverHcRelPath, serverNodeRelPath, serverOrtRelPath, SPEECH_ENGINE_DIR, speechEngineEntries, speechEngineForTarget, speechEngineLibrary, LEGACY_SPEECH_HELPER_ENTRIES, LEGACY_BROWSER_HELPER_ENTRIES, LEGACY_FORGE_HELPER_ENTRIES, legacyUpdateCompatEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
-import { serverCuaDriverEntries, serverNodeRelPath, serverOrtRelPath, speechEngineEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
+export { GOAT2_PEN_BINARY, GOAT2_PEN_RUST_BINARY, GOAT2_PEN_BINARIES, serverPenRelPath, serverPenRustRelPath, serverPenRelPaths, GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, parseIncludeLinuxCuaEnv, serverCuaDriverBinaries, serverCuaDriverEntries, serverHcRelPath, serverNodeRelPath, serverOrtRelPath, SPEECH_ENGINE_DIR, speechEngineEntries, speechEngineForTarget, speechEngineLibrary, LEGACY_SPEECH_HELPER_ENTRIES, LEGACY_BROWSER_HELPER_ENTRIES, LEGACY_FORGE_HELPER_ENTRIES, legacyUpdateCompatEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
+import { serverCuaDriverEntries, serverNodeRelPath, serverPenRelPath, serverPenRustRelPath, serverOrtRelPath, speechEngineEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
 
 export const GOAT2_CLI_BINARIES = [
   "goat2-host",
@@ -19,16 +19,6 @@ export const GOAT2_CLI_BINARIES = [
   "goat2-acp-mcp-bridge",
   "goat2-screen-cell",
 ] as const;
-export const GOAT2_PEN_BINARY = "goat2-pen";
-/**
- * The Rust Pen 2 node (Phase 4a-2, docs/design/devlog/2026-12-19-pen-rust-phase4a-2-packaging.md): built by
- * scripts/release/build-pen-rust.sh with the release version stamped, shipped beside goat2-pen in every bundle. goat2-host
- * runs it only when GOAT_PEN_IMPL=rust or the Labs switch selects Rust (crates/goat2-mesh/src/pen/impl_select.rs); Go
- * goat2-pen stays the default.
- */
-export const GOAT2_PEN_RUST_BINARY = "goat2-pen-rust";
-/** Both Pen 2 nodes a release bundle ships beside goat2-host: Go goat2-pen (the default) and Rust goat2-pen-rust. */
-export const GOAT2_PEN_BINARIES = [GOAT2_PEN_BINARY, GOAT2_PEN_RUST_BINARY] as const;
 
 // Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, the Pen 2 node (goat2-pen, release channel,
 // built from pen/ by scripts/release/build-pen.sh), helpers, pinned Node, hc, ORT (Linux/Win), and release public key.
@@ -73,13 +63,6 @@ export const GOAT2_ORT_NUGET_PIN: PinnedDownload = {
   sha256: "6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a",
 };
 
-/** The Pen 2 node beside goat2-host in a server archive (goat2-host finds it there before PATH). */
-export function serverPenRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY; }
-/** The Rust Pen 2 node beside goat2-host in a server archive and a desktop bundle's bin folder. */
-export function serverPenRustRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_RUST_BINARY}.exe` : GOAT2_PEN_RUST_BINARY; }
-/** Both Pen 2 nodes ([GOAT2_PEN_BINARIES]) as file names for `platform`, Go first. */
-export function serverPenRelPaths(platform: ReleasePlatform): readonly string[] { return [serverPenRelPath(platform), serverPenRustRelPath(platform)]; }
-
 /** Every path (relative to the archive root folder) a server archive must hold. Packager, verifier, Rust updater and installers share this exact list. */
 export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x64" | "arm64", cuaOptions?: CuaDriverBundleOptions): readonly string[] {
   const exe = platform === "windows" ? ".exe" : "";
@@ -104,12 +87,9 @@ export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x
   return entries;
 }
 
-/**
- * What a server archive built by this release must hold: [requiredServerArchiveEntries] plus the Rust Pen 2 node. The
- * packagers and the release verifier check this list. The installers and the host updater keep checking
- * [requiredServerArchiveEntries] only, so an archive from before goat2-pen-rust shipped still installs and rolls back;
- * they copy the whole archive folder, so goat2-pen-rust lands beside goat2-host all the same.
- */
+/** What a server archive this release builds must hold: [requiredServerArchiveEntries] plus goat2-pen-rust (packagers and
+ * the release verifier). The installers and the host updater keep [requiredServerArchiveEntries], so an older archive
+ * still installs and rolls back; they copy the whole archive folder, so goat2-pen-rust lands beside goat2-host anyway. */
 export function releaseServerArchiveEntries(platform: ReleasePlatform, arch: "x64" | "arm64", cuaOptions?: CuaDriverBundleOptions): readonly string[] {
   return [...requiredServerArchiveEntries(platform, arch, cuaOptions), serverPenRustRelPath(platform)];
 }

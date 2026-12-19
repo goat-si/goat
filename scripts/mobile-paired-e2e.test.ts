@@ -13,7 +13,6 @@ import {
   hostEnv,
   iosCommands,
   parseArgs,
-  penImplProblem,
   seedOwner,
   seedBoard,
   readEnvironmentId,
@@ -24,6 +23,8 @@ import {
 } from "./mobile-paired-e2e.ts";
 import { mockScreenshotPng, replayScript, SEED_BOT_PROMPT, SEED_THREADS, LIVE_TURN_PROMPT } from "./lib/mobile-e2e/fixtures.ts";
 import { pickTurn, runAgent } from "./lib/mobile-e2e/replay-acp-agent.ts";
+import { controlStatus, penImplProblem } from "./lib/mobile-e2e/pen-impl.ts";
+import * as net from "node:net";
 
 /** A fake home with a scratch root and live data folders, removed after the test. */
 function fakeHome(t: { after(fn: () => void): void }) {
@@ -474,6 +475,18 @@ describe("Pen implementation check (C-1)", () => {
   it("names a Rust node when Go was asked for", () => {
     assert.match(penImplProblem("go", { impl: "rust" }, { active: "go", source: "default" }) ?? "", /impl "rust", not Go/);
     assert.match(penImplProblem("go", {}, running) ?? "", /active is "rust", not go/);
+  });
+  it("reads one status line from a control socket and refuses a socket that answers nothing", async (t) => {
+    const dir = fs.realpathSync(fs.mkdtempSync("/tmp/mpe-sock-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const socket = path.join(dir, "control.sock");
+    const requests: string[] = [];
+    const server = net.createServer((c) => c.once("data", (d) => { requests.push(String(d)); c.end('{"impl":"rust","version":"dev"}\n'); }));
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+    t.after(() => server.close());
+    assert.deepEqual(await controlStatus(socket), { impl: "rust", version: "dev" });
+    assert.deepEqual(requests, ['{"op":"status"}\n']);
+    await assert.rejects(controlStatus(path.join(dir, "missing.sock")), /ENOENT/);
   });
   it("parses --pen and --pen-bin", () => {
     const o = parseArgs(["--platform", "none", "--pen", "rust", "--pen-bin", "/x/goat2-dev-pen-rust"], "/Users/e2e");

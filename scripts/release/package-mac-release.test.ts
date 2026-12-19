@@ -71,7 +71,6 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
   for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, "hc"]) {
     await writeFile(join(binDir, bin), `#!/bin/sh\necho ${bin}\n`, { mode: 0o755 });
   }
-  // The Pen 2 node the app's goat2-host finds beside itself (build-dev-app.sh copies and signs it).
   for (const pen of GOAT2_PEN_BINARIES) await writeFile(join(binDir, pen), "#!/bin/sh\necho pen\n", { mode: 0o755 });
   await mkdir(join(resDir, "herdr-core"), { recursive: true });
   await writeFile(join(resDir, "herdr-core", "LICENSE"), "Apache-2.0\n");
