@@ -45,32 +45,32 @@ Branch `goat2_nt_android_a1_shell_nav`, commits `719af1474b`, `f4b1564e02`.
 
 ## Part 2: shell per RN Android
 
-Branch `goat2_nt_android_a1_shell_dock`, merged with `goat2_native_android_trunk` up to `68a463f0a3` (A2 fleet,
-A4 look, A5 pairing, A9 drafts, A10 adaptive root, 11F, 12F hub). Look per the owner change of 2026-12-19: the
-native iOS trunk's shapes, drawn by lane A4's shared components; behavior per RN Android.
+Branch `goat2_nt_android_a1_shell_dock`, merged with `goat2_native_android_trunk` through stage_5 (`5b72dce879`:
+A2 fleet components, A4 look, A5 pairing, A7 pull requests, A8 Git/Notes/Media, A10 adaptive root, A12 rich renderers,
+A13 usage, 11F, 12F2 Settings and GOAT Bot, devCutover flavor) and lane A9's head `3264400627` (new-thread drafts;
+#6562 lands first and replaces these copies). Behavior per RN Android, look per the native iOS app through lane A4's
+shared components.
 
-- Shell: launch on Bots with one tab state (`navigator.selectedTab`); the floating dock with RN's composer row
-  (Message GOAT, New thread through lane A9's `startNewTask`, New terminal) through A4's `GoatCapsuleDock`; tab
-  headers through A4's `GoatTabHeader`, each drawn inside its retained tab pane so a header's own Back handler
-  (Threads search) runs before the return to Bots; the account menu with RN's rows, each shown only while its route
-  is registered; retained tab panes (`WorkspaceTabPanes`) whose hidden panes draw no sheet window
-  (`LocalWorkspacePaneVisible`); links from cold start and `onNewIntent`; Settings registered to 12F's hub;
-  phones locked to portrait; A10's `AdaptiveWorkspaceRoot` mounted, one thread screen at every width.
-- Entry points without a registered RN route are hidden or not tap targets, never a substitute: pairing buttons
-  (until A5 registered Add Environment), bot cards (until GoatBot registers), Library sections other than Pull
-  Requests (RN's Library has no Archive section, `LibraryTabScreen.tsx:383-385`).
-- Coordinator fixes (emulator walk of `77e359b447`): bot cards open GoatBot or nothing; the avatar opens the
-  account menu; a pushed card starts below the status bar once (`GoatNavigationHost`, so A5's Change machine
-  header no longer sits under the clock and no page is padded twice).
-- Pass 4: N5-103 and N5-104 hold on this branch; N5-105 shell part (Library "Pair another machine" passes intent
-  add-server); N5-304 registry part (a second registration of one route throws in debug and tests).
-- Decisions:
-  - The dock, the header and the menu card come from A4's components; this lane keeps RN behavior only. An earlier
-    opaque fill on this branch is gone with its surface; A4's surface keeps a screen-color underlay for contrast.
-  - The shell provides its fleet selection to tab bodies (`LocalWorkspaceFleet`); filtering by it is A2's.
-  - Threads search and its Back sequence are A2's header slot; the hook (header inside the pane) is in place.
-- Red first (observed): bot card and hidden sheet (`WorkspaceShellScenarios`), avatar substitute put back (fails at
-  "Change machine"), card status-bar inset (top 0 under a 63 px status bar), Library add-server (lands on Change
-  machine), duplicate registration (nothing thrown).
-- NOT RUN: emulator capture (no Android emulator on the lane machine; evidence is headless Robolectric); live host
-  pairing.
+- Shell: launch on Bots with one tab state; lane A10's `AdaptiveWorkspaceRoot` mounted (one thread screen at every
+  width; the old rail, split and second `ThreadDetailScreen` deleted); retained tab panes with per-pane Back; headers
+  drawn inside their panes; hidden panes draw no sheet window; tab lists clear the floating dock; Back cancels a
+  Threads search before Bots; unsent drafts held in the activity-scoped holder.
+- Chrome on A4's components: `GoatFloatingDockLayout` + `GoatCapsuleDock` (RN composer row), `GoatTabHeader` +
+  `GoatAccountAvatarButton`, sheet grabber, radius and fill; the account menu card keeps RN Android's opaque card fill.
+- Account menu: the avatar opens it; each row shows only while its route is registered (Pull requests, Usage,
+  Settings, Pair a machine, Account, Paired hosts); modal for TalkBack; taps on the card keep it open.
+- No substitutes: a bot card opens GoatBot; pairing buttons, Library sections and the composer hide while their route
+  is unregistered; Library "Pair another machine" passes `ConnectHubIntent.ADD_SERVER`.
+- Navigation: cards start below the status bar once; a second registration of one route throws in debug and tests;
+  Back asks `removalBlocked` before popping any presentation; links from cold start and `onNewIntent` use RN's three
+  schemes plus `BuildConfig.APP_SCHEME` (all four flavors); Settings-page links and rows open over the Settings list
+  when it is registered; phones locked to portrait; 11F's dictation control wraps the root with a floor above the
+  dock; A12's artifact notice overlays the root.
+- Red first (observed): bot card, hidden sheet, avatar substitute, card status-bar inset, Library add-server,
+  duplicate registration, per-flavor scheme, Threads search Back, dock clearance, artifact notice mount, guarded card
+  Back, menu header tap. NOT RUN individually: the draft-recreation red (the scenario sits after an earlier failing
+  one in the same method).
+- Waiting on other lanes: Threads search mode and Bots/Inbox/Library header slots (A2), fleet filtering and the one
+  shared fleet store (A2 #6663), New terminal (A2's Terminals filter and the terminal lane's launcher), the QR
+  approval launcher (12G mount), host stream sources for the 11F preview routes (live client).
+- NOT RUN: emulator capture (no Android emulator on the lane machine; evidence is headless Robolectric).
