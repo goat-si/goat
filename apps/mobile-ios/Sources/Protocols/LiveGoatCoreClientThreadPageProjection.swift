@@ -7,7 +7,7 @@ extension LiveGoatCoreClientProjections {
         json: String?,
         activeMarkdownOverride: String?,
         includeWorkItemsAsMessages: Bool = false
-    ) -> (messages: [ThreadMessageItem], maxSeq: UInt64) {
+    ) -> (messages: [ThreadMessageItem], maxSeq: UInt64, hasOpenRun: Bool, sawRunLifecycle: Bool) {
         let root = parseJSONObject(json)
         let pageObj = (root?["page"] as? [String: Any]) ?? root
         let rawEntries = (pageObj?["lines"] as? [[String: Any]])
@@ -34,14 +34,20 @@ extension LiveGoatCoreClientProjections {
         var messages: [ThreadMessageItem] = []
         messages.reserveCapacity(rawEntries.count)
         var activeRunID: String?
+        var sawRunLifecycle = false
 
         for (index, entry) in rawEntries.enumerated() {
             if let seq = uint64Value(entry["seq"]), seq > maxSeq { maxSeq = seq }
             let typeTag = (entry["type"] as? String ?? entry["role"] as? String ?? "").lowercased()
             if typeTag == "run.started", let rid = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                sawRunLifecycle = true
                 activeRunID = rid
-            } else if typeTag == "run.finished", activeRunID == (entry["runId"] as? String) {
-                activeRunID = nil
+            } else if typeTag == "run.finished" {
+                sawRunLifecycle = true
+                let finishedID = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                if finishedID == nil || activeRunID == nil || activeRunID == finishedID {
+                    activeRunID = nil
+                }
             }
             if typeTag == "request.resolved" || typeTag == "request_resolved" {
                 applyRequestResolution(entry, into: &messages)
@@ -115,10 +121,14 @@ extension LiveGoatCoreClientProjections {
             ))
         }
 
-        if let activeMarkdownOverride, !activeMarkdownOverride.isEmpty {
+        let hasOpenRun = activeRunID != nil
+        if let activeMarkdownOverride, !activeMarkdownOverride.isEmpty, !(sawRunLifecycle && !hasOpenRun) {
+            let trimmedOverride = activeMarkdownOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lastAssistantMatches = messages.last(where: { $0.role == .assistant })?.body
+                .trimmingCharacters(in: .whitespacesAndNewlines) == trimmedOverride
             if let lastIdx = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) {
                 messages[lastIdx] = messages[lastIdx].replacing(body: activeMarkdownOverride, isStreaming: true)
-            } else {
+            } else if !lastAssistantMatches {
                 messages.append(ThreadMessageItem(
                     id: "streaming-tail", role: .assistant, authorLabel: "GOAT",
                     body: activeMarkdownOverride, timestampLabel: "", isStreaming: true, localTime: .now
@@ -126,7 +136,7 @@ extension LiveGoatCoreClientProjections {
             }
         }
 
-        return (messages, maxSeq)
+        return (messages, maxSeq, hasOpenRun, sawRunLifecycle)
     }
 
     // MARK: - Private Page Helpers

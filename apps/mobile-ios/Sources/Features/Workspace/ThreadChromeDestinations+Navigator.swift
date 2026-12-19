@@ -14,7 +14,8 @@ extension ThreadChromeDestinations {
         through navigator: GoatNavigator,
         thread ref: GoatThreadRef,
         client: (any GoatCoreClientProtocol)? = nil,
-        openFilesInspector: (() -> Void)? = nil
+        openFilesInspector: (() -> Void)? = nil,
+        startNewTask: (() -> Void)?? = .none
     ) -> ThreadChromeDestinations {
         /// A control exists only while a screen draws its exact route (a partial registration may refuse it).
         func when(_ route: GoatRoute) -> (() -> Void)? {
@@ -50,14 +51,17 @@ extension ThreadChromeDestinations {
             pullBranch: git?.pullBranch,
             runGitAction: git?.runGitAction,
             confirmGitAction: git?.confirmGitAction,
-            startNewTask: navigator.registry.canDraw(draft)
-                ? { navigator.selectDetail(.thread(.draft(GoatThreadDraft()))) }
-                : nil,
+            startNewTask: startNewTask ?? (
+                navigator.registry.canDraw(draft)
+                    ? { navigator.selectDetail(.thread(.draft(GoatThreadDraft()))) }
+                    : nil
+            ),
             openChangeRequestInProject: openChangeRequestInProject,
-            // RN pushes the linked thread on the same machine (`useOpenLinkedThread.ts:21-34`). Checked by name:
-            // drawing `.thread` builds the thread screen, which builds these destinations again.
+            // RN opens the linked thread on the same machine, going back when it is the page below
+            // (`useOpenLinkedThread.ts:20-34`). Checked by name: drawing `.thread` builds the thread screen, which builds
+            // these destinations again.
             openThread: navigator.canOpen(.thread) ? { threadId in
-                navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: ref.environmentId, threadId: threadId))))
+                navigator.openLinkedThread(GoatThreadRef(environmentId: ref.environmentId, threadId: threadId))
             } : nil
         )
         // RN floating control (ThreadDetailScreen.tsx:1632-1665). The live surfaces are checked by name, as their

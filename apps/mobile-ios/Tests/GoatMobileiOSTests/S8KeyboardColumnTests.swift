@@ -18,11 +18,19 @@ final class S8KeyboardColumnTests: XCTestCase {
     private final class Frames {
         var composer: CGRect = .null
         var pending: CGRect = .null
+        var column: CGRect = .null
+    }
+
+    /// The composer's height as a menu opens above the capsule (the '@' menu is up to 220 pt).
+    @MainActor @Observable
+    final class ComposerSize {
+        var height: CGFloat = 60
     }
 
     private struct Harness: View {
         let pendingHeight: CGFloat?
         let frames: Frames
+        var composerSize = ComposerSize()
 
         var body: some View {
             ZStack {
@@ -36,19 +44,20 @@ final class S8KeyboardColumnTests: XCTestCase {
                     }
                 } composer: {
                     Color.blue
-                        .frame(height: 60)
+                        .frame(height: composerSize.height)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("host")) } action: { frames.composer = $0 }
                 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("host")) } action: { frames.column = $0 }
             }
             .frame(width: S8KeyboardColumnTests.width, height: S8KeyboardColumnTests.heightWithKeyboard)
             .coordinateSpace(.named("host"))
         }
     }
 
-    private func layOut(pendingHeight: CGFloat?) -> Frames {
+    private func layOut(pendingHeight: CGFloat?, composerSize: ComposerSize = ComposerSize(), then change: (() -> Void)? = nil) -> Frames {
         let frames = Frames()
         let size = CGSize(width: Self.width, height: Self.heightWithKeyboard)
-        let view = Harness(pendingHeight: pendingHeight, frames: frames)
+        let view = Harness(pendingHeight: pendingHeight, frames: frames, composerSize: composerSize)
         #if canImport(UIKit)
         let controller = UIHostingController(rootView: view)
         controller.safeAreaRegions = []
@@ -59,6 +68,13 @@ final class S8KeyboardColumnTests: XCTestCase {
         controller.view.layoutIfNeeded()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
         controller.view.layoutIfNeeded()
+        if let change {
+            change()
+            for _ in 0..<5 {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+                controller.view.layoutIfNeeded()
+            }
+        }
         window.isHidden = true
         #elseif canImport(AppKit)
         _ = NSApplication.shared
@@ -69,8 +85,27 @@ final class S8KeyboardColumnTests: XCTestCase {
         hosting.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
         hosting.layoutSubtreeIfNeeded()
+        if let change {
+            change()
+            for _ in 0..<5 {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+                hosting.layoutSubtreeIfNeeded()
+            }
+        }
         #endif
         return frames
+    }
+
+    /// Relay from lane S2: with the keyboard up and a card pending, opening the 220 pt '@' menu grows the composer
+    /// after the card's slot was sized; the card gives way and the composer stays above the keyboard.
+    func testTheCardGivesWayWhenTheComposerGrowsAfterLayout() {
+        let composerSize = ComposerSize()
+        let frames = layOut(pendingHeight: 300, composerSize: composerSize) { composerSize.height = 60 + 220 }
+        XCTAssertEqual(frames.composer.height, 280, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(frames.column.height, Self.heightWithKeyboard + 0.5,
+                                 "the column \(frames.column) is taller than the room above the keyboard, so the screen shifts")
+        XCTAssertLessThanOrEqual(frames.composer.maxY, Self.heightWithKeyboard + 0.5, "composer \(frames.composer) runs under the keyboard")
+        XCTAssertGreaterThanOrEqual(frames.composer.minY, -0.5, "the column shifted up: composer \(frames.composer)")
     }
 
     func testATallPendingCardKeepsTheComposerAboveTheKeyboard() {

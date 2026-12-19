@@ -457,6 +457,10 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
     func shellSummary() -> NativeShellSummaryRecord?
     func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?)
     func setSocketCloseDetailHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ code: UInt16, _ reason: String, _ refusalReason: String?) -> Void)?)
+    func penHttpUpload(
+        request: PenHttpUploadRequest,
+        progress: @escaping @Sendable (_ bytesSent: UInt64, _ totalBytes: UInt64) -> Void
+    ) async throws -> PenHttpUploadResponse
 }
 
 public extension NativeClientBridgeProtocol {
@@ -464,6 +468,12 @@ public extension NativeClientBridgeProtocol {
     func shellSummary() -> NativeShellSummaryRecord? { nil }
     func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?) {}
     func setSocketCloseDetailHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ code: UInt16, _ reason: String, _ refusalReason: String?) -> Void)?) {}
+    func penHttpUpload(
+        request: PenHttpUploadRequest,
+        progress: @escaping @Sendable (_ bytesSent: UInt64, _ totalBytes: UInt64) -> Void
+    ) async throws -> PenHttpUploadResponse {
+        throw GoatCoreError.coreBindingNotAttached(operation: "penHttpUpload")
+    }
 }
 
 /// Bridges `NativeClientBridgeProtocol` to `SerialSuspensionCoordinator` for dual-SQLite `0xdead10cc` quiesce.

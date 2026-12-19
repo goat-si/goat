@@ -107,4 +107,13 @@ public protocol GoatCoreNewTaskFleetClient: Sendable {
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> NewTaskUploadedAttachment
     func startFleetThread(_ request: NewTaskFleetStartRequest) async throws -> GoatThreadRef
+    /// RN `fleet.open` (`get_machine_new_thread_options`, `new-task-flow-provider.tsx:539-566`): the fleet machine's
+    /// projects, loaded when New thread picks it.
+    func openFleetMachine(environmentId: String) async throws -> [NewTaskProjectOption]
+}
+
+extension GoatCoreNewTaskFleetClient {
+    public func openFleetMachine(environmentId: String) async throws -> [NewTaskProjectOption] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "openFleetMachine")
+    }
 }

@@ -1,0 +1,73 @@
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// iOS parity pass 14 rows on the Threads tab's read actions (RN `thread-list-v2-items.tsx:562-582`,
+/// `thread-list-v2-priority-header.tsx:49-73`, `threadListPriority.ts:256-310`).
+@MainActor
+final class ThreadsPassFourteenTests: XCTestCase {
+    private typealias F = ThreadListFixtures
+    private let destinations = ThreadsTabDestinations(openMachines: {}, addConnection: {})
+
+    private func visits(_ client: PreviewGoatCoreClient) -> [(threadID: String, visitedAt: Date?)] {
+        let state = PreviewThreadListState.state(for: client)
+        return state.lock.withLock { state.visits }
+    }
+
+    private func row(_ id: String, _ life: ThreadListLifecycle) -> ThreadListRowModel {
+        ThreadListRowModel(thread: F.thread(id), lifecycle: life, variant: .card, snoozed: false, pinned: false,
+                           canMoveUp: false, canMoveDown: false)
+    }
+
+    /// RN `handleAcknowledgeWoke` visits at the wake, so a completion after it stays unread (`:562-569`).
+    func testDismissingWokeVisitsAtTheWake() async {
+        let client = PreviewGoatCoreClient()
+        let vm = F.viewModel()
+        var life = ThreadListLifecycle(isWoke: true)
+        let wokeAt = Date(timeIntervalSince1970: 1_800_000_000)
+        life.wokeAt = wokeAt
+        await vm.perform(.dismissWoke, on: row("thr-ci-nightly", life), client: client, destinations: destinations, refresh: {})
+        XCTAssertEqual(visits(client).last?.threadID, "thr-ci-nightly")
+        XCTAssertEqual(visits(client).last?.visitedAt, wokeAt)
+    }
+
+    /// RN `handleMarkRemoteRead` visits at the wake when it is still ahead of now, else now (`:570-581`).
+    func testRemoteReadVisitsAtAWakeStillAhead() async {
+        let client = PreviewGoatCoreClient()
+        let vm = F.viewModel()
+        var ahead = ThreadListLifecycle(remoteMachineName: "mbp", isWoke: true)
+        let future = F.now.addingTimeInterval(3_600)
+        ahead.wokeAt = future
+        await vm.perform(.markRead, on: row("thr-ci-nightly", ahead), client: client, destinations: destinations, refresh: {})
+        XCTAssertEqual(visits(client).last?.visitedAt, future)
+        var past = ahead
+        past.wokeAt = F.now.addingTimeInterval(-3_600)
+        await vm.perform(.markRead, on: row("thr-ci-nightly", past), client: client, destinations: destinations, refresh: {})
+        XCTAssertNil(visits(client).last?.visitedAt, "a past wake visits now")
+    }
+
+    /// RN `markPriorityRead` restores a row whose visit fails (`threadListPriority.ts:294-310`).
+    func testAFailedVisitRestoresTheRowsHold() async {
+        let client = PreviewGoatCoreClient()
+        let vm = F.viewModel()
+        await F.loadHostPage(vm, client)
+        let threads = vm.listedThreads(snapshot: nil)
+        await vm.loadLifecycle(threads: threads, client: client)
+        vm.notePriorityRows(vm.layout(threads: threads, selectedThreadID: nil).priorityThreadIDs)
+        XCTAssertNotNil(vm.priorityHolds["thr-ci-nightly"])
+        client.forcedError = .rpcFailure(message: "offline")
+        await vm.clearReadThreads(threads: threads, client: client, refresh: {})
+        XCTAssertNotNil(vm.priorityHolds["thr-ci-nightly"], "the failed visit keeps the row in Priority")
+    }
+
+    /// RN clears only the rows its Priority header shows (`thread-list-v2-priority-header.tsx:32-47`).
+    func testClearReadReleasesOnlyThisLayoutsPriorityRows() async {
+        let client = PreviewGoatCoreClient()
+        let vm = F.viewModel()
+        await F.loadHostPage(vm, client)
+        let threads = vm.listedThreads(snapshot: nil)
+        await vm.loadLifecycle(threads: threads, client: client)
+        vm.notePriorityRows(["thr-elsewhere"])
+        XCTAssertFalse(vm.priorityClearPlan(threads: threads).releaseIDs.contains("thr-elsewhere"))
+    }
+}
+

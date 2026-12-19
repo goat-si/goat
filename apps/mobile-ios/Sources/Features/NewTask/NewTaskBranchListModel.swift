@@ -63,9 +63,11 @@ public final class NewTaskBranchListModel {
     public private(set) var checkingOutBranchName: String?
 
     private var hasLoadedOnce: Bool = false
+    private var storeRevision: Int = 0
     @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var debounceGeneration: UInt64 = 0
     @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var storeObserver: (any NSObjectProtocol)?
 
     public init(
         flow: NewTaskFlowStore,
@@ -77,6 +79,21 @@ public final class NewTaskBranchListModel {
         self.explicitDraftId = draftId
         self.debounceInterval = debounceInterval
         self.debounceScheduler = debounceScheduler
+        self.storeObserver = NotificationCenter.default.addObserver(
+            forName: NewTaskDraftStore.errorDidChangeNotification,
+            object: flow.store,
+            queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.storeRevision &+= 1
+            }
+        }
+    }
+
+    deinit {
+        if let observer = storeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     // MARK: - Derived Draft & Mode State
@@ -86,7 +103,8 @@ public final class NewTaskBranchListModel {
     }
 
     public var activeRecord: NewTaskDraftRecord? {
-        resolvedDraftId.flatMap { flow.store.record($0) }
+        _ = storeRevision
+        return resolvedDraftId.flatMap { flow.store.record($0) }
     }
 
     public var project: NewTaskProjectOption? {
@@ -248,6 +266,7 @@ public final class NewTaskBranchListModel {
         flow.store.update(draftId) { record in
             record.workspace.startFromOrigin = value
         }
+        storeRevision &+= 1
     }
 
     @discardableResult
@@ -261,7 +280,9 @@ public final class NewTaskBranchListModel {
         // (NewTaskContextPickerScreens.tsx:402-419).
         checkingOutBranchName = branch.name
         defer { checkingOutBranchName = nil }
-        return await flow.selectBranch(branch, draftId: draftId)
+        let ok = await flow.selectBranch(branch, draftId: draftId)
+        storeRevision &+= 1
+        return ok
     }
 
     // MARK: - Loading & Paging

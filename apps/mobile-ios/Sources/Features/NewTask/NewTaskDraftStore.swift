@@ -52,9 +52,24 @@ public struct NewTaskPendingSubmission: Codable, Sendable, Equatable {
     public var threadId, commandId, messageId: String
     public var createdAt: Date
     public var revision: Int
-    public init(threadId: String, commandId: String, messageId: String, createdAt: Date, revision: Int) {
+    /// The message as it went to the outbox. A change beside it (a branch load, the model, the machine) does not make
+    /// the draft a new message; only a change to these does (review of #6702, item 4).
+    public var submittedText: String?
+    public var submittedAttachmentIDs: [String]?
+    public init(
+        threadId: String, commandId: String, messageId: String, createdAt: Date, revision: Int,
+        submittedText: String? = nil, submittedAttachmentIDs: [String]? = nil
+    ) {
         self.threadId = threadId; self.commandId = commandId; self.messageId = messageId
         self.createdAt = createdAt; self.revision = revision
+        self.submittedText = submittedText; self.submittedAttachmentIDs = submittedAttachmentIDs
+    }
+
+    /// Whether `record` still holds the message that was submitted. Older records without the submitted message fall
+    /// back to the revision.
+    public func isUnchanged(in record: NewTaskDraftRecord) -> Bool {
+        guard let submittedText else { return record.revision == revision }
+        return record.text == submittedText && record.attachments.map(\.id) == (submittedAttachmentIDs ?? [])
     }
 }
 public struct NewTaskDraftRecord: Codable, Sendable, Equatable {
@@ -122,6 +137,7 @@ public final class NewTaskDraftStore: @unchecked Sendable {
     private var attachmentError: String?
     private var error: String?
     private var failedHydration = false
+    private var discarded: Set<String> = []
     /// The draft file exists but could not be read; writes are refused until `retryHydration()` reads it.
     public var hydrationFailed: Bool { lock.withLock { failedHydration } }
     public static let errorDidChangeNotification = Notification.Name("NewTaskDraftStoreErrorDidChange")
@@ -192,7 +208,7 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         // Nothing is written, not even in memory, before the file has been read: a draft made while it was unreadable
         // would shadow the saved one and be saved over it (RN state/use-composer-drafts.ts:1047-1059, 1080-1095).
         let changed: Bool = lock.withLock {
-            guard !failedHydration, quarantine[draftId] == nil else { return false }
+            guard !failedHydration, quarantine[draftId] == nil, !discarded.contains(draftId) else { return false }
             var value = drafts[draftId] ?? NewTaskDraftRecord(draftId: draftId, text: "", attachments: [], environmentId: nil, projectId: nil, workspace: .init(), configuration: nil, revision: 0, pendingSubmission: nil, updatedAt: now())
             let previous = value
             deletedFolders.remove(draftId)
@@ -216,7 +232,10 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         let result: NewTaskPendingSubmission = try lock.withLock {
             guard var record = drafts[draftId] else { throw CocoaError(.fileNoSuchFile) }
             let before = record
-            let pending = NewTaskPendingSubmission(threadId: threadId, commandId: commandId, messageId: messageId, createdAt: createdAt, revision: record.revision)
+            let pending = NewTaskPendingSubmission(
+                threadId: threadId, commandId: commandId, messageId: messageId, createdAt: createdAt, revision: record.revision,
+                submittedText: record.text, submittedAttachmentIDs: record.attachments.map(\.id)
+            )
             record.pendingSubmission = pending; drafts[draftId] = record
             do { try writeLocked() } catch { drafts[draftId] = before; throw error }
             return pending
@@ -230,7 +249,7 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         let saved: Bool = lock.withLock {
             guard var record = drafts[draftId], let pending = record.pendingSubmission, pending.messageId == messageId else { return true }
             let old = record
-            let remove = record.revision == pending.revision
+            let remove = pending.isUnchanged(in: record)
             if remove { drafts.removeValue(forKey: draftId) } else { record.pendingSubmission = nil; drafts[draftId] = record }
             do { try writeLocked(); if remove { files.removeAttachmentFolder(key: "draft-task:\(draftId)") }; return true }
             catch { drafts[draftId] = old; return false }
@@ -241,10 +260,14 @@ public final class NewTaskDraftStore: @unchecked Sendable {
     public func remove(_ draftId: String) {
         let removed: Bool = lock.withLock {
             guard !failedHydration else { return false }
+            // Discard is final: nothing that finishes later (a branch load, an attachment import, a route remount) can
+            // recreate the draft in this session (review of #6702, item 3).
+            discarded.insert(draftId)
             if drafts.removeValue(forKey: draftId) != nil { deletedFolders.insert(draftId) }
             return true
         }
-        if removed { schedule() }
+        // Written at once, so a relaunch right after Discard does not bring it back.
+        if removed { try? flushNow() }
     }
     public var stickyConfiguration: NewTaskStoredConfiguration? { lock.withLock { sticky } }
     public func setStickyConfiguration(_ c: NewTaskStoredConfiguration?) {

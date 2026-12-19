@@ -47,6 +47,8 @@ public final class NewTaskFlowStore {
     @ObservationIgnored public var openRoute: @MainActor (GoatRoute) -> Void = { _ in }
     /// Whether Add project's destination screen is registered (enables Clone for a missing repository).
     @ObservationIgnored public var canOpenAddProject: @MainActor () -> Bool = { false }
+    /// Called when a non-scratch new thread starts so `SettingsPreferences.lastThreadProject` stays current (P11N-11).
+    @ObservationIgnored public var onRememberLastProject: (@MainActor (NewTaskProjectRef) -> Void)?
 
     public private(set) var context: NewTaskContextSnapshot?
     public private(set) var contextLoadError: String?
@@ -62,6 +64,33 @@ public final class NewTaskFlowStore {
     public internal(set) var draftNotices: [String: String] = [:]
     /// A prompt link waiting for the snapshot or a connecting machine (RN waitingForShells).
     public internal(set) var pendingPromptLink: Result<NewThreadLink, PromptLinkError>?
+    /// The machine Choose project lists when a fleet machine has no single copy of the draft's project (RN
+    /// `NewTaskProject { machine }`, `NewTaskContextPickerScreens.tsx:323-334`). The draft keeps its machine until a
+    /// project there is picked. The picker takes it once with `takeProjectPickerMachine()`.
+    public internal(set) var pendingProjectPickerMachineId: String?
+    @ObservationIgnored private var openedFleetProjects: [String: [NewTaskProjectOption]] = [:]
+
+    /// Hands the pending Choose project machine to the picker that opens for it, and clears it.
+    public func takeProjectPickerMachine() -> String? {
+        defer { pendingProjectPickerMachineId = nil }
+        return pendingProjectPickerMachineId
+    }
+
+    /// A fleet machine's projects as opening it returned them replace what the snapshot had for that machine, now and
+    /// on later snapshot loads (RN keeps opened fleet machines' options, `new-task-fleet-machines.ts`).
+    func replaceProjects(_ projects: [NewTaskProjectOption], onMachine environmentId: String) {
+        openedFleetProjects[environmentId] = projects.filter { $0.environmentId == environmentId }
+        guard let snapshot = context else { return }
+        context = withOpenedFleetProjects(snapshot)
+    }
+
+    private func withOpenedFleetProjects(_ snapshot: NewTaskContextSnapshot) -> NewTaskContextSnapshot {
+        guard !openedFleetProjects.isEmpty else { return snapshot }
+        var merged = snapshot
+        merged.projects = merged.projects.filter { openedFleetProjects[$0.environmentId] == nil }
+            + openedFleetProjects.keys.sorted().flatMap { openedFleetProjects[$0] ?? [] }
+        return merged
+    }
 
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var inFlightLoad: Task<Void, Never>?
@@ -104,7 +133,7 @@ public final class NewTaskFlowStore {
         do {
             let snapshot = try await client.loadNewTaskContext()
             guard generation == loadGeneration else { return }
-            context = snapshot
+            context = withOpenedFleetProjects(snapshot)
             contextLoadError = nil
             isLoadingContext = false
             needsContextReload = false

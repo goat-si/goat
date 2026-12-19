@@ -21,6 +21,8 @@ public struct SettingsPageContext {
     /// The account service, when the build has one. Production has no account call yet, so Account stays out of the
     /// pages (and the hub hides its row); the preview demo passes a fixture service for device walks.
     public let accountService: (any SettingsAccountServing)?
+    /// The Settings scope the hub menu sets; pages that list environments read it (RN settings-environment-filter.tsx).
+    public let scope: SettingsScopeStore
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -30,9 +32,11 @@ public struct SettingsPageContext {
         fleetSheet: SettingsFleetSheetBuilder? = nil,
         hostedByNavigator: Bool = false,
         canOpenExternal: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false },
-        accountService: (any SettingsAccountServing)? = nil
+        accountService: (any SettingsAccountServing)? = nil,
+        scope: SettingsScopeStore = .app
     ) {
         self.accountService = accountService
+        self.scope = scope
         self.hostedByNavigator = hostedByNavigator
         self.canOpenExternal = canOpenExternal
         self.client = client
@@ -122,6 +126,7 @@ extension SettingsPageDestinations {
                 )) { SettingsAccountPage(model: $0) })
             }
         }
+        for (name, builder) in scheduledTasksBuilders(context) { builders[name] = builder }
         builders[.settingsEnvironments] = machinesBuilder(context)
         builders[.settingsEnvironmentDetail] = machineDetailBuilder(context)
         builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {

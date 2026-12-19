@@ -41,6 +41,17 @@ final class ExistingThreadRouteChromeTests: XCTestCase {
         XCTAssertEqual(workspace.navigator.path, [.thread(.existing(ref))], "the column opens beside the thread, no push")
     }
 
+    /// Pass 12 P12O1-09: the winning `.thread` registration (NewTaskDestinations) passes the workspace's board service,
+    /// as the workspace's own registration does (WorkspaceRouteRegistrations.swift:15), so the header offers Open board.
+    func testAnExistingThreadFromTheAppRegistryOffersOpenBoard() async throws {
+        let workspace = await appWorkspace()
+        XCTAssertNotNil(workspace.threadBoardService, "the Preview client reaches boards")
+        let screen = try XCTUnwrap(workspace.navigator.registry.view(for: .thread(.existing(ref))))
+        let detail = try XCTUnwrap(firstValue(of: ThreadDetailView.self, in: screen))
+        let chrome = try XCTUnwrap(firstValue(of: ThreadChromeViewModel.self, in: detail), "the screen's chrome model")
+        XCTAssertTrue(chrome.available(with: .none).contains(.openBoard), "Open board is offered on an existing thread")
+    }
+
     /// Finds the first value of `type` inside a view tree (AnyView storage, modifiers) by reflection.
     private func firstValue<T>(of type: T.Type, in subject: Any, depth: Int = 0) -> T? {
         if let match = subject as? T { return match }

@@ -54,6 +54,7 @@ struct NewTaskDraftComposer: View {
                     NewTaskDraftAttachmentChips(
                         attachments: viewModel.draftAttachments,
                         isLocked: viewModel.isInteractionLocked,
+                        onOpen: { openAttachment(id: $0) },
                         onRetry: { viewModel.retry(attachmentId: $0) },
                         onRemove: { viewModel.removeAttachment(id: $0) }
                     )
@@ -191,6 +192,11 @@ struct NewTaskDraftComposer: View {
         .buttonStyle(OpaqueComposerActionButtonStyle())
         .disabled(!enabled)
         .accessibilityLabel(a11yLabel)
+    }
+
+    func openAttachment(id: String) {
+        guard !viewModel.isInteractionLocked else { return }
+        onNavigate(.newTaskAttachment(attachmentId: id))
     }
 
     private func handleAttachmentAction(_ action: ComposerAttachmentAction) {

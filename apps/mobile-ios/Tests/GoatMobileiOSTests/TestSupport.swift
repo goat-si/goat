@@ -560,3 +560,16 @@ final class WorkspaceFailureRecorder {
         }
     }
 }
+
+extension PreviewGoatCoreClient {
+    /// The preview threads carry pending questions, and a pending question hides the composer so nothing sends from it
+    /// (RN composerSlotHidden). Tests about sending settle them first; the questions stay in the feed, answered.
+    @discardableResult
+    func settlingPendingQuestions() -> PreviewGoatCoreClient {
+        lock.withLock {
+            let pending = messagesByThreadID.values.joined().compactMap(\.askRequest).filter { $0.answeredText == nil }
+            for ask in pending { markInlineAskAnswered(decisionID: ask.decisionID, answer: "Answered") }
+        }
+        return self
+    }
+}
