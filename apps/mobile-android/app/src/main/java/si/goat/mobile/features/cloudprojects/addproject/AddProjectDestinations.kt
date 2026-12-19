@@ -21,6 +21,25 @@ fun addProjectRoute(environmentId: String? = null): GoatRoute.AddProject {
 }
 
 /**
+ * New task's Add project route (RN NewTaskRouteScreen.tsx:313-325, `sendsSelectedEnvironment`).
+ * The machine the task runs on is named when the person chose it, when it can answer, or when no machine is
+ * connected; a machine the flow only fell back to is dropped while it cannot answer and another one is connected
+ * (#5649), so Add project opens on a connected machine instead.
+ */
+fun newTaskAddProjectRoute(
+    selectedEnvironmentId: String?,
+    selectedEnvironmentChosen: Boolean,
+    connectedEnvironmentIds: Set<String>,
+): GoatRoute.AddProject {
+    val sends = selectedEnvironmentId != null && (
+        selectedEnvironmentChosen ||
+            selectedEnvironmentId in connectedEnvironmentIds ||
+            connectedEnvironmentIds.isEmpty()
+        )
+    return addProjectRoute(selectedEnvironmentId.takeIf { sends })
+}
+
+/**
  * Registers all five RN Add Project routes on [GoatDestinationRegistry] (row U7-25):
  * - `AddProject` -> [AddProjectSourceScreen] (`apps/mobile/src/Stack.tsx:840-848`)
  * - `AddProjectRepository` -> [AddProjectRepositoryScreen] (`apps/mobile/src/Stack.tsx:849-853`)
