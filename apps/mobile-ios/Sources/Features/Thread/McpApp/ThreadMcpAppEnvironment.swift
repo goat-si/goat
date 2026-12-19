@@ -29,3 +29,7 @@ extension EnvironmentValues {
         set { self[ThreadMcpAppFeedGenerationKey.self] = newValue }
     }
 }
+
+func threadMcpEnvironmentID(machineID: String?, summaryMachineID: String) -> String? {
+    machineID
+}
