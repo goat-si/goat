@@ -57,6 +57,8 @@ public struct ThreadBackgroundWorkRouteScreen: View {
                                                              canDraw: { _ in navigator.canOpen(.thread) })
                         if let route {
                             Button {
+                                // The exact route is checked only on tap (P14C-03); render checks the name.
+                                guard navigator.registry.canDraw(route) else { return }
                                 // RN plays a selection haptic and replaces the leaf sheet with the thread
                                 // (ThreadBackgroundWorkSheet.tsx:65-71).
                                 GoatHaptics.shared.trigger(.selectionTick)
