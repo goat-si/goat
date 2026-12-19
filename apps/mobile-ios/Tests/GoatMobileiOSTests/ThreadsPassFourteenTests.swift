@@ -30,6 +30,16 @@ final class ThreadsPassFourteenTests: XCTestCase {
         XCTAssertEqual(visits(client).last?.visitedAt, wokeAt)
     }
 
+    /// P15C-01: RN's Woke tap does nothing without a wake time (`thread-list-v2-items.tsx:562-563`); visiting now
+    /// would also read a later unseen completion.
+    func testDismissingWokeWithoutAWakeTimeVisitsNothing() async {
+        let client = PreviewGoatCoreClient()
+        let vm = F.viewModel()
+        await vm.perform(.dismissWoke, on: row("thr-ci-nightly", ThreadListLifecycle(isWoke: true)), client: client,
+                         destinations: destinations, refresh: {})
+        XCTAssertTrue(visits(client).isEmpty)
+    }
+
     /// RN `handleMarkRemoteRead` visits at the wake when it is still ahead of now, else now (`:570-581`).
     func testRemoteReadVisitsAtAWakeStillAhead() async {
         let client = PreviewGoatCoreClient()
