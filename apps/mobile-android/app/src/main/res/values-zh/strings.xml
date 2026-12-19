@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">素材预览</string>
     <string name="media_studio_delete_asset">删除素材</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">实时视图</string>
-    <string name="live_view_badge_live">实时</string>
-    <string name="live_view_take_control">接管控制</string>
-    <string name="live_view_emergency_stop">紧急停止</string>
-    <string name="live_view_forward">前进</string>
-    <string name="live_view_access_on_machine">%1$s 的实时访问</string>
-    <string name="live_view_controlling_target">正在控制 %1$s</string>
-    <string name="live_view_not_enabled">此主机未启用实时控制。</string>
-    <string name="live_view_release">释放控制</string>
-    <string name="live_view_redacted_input">脱敏输入</string>
-
     <!-- Settings -->
     <string name="settings_title">设置</string>
     <string name="settings_appearance">外观</string>
@@ -356,4 +344,49 @@
     <string name="diagnostics_clear_volatile_cache">清除临时缓存</string>
     <string name="diagnostics_export_bundle">导出诊断包</string>
     <string name="diagnostics_no_recent_logs">暂无近期诊断日志。</string>
+    <string name="adaptive_rail_navigation">导航</string>
+    <string name="adaptive_rail_close">关闭</string>
+    <string name="adaptive_pending_badge">%1$d 项待处理</string>
+    <string name="adaptive_connect_hub_title">连接你的中枢</string>
+    <string name="adaptive_connect_hub_detail">扫描 Hub 显示的二维码即可在此查看其会话。</string>
+    <string name="adaptive_scan_qr_code">扫描二维码</string>
+    <string name="adaptive_empty_thread_title">选择一个线程</string>
+    <string name="adaptive_empty_thread_detail">请从侧边栏选择一个线程，或开启新线程。</string>
+    <string name="adaptive_empty_setting_title">选择一项设置</string>
+    <string name="adaptive_empty_setting_detail">请从侧边栏选择一个页面。</string>
+    <string name="adaptive_empty_pull_request_title">选择一个 Pull Request</string>
+    <string name="adaptive_empty_pull_request_detail">请从侧边栏选择一个 Pull Request 进行审查。</string>
+    <string name="palette_search_label">搜索命令、项目和会话</string>
+    <string name="palette_search_placeholder">搜索命令、项目和会话…</string>
+    <string name="palette_close">关闭命令面板</string>
+    <string name="palette_open_notes">打开笔记</string>
+    <string name="palette_new_thread_in">选择新线程的位置…</string>
+    <string name="palette_new_thread_in_project">在 %1$s 中新建线程</string>
+    <string name="palette_add_project">添加项目</string>
+    <string name="palette_open_settings">打开设置</string>
+    <string name="palette_appearance">外观</string>
+    <string name="palette_manage_environments">管理环境</string>
+    <string name="palette_scheduled_tasks">定时任务</string>
+    <string name="palette_usage">用量</string>
+    <string name="palette_archived_threads">已归档线程</string>
+    <string name="palette_open_memory">打开记忆</string>
+    <string name="palette_copy_thread_id">复制线程 ID</string>
+    <string name="palette_go_to_file">转到文件</string>
+    <string name="palette_open_terminal">打开终端</string>
+    <string name="palette_review_changes">评审更改</string>
+    <string name="palette_copy_reference">复制 PR 链接或线程</string>
+    <string name="palette_untitled_thread">无标题线程</string>
+    <string name="palette_searching">正在搜索…</string>
+    <string name="palette_search_failed">无法搜索消息</string>
+    <string name="palette_no_results">无结果</string>
+    <string name="palette_searching_messages">正在搜索消息…</string>
+    <string name="palette_in_messages">消息中</string>
+    <string name="palette_hint_project">项目</string>
+    <string name="palette_hint_environment">环境</string>
+    <string name="palette_hint_branch">分支</string>
+    <string name="adaptive_copy_thread_success">Thread copied</string>
+    <string name="adaptive_copy_thread_failure">Failed to copy thread</string>
+    <string name="adaptive_copy_pr_success">PR link copied</string>
+    <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
+    <string name="adaptive_copy_try_again">Try again.</string>
 </resources>

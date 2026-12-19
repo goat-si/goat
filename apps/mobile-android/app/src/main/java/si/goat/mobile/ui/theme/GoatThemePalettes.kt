@@ -82,7 +82,8 @@ object GoatThemePalettes {
     private val LightFaintInk = Color(0xFF555E6B)
     private val LightOnPrimary = Color(0xFFFFFFFF)
     private val LightBorder = Color(0xFFDCDFE5)
-    private val LightDivider = Color(0xFFE2E5EA)
+    // iOS hairlineColor: the border at 70% (GoatTokens.swift:181-184), visible on cards and the page.
+    private val LightDivider = LightBorder.copy(alpha = 0.7f)
     private val LightNavSurface = Color(0xFFF6F6F8)
     private val LightNavSelected = Color(0xFFE0E4EB)
     private val LightSwitchInactiveThumb = Color(0xFF52525B)
@@ -97,7 +98,7 @@ object GoatThemePalettes {
     private val DarkFaintInk = Color(0xFF9BA3B3)
     private val DarkOnPrimary = Color(0xFF15171B)
     private val DarkBorder = Color(0xFF2D3038)
-    private val DarkDivider = Color(0xFF23262D)
+    private val DarkDivider = DarkBorder.copy(alpha = 0.7f)
     private val DarkNavSurface = Color(0xFF101013)
     private val DarkNavSelected = Color(0xFF23262D)
     private val DarkStatusOnline = Color(0xFF6EE7B7)

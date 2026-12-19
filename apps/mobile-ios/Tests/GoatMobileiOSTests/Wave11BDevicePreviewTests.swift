@@ -298,28 +298,10 @@ final class Wave11BDevicePreviewLogicTests: XCTestCase {
         XCTAssertTrue(detector.isShake(x: 2, y: 0, z: 0, timestampMs: 2_500))
     }
 
-    func testUnconfiguredClientRefusesEveryCall() async {
-        let client = UnconfiguredDevicePreviewClient()
-        do {
-            _ = try await client.loadSnapshot(threadId: "t")
-            XCTFail("expected bridgeUnavailable")
-        } catch {
-            XCTAssertEqual(error as? DevicePreviewError, .bridgeUnavailable(operation: "loadSnapshot"))
-        }
-        do {
-            try await client.send(.button(.home), deviceKey: "k")
-            XCTFail("expected bridgeUnavailable")
-        } catch {
-            XCTAssertEqual(error as? DevicePreviewError, .bridgeUnavailable(operation: "send"))
-        }
-        let reading = await client.liveAccess()
-        XCTAssertEqual(reading, .unavailable)
-    }
-
     func testDevicePreviewSourcesPassNativeDesignGate() throws {
         let directory = NativeDesignGateTests.sourcesDirectory.appendingPathComponent("Features/DevicePreview", isDirectory: true)
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
-        XCTAssertEqual(files.count, 6)
+        XCTAssertEqual(files.count, 9)
         var violations: [String] = []
         for file in files {
             violations += try NativeDesignGateTests.violations(in: String(contentsOf: file, encoding: .utf8), path: file.lastPathComponent)

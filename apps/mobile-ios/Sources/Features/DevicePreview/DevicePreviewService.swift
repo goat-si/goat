@@ -2,8 +2,8 @@ import Foundation
 
 // MARK: - Client contract
 
-/// Async seam to the paired host's device service. The UniFFI bridge (M1-INT / M2-A) supplies the live client;
-/// until then production uses UnconfiguredDevicePreviewClient, which refuses every call with a clear error.
+/// Async seam to the paired host's device service. The core bridge (M1-INT / M2-A) supplies the live client; until
+/// it does, the device preview routes are not registered (LiveSurfaceDestinations), so no entry point shows.
 public protocol DevicePreviewClientProtocol: Sendable {
     func loadSnapshot(threadId: String) async throws -> DeviceServiceSnapshot
     func liveAccess() async -> DeviceLiveAccessReading
@@ -15,37 +15,6 @@ public protocol DevicePreviewClientProtocol: Sendable {
     func retryHost(hostId: String) async throws
     /// RN deviceEnvironment.list({ inspectOnly: true }).
     func inspectTools() async throws
-}
-
-/// Production default until the core bridge is attached: every call fails with bridgeUnavailable.
-public struct UnconfiguredDevicePreviewClient: DevicePreviewClientProtocol {
-    public init() {}
-
-    public func loadSnapshot(threadId: String) async throws -> DeviceServiceSnapshot {
-        throw DevicePreviewError.bridgeUnavailable(operation: "loadSnapshot")
-    }
-
-    public func liveAccess() async -> DeviceLiveAccessReading { .unavailable }
-
-    public func openStream(deviceKey: String) async throws -> AsyncStream<DeviceStreamEvent> {
-        throw DevicePreviewError.bridgeUnavailable(operation: "openStream")
-    }
-
-    public func send(_ command: DeviceInputCommand, deviceKey: String) async throws {
-        throw DevicePreviewError.bridgeUnavailable(operation: "send")
-    }
-
-    public func shutdown(deviceKey: String) async throws {
-        throw DevicePreviewError.bridgeUnavailable(operation: "shutdown")
-    }
-
-    public func retryHost(hostId: String) async throws {
-        throw DevicePreviewError.bridgeUnavailable(operation: "retryHost")
-    }
-
-    public func inspectTools() async throws {
-        throw DevicePreviewError.bridgeUnavailable(operation: "inspectTools")
-    }
 }
 
 // MARK: - Deterministic in-memory client (tests and explicit Preview mode)
@@ -74,9 +43,20 @@ public actor PreviewDevicePreviewClient: DevicePreviewClientProtocol {
     private var actionFailure: DevicePreviewError?
     public private(set) var calls: [Call] = []
 
-    public init(snapshot: DeviceServiceSnapshot = .preview, liveAccess: DeviceLiveAccessReading = .supported(.control)) {
+    private let followsRequestedThread: Bool
+    private let demoStreams: Bool
+    private var demoSeq: UInt64 = 0
+
+    /// followsRequestedThread: every session belongs to the thread that asks (Preview mode opens any thread).
+    /// demoStreams: a new stream streams at once with a drawn demo frame and input connected.
+    public init(
+        snapshot: DeviceServiceSnapshot = .preview, liveAccess: DeviceLiveAccessReading = .supported(.control),
+        followsRequestedThread: Bool = false, demoStreams: Bool = false
+    ) {
         self.snapshot = snapshot
         self.reading = liveAccess
+        self.followsRequestedThread = followsRequestedThread
+        self.demoStreams = demoStreams
     }
 
     // Test hooks.
@@ -119,7 +99,12 @@ public actor PreviewDevicePreviewClient: DevicePreviewClientProtocol {
             await withCheckedContinuation { heldLoad = $0 }
         }
         if let loadFailure { throw loadFailure }
-        return snapshot
+        guard followsRequestedThread else { return snapshot }
+        var followed = snapshot
+        followed.sessions = snapshot.sessions.map {
+            DeviceSessionRecord(threadId: threadId, hostId: $0.hostId, deviceId: $0.deviceId, platform: $0.platform, openedAt: $0.openedAt)
+        }
+        return followed
     }
 
     public func liveAccess() async -> DeviceLiveAccessReading { reading }
@@ -135,6 +120,12 @@ public actor PreviewDevicePreviewClient: DevicePreviewClientProtocol {
         let (stream, continuation) = AsyncStream<DeviceStreamEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
         continuations[deviceKey] = continuation
         if let initialStatus { continuation.yield(.status(initialStatus)) }
+        if demoStreams {
+            demoSeq &+= 1
+            continuation.yield(.status(.streaming))
+            continuation.yield(.frame(DevicePreviewDemoFrames.frame(seq: demoSeq)))
+            continuation.yield(.inputConnected(true))
+        }
         return stream
     }
 
@@ -274,7 +265,7 @@ public enum PhysicalIosActCommand: Sendable, Equatable, Hashable, Encodable {
             self = .swipe(x1: from.x, y1: from.y, x2: to.x, y2: to.y, durationMs: durationMs)
         case .button(.home): self = .home
         case .button(.appSwitcher): self = PhysicalIosActCommand.appSwitcherSwipe
-        case .button(.back), .button(.rotate): return nil
+        case .button(.back), .button(.rotate), .touch, .key: return nil
         }
     }
 

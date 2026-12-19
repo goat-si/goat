@@ -74,7 +74,16 @@ class DemoContactSheetTest {
             ui.settle()
         }
 
-        WALK.forEach { step -> step(ui, ::shot, ::back) }
+        WALK.forEachIndexed { index, step ->
+            try {
+                step(ui, ::shot, ::back)
+            } catch (failure: AssertionError) {
+                // Keep what the screen showed when the step failed, for diagnosis.
+                val file = File(outputDir, "FAILED-step${index + 1}-$suffix.png")
+                ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), file)
+                throw AssertionError("Walk step ${index + 1} ($suffix) failed: ${failure.message}", failure)
+            }
+        }
         controller.pause().stop().destroy()
         return shots
     }

@@ -1,0 +1,60 @@
+import SwiftUI
+
+// RN: MobileBotProfileSheet.tsx:110-115, 153-182, 437-500.
+struct SettingsBotAvatarGeneration: View {
+    @Bindable var model: SettingsBotProfileModel
+    let name: String
+    @Binding var avatarPath: String?
+    @State private var prompt = ""
+    @State private var style = Style.minimal
+    @State private var selectedModel: String?
+    @State private var candidate: SettingsBotAvatarCandidate?
+
+    enum Style: String, CaseIterable, Identifiable {
+        case minimal = "Minimal mascot", soft3d = "Soft 3D", pixel = "Pixel art", ink = "Ink line", watercolor = "Watercolor"
+        var id: String { rawValue }
+        var suffix: String {
+            switch self {
+            case .minimal: "minimal clean character mascot portrait, centered, plain neutral background, crisp vector lines, no text"
+            case .soft3d: "soft matte 3D character avatar portrait, studio lighting, centered, subtle neutral backdrop, no text"
+            case .pixel: "crisp 16-bit pixel art character avatar, centered square portrait, clean background, no text"
+            case .ink: "minimal editorial ink line illustration avatar portrait, expressive face, clean background, no text"
+            case .watercolor: "gentle watercolor character avatar portrait, clean edges, centered, light neutral background, no text"
+            }
+        }
+    }
+    var body: some View {
+        if let snapshot = model.snapshot {
+            Section("Generate bot face") {
+                if snapshot.imageModels.isEmpty {
+                    Text("Configure an image generator in Settings → Providers to generate bot avatars.")
+                } else {
+                    Picker("Style", selection: $style) { ForEach(Style.allCases) { Text($0.rawValue).tag($0) } }
+                    TextField("Describe the bot face", text: $prompt)
+                    if snapshot.imageModels.count > 1 {
+                        Picker("Image model", selection: $selectedModel) {
+                            Text("Default").tag(Optional<String>.none)
+                            ForEach(snapshot.imageModels, id: \.self) { Text($0).tag(Optional($0)) }
+                        }
+                    }
+                    Button(candidate == nil ? "Generate" : "Regenerate") {
+                        let subject = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let description = subject.isEmpty ? "\(name.isEmpty ? "assistant" : name) bot character" : subject
+                        Task { candidate = await model.generateAvatar(prompt: "\(description), \(style.suffix)", model: selectedModel) }
+                    }.disabled(model.busy)
+                    if let candidate {
+                        SettingsBotAvatarPreview(model: model, path: candidate.previewURL, size: 96)
+                        Button("Apply as bot face") {
+                            Task {
+                                if let path = await model.adoptAvatar(mediaID: candidate.mediaID) {
+                                    avatarPath = path; self.candidate = nil
+                                }
+                            }
+                        }.disabled(model.busy)
+                        Button("Discard") { self.candidate = nil }.disabled(model.busy)
+                    }
+                }
+            }
+        }
+    }
+}

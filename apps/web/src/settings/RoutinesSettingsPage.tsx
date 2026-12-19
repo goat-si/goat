@@ -205,6 +205,13 @@ function RoutinesSettingsView({
     handleToggleEnabled,
     handleRunNow,
     handleDelete,
+    handleRotateWebhookSecret,
+    handleReplaceWebhookSigningSecret,
+    handleToggleCaptureMode,
+    handleSendWebhookTestEvent,
+    handleListWebhookDeliveries,
+    handleGetWebhookDelivery,
+    handleReplayWebhookDelivery,
   } = controller;
 
   const filterCounts = { ...summary, all: summary.total };
@@ -629,6 +636,13 @@ function RoutinesSettingsView({
                     onDelete={handleDelete}
                     bots={bots}
                     onChangeBot={handleChangeBot}
+                    onRotateWebhookSecret={handleRotateWebhookSecret}
+                    onReplaceWebhookSigningSecret={handleReplaceWebhookSigningSecret}
+                    onToggleCaptureMode={handleToggleCaptureMode}
+                    onSendWebhookTestEvent={handleSendWebhookTestEvent}
+                    onListWebhookDeliveries={handleListWebhookDeliveries}
+                    onGetWebhookDelivery={handleGetWebhookDelivery}
+                    onReplayWebhookDelivery={handleReplayWebhookDelivery}
                     preCheckSlot={
                       <GateScriptSection
                         mode="routine"

@@ -1,0 +1,183 @@
+import Foundation
+import Observation
+import SwiftUI
+
+/// RN UsageLimitsPooled.tsx:148-167. Absent environmentIds represents all environments.
+func usageAccountRequest(account: UsageLimitAccount, environmentIDs: [String]?, canOpen: Bool) -> SettingsRouteRequest? {
+    guard canOpen else { return nil }
+    var params = ["accountKey": account.id]
+    if let ids = environmentIDs { params["environmentIds"] = ids.joined(separator: ",") }
+    if let window = account.windows.first, let kind = window.kind {
+        params["windowId"] = window.id
+        params["windowKind"] = kind
+    }
+    return SettingsRouteRequest(.settingsUsageAccount, params: params)
+}
+
+/// A row is interactive only when the account route is available.
+@MainActor
+func usageAccountAction(account: UsageLimitAccount, environmentIDs: [String]?, canOpen: Bool,
+                        onOpen: @escaping (SettingsRouteRequest) -> Void) -> (() -> Void)? {
+    guard let request = usageAccountRequest(account: account, environmentIDs: environmentIDs, canOpen: canOpen) else { return nil }
+    return { onOpen(request) }
+}
+
+/// RN packages/shared/src/quotaVerdict.ts:41-69 and usageLimits.ts:205-218,254-257.
+func freshUsageAccount(_ account: UsageLimitAccount, now: Date) -> UsageLimitAccount {
+    var result = account
+    result.windows = account.windows.filter { window in
+        // `!(now < reset)` means `reset <= now`. Foundation's concrete `Date <=` and `>=` are back-deployed before
+        // macOS / iOS 27.2, and on a 27.2 build whose Foundation lacks the symbol the thunk calls address 0
+        // (EXC_BAD_ACCESS in this filter on macOS 27.2 26B5091g). `<` is Comparable's own requirement.
+        if let reset = window.resetsAt, !(now < reset) { return false }
+        guard let observed = window.observedAt ?? account.checkedAt else { return true }
+        let age = now.timeIntervalSince(observed)
+        return (age.isFinite && age <= 300) || (window.exhausted ?? (window.usedPercent >= 100))
+    }
+    let hasTimedReading = account.checkedAt != nil || account.windows.contains { $0.observedAt != nil || $0.resetsAt != nil }
+    if !account.windows.isEmpty && hasTimedReading && result.status != .paused && result.status != .reauth {
+        let exhausted = result.windows.filter { $0.exhausted ?? ($0.usedPercent >= 100) }
+        result.status = result.windows.isEmpty ? .unknown : exhausted.isEmpty ? .ready : .blocked
+        result.releaseAt = exhausted.isEmpty || exhausted.contains(where: { $0.resetsAt == nil })
+            ? nil : exhausted.compactMap(\.resetsAt).max()
+    }
+    return result
+}
+
+/// Pools same-key accounts for the Remaining board and its account route.
+func pooledUsageAccounts(_ environments: [UsageEnvironmentRecord], now: Date = Date()) -> [UsageLimitAccount] {
+    var accounts: [UsageLimitAccount] = []
+    // The shown balance is the newest report that carries reset credits, chosen apart from the windows
+    // (usageLimits.ts:170-218 balanceSources, usageCreditSource.ts:23-34). An undated report is the oldest.
+    var creditCheckedAt: [String: Date?] = [:]
+    for report in environments.flatMap(\.limits) {
+        let account = freshUsageAccount(report, now: now)
+        guard let index = accounts.firstIndex(where: { $0.id == account.id }) else {
+            accounts.append(account)
+            if account.resetCredits != nil { creditCheckedAt[account.id] = .some(account.checkedAt) }
+            continue
+        }
+        if let credits = account.resetCredits {
+            let newer: Bool
+            if let previous = creditCheckedAt[account.id] {
+                newer = account.checkedAt.map { next in previous.map { next > $0 } ?? true } ?? false
+            } else {
+                newer = true
+            }
+            if newer {
+                accounts[index].resetCredits = credits
+                creditCheckedAt[account.id] = .some(account.checkedAt)
+            }
+        }
+        if let checkedAt = account.checkedAt {
+            if accounts[index].checkedAt.map({ checkedAt > $0 }) ?? true {
+                accounts[index].windows = account.windows
+                accounts[index].checkedAt = checkedAt
+                accounts[index].status = account.status
+                accounts[index].releaseAt = account.releaseAt
+            }
+        }
+        for label in account.signedInLabels where !accounts[index].signedInLabels.contains(label) {
+            accounts[index].signedInLabels.append(label)
+        }
+    }
+    return accounts
+}
+
+/// Resolves the account against the current snapshot, rather than retaining a stale row.
+/// RN UsageLimitsPooled.tsx:384-405,416-419.
+@Observable @MainActor
+final class UsageAccountViewModel {
+    let request: SettingsRouteRequest
+    private let service: (any UsageServiceProtocol)?
+    private(set) var snapshot: UsageSnapshot
+    private(set) var loading = false
+    private(set) var error: String?
+    private(set) var creditStatus: String?
+    private(set) var redeeming = false
+
+    init(request: SettingsRouteRequest, service: (any UsageServiceProtocol)? = nil, initialSnapshot: UsageSnapshot = .noEnvironments) {
+        self.request = request
+        self.service = service
+        self.snapshot = initialSnapshot
+    }
+
+    var account: UsageLimitAccount? { account(at: Date()) }
+
+    func account(at now: Date) -> UsageLimitAccount? {
+        let ids = request.params["environmentIds"].map { Set($0.split(separator: ",").map(String.init)) }
+        let environments = snapshot.environments.filter { environment in ids.map { $0.contains(environment.id) } ?? true }
+        // RN rebuilds the selected board and resolves its group (UsageLimitsPooled.tsx:392-405).
+        return pooledUsageAccounts(environments, now: now).first { $0.id == request.params["accountKey"] }
+    }
+
+    var window: UsageLimitWindow? { window(of: account) }
+
+    func window(of account: UsageLimitAccount?) -> UsageLimitWindow? {
+        guard let id = request.params["windowId"], let kind = request.params["windowKind"] else { return nil }
+        return account?.windows.first { $0.id == id && $0.kind == kind }
+    }
+
+    func refresh() async {
+        guard let service, !loading else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            snapshot = try await service.loadUsage(window: usageRangeWindow(.sevenDays, now: Date(), timeZone: .current))
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func redeemCredit() async {
+        guard let service, let account, !redeeming else { return }
+        redeeming = true
+        defer { redeeming = false }
+        do {
+            let outcome = try await service.consumeResetCredit(accountID: account.id)
+            creditStatus = UsageFormatting.resetCreditOutcome(outcome)
+            await refresh()
+        } catch {
+            creditStatus = error.localizedDescription
+        }
+    }
+}
+
+struct UsageAccountPage: View {
+    @State var model: UsageAccountViewModel
+    var body: some View {
+        // Freshness and countdowns move with the minute, as RN useNowMinuteMs (UsageLimitsSection.tsx:323).
+        TimelineView(.everyMinute) { context in
+            content(now: context.date)
+        }
+    }
+
+    @ViewBuilder
+    private func content(now: Date) -> some View {
+        Group {
+            if let account = model.account(at: now) {
+                UsageAccountDetail(account: account, now: now, selectedWindow: model.window(of: account),
+                                   creditStatus: model.creditStatus, redeeming: model.redeeming,
+                                   onRedeem: { Task { await model.redeemCredit() } })
+            } else if model.loading {
+                ProgressView()
+            } else if let error = model.error {
+                ContentUnavailableView("Couldn't load account", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else {
+                ContentUnavailableView("This account is no longer reporting limits on the selected environments.", systemImage: "person.crop.circle")
+            }
+        }
+        .navigationTitle("Account")
+        .task { await model.refresh() }
+        .refreshable { await model.refresh() }
+    }
+}
+
+public extension SettingsPageDestinations {
+    @MainActor static func usageBuilders(service: any UsageServiceProtocol) -> [SettingsRouteName: Builder] {
+        [.settingsUsageAccount: { request, _ in
+            AnyView(UsageAccountPage(model: UsageAccountViewModel(request: request, service: service)))
+        }]
+    }
+}

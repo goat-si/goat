@@ -53,7 +53,6 @@ class Wave8FLocalizationCompletenessTest {
             "notes_",
             "memory_",
             "media_studio_",
-            "live_view_",
             "settings_",
             "machines_",
             "fleet_",

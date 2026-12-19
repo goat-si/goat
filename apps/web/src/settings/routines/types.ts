@@ -1,4 +1,14 @@
 import { t, type WebLocale } from "../../i18n/index.ts";
+import type {
+  WebhookCapturedSample,
+  WebhookDeliveryRecord,
+  WebhookFilterValue,
+  WebhookPresetId,
+  WebhookSecretRotateResult,
+  WebhookSignatureEncoding,
+  WebhookTestEventResult,
+  WebhookVerificationScheme,
+} from "./webhookPresets.ts";
 
 export const MIN_ROUTINE_INTERVAL_MS = 60_000;
 
@@ -15,12 +25,34 @@ export interface RoutineFixedTimeSchedule {
   readonly weekdays?: readonly number[] | null;
 }
 
+export interface RoutineWebhookDedupe {
+  readonly replayKey?: string;
+  readonly coalesceKey?: string;
+  readonly coalesceWindowSeconds?: number;
+}
+
 export interface RoutineWebhookSchedule {
   readonly type: "webhook";
+  readonly preset?: WebhookPresetId | null;
+  readonly scheme?: WebhookVerificationScheme | null;
   readonly signatureSet?: boolean;
+  readonly signatureRequired?: boolean;
+  readonly signatureSecretRef?: string | null;
   readonly signatureHeader?: string | null;
+  readonly signaturePrefix?: string | null;
+  readonly signatureEncoding?: WebhookSignatureEncoding | null;
+  readonly timestampHeader?: string | null;
   readonly webhookUrl?: string | null;
   readonly webhookUrlUnavailableReason?: string | null;
+  readonly secretPreview?: string | null;
+  readonly secret?: string | null;
+  readonly bearerToken?: string | null;
+  readonly maxDeliveryAgeMinutes?: number | null;
+  readonly dedupe?: RoutineWebhookDedupe | null;
+  readonly allowChecksWithoutPullRequest?: boolean;
+  readonly filters?: readonly WebhookFilterValue[];
+  readonly captureMode?: boolean;
+  readonly capturedSample?: WebhookCapturedSample | null;
 }
 
 export type RoutineSchedule =
@@ -113,6 +145,14 @@ export type RoutinesMutationResult<T = void> =
       readonly code?: "invalid_request" | "not_found" | "unavailable" | "error";
     };
 
+export type WebhookDeliveriesListResult =
+  | { readonly ok: true; readonly deliveries: readonly WebhookDeliveryRecord[] }
+  | {
+      readonly ok: false;
+      readonly message: string;
+      readonly code?: "invalid_request" | "not_found" | "unavailable" | "error";
+    };
+
 export interface RoutinesStorePort {
   listRoutines(): Promise<RoutinesListResult>;
   createRoutine(input: CreateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>>;
@@ -120,6 +160,27 @@ export interface RoutinesStorePort {
   setRoutineEnabled(id: string, enabled: boolean): Promise<RoutinesMutationResult<RoutineEntry>>;
   runRoutineNow(id: string): Promise<RoutinesMutationResult<RoutineEntry>>;
   deleteRoutine(id: string): Promise<RoutinesMutationResult>;
+  rotateWebhookSecret?(id: string): Promise<RoutinesMutationResult<WebhookSecretRotateResult>>;
+  replaceWebhookSigningSecret?(
+    id: string,
+    secret: string,
+    schedule: RoutineWebhookSchedule,
+  ): Promise<RoutinesMutationResult<RoutineEntry>>;
+  setWebhookCaptureMode?(
+    id: string,
+    captureMode: boolean,
+    schedule?: RoutineWebhookSchedule,
+  ): Promise<RoutinesMutationResult<RoutineEntry>>;
+  sendWebhookTestEvent?(id: string): Promise<RoutinesMutationResult<WebhookTestEventResult>>;
+  listWebhookDeliveries?(id: string, limit?: number): Promise<WebhookDeliveriesListResult>;
+  getWebhookDelivery?(
+    id: string,
+    deliveryId: string,
+  ): Promise<RoutinesMutationResult<WebhookDeliveryRecord>>;
+  replayWebhookDelivery?(
+    id: string,
+    deliveryId: string,
+  ): Promise<RoutinesMutationResult<WebhookDeliveryRecord>>;
 }
 
 /**

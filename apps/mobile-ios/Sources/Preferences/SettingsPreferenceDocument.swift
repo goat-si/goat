@@ -27,6 +27,7 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var terminalFontSize: Double?
     public var codeFontSize: Int?
     public var codeWordBreak: Bool?
+    public var pullRequestHideTestFiles: Bool?
     public var mathRenderingEnabled: Bool?
     public var microphones: [SettingsMicrophoneEntry]?
     public var toolCallVisibility: SettingsToolCallVisibility?
@@ -82,6 +83,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     }
     /// RN code word break is on only when stored true.
     public var resolvedCodeWordBreak: Bool { codeWordBreak == true }
+    /// RN Hide test files preference (`usePullRequestFileFilter.ts:11-12`).
+    public var resolvedPullRequestHideTestFiles: Bool { pullRequestHideTestFiles == true }
     /// RN mathRenderingEnabled !== false.
     public var resolvedMathRenderingEnabled: Bool { mathRenderingEnabled != false }
     /// RN tool call visibility defaults to showAll (ToolCallVisibilitySection.tsx).
@@ -116,6 +119,7 @@ extension SettingsPreferenceDocument {
         terminalFontSize = Self.finiteNumber(object["terminalFontSize"])
         codeFontSize = Self.wholeNumber(object["codeFontSize"])
         codeWordBreak = object["codeWordBreak"] as? Bool
+        pullRequestHideTestFiles = object["pullRequestHideTestFiles"] as? Bool
         mathRenderingEnabled = object["mathRenderingEnabled"] as? Bool
         microphones = Self.microphoneEntries(object["microphones"])
         toolCallVisibility = (object["toolCallVisibility"] as? String).flatMap(SettingsToolCallVisibility.init(rawValue:))
@@ -147,6 +151,7 @@ extension SettingsPreferenceDocument {
         put("terminalFontSize", terminalFontSize)
         put("codeFontSize", codeFontSize)
         put("codeWordBreak", codeWordBreak)
+        put("pullRequestHideTestFiles", pullRequestHideTestFiles)
         put("mathRenderingEnabled", mathRenderingEnabled)
         put("toolCallVisibility", toolCallVisibility?.rawValue)
         if let microphones {

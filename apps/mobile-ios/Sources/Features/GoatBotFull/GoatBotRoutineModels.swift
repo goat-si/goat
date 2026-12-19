@@ -132,7 +132,7 @@ public struct GoatBotRoutineRun: Identifiable, Sendable, Equatable, Hashable {
     /// RN accessibleName "Run on {time}, {word}[, {origin}]" (routineRuns.ts:59).
     public func accessibleName(clock: GoatBotClock) -> String {
         let origin = origin.map { ", \($0.label)" } ?? ""
-        return "Run on \(clock.time(requestedAt)), \(word)\(origin)"
+        return "Run on \(clock.runTime(requestedAt)), \(word)\(origin)"
     }
 
     /// RN routineRunState (routineRuns.ts:72-81).
@@ -155,14 +155,15 @@ public enum GoatBotRunState: Sendable, Equatable {
 public func goatBotRunPanelText(
     _ run: GoatBotRoutineRun,
     isNewest: Bool,
-    lastRunError: String?,
+    lastRun: GoatBotRoutineLastRun?,
     botName: String
 ) -> String {
     if run.state == .inFlight { return "Still running." }
     if run.isQuietCompletion { return "No update" }
     if run.dispatchFailed {
-        let error = isNewest
-            ? lastRunError?.split(separator: "\n").first.map { $0.trimmingCharacters(in: .whitespaces) }
+        // The routine's last error belongs to this run only when it is the routine's last run.
+        let error = isNewest && lastRun?.firingID == run.firingID
+            ? lastRun?.error?.split(separator: "\n").first.map { $0.trimmingCharacters(in: .whitespaces) }
             : nil
         if let error, !error.isEmpty { return error }
         return "This run didn't reach \(botName)."
@@ -176,12 +177,15 @@ public struct GoatBotRoutineLastRun: Sendable, Equatable, Hashable {
     public let status: String
     public let dispatchFailed: Bool
     public let error: String?
+    /// RN lastRun.firingId: which run the error belongs to.
+    public let firingID: String?
 
-    public init(at: Date?, status: String, dispatchFailed: Bool = false, error: String? = nil) {
+    public init(at: Date?, status: String, dispatchFailed: Bool = false, error: String? = nil, firingID: String? = nil) {
         self.at = at
         self.status = status
         self.dispatchFailed = dispatchFailed
         self.error = error
+        self.firingID = firingID
     }
 }
 
@@ -197,6 +201,8 @@ public struct GoatBotRoutine: Identifiable, Sendable, Equatable, Hashable {
     public let workTrigger: Bool
     /// Newest first, as the host lists them.
     public let recentRuns: [GoatBotRoutineRun]
+    /// RN recentRunsIncomplete: the host could not read every recent run.
+    public let recentRunsIncomplete: Bool
     public let canOperate: Bool
     public let canRunNow: Bool
     public let canManageTrigger: Bool
@@ -211,6 +217,7 @@ public struct GoatBotRoutine: Identifiable, Sendable, Equatable, Hashable {
         lastRun: GoatBotRoutineLastRun? = nil,
         workTrigger: Bool = false,
         recentRuns: [GoatBotRoutineRun] = [],
+        recentRunsIncomplete: Bool = false,
         canOperate: Bool = true,
         canRunNow: Bool = true,
         canManageTrigger: Bool = true
@@ -224,12 +231,16 @@ public struct GoatBotRoutine: Identifiable, Sendable, Equatable, Hashable {
         self.lastRun = lastRun
         self.workTrigger = workTrigger
         self.recentRuns = recentRuns
+        self.recentRunsIncomplete = recentRunsIncomplete
         self.canOperate = canOperate
         self.canRunNow = canRunNow
         self.canManageTrigger = canManageTrigger
     }
 
     public var isWebhook: Bool { schedule == .webhook }
+
+    /// RN MobileRoutineRunStrip renders nothing with no runs unless some could not be read (:46).
+    public var showsRunStrip: Bool { !recentRuns.isEmpty || recentRunsIncomplete }
 
     /// RN showRun (MobileBotRoutines.tsx:174): never for webhooks.
     public var showsRunNow: Bool { !isWebhook && canRunNow }
@@ -340,6 +351,12 @@ public enum GoatBotRoutineCopy {
     public static let collapsedCount = 5
     /// RN RUNS_SHOWN (MobileRoutineRunStrip.tsx:16).
     public static let runsShown = 7
+    /// RN MobileRoutineRunStrip.tsx:51.
+    public static let couldNotReadRuns = "Couldn't read runs"
+    /// RN MobileRunReply clamp and its control (MobileRoutineRunStrip.tsx:136-168).
+    public static let replyLines = 6
+    public static let showFullReply = "Show the full reply"
+    public static let showLessReply = "Show less of the reply"
 
     public static func emptyNext(botName: String, canDraft: Bool) -> String {
         canDraft

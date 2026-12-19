@@ -1,0 +1,21 @@
+{
+  "accountId": "default",
+  "actionClass": "external_send",
+  "allowedScopes": [
+    "once",
+    "standing_grant_exact"
+  ],
+  "approvalHash": "sha256:abc",
+  "approvalId": "cap_ext_1",
+  "argumentsPreview": "{\"channel\":\"#eng\",\"text\":\"hi\"}",
+  "botId": "bot_1",
+  "connectorId": "slack",
+  "effectivePayloadHash": "sha256:abc",
+  "expiresAtMs": 1797600000000,
+  "kind": "external_action",
+  "policyVersion": 1,
+  "reason": "external_send",
+  "recipientOrTarget": "#eng",
+  "requestId": "creq_1",
+  "toolName": "post_message"
+}

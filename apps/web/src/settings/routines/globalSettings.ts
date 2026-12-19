@@ -21,11 +21,11 @@ export const DEFAULT_ROUTINES_GLOBAL_SETTINGS: RoutinesGlobalSettings = {
 };
 
 /**
- * Schedule types a new routine (or the default) may use. goat2-host refuses to create or update webhook routines
- * ("webhook scheduled tasks are not available yet", crates/goat2-host/src/core/commands.rs create/update_scheduled_task),
- * so Webhook is not offered until the host takes it; existing webhook routines still list and show their details.
+ * Schedule types a new routine, or the saved default, may use.
+ * `interval` repeats after a number of minutes, `fixed_time` runs at a local clock time,
+ * and `webhook` runs when an inbound HTTP request arrives. All three are creatable.
  */
-export const CREATABLE_SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixed_time"];
+export const CREATABLE_SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixed_time", "webhook"];
 
 const VALID_SCHEDULE_TYPES: ReadonlySet<string> = new Set<RoutineScheduleType>(CREATABLE_SCHEDULE_TYPES);
 
