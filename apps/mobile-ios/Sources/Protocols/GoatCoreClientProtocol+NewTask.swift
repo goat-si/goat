@@ -27,6 +27,9 @@ public protocol GoatCoreNewTaskClient: Sendable {
     func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef?
     /// Pending new-thread creations currently held in the durable outbox, independent of draft records.
     func pendingNewThreadCreations() async throws -> [NewTaskPendingCreation]
+    /// Whether this client lists pending creations at all. False (the default) keeps Unsent as it was before the
+    /// listing existed; a client that serves the call and then fails shows the failure with a retry.
+    var servesPendingNewThreadCreations: Bool { get }
     /// The 12C Add project client, when this core can manage projects; nil hides Add new project.
     var projectsManagerClient: (any ProjectsManagerClient)? { get }
 }
@@ -69,6 +72,8 @@ extension GoatCoreNewTaskClient {
     public func pendingNewThreadCreations() async throws -> [NewTaskPendingCreation] {
         throw GoatCoreError.coreBindingNotAttached(operation: "pendingNewThreadCreations")
     }
+
+    public var servesPendingNewThreadCreations: Bool { false }
 
     public var projectsManagerClient: (any ProjectsManagerClient)? { nil }
 }

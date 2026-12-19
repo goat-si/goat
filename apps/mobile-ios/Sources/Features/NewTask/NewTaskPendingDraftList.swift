@@ -129,6 +129,13 @@ public final class NewTaskPendingDraftList {
         reload()
     }
 
+    /// The pending-creations listing failed on a client that serves it; Unsent shows it with a retry.
+    public internal(set) var pendingCreationsError: String?
+
+    public func retryPendingCreations() async {
+        await refreshSubmissionStates()
+    }
+
     /// Reads durable pending new-thread creations from `client.pendingNewThreadCreations()`, resolves draft live state
     /// (`isSubmitting`, fleet upload failure), and reconciles any legacy/unattached pending submission records.
     public func refreshSubmissionStates() async {

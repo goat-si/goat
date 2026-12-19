@@ -198,7 +198,9 @@ public struct ThreadsTabView: View {
         let pending = pendingDrafts
         if case .loaded(let snapshot) = workspace.loadState,
            viewModel.hasAnyThreads(layout: layout, snapshot: snapshot) || !allPending.isEmpty {
-                let displayItems = ThreadsListDisplayItems.build(items: layout.items, pending: pending)
+                let displayItems = ThreadsListDisplayItems.build(
+                    items: layout.items, pending: pending, pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
+                )
                 List {
                     // RN DecisionInboxRow heads the split-view thread sidebar (ThreadNavigationSidebar.tsx:775).
                     if Self.showsDecisionsRow(usesColumns: workspace.navigator.usesColumns) {
@@ -297,6 +299,10 @@ public struct ThreadsTabView: View {
             ThreadListSectionLabel(label: "Threads")
         case .unsentHeader:
             ThreadListSectionLabel(label: "Unsent")
+        case .pendingLoadError(let message):
+            ThreadPendingLoadErrorRow(message: message) {
+                Task { await workspace.pendingNewTaskDrafts?.retryPendingCreations() }
+            }
         case .pending(let draft, let showTrailingDivider):
             let pendingList = workspace.pendingNewTaskDrafts
             let machineLabel = machines.count > 1 ? machines.first { $0.id == draft.environmentId }?.name : nil

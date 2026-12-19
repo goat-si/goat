@@ -7,6 +7,7 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
     case threadsDivider
     case unsentHeader
     case pending(NewTaskPendingDraft, showTrailingDivider: Bool)
+    case pendingLoadError(String)
     case row(ThreadListRowModel)
     case shelfHeader(ThreadListShelf, count: Int, expanded: Bool)
 
@@ -16,6 +17,7 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
         case .threadsDivider: return "threads-divider"
         case .unsentHeader: return "unsent-header"
         case .pending(let draft, _): return "pending:\(draft.id)"
+        case .pendingLoadError: return "pending-load-error"
         case .row(let row): return "row:\(row.id)"
         case .shelfHeader(let shelf, _, _): return "shelf:\(shelf.rawValue)"
         }
@@ -27,7 +29,8 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
 enum ThreadsListDisplayItems {
     private enum Section { case none, priority, active, shelf }
 
-    static func build(items: [ThreadListItem], pending: [NewTaskPendingDraft]) -> [ThreadsListDisplayItem] {
+    /// `pendingError` is a failed pending-creations listing, shown under Unsent with a retry.
+    static func build(items: [ThreadListItem], pending: [NewTaskPendingDraft], pendingError: String? = nil) -> [ThreadsListDisplayItem] {
         var section: Section = .none
         var priorityRows: [ThreadListRowModel] = []
         var activeRows: [ThreadListRowModel] = []

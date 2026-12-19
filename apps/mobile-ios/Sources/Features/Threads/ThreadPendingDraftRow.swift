@@ -231,3 +231,34 @@ private struct PendingRowRemoveActions: ViewModifier {
         }
     }
 }
+
+
+/// A failed pending-creations listing under Unsent: the error, and a retry (the listing is not silently empty).
+struct ThreadPendingLoadErrorRow: View {
+    @Environment(\.goatPalette) private var palette
+    let message: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: onRetry) {
+                Text("Retry")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.primary.color)
+                    .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.vertical, 11)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+}
+

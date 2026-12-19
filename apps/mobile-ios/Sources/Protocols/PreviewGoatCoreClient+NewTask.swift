@@ -32,6 +32,10 @@ final class PreviewNewTaskBacking: @unchecked Sendable {
     var failNextEnqueueAfterCommit = false
     /// Test control: `newThreadEnqueueStatus` throws (the outbox cannot be asked).
     var enqueueStatusError: GoatCoreError?
+    /// Test control: whether this client lists pending creations, and a failure for that listing.
+    var pendingCreationsServed = true
+    var pendingCreationsError: GoatCoreError?
+    var pendingCreationsCalls = 0
     /// Test control: only the new-task snapshot load fails.
     var contextError: GoatCoreError?
 
@@ -300,10 +304,16 @@ extension PreviewGoatCoreClient {
 
     public func pendingNewThreadCreations() async throws -> [NewTaskPendingCreation] {
         if let forcedError { throw forcedError }
+        if let error = newTask.lock.withLock({ () -> GoatCoreError? in
+            newTask.pendingCreationsCalls += 1
+            return newTask.pendingCreationsError
+        }) { throw error }
         return newTask.lock.withLock {
             newTask.pendingCreationOrder.compactMap { newTask.pendingCreationsByEntryID[$0] }
         }
     }
+
+    public var servesPendingNewThreadCreations: Bool { newTask.lock.withLock { newTask.pendingCreationsServed } }
 
     func retryPendingNewThreadCreation(entryID: String) async throws -> ThreadMessageItem? {
         let lookup = newTask.lock.withLock { () -> (NewTaskPendingCreation, NewTaskEnqueueRequest?, Bool)? in
@@ -475,6 +485,16 @@ extension PreviewGoatCoreClient {
     public func setNewThreadEnqueueStatusError(_ error: GoatCoreError?) {
         newTask.lock.withLock { newTask.enqueueStatusError = error }
     }
+
+    public func setPendingNewThreadCreationsServed(_ served: Bool) {
+        newTask.lock.withLock { newTask.pendingCreationsServed = served }
+    }
+
+    public func setPendingNewThreadCreationsError(_ error: GoatCoreError?) {
+        newTask.lock.withLock { newTask.pendingCreationsError = error }
+    }
+
+    public var pendingNewThreadCreationsCallCount: Int { newTask.lock.withLock { newTask.pendingCreationsCalls } }
 
     public func setNewTaskContextLoadError(_ error: GoatCoreError?) {
         newTask.lock.withLock { newTask.contextError = error }
