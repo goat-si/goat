@@ -15,6 +15,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import si.goat.mobile.core.*
 import si.goat.mobile.ui.features.library.MemoryBrowser
+import si.goat.mobile.ui.features.library.LibraryScreen
+import si.goat.mobile.ui.features.library.LibrarySearchState
+import si.goat.mobile.ui.features.library.LibrarySegment
+import kotlinx.coroutines.flow.MutableStateFlow
 import si.goat.mobile.ui.theme.GoatNativeTheme
 
 /** RN features/library/HostMemoryBrowser.tsx:270-687. */
@@ -48,6 +52,7 @@ class MemoryContactSheetTest {
         retriesReadsAndDoesNotCallDisabledCapabilities()
         missingSeamShowsUnavailableAndBrowseFilesActs()
         listErrorCanBeRetried()
+        libraryBrowseFilesSwitchesSegment()
     }
     private fun retriesReadsAndDoesNotCallDisabledCapabilities() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -113,6 +118,28 @@ class MemoryContactSheetTest {
             val ui = ComposeWindowDriver(); ui.settle(); ui.assertShows("Host busy")
             ui.click("Retry"); ui.assertShows("No memory files yet")
             org.junit.Assert.assertEquals(2, fake.calls)
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    private fun libraryBrowseFilesSwitchesSegment() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val preview = PreviewGoatCoreClient()
+        val client = object : GoatCoreClient by preview, GoatLibraryClient {
+            override val libraryProjects = preview.libraryProjects
+            override val libraryPhoneCapabilities = MutableStateFlow(mapOf(
+                "host-mac-lan" to LibraryPhoneCapabilities(supportsHostMemory = false),
+            ))
+        }
+        val search = LibrarySearchState()
+        try {
+            controller.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
+                LibraryScreen(client, search, onOpenPairing = {})
+            } } }
+            val ui = ComposeWindowDriver(); ui.settle()
+            ui.assertShows("Memory is managed on Mac Studio")
+            ui.click("Browse files")
+            org.junit.Assert.assertEquals(LibrarySegment.FILES, search.segment)
+            ui.assertShows("goat2")
         } finally { controller.pause().stop().destroy() }
     }
 

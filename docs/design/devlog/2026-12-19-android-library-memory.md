@@ -9,3 +9,5 @@ Verification: `:app:testPreviewDebugUnitTest --tests si.goat.mobile.ui.features.
 NOT RUN: emulator verification (lane instruction); live host calls (the native app remains unbound); independent review (worker brief forbids subagents).
 
 Follow-up: folder and reader Back controls stay pinned above the scroll body, matching `HostMemoryBrowser.tsx:408-419, 516-536`. The full locked Debug/Release/assembly gate was rerun successfully after this change, and all ten headless images were inspected again.
+
+The final Memory contact-sheet test also mounts the Library screen with a disabled host capability and checks that Browse files selects the Files segment. The full locked gate exited 0 again; Release and assembly were up to date because only the Debug test changed.
