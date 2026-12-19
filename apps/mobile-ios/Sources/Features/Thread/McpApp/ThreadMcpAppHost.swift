@@ -277,6 +277,8 @@ final class ThreadMcpAppHost {
 
     func dispose() {
         disposed = true
+        // A document that goes away stops what it still runs (independent review P2-9).
+        for task in requestTasks.values { task.cancel() }
     }
 
     /// An unmount cannot wait for the response, but the app still gets the request before its view goes away.

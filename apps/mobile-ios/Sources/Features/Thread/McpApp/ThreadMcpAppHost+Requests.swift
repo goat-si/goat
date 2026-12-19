@@ -28,7 +28,9 @@ extension ThreadMcpAppHost {
         case "ping":
             respond(id, [String: Any]())
         case "tools/call":
-            let arguments = params["arguments"] ?? [String: Any]()
+            // A missing or null argument object is empty (RN `params.arguments ?? {}`, `host.ts:261`).
+            let raw = params["arguments"]
+            let arguments: Any = raw == nil || raw is NSNull ? [String: Any]() : raw as Any
             guard let name = params["name"] as? String, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let object = arguments as? [String: Any] else {
                 fail(id, -32602, "tools/call needs a tool name and object arguments.")
