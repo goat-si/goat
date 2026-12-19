@@ -1,6 +1,9 @@
 import Foundation
 
 public extension GoatCoreClientProtocol {
+    func resetLegacyMemoryReportAttempts(environmentID: String, input: GoatCoreLegacyMemoryReportResetInput) async throws -> GoatCoreLegacyMemoryReportResetResult {
+        throw GoatCoreError.coreBindingNotAttached(operation: "resetLegacyMemoryReportAttempts")
+    }
     func loadMemoryReachability() async throws -> [String: Bool] {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadMemoryReachability")
     }

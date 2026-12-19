@@ -21,6 +21,16 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    // SettingsMemoryRouteScreen.test.tsx:1591-1630: one exhausted report remains unchanged.
+    func resetLegacyMemoryReportAttempts(environmentID: String, input: GoatCoreLegacyMemoryReportResetInput) async throws -> GoatCoreLegacyMemoryReportResetResult {
+        try checkForcedError()
+        guard environmentID == "synthetic-selected-tunnel", input.environmentId == environmentID,
+              input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
+              input.reportIds == [String(repeating: "a", count: 64)] else {
+            throw GoatCoreError.rpcFailure(message: "Unknown Preview memory report")
+        }
+        return GoatCoreLegacyMemoryReportResetResult(resetCount: 0, unchangedCount: 1)
+    }
     func subscribeMemorySettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemorySettingsState, any Error> {
         try checkForcedError()
         return memorySettings.subscribe(environmentID: environmentID)

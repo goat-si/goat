@@ -94,6 +94,8 @@ public protocol GoatCoreClientProtocol: Sendable {
     func searchMemory(environmentID: String, query: String) async throws -> GoatCoreMemoryFullSearchResult
     func resetBotMemory(environmentID: String, botID: String) async throws -> GoatCoreMemoryBotResetResult
     func loadMemoryExternalSources(environmentID: String) async throws -> GoatCoreMemoryExternalSources
+    // Legacy Memory (Settings lane)
+    func resetLegacyMemoryReportAttempts(environmentID: String, input: GoatCoreLegacyMemoryReportResetInput) async throws -> GoatCoreLegacyMemoryReportResetResult
 }
 
 public extension GoatCoreClientProtocol {

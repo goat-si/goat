@@ -290,6 +290,11 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
 
     // MARK: - Memory (Settings lane)
 
+    public func resetLegacyMemoryReportAttempts(environmentID: String, input: GoatCoreLegacyMemoryReportResetInput) async throws -> GoatCoreLegacyMemoryReportResetResult {
+        try await ensureCutoverAllowed(operation: "resetting memory report attempts")
+        return try await underlying.resetLegacyMemoryReportAttempts(environmentID: environmentID, input: input)
+    }
+
     public func loadMemoryReachability() async throws -> [String: Bool] {
         try await ensureCutoverAllowed(operation: "loading memory reachability")
         return try await underlying.loadMemoryReachability()
