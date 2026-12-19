@@ -9,7 +9,7 @@ import si.goat.mobile.core.LibraryProject
 enum class LibrarySegment(val title: String, val placeholder: String, val searchLabel: String) {
     FILES("Files", "Filter projects by name or path", "Search projects"),
     MEMORY("Memory", "Filter memory files", "Search memory"),
-    ARTIFACTS("Artifacts", "Filter artifacts by title", "Search artifacts"),
+    // RN LibraryTabScreen.tsx:383-385: mount Artifacts when #6585 reaches trunk.
 }
 
 /** RN features/workspace/LibraryTabScreen.tsx:132-135,281-287. */

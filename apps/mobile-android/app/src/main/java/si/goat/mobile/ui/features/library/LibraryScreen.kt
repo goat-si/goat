@@ -48,7 +48,6 @@ fun LibraryScreen(
     fleetSelection: FleetSelectionStore? = LocalFleetSelectionStore.current,
     remoteMachines: Map<String, String> = emptyMap(),
     onOpenProjectFiles: ((LibraryProject) -> Unit)? = null,
-    onOpenArtifact: ((String, String, ArtifactRecord, Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val current by search.snapshot.collectAsStateWithLifecycle()
@@ -120,7 +119,6 @@ fun LibraryScreen(
         val label = host?.name ?: remoteName ?: libraryText("No machine")
         val path = when (current.segment) {
             LibrarySegment.MEMORY -> "~/.goat2/memory"
-            LibrarySegment.ARTIFACTS -> libraryText("Artifacts")
             LibrarySegment.FILES -> machineProjects.firstOrNull()?.workspaceRoot ?: libraryText("No workspace")
         }
         val machineAccessibility = libraryFormat("Library machine, {machine}. Double tap to change.", "machine" to label)
@@ -141,10 +139,6 @@ fun LibraryScreen(
             LibrarySegment.MEMORY -> Box(Modifier.weight(1f)) {
                 val caps = activeId?.let { capabilities[it] }
                 MemoryBrowser(coreClient as? GoatMemoryClient, host?.id, host?.name ?: remoteName, host?.isOnline == true && (library == null || caps?.supportsHostMemory != null), if (library == null) false else caps?.supportsHostMemory, caps?.supportsBotNotes == true, current.query, { search.segment = LibrarySegment.FILES }, onOpenPairing, !current.searchOpen, host?.isOnline == true)
-            }
-            LibrarySegment.ARTIFACTS -> Box(Modifier.weight(1f)) {
-                val cache = rememberArtifactCache(coreClient, host?.id)
-                ArtifactsBrowser(coreClient as? GoatArtifactsClient, host?.id, host?.name ?: remoteName, host?.isOnline == true, remoteName != null, current.query, onOpenPairing, onOpenArtifact, cache)
             }
         }
     }

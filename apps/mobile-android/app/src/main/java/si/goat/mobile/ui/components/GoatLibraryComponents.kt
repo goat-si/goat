@@ -60,39 +60,10 @@ fun GoatLibraryChip(label: String, modifier: Modifier = Modifier, onClick: (() -
     }
 }
 
-/** Source presentation from RN features/artifacts/ArtifactsBrowser.tsx:158-174. */
-@Composable
-fun GoatLibrarySource(text: String, language: String) {
-    GoatLibraryCard {
-        Column(Modifier.padding(16.dp)) {
-            Text(language, style = MaterialTheme.typography.labelMedium, color = GoatTheme.colors.foregroundMuted)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(text.lines().indices.joinToString("\n") { (it + 1).toString() },
-                    modifier = Modifier.clearAndSetSemantics {}, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = GoatTheme.colors.foregroundMuted)
-                SelectionContainer { Text(text, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = GoatTheme.colors.foreground) }
-            }
-        }
-    }
-}
-
 /** Section labels from RN features/artifacts/ArtifactsBrowser.tsx:912-920. */
 @Composable
 fun GoatLibrarySectionHeader(label: String) {
     Text(label, style = MaterialTheme.typography.labelMedium, color = GoatTheme.colors.foregroundMuted)
-}
-
-/** RN features/threads/NativeChartCard.tsx:165-176. */
-@Composable
-fun GoatLibraryChartFallback(text: String) {
-    GoatLibraryCard { Text(text, Modifier.padding(16.dp), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = GoatTheme.colors.foreground) }
-}
-
-/** RN features/artifacts/ArtifactsBrowser.tsx:186. */
-@Composable
-fun GoatLibraryIcon(icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Surface(modifier = Modifier.size(40.dp), shape = RoundedCornerShape(12.dp), color = GoatTheme.colors.groupedCard) {
-        Box(contentAlignment = Alignment.Center) { Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = GoatTheme.colors.foreground) }
-    }
 }
 
 /** RN features/artifacts/ArtifactsBrowser.tsx:756-807. */

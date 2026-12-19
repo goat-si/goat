@@ -7,14 +7,13 @@ import si.goat.mobile.core.LibraryProject
 class LibraryRulesTest {
     @Test fun defaultAndSearchFollowSelectedSegment() {
         val state = LibrarySearchState()
+        assertEquals(listOf(LibrarySegment.FILES, LibrarySegment.MEMORY), LibrarySegment.entries)
         assertEquals(LibrarySegment.MEMORY, state.segment)
         assertEquals("Filter memory files", state.placeholder)
         state.toggleSearch()
         state.query = "draft"
         state.segment = LibrarySegment.FILES
         assertEquals("Filter projects by name or path", state.placeholder)
-        state.segment = LibrarySegment.ARTIFACTS
-        assertEquals("Filter artifacts by title", state.placeholder)
         state.toggleSearch()
         assertFalse(state.searchOpen)
         assertEquals("", state.query)

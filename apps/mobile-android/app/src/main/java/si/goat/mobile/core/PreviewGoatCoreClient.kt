@@ -14,10 +14,9 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, FleetHubClient, GoatRemoteMachinesSource, GoatArtifactCacheScope, GoatLibraryClient by PreviewLibraryStore(), GoatMemoryClient by PreviewLibraryStore(), GoatBotLibraryClient by PreviewBotLibraryStore(), GoatArtifactsClient by PreviewArtifactsStore() {
+) : GoatCoreClient, FleetHubClient, GoatRemoteMachinesSource, GoatLibraryClient by PreviewLibraryStore(), GoatMemoryClient by PreviewLibraryStore(), GoatBotLibraryClient by PreviewBotLibraryStore() {
 
     override val remoteMachines: StateFlow<Map<String, String>> = MutableStateFlow(mapOf("remote-preview" to "Remote preview"))
-    override fun artifactCacheScope(environmentId: String): String = "preview:$environmentId"
 
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
     override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
