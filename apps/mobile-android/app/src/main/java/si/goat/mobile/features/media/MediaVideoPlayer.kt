@@ -175,6 +175,9 @@ internal fun MediaVideoPlayerView(
             } catch (ce: CancellationException) {
                 deleteVideoCacheFile(createdFile)
                 throw ce
+            } catch (error: Throwable) {
+                // A host call or file error shows "Video unavailable" with Retry; it never escapes the effect.
+                Result.failure(error)
             }
             val file = fetched.getOrElse {
                 deleteVideoCacheFile(createdFile)

@@ -55,4 +55,29 @@ class MediaVideoStreamTest {
         assertTrue(result.getOrThrow().readBytes().contentEquals(bytes))
         dir.deleteRecursively()
     }
+
+    private class ThrowingCloseStream(bytes: ByteArray) : InputStream() {
+        private val inner = ByteArrayInputStream(bytes)
+        override fun read(): Int = inner.read()
+        override fun read(b: ByteArray, off: Int, len: Int): Int = inner.read(b, off, len)
+        override fun close() { throw java.io.IOException("connection reset on close") }
+    }
+
+    @Test
+    fun aCloseFailureAfterACompleteCopyNeitherThrowsNorLosesTheFile() {
+        val dir = Files.createTempDirectory("a8-video").toFile()
+        val bytes = ByteArray(700) { it.toByte() }
+        val result = cacheHostVideoStream(dir, "clip.mp4", MediaByteStream(ThrowingCloseStream(bytes), "video/mp4", null), maxBytes = 1_000L)
+        assertTrue(result.getOrThrow().readBytes().contentEquals(bytes))
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun aCloseFailureAfterAnOversizedBodyFailsAndLeavesNoFile() {
+        val dir = Files.createTempDirectory("a8-video").toFile()
+        val result = cacheHostVideoStream(dir, "clip.mp4", MediaByteStream(ThrowingCloseStream(ByteArray(2_000)), "video/mp4", null), maxBytes = 1_000L)
+        assertTrue(result.isFailure)
+        assertFalse(dir.walkTopDown().any { it.isFile })
+        dir.deleteRecursively()
+    }
 }

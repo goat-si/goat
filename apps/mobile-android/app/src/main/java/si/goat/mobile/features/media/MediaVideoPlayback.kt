@@ -99,10 +99,6 @@ internal fun isDirectPlayableVideoUrl(url: String): Boolean {
 }
 
 /**
- * Streams video bytes into a bounded temporary file under `[cacheRoot]/[MEDIA_VIDEO_CACHE_SUBDIR]`,
- * stopping immediately if [maxBytes] is exceeded and deleting any partial file on failure.
- */
-/**
  * Copies an open host video body into the bounded cache file and always closes it. A declared length over
  * [maxBytes] is refused before reading; an undeclared one stops one byte past the cap.
  */
@@ -111,15 +107,27 @@ internal fun cacheHostVideoStream(
     fileName: String,
     body: MediaByteStream,
     maxBytes: Long = MAX_VIDEO_CACHE_BYTES,
-): Result<File> = body.stream.use { input ->
+): Result<File> {
+    val input = body.stream
     val declared = body.contentLength
-    if (declared != null && declared > maxBytes) {
-        Result.failure(IllegalStateException("Video exceeds cache size limit"))
-    } else {
-        writeBoundedVideoCacheFile(cacheRoot, fileName, input, maxBytes)
+    val copied = try {
+        if (declared != null && declared > maxBytes) {
+            Result.failure(IllegalStateException("Video exceeds cache size limit"))
+        } else {
+            writeBoundedVideoCacheFile(cacheRoot, fileName, input, maxBytes)
+        }
+    } finally {
+        // The copy decides the outcome: a failed close after a complete copy leaves a whole file, and after a failed
+        // copy the partial file is already deleted. A close error must never escape into the player's effect.
+        runCatching { input.close() }
     }
+    return copied
 }
 
+/**
+ * Streams video bytes into a bounded temporary file under `[cacheRoot]/[MEDIA_VIDEO_CACHE_SUBDIR]`,
+ * stopping immediately if [maxBytes] is exceeded and deleting any partial file on failure.
+ */
 internal fun writeBoundedVideoCacheFile(
     cacheRoot: File,
     fileName: String,
