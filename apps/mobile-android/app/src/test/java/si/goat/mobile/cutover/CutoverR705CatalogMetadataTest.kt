@@ -390,4 +390,27 @@ class CutoverR705CatalogMetadataTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun cleanlyClosedWalConversationsDbWithoutSidecarsReadsMetadata() {
+        val dir = makeTempDir()
+        try {
+            val convFile = File(dir, "conversations.sqlite")
+            val expectedJson = envelopeJson(listOf("conn:env-wal-closed"))
+            createPost6443ConversationsDb(
+                convFile,
+                rows = listOf(
+                    Triple(SQLiteCatalogMetadataProvider.CATALOG_METADATA_KEY, expectedJson, 1_760_000_000_000L),
+                    Triple(SQLiteCatalogMetadataProvider.RUST_MIGRATION_SENTINEL_KEY, """{"v":1}""", 1_760_000_000_001L),
+                ),
+            )
+            File(convFile.path + "-wal").delete()
+            File(convFile.path + "-shm").delete()
+
+            val provider = SQLiteCatalogMetadataProvider(conversationsDbFile = convFile)
+            assertEquals(expectedJson, provider.readCatalogMetadataEnvelopeJson())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

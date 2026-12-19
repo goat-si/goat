@@ -143,8 +143,22 @@ class SQLiteCatalogMetadataProvider(
         }
     }
 
-    private fun openReadOnly(file: File, label: String): SQLiteDatabase =
+    private fun openReadOnly(file: File, label: String): SQLiteDatabase {
+        // Open existing WAL-mode DBs with OPEN_READWRITE (no CREATE) + `PRAGMA query_only = ON` so
+        // cleanly closed WAL DBs without `-wal`/`-shm` sidecars initialize cleanly without writes;
+        // fall back to OPEN_READONLY when the directory or file is read-only.
         try {
+            val db = SQLiteDatabase.openDatabase(
+                file.path,
+                null,
+                SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            )
+            db.rawQuery("PRAGMA query_only = ON", null).use { it.moveToFirst() }
+            return db
+        } catch (_: SQLiteException) {
+            // Fall through to OPEN_READONLY below (preserves read-only directory support).
+        }
+        return try {
             SQLiteDatabase.openDatabase(
                 file.path,
                 null,
@@ -153,6 +167,7 @@ class SQLiteCatalogMetadataProvider(
         } catch (err: SQLiteException) {
             throw CatalogMetadataReadException("Could not open $label read-only.", err)
         }
+    }
 
     private fun queryTimestampedEntry(
         db: SQLiteDatabase,

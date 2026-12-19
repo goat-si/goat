@@ -322,4 +322,24 @@ final class CutoverR705CatalogMetadataTests: XCTestCase {
             return XCTFail("Corrupt conversations.sqlite must fail closed, got \(outcome)")
         }
     }
+
+    func testCleanlyClosedWALDatabaseWithoutSidecarsReadsMetadataWithoutMutating() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let convPath = dir.appendingPathComponent("conversations.sqlite").path
+        let expectedJSON = envelopeJSON(credentialIDs: ["conn:env-wal-closed"])
+        try createPost6443ConversationsDB(at: convPath, rows: [
+            (key: SQLiteHotShellCatalogMetadataProvider.catalogMetadataKey, value: expectedJSON, version: 2, updatedAtMs: 1_760_000_000_000, expiresAtMs: nil),
+            (key: SQLiteHotShellCatalogMetadataProvider.rustMigrationSentinelKey, value: #"{"v":1}"#, version: 2, updatedAtMs: 1_760_000_000_001, expiresAtMs: nil),
+        ])
+        // Simulate a clean RN app shutdown (`0xdead10cc` quiesce) where SQLite removed `-wal`/`-shm`
+        // while keeping the WAL file format header (`0x02 0x02`).
+        try? FileManager.default.removeItem(atPath: convPath + "-wal")
+        try? FileManager.default.removeItem(atPath: convPath + "-shm")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: convPath + "-wal"))
+
+        let provider = SQLiteHotShellCatalogMetadataProvider(conversationsDatabasePath: convPath)
+        XCTAssertEqual(try provider.readCatalogMetadataEnvelopeJSON(), expectedJSON)
+    }
 }
