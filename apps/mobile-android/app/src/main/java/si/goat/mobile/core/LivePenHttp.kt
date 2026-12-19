@@ -9,7 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.UniFFIReflectionSupport.constructRecord
@@ -25,8 +25,11 @@ internal class LivePenHttp(
     private val socketFor: (String) -> String?,
     private val execute: suspend (JSONObject, ByteArray?) -> JSONObject = PenMediaService(channel)::execute,
 ) {
-    suspend fun post(id: String, path: String, mime: String, bytes: ByteArray): Pair<Int, String> {
-        val result = request(id, path, bytes) {
+    suspend fun post(
+        id: String, path: String, mime: String, bytes: ByteArray,
+        expectedSocket: String? = socketFor(id),
+    ): Pair<Int, String> {
+        val result = request(id, path, bytes, expectedSocket) {
             put("method", "POST")
             put("headers", JSONObject().put("Content-Type", mime).put("Accept", "application/json"))
         }
@@ -50,10 +53,14 @@ internal class LivePenHttp(
         }
     }
 
-    private suspend fun request(id: String, path: String, body: ByteArray?, configure: JSONObject.() -> Unit) =
+    private suspend fun request(
+        id: String, path: String, body: ByteArray?, expectedSocket: String? = socketFor(id),
+        configure: JSONObject.() -> Unit,
+    ) =
         withContext(Dispatchers.IO) {
             try {
-                val socket = checkNotNull(socketFor(id))
+                val socket = checkNotNull(expectedSocket)
+                check(socketFor(id) == socket)
                 val host = checkNotNull(hostFor(id))
                 check(id.isNotBlank() && host.environmentId == id)
                 val identity = identityFor(host)
@@ -70,7 +77,7 @@ internal class LivePenHttp(
                     configure()
                 }
                 check(socket == socketFor(id) && host == hostFor(id))
-                val result = withTimeout(125_000) { execute(request, body) }
+                val result = checkNotNull(withTimeoutOrNull(125_000) { execute(request, body) })
                 check(socket == socketFor(id) && host == hostFor(id))
                 result
             } catch (cancelled: CancellationException) {

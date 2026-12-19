@@ -44,6 +44,7 @@ internal class LiveBotRoster(
                 sessionArchived = card?.isArchived == true,
                 waiting = card?.needsAttention == true,
                 working = card?.isRunning == true,
+                startedAtMs = card?.activeRunStartedAtMs,
                 latestAnswer = card?.lastMessagePreview,
                 ownedAsks = owned[profile.entry.id].orEmpty().count { it.id != session },
             )
@@ -151,8 +152,8 @@ internal class LiveBotRoster(
     }
 
     private suspend fun post(id: String, path: String, type: String, bytes: ByteArray): JSONObject {
-        check(live(id)?.let(::writable) == true) { "Bot creation unavailable." }
-        val (status, response) = http.post(id, path, type, bytes)
+        val state = checkNotNull(live(id)?.takeIf(::writable)) { "Bot creation unavailable." }
+        val (status, response) = http.post(id, path, type, bytes, state.socket)
         check(status in 200..299) { "Avatar request failed." }
         return runCatching { JSONObject(response) }.getOrNull() ?: error("Invalid avatar response.")
     }

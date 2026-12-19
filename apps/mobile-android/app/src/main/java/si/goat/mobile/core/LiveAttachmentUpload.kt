@@ -54,7 +54,8 @@ internal class LiveAttachmentUpload(
             val response = upload(environmentId, path, mime, bytes)
             require(response.status == 200)
             val result = JSONObject(response.body)
-            require(result.getString("id") == id && result.getString("type") == type && result.getString("name") == name && result.getString("mimeType") == mime && result.getLong("sizeBytes") == bytes.size.toLong())
+            require(result.string("id") == id && result.string("type") == type && result.string("name") == name)
+            require(result.string("mimeType") == mime && result.getLong("sizeBytes") == bytes.size.toLong())
             val blob = result.getJSONObject("blob")
             require(blob.getString("path").isNotBlank() && blob.getLong("sizeBytes") == bytes.size.toLong())
             return request.put("id", id).put("blob", JSONObject()
@@ -70,16 +71,19 @@ internal class LiveAttachmentUpload(
 internal fun LiveGoatCoreClientRuntime.attachmentUploader(
     openContent: (Uri) -> InputStream?,
     http: LivePenHttp,
-): LiveAttachmentUpload = LiveAttachmentUpload(
-    openContent,
-    sign = { id, thread, attachment ->
-        val params = JSONObject().put("threadId", thread).put("attachment", attachment)
-        val result = performCanonicalRpc(id, "create_attachment_upload_url", params, java.util.UUID.randomUUID().toString())
-        check(result is CoreValueResult.Success)
-        JSONObject(result.value).getJSONObject("attachmentUpload")
-    },
-    upload = { id, path, mime, bytes ->
-        val (status, body) = http.post(id, path, mime, bytes)
-        LiveAttachmentUpload.HttpResult(status, body)
-    },
-)
+): (String) -> LiveAttachmentUpload = { socket ->
+    LiveAttachmentUpload(
+        openContent,
+        sign = { id, thread, attachment ->
+            check(resolveAttachedSocket(id)?.socketId == socket)
+            val params = JSONObject().put("threadId", thread).put("attachment", attachment)
+            val result = performCanonicalRpc(id, "create_attachment_upload_url", params, java.util.UUID.randomUUID().toString())
+            check(result is CoreValueResult.Success)
+            JSONObject(result.value).getJSONObject("attachmentUpload")
+        },
+        upload = { id, path, mime, bytes ->
+            val (status, body) = http.post(id, path, mime, bytes, socket)
+            LiveAttachmentUpload.HttpResult(status, body)
+        },
+    )
+}

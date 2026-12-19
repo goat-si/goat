@@ -19,7 +19,7 @@ internal class LiveGoatCoreClientActions(
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
     private val allHostsProvider: () -> List<PersistedPairedHost>,
     private val clockMs: () -> Long,
-    private val uploader: LiveAttachmentUpload? = null,
+    private val uploader: ((String) -> LiveAttachmentUpload)? = null,
     private val answerAttachmentError: () -> String = { "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread." },
 ) {
     suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
@@ -187,7 +187,7 @@ internal class LiveGoatCoreClientActions(
                 // A picker ID is local, even when the picker supplied every metadata field.
                 val wire = if (attachment.uriString != null) {
                     try {
-                        checkNotNull(uploader).upload(envId, scoped.threadId, attachment)
+                        checkNotNull(uploader)(socket.socketId).upload(envId, scoped.threadId, attachment)
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {

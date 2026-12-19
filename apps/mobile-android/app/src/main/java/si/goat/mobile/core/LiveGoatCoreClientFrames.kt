@@ -525,6 +525,7 @@ internal class LiveGoatCoreClientFrames(
             isOwnedByMe = obj.optNonNullString("kind").ifBlank { "user" }.lowercase() != "worker",
             lastMessagePreview = LiveGoatCoreClientProjections.plainLine(obj.optNonNullString("latestAnswerExcerpt")),
             updatedEpochMs = updatedMs,
+            activeRunStartedAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.string("activeRunStartedAt")),
         ) to rawProjectId
     }
 
