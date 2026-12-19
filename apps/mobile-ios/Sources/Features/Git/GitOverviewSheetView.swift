@@ -166,7 +166,7 @@ public struct GitOverviewSheetView: View {
             rowHairline
 
             GitOverviewRow(
-                symbol: "arrow.triangle.branch",
+                symbol: "point.topleft.down.curvedto.point.bottomright.up",
                 label: "Branches & worktrees",
                 description: viewModel.branchesDescription,
                 isDisabled: viewModel.isBusy || !viewModel.isRepo

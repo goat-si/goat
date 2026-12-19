@@ -112,3 +112,22 @@ The 9 `GoatCoreClientProtocol` methods added in `apps/mobile-ios/Sources/Protoco
 - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build --package-path apps/mobile-ios --build-tests -Xswiftc -warnings-as-errors`: **passed** (exit 0, 0 warnings).
 - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path apps/mobile-ios -j 4`: **passed** (0 failures across all XCTest + 182 Swift Testing tests in 26 suites).
 - Generic `arm64` iOS Simulator `xcodebuild` (`ARCHS=arm64 ONLY_ACTIVE_ARCH=YES SWIFT_TREAT_WARNINGS_AS_ERRORS=YES CODE_SIGNING_ALLOWED=NO`), headless Light & Dark snapshot renders on `GOAT Dev iPhone` (18 PNGs), and `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD` (`0 finding(s)`): verified on final PR head.
+
+---
+
+## 2026-12-19 Pass 9 Follow-up (`goat2_nt_ios_s10_pass9`, from trunk `ca7a619aecf8`)
+
+| Row | Severity | Commit | Summary |
+|---|---|---|---|
+| `P9T2-01` | P2 | `9bca7aab46`, `59c58b3dd5` | Wrapped attached thumbnails in `ThreadReviewCommentSheet` in a preview button opening `ThreadReviewCommentImagePreview` (full-screen paged zoomable image preview with filename header, `n / total` badge, 44pt close button, vertical swipe-to-dismiss with `@GestureState` cancel safety, per-page zoom reset, preserved `lastPresentedID` across dismissal, and keyboard dismissal), backed by `ThreadReviewCommentViewModel.previewedAttachmentID` (cleared on dismiss, removal, and submit). Added `review-comment-preview-{light,dark}.png` snapshots. |
+| `P9T2-02` | P2 | `aa47898f02` | Confirmed RN `apps/mobile/src/features/threads/git/GitOverviewSheet.tsx:329` uses `point.topleft.down.curvedto.point.bottomright.up` for `"Branches & worktrees"`; updated `GitOverviewSheetView.swift:169` from `arrow.triangle.branch` with a red-first regression test. |
+
+### Pass 9 Verification Proofs (`59c58b3dd5`, base `ca7a619aecf8`)
+
+- Independent review: fresh `antigravity / gemini-4-neon` (`xhigh`) — Round 1 (`58ddd137b9`, 3 P1s fixed in `59c58b3dd5`) + Round 2 **Approved** (0 P0, 0 P1).
+- `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build --package-path apps/mobile-ios --build-tests -Xswiftc -warnings-as-errors`: **passed** (0 warnings).
+- `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path apps/mobile-ios -j 4`: **1,656 XCTest** (36 skipped, 0 failures) + **210 Swift Testing** in 36 suites (0 failures) = **1,866 tests, 0 failures**.
+- Generic `arm64` iOS Simulator `xcodebuild` (`ARCHS=arm64 ONLY_ACTIVE_ARCH=YES SWIFT_TREAT_WARNINGS_AS_ERRORS=YES CODE_SIGNING_ALLOWED=NO`): **`** BUILD SUCCEEDED **`** (0 warnings).
+- Headless Light & Dark snapshots on `GOAT Dev iPhone` (`ThreadReviewSnapshotTests`, `ThreadGitSnapshotTests`, simulator shut down after): **2/2 passed**, 20 PNGs.
+- `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: **`0 finding(s)`**.
+- `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).

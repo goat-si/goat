@@ -140,6 +140,34 @@ final class ThreadReviewSnapshotTests: XCTestCase {
                 scheme: scheme,
                 to: directory.appendingPathComponent("review-comment-sheet-\(suffix).png")
             )
+
+            let samplePNG = Self.makeSampleAttachmentPNG(size: CGSize(width: 320, height: 220))
+            let previewAttachments = [
+                ThreadReviewCommentImageAttachment(
+                    id: "preview-1",
+                    filename: "review-screenshot.png",
+                    mimeType: "image/png",
+                    data: samplePNG
+                ),
+                ThreadReviewCommentImageAttachment(
+                    id: "preview-2",
+                    filename: "diff-callout.png",
+                    mimeType: "image/png",
+                    data: samplePNG
+                ),
+            ]
+            try render(
+                ThreadReviewCommentImagePreview(
+                    attachments: previewAttachments,
+                    selectedID: .constant("preview-1"),
+                    onClose: {}
+                )
+                .environment(\.goatPalette, palette)
+                .tint(palette.focus.color),
+                size: phoneSize,
+                scheme: scheme,
+                to: directory.appendingPathComponent("review-comment-preview-\(suffix).png")
+            )
         }
         #else
         throw XCTSkip("Snapshot rendering needs UIKit (run on an iOS Simulator)")
@@ -147,6 +175,19 @@ final class ThreadReviewSnapshotTests: XCTestCase {
     }
 
     #if canImport(UIKit)
+    private static func makeSampleAttachmentPNG(size: CGSize) -> Data {
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { ctx in
+            UIColor(red: 0.14, green: 0.24, blue: 0.38, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor(red: 0.22, green: 0.68, blue: 0.45, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 24, y: 28, width: size.width - 48, height: 34))
+            UIColor(white: 0.94, alpha: 0.9).setFill()
+            ctx.fill(CGRect(x: 24, y: 80, width: size.width - 80, height: 18))
+            ctx.fill(CGRect(x: 24, y: 112, width: size.width - 120, height: 18))
+        }
+        return image.pngData() ?? Data()
+    }
     private func render<V: View>(_ view: V, size: CGSize, scheme: ColorScheme, to url: URL) throws {
         let controller = UIHostingController(rootView: view)
         controller.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
