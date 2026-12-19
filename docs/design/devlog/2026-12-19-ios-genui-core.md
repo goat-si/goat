@@ -135,6 +135,12 @@ becomes a placeholder no lookup finds. Each unit is read once and recursion stop
 `testTheReaderAgreesWithFoundationWithoutDuplicates` compares the reader with JSONSerialization on both all-features cards and a
 mixed document. P18G-02 (the `<details>` fold budget, depth 8) belongs to part 2, where the renderer wiring lives.
 
+Review round 6 (head `7544bfb0061`): serde reads every entry of a map before keeping the last, so an earlier duplicate in
+`initialState` or `intents` that is not a state value or an intent refuses the card. `GenUiJSON.parseCard` now returns the
+earlier values and the validator checks them (red: 3 failures in `testDuplicateKeysFollowTheContract`). Native applies its full
+rules to them, where serde checks only their shape. Two more places where native is stricter than serde, kept: a duplicated
+unknown field of a struct, and a number out of range (`1e400`) inside an unknown field, which serde skips without reading.
+
 ## Tests (59)
 - `GenUiValidatorTests` (21): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5), the boolean trap, the
   full path refusal list, the node and depth limits, and the four RN-versus-contract cases above.
