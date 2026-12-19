@@ -91,7 +91,7 @@ supplying sources so the demo shows them.
 
 ## Verification
 
-At `2467252fbe0` (trunk `9983a66ffe4` merged; the devlog commit after it changes no code), with `CI=true` and
+At `b6d667e798f` (trunk `3c84d376a02` merged cleanly; the devlog commit after it changes no code), with `CI=true` and
 `-Pkotlin.daemon.jvmargs=-Xmx6g`:
 
 - `:app:testPreviewDebugUnitTest` 1487, `:app:testDevDebugUnitTest` 1486, `:app:testProductionDebugUnitTest` 1486
