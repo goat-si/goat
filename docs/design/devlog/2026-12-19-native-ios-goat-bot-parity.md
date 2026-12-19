@@ -164,8 +164,8 @@ iOS parity pass 16, ported on trunk `199585f931`:
 - R16-11: Edit and Delete chips, disabled without settings:write, "Delete routine?" with the title, "Couldn't delete
   this routine: {error}", and the permission, desktop and rotate-from-Edit copy (`MobileBotRoutines.tsx:60-101,269-295,357-399`).
 - R16-15: Edit closes Home and, once the sheet has gone, pushes Settings > Scheduled tasks on the chat's stack so Back
-  returns to the bot (`GoatBotScreen.tsx:705-720,1042-1049`). Gated on `navigator.canOpen(.settingsScheduledTasks)`, so
-  Edit stays hidden until #6739 registers the page. The rotate-from-Edit note follows Edit, so it never names a hidden
+  returns to the bot (`GoatBotScreen.tsx:705-720,1042-1049`). Gated on `navigator.canOpen(.settingsScheduledTasks)`. #6739
+  registers that page on the trunk, so Edit shows in the app (`testTheAppRegistersScheduledTasksForEdit`). The rotate-from-Edit note follows Edit, so it never names a hidden
   control.
 - Strings: `goat_bot_routine_delete_title`, `goat_bot_routine_delete_failed` and `goat_bot_routine_rotate_from_edit`
   with RN's values in 9 locales, in the iOS and Android catalogs.

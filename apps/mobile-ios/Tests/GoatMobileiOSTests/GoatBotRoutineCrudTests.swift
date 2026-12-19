@@ -234,4 +234,22 @@ final class GoatBotRoutineCrudTests: XCTestCase {
         state.homeDismissed(navigator: navigator)
         XCTAssertEqual(navigator.path.count, 2, "pushed once")
     }
+
+    /// The app's own registrations (#6739 registers Scheduled tasks): Edit shows, and the page it pushes can be drawn.
+    func testTheAppRegistersScheduledTasksForEdit() async throws {
+        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { route in
+            XCTFail("Unregistered route \(route.name.rawValue)")
+        })
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
+        GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
+        let state = GoatBotRouteState()
+        let navigation = GoatBotRouteScreen.navigation(workspace: workspace, state: state, openURL: { _ in })
+        XCTAssertTrue(navigation.scheduledTasksAvailable())
+        navigator.navigate(.goatBot(botId: nil, rosterEnvironmentId: nil))
+        state.isHomePresented = true
+        navigation.openScheduledTasks()
+        state.homeDismissed(navigator: navigator)
+        let page = try XCTUnwrap(GoatRoute.settingsPageRoute(.settingsScheduledTasks))
+        XCTAssertEqual(navigator.path, [.goatBot(botId: nil, rosterEnvironmentId: nil), page])
+    }
 }

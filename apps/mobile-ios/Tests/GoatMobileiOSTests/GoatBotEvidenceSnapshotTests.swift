@@ -107,23 +107,21 @@ final class GoatBotEvidenceSnapshotTests: XCTestCase {
             viewModel.navigation = GoatBotFullNavigation(scheduledTasksAvailable: { scheduledTasks })
             return (viewModel, service)
         }
-        // Today's app: Scheduled tasks is not registered yet, so Edit is hidden. The check-in form is open.
-        let (checkIn, _) = await home(GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: "bot-goat"), scheduledTasks: false)
+        // The app registers Scheduled tasks (#6739), so Edit and Delete show on every row. The check-in form is open.
+        let (checkIn, _) = await home(GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: "bot-goat"), scheduledTasks: true)
         checkIn.openCheckIn()
         checkIn.toggleCheckInDay(6)
-        // Once the Settings lane registers Scheduled tasks (#6739): Edit and Delete on every row.
-        let (editing, _) = await home(GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: "bot-goat"), scheduledTasks: true)
         // No settings:write: Edit and Delete disabled, the permission note, no check-in.
         let (noWrite, _) = await home(GoatBotRoutineAccess(crud: true, canWrite: false, botThreadID: "bot-goat"), scheduledTasks: true)
         // A refused delete under its row.
         let (refused, refusedService) = await home(GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: "bot-goat"),
-                                                   scheduledTasks: false)
+                                                   scheduledTasks: true)
         await refusedService.setError("deleteRoutine", GoatBotServiceError.failed("Only the owner can delete this routine."))
         refused.requestDeleteRoutine("rt-brief")
         await refused.confirmDeleteRoutine()
 
         for (theme, palette, scheme) in [("light", GoatColorPalette.light, ColorScheme.light), ("dark", .dark, .dark)] {
-            for (name, model) in [("check-in", checkIn), ("edit-delete", editing), ("no-write", noWrite), ("delete-failed", refused)] {
+            for (name, model) in [("check-in", checkIn), ("no-write", noWrite), ("delete-failed", refused)] {
                 try render(GoatBotRoutinesAndApprovalsView(viewModel: model), palette: palette, scheme: scheme, height: 1700,
                            to: directory.appendingPathComponent("goat-bot-routines-\(name)-\(theme).png"))
             }
