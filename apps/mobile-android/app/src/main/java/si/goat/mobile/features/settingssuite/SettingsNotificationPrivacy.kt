@@ -126,6 +126,11 @@ internal class SettingsNotificationPrivacyController(
 ) {
     /** Handles [mutation] when it is one of these controls; false leaves it to the caller. */
     fun handle(mutation: SettingsMutation): Boolean = when {
+        mutation.deliveryControlId() != null -> {
+            // A new delivery save clears the last one's error, as RN does when it saves (setError(null)).
+            state.update { it.copy(hostDeliveryError = null) }
+            false
+        }
         mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN -> {
             setLockScreenPreview(if (mutation.value) NotificationPrivacyMode.SAFE_GENERIC else NotificationPrivacyMode.FULL)
             true
@@ -135,6 +140,37 @@ internal class SettingsNotificationPrivacyController(
             true
         }
         else -> false
+    }
+
+    /**
+     * The state after [mutation] was refused with [message]. A delivery control's error goes inside Delivery & quiet
+     * hours, the not-saved text standing in when the computer gave none (RN HostNotificationSettingsSection.tsx:137,
+     * 156-160); any other error stays the page banner.
+     */
+    fun failed(current: SettingsSuiteUiState, mutation: SettingsMutation, message: String): SettingsSuiteUiState =
+        if (mutation.deliveryControlId() == null) {
+            current.copy(actionErrorMessage = message)
+        } else {
+            current.copy(
+                hostDeliveryError = if (message.isBlank()) SettingsAgentScopeError.NotSaved else SettingsAgentScopeError.Message(message),
+            )
+        }
+
+    private fun SettingsMutation.deliveryControlId(): String? = when (this) {
+        is SettingsMutation.Toggle -> id
+        is SettingsMutation.Choose -> id
+        else -> null
+    }?.takeIf { it in DELIVERY_CONTROL_IDS }
+
+    private companion object {
+        val DELIVERY_CONTROL_IDS = setOf(
+            SettingsControlIds.NOTIFICATIONS_QUIET,
+            SettingsControlIds.NOTIFICATIONS_QUIET_PRESET,
+            SettingsControlIds.NOTIFICATIONS_NEEDS_YOU,
+            SettingsControlIds.NOTIFICATIONS_ONLY_AWAY,
+            SettingsControlIds.NOTIFICATIONS_FINISHED,
+            SettingsControlIds.NOTIFICATIONS_GRACE,
+        )
     }
 
     /** The app preference write; the page then shows what the preference holds, with the reason when it was refused. */

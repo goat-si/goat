@@ -378,7 +378,7 @@ class SettingsSuiteViewModel(
                                 ).withReconciledScope()
                             }
                         }
-                        is M4CResult.Failure -> state.update { it.copy(actionErrorMessage = result.error.message) }
+                        is M4CResult.Failure -> state.update { notificationPrivacy.failed(it, mutation, result.error.message) }
                     }
                 }
             } finally {

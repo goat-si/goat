@@ -342,6 +342,36 @@ class Wave12F5NotificationPrivacyTest {
         assertFalse(legacy.goatBotHomeSupported)
     }
 
+    /**
+     * Pass-16 N17-302: a refused delivery save shows its error inside Delivery & quiet hours, falling back to the
+     * not-saved text when the computer gave none, and never as an empty banner (RN HostNotificationSettingsSection.tsx:137,156-160).
+     */
+    @Test
+    fun aRefusedDeliverySaveShowsItsErrorInTheSection() = runTest(dispatcher) {
+        var reply: M4CResult<SettingsSuiteSnapshot> = M4CResult.Failure(M4CServiceError.ValidationFailed(""))
+        val service = object : SettingsSuiteService by PreviewSettingsSuiteService() {
+            override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> = reply
+        }
+        val vm = SettingsSuiteViewModel(service)
+        vm.load()
+        advanceUntilIdle()
+        vm.apply(SettingsMutation.Toggle(SettingsControlIds.NOTIFICATIONS_QUIET, true))
+        advanceUntilIdle()
+        fun delivery() = vm.notificationsPage().sections.first { it.title == "Delivery & quiet hours" }
+        assertEquals("The computer did not save the setting.", delivery().error)
+        assertNull(vm.uiState.value.actionErrorMessage)
+
+        reply = M4CResult.Failure(M4CServiceError.ValidationFailed("Quiet hours are managed by your organization."))
+        vm.apply(SettingsMutation.Toggle(SettingsControlIds.NOTIFICATIONS_ONLY_AWAY, true))
+        advanceUntilIdle()
+        assertEquals("Quiet hours are managed by your organization.", delivery().error)
+
+        reply = SettingsSuiteFixtures.snapshot().let { M4CResult.Success(it) }
+        vm.apply(SettingsMutation.Toggle(SettingsControlIds.NOTIFICATIONS_ONLY_AWAY, true))
+        advanceUntilIdle()
+        assertNull(delivery().error)
+    }
+
     /** The twelve shared R13 keys with RN's text by locale (catalogs at 1d97969a768, phoneAlerts.ts generic copy), in Android's catalogs and the shared iOS catalog under one key set. */
     @Test
     fun theEightStringsAreInBothNativeCatalogsWithRnText() {

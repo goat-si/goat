@@ -107,7 +107,13 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                     ),
                 )
             }
-            add(section(*deliveryControls.map { it.gated() }.toTypedArray(), title = "Delivery & quiet hours"))
+            add(
+                SettingsPageSection(
+                    title = "Delivery & quiet hours",
+                    controls = deliveryControls.map { it.gated() },
+                    error = ui.hostDeliveryError?.let(copy::errorText),
+                ),
+            )
             add(
                 section(
                     choice(

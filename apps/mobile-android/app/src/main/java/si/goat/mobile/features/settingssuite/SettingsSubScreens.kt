@@ -29,8 +29,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 
 /**
@@ -78,10 +80,12 @@ fun SettingsSubScreen(
             }
         }
         SettingsScopeSubHeaderHint(route, state)
+        // A refusal without a message reads as RN's not-saved text, never as an empty banner (N17-302).
+        val notSaved = stringResource(R.string.settings_host_setting_not_saved)
         state.actionErrorMessage?.let { message ->
             Surface(color = colors.dangerSurface) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(message, Modifier.weight(1f).padding(16.dp), color = colors.danger)
+                    Text(message.ifBlank { notSaved }, Modifier.weight(1f).padding(16.dp), color = colors.danger)
                     IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
                 }
             }

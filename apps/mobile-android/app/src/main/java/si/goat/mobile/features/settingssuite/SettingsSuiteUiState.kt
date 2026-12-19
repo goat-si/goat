@@ -41,6 +41,8 @@ data class SettingsSuiteUiState(
     val agentScopePending: SettingsAgentAlertScope? = null,
     val agentScopeSaving: Boolean = false,
     val agentScopeError: SettingsAgentScopeError? = null,
+    /** Why the last Settings > Notifications delivery save was refused (shown in Delivery & quiet hours). */
+    val hostDeliveryError: SettingsAgentScopeError? = null,
 ) {
     val isMutating: Boolean get() = activeMutations > 0
 
@@ -124,6 +126,7 @@ data class SettingsSuiteUiState(
         agentScopePending = agentScopePending,
         agentScopeSaving = agentScopeSaving,
         agentScopeError = agentScopeError,
+        hostDeliveryError = hostDeliveryError,
         mutating = isMutating,
     )
 }

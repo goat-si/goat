@@ -108,6 +108,7 @@ data class SettingsPageUi(
     val agentScopePending: SettingsAgentAlertScope? = null,
     val agentScopeSaving: Boolean = false,
     val agentScopeError: SettingsAgentScopeError? = null,
+    val hostDeliveryError: SettingsAgentScopeError? = null,
     val notificationsCopy: SettingsNotificationsCopy = SettingsNotificationsCopy.ENGLISH,
     /** A write to the computer is in flight (SettingsSuiteUiState.isMutating). */
     val mutating: Boolean = false,
