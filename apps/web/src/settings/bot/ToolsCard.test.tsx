@@ -6,7 +6,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BotProfile, ServerProviderEntry } from "@goat2/contracts-rs";
+import type { BotProfile, BotTools, ServerProviderEntry } from "@goat2/contracts-rs";
 import { HostProvider } from "../../host/HostProvider.tsx";
 import { HostClient } from "../../host/client.ts";
 import { demoProviderEntries } from "../../host/fakeProviders.ts";
@@ -16,6 +16,7 @@ import { BotSettingsMain } from "../../providers/BotSettings.tsx";
 import { ProvidersProvider } from "../../providers/context.tsx";
 import type { HostProviderPort } from "../../providers/hostProviderPort.ts";
 import { BotChatTestTransport, installTimelineDomShims } from "../../bot-home/botChatTestHarness.tsx";
+import { narrows } from "./ToolsCard.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -101,7 +102,7 @@ describe("Settings > Bots > Tools", () => {
     const list = tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!;
     expect(list).not.toBeNull();
     type(list, "github\n  linear \n\ngithub\n");
-    expect(tools.textContent).toContain("Saving stops Scout's running work. Scout won't start new work until all MCP servers and all skills are allowed again.");
+    expect(tools.textContent).toContain("Saving stops Scout's running work. Providers that can't keep to the new limits refuse Scout's new work.");
 
     await act(async () => { button(tools, "Save")!.click(); });
     await flush();
@@ -111,10 +112,10 @@ describe("Settings > Bots > Tools", () => {
     expect(Object.keys(sent).filter((k) => !["type", "reqId", "clientRequestId", "botId", "tools"].includes(k))).toEqual([]);
   });
 
-  it("a bot with limited tools says it can't start work; allowing all again sends all/all without the stop warning", async () => {
+  it("a bot with limited tools says where it runs; allowing all again sends all/all without the stop warning", async () => {
     const { transport, host } = await mount({ botTools: true }, { ...SCOUT, tools: { mcpServers: ["github"], skills: "all" } });
     const tools = card(host)!;
-    expect(tools.textContent).toContain("Scout can't start work while its tools are limited.");
+    expect(tools.textContent).toContain("Scout runs only on providers that can keep to its tool limits.");
     expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed MCP servers"]')!.value).toBe("github");
     expect(button(tools, "Save")!.disabled).toBe(true);
 
@@ -162,6 +163,39 @@ describe("Settings > Bots > Tools", () => {
     expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!.readOnly).toBe(true);
     expect(toggle(tools, "Allow all skills")!.disabled).toBe(true);
     expect(toggle(tools, "Allow all MCP servers")!.disabled).toBe(true);
+  });
+  it("B-14: keeps out named skills when the host takes except lists, and never offers it to a host that does not", async () => {
+    const older = await mount({ botTools: true });
+    act(() => toggle(card(older.host)!, "Allow all skills")!.click());
+    expect(card(older.host)!.querySelector('[data-tools-skill-mode]')).toBeNull();
+    cleanup?.(); cleanup = null;
+
+    const { transport, host } = await mount({ botTools: true, botSkillsDenylist: true });
+    const tools = card(host)!;
+    act(() => toggle(tools, "Allow all skills")!.click());
+    const modes = tools.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Which skills"]')!;
+    expect(modes).not.toBeNull();
+    const radio = (label: string) => [...modes.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent === label)!;
+    expect(radio("Only these").getAttribute("aria-checked")).toBe("true");
+    act(() => radio("All but these").click());
+    expect(radio("All but these").getAttribute("aria-checked")).toBe("true");
+    type(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Skills to leave out"]')!, "deploy\n deploy \nbilling");
+    expect(tools.textContent).toContain("Saving stops Scout's running work.");
+    await act(async () => { button(tools, "Save")!.click(); });
+    await flush();
+    const sent = updates(transport).at(-1) as Extract<ClientFrame, { type: "update_bot" }>;
+    expect(sent.tools).toEqual({ mcpServers: "all", skills: { except: ["deploy", "billing"] } });
+  });
+
+  it("B-14: a saved except list shows as one, and letting a skill back in does not warn of a stop", async () => {
+    const { host } = await mount({ botTools: true, botSkillsDenylist: true }, { ...SCOUT, tools: { mcpServers: "all", skills: { except: ["deploy", "billing"] } } });
+    const tools = card(host)!;
+    expect(toggle(tools, "Allow all skills")!.getAttribute("aria-checked")).toBe("false");
+    const list = tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Skills to leave out"]')!;
+    expect(list.value).toBe("deploy\nbilling");
+    type(list, "deploy");
+    expect(tools.textContent).not.toContain("Saving stops");
+    expect(button(tools, "Save")!.disabled).toBe(false);
   });
 
   it("refuses a name longer than 256 characters before sending", async () => {
@@ -257,3 +291,22 @@ describe("Settings > Bots > Tools", () => {
   });
 });
 
+
+// B-14 review round 4: the card's narrowing check matches the host's (BotTools::narrowed), which treats both spellings
+// of a GOAT skill as one skill; MCP server names stay exact.
+describe("narrows: GOAT skill spellings", () => {
+  const skills = (s: BotTools["skills"]): BotTools => ({ mcpServers: "all", skills: s });
+  it("counts a change that keeps a GOAT skill out under its other spelling", () => {
+    for (const [a, b] of [["goat:report", "report"], ["report", "goat:report"]] as const) {
+      expect(narrows(skills([a]), skills({ except: [b] }))).toBe(true);
+      expect(narrows(skills([a]), skills([a]))).toBe(false);
+      expect(narrows(skills({ except: [a] }), skills({ except: [a] }))).toBe(false);
+    }
+    // `except report` keeps out the GOAT skill and a workspace `report`; `except goat:report` only the GOAT one.
+    expect(narrows(skills({ except: ["goat:report"] }), skills({ except: ["report"] }))).toBe(true);
+    expect(narrows(skills({ except: ["report"] }), skills({ except: ["goat:report"] }))).toBe(false);
+    expect(narrows(skills(["goat:report"]), skills(["report"]))).toBe(false);
+    expect(narrows(skills(["x"]), skills({ except: ["goat:report"] }))).toBe(false);
+    expect(narrows({ mcpServers: ["goat:a"], skills: "all" }, { mcpServers: ["goat:a", "a"], skills: "all" })).toBe(false);
+  });
+});

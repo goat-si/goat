@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod request_bound;
+
 /// TTL for single-use value-bound high-risk / Draft->Send approval receipts (1 hour).
 pub const ONE_TIME_RECEIPT_TTL_MS: i64 = 60 * 60 * 1000;
 
@@ -232,6 +234,36 @@ pub enum D5PolicyDecision {
     },
 }
 
+/// Non-consuming view of what evaluate_d5_call would decide. Receipts stay in the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum D5Peek {
+    HardBlock {
+        code: &'static str,
+        message: String,
+    },
+    DraftToSend,
+    HumanReceiptRequired {
+        class: ExternalSendClassification,
+        has_valid_receipt: bool,
+    },
+    ConsentRequired {
+        standing_grant_matches: bool,
+        has_valid_receipt: bool,
+    },
+    Unconstrained,
+}
+
+/// One item in a request-bound batch consume. request_id must equal the stored value.
+pub struct RequestBoundConsume<'a> {
+    pub receipt_id: &'a str,
+    pub account_id: &'a str,
+    pub connector_id: &'a str,
+    pub action: &'a str,
+    pub effective_payload_hash: &'a str,
+    pub policy_version: u64,
+    pub request_id: Option<&'a goat2_contracts::RequestId>,
+}
+
 /// Persisted single-use value-bound receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -244,6 +276,12 @@ pub struct ValueBoundReceipt {
     pub effective_payload_hash: String,
     pub policy_version: u64,
     pub expires_at_ms: i64,
+    /// Set for receipts issued from an external-action card. Old files load as None.
+    #[serde(default)]
+    pub request_id: Option<goat2_contracts::RequestId>,
+    /// The thread whose held call the card approved: only that thread's gateway calls spend it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 /// Errors returned by `StandingGrantStore`.
@@ -307,6 +345,32 @@ impl StandingGrantStore {
         label: Option<String>,
         now_ms: i64,
     ) -> Result<StandingGrantRecord, PolicyStoreError> {
+        let rec = Self::validated_grant(
+            account_id,
+            connector_id,
+            action,
+            recipient_or_target,
+            label,
+            now_ms,
+        )?;
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.grants.push(rec.clone());
+        if let Err(e) = self.persist_locked(&guard) {
+            guard.grants.retain(|g| g.grant_id != rec.grant_id);
+            return Err(e);
+        }
+        Ok(rec)
+    }
+
+    /// The checks [Self::add_grant] runs: no empty field, no wildcard, no forbidden action.
+    fn validated_grant(
+        account_id: &str,
+        connector_id: &str,
+        action: &str,
+        recipient_or_target: &str,
+        label: Option<String>,
+        now_ms: i64,
+    ) -> Result<StandingGrantRecord, PolicyStoreError> {
         let acct = account_id.trim();
         let conn = connector_id.trim();
         let act = action.trim();
@@ -338,7 +402,7 @@ impl StandingGrantStore {
             ExternalSendClassification::None
             | ExternalSendClassification::ExternalMessageOrInvite => {}
         }
-        let rec = StandingGrantRecord {
+        Ok(StandingGrantRecord {
             grant_id: format!("sg_{}", uuid::Uuid::new_v4().simple()),
             account_id: acct.to_owned(),
             connector_id: conn.to_owned(),
@@ -346,11 +410,7 @@ impl StandingGrantStore {
             recipient_or_target: target.to_ascii_lowercase(),
             created_at_ms: now_ms,
             label,
-        };
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.grants.push(rec.clone());
-        self.persist_locked(&guard)?;
-        Ok(rec)
+        })
     }
 
     pub fn revoke_grant(&self, grant_id: &str) -> Result<bool, PolicyStoreError> {
@@ -406,6 +466,8 @@ impl StandingGrantStore {
             effective_payload_hash: effective_payload_hash.to_owned(),
             policy_version,
             expires_at_ms: now_ms.saturating_add(ONE_TIME_RECEIPT_TTL_MS),
+            request_id: None,
+            thread_id: None,
         };
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard
@@ -431,7 +493,8 @@ impl StandingGrantStore {
     ) -> bool {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.receipts.get(receipt_id).is_some_and(|r| {
-            r.expires_at_ms >= now_ms
+            r.request_id.is_none()
+                && r.expires_at_ms >= now_ms
                 && r.account_id == account_id
                 && r.connector_id == connector_id
                 && r.action == action
@@ -453,7 +516,8 @@ impl StandingGrantStore {
     ) -> bool {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let valid = guard.receipts.get(receipt_id).is_some_and(|r| {
-            r.expires_at_ms >= now_ms
+            r.request_id.is_none()
+                && r.expires_at_ms >= now_ms
                 && r.account_id == account_id
                 && r.connector_id == connector_id
                 && r.action == action
@@ -488,7 +552,8 @@ impl StandingGrantStore {
                 return false;
             }
             let ok = guard.receipts.get(receipt_id).is_some_and(|r| {
-                r.expires_at_ms >= now_ms
+                r.request_id.is_none()
+                    && r.expires_at_ms >= now_ms
                     && r.account_id == acct
                     && r.connector_id == conn
                     && r.action == action
@@ -512,6 +577,60 @@ impl StandingGrantStore {
             return false;
         }
         true
+    }
+
+    /// What evaluate_d5_call would decide, without consuming or rewriting receipts.
+    /// Classification uses the upstream URL and catalog preset, not the connector id alone.
+    #[allow(clippy::too_many_arguments)] // -- connector, upstream, preset, account, tool, target, payload hash, receipt, policy version, clock
+    pub fn peek_d5_policy(
+        &self,
+        connector_id: &str,
+        upstream_url: Option<&str>,
+        catalog_preset_id: Option<&str>,
+        account_id: &str,
+        tool_name: &str,
+        recipient_or_target: Option<&str>,
+        effective_payload_hash: &str,
+        receipt_id: Option<&str>,
+        policy_version: u64,
+        now_ms: i64,
+    ) -> D5Peek {
+        let has_receipt = receipt_id.is_some_and(|rid| {
+            self.has_valid_unconsumed_receipt(
+                rid,
+                account_id,
+                connector_id,
+                tool_name,
+                effective_payload_hash,
+                policy_version,
+                now_ms,
+            )
+        });
+        match ExternalSendLabeler::classify_with_context(
+            connector_id,
+            upstream_url,
+            catalog_preset_id,
+            tool_name,
+        ) {
+            ExternalSendClassification::PermanentEmailDeletion => D5Peek::HardBlock {
+                code: "permanent_email_deletion_forbidden",
+                message: format!(
+                    "Permanent email deletion ({tool_name}) is forbidden; use trash or archive instead."
+                ),
+            },
+            ExternalSendClassification::GmailDraftToSend => D5Peek::DraftToSend,
+            ExternalSendClassification::HighRiskOneShot => D5Peek::HumanReceiptRequired {
+                class: ExternalSendClassification::HighRiskOneShot,
+                has_valid_receipt: has_receipt,
+            },
+            ExternalSendClassification::ExternalMessageOrInvite => D5Peek::ConsentRequired {
+                standing_grant_matches: recipient_or_target.is_some_and(|target| {
+                    self.matches_standing_grant(account_id, connector_id, tool_name, target)
+                }),
+                has_valid_receipt: has_receipt,
+            },
+            ExternalSendClassification::None => D5Peek::Unconstrained,
+        }
     }
 
     /// Evaluates D5 policy precedence for one tool call (irrespective of `FullAccess`!).
@@ -653,6 +772,39 @@ pub fn canonical_args_hash(args: &Value, policy_version: u64) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+pub(crate) fn arguments_preview(args: &Value) -> String {
+    let rendered =
+        serde_json::to_string(&canonicalize_json(args)).unwrap_or_else(|_| "null".to_owned());
+    rendered.chars().take(2000).collect()
+}
+
+fn receipt_tuple_ok(
+    receipt: &ValueBoundReceipt,
+    account_id: &str,
+    connector_id: &str,
+    action: &str,
+    effective_payload_hash: &str,
+    expected_policy_version: u64,
+    now_ms: i64,
+) -> bool {
+    receipt.expires_at_ms >= now_ms
+        && receipt.account_id == account_id
+        && receipt.connector_id == connector_id
+        && receipt.action == action
+        && receipt.effective_payload_hash == effective_payload_hash
+        && receipt.policy_version == expected_policy_version
+}
+
+fn request_id_eq(
+    receipt: &ValueBoundReceipt,
+    expected: Option<&goat2_contracts::RequestId>,
+) -> bool {
+    match expected {
+        Some(expected) => receipt.request_id.as_ref() == Some(expected),
+        None => receipt.request_id.is_none(),
+    }
+}
+
 fn canonicalize_json(v: &Value) -> Value {
     match v {
         Value::Object(map) => {
@@ -670,3 +822,7 @@ fn canonicalize_json(v: &Value) -> Value {
         other => other.clone(),
     }
 }
+
+#[cfg(test)]
+#[path = "policy_peek_tests.rs"]
+mod peek_tests;

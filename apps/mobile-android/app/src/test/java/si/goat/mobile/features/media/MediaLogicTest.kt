@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.A8TestStringResolver
+import si.goat.mobile.R
 import si.goat.mobile.core.MediaCapabilitiesResponse
 import si.goat.mobile.core.MediaCliAuthState
 import si.goat.mobile.core.MediaKind
@@ -16,6 +18,23 @@ import si.goat.mobile.core.MediaProviderStatus
 import si.goat.mobile.core.MediaRouteKind
 import si.goat.mobile.core.MediaStudioGenerateRequest
 import si.goat.mobile.core.MediaStudioMode
+
+internal fun MediaText.resolveEnglish(): String = when (this) {
+    is MediaText.Res -> {
+        if (args.isEmpty()) {
+            A8TestStringResolver.getString(id)
+        } else {
+            val resolvedArgs = Array<Any>(args.size) { i ->
+                when (val arg = args[i]) {
+                    is MediaText -> arg.resolveEnglish()
+                    else -> arg
+                }
+            }
+            A8TestStringResolver.getString(id, *resolvedArgs)
+        }
+    }
+    is MediaText.Raw -> text
+}
 
 class MediaLogicTest {
 
@@ -226,28 +245,29 @@ class MediaLogicTest {
 
     @Test
     fun displayFormatErrorSanitizationGlyphAndZoomClampMatchRn() {
-        assertEquals("Square", formatMobileRatioDescriptor("1:1"))
-        assertEquals("Widescreen", formatMobileRatioDescriptor("16:9"))
-        assertEquals("Vertical", formatMobileRatioDescriptor("9:16"))
-        assertEquals("Portrait", formatMobileRatioDescriptor("4:5"))
-        assertEquals("Landscape", formatMobileRatioDescriptor("3:2"))
-        assertNull(formatMobileRatioDescriptor("7:3"))
+        assertEquals("Square", formatMobileRatioDescriptorRes("1:1")?.let(A8TestStringResolver::getString))
+        assertEquals("Widescreen", formatMobileRatioDescriptorRes("16:9")?.let(A8TestStringResolver::getString))
+        assertEquals("Vertical", formatMobileRatioDescriptorRes("9:16")?.let(A8TestStringResolver::getString))
+        assertEquals("Portrait", formatMobileRatioDescriptorRes("4:5")?.let(A8TestStringResolver::getString))
+        assertEquals("Landscape", formatMobileRatioDescriptorRes("3:2")?.let(A8TestStringResolver::getString))
+        assertNull(formatMobileRatioDescriptorRes("7:3"))
 
+        val fallback = MediaText.Res(R.string.a8_media_generation_failed)
         assertEquals(
             "Too many requests. Please wait a moment and try again.",
-            sanitizeMobileMediaError("HTTP 429 rate_limit exceeded", "Generation failed"),
+            sanitizeMobileMediaError("HTTP 429 rate_limit exceeded", fallback).resolveEnglish(),
         )
         assertEquals(
             "Authentication failed. Check your provider account or API key.",
-            sanitizeMobileMediaError("Missing OPENAI_API_KEY", "Generation failed"),
+            sanitizeMobileMediaError("Missing OPENAI_API_KEY", fallback).resolveEnglish(),
         )
         assertEquals(
             "The request was blocked by safety filters. Try adjusting your prompt.",
-            sanitizeMobileMediaError("content_policy rejection", "Generation failed"),
+            sanitizeMobileMediaError("content_policy rejection", fallback).resolveEnglish(),
         )
         assertEquals(
             "Generation failed",
-            sanitizeMobileMediaError("""{"error":"raw_json"}""", "Generation failed"),
+            sanitizeMobileMediaError("""{"error":"raw_json"}""", fallback).resolveEnglish(),
         )
 
         assertEquals(16f to 9f, mediaRatioGlyphSize("16:9", 16f))

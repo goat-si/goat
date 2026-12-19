@@ -615,10 +615,11 @@ class Wave7DThreadFeedQualityTest {
                     threadId: String,
                     askId: String,
                     answer: String,
+                    attachments: List<ComposerAttachment>,
                 ): CoreActionResult {
                     submitted += answer
                     if (shouldFail) return CoreActionResult.Unavailable("Offline")
-                    return base.answerInlineAsk(threadId, askId, answer)
+                    return base.answerInlineAsk(threadId, askId, answer, attachments)
                 }
             }
 
@@ -685,6 +686,7 @@ class Wave7DThreadFeedQualityTest {
                 threadId: String,
                 askId: String,
                 answer: String,
+                attachments: List<ComposerAttachment>,
             ): CoreActionResult {
                 liveFlow.value = null
                 return CoreActionResult.Unavailable("Connection lost")
@@ -717,6 +719,7 @@ class Wave7DThreadFeedQualityTest {
                 threadId: String,
                 askId: String,
                 answer: String,
+                attachments: List<ComposerAttachment>,
             ): CoreActionResult {
                 calls.incrementAndGet()
                 return gate.await()

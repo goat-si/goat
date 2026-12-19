@@ -3,6 +3,7 @@
 //! Trait-driven inversion of control: zero upward dependency on L5 `goat2-host-mcp`, re-exported
 //! via L4 `goat2-host-ports` so `goat2-host-core` adds 0 internal dependencies and 0 `Inner` fields.
 
+pub mod auto_review;
 pub mod catalog;
 pub mod health;
 pub mod peer_proxy;
@@ -10,6 +11,10 @@ pub mod policy;
 pub mod provenance;
 pub mod registry;
 pub mod scope;
+pub mod tool_policy;
+
+#[cfg(test)]
+mod approval_scope_tests;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -102,6 +107,12 @@ pub struct ConnectorService {
     /// Immutable pending Draft->Send HTTP request envelopes keyed by `approval_id`, executed once
     /// upon human approval.
     pending_draft_dispatches: std::sync::Mutex<BTreeMap<String, PendingDraftSendDispatch>>,
+    /// Per-tool approval tiers and the default tier for write tools (lane W2-B12).
+    pub tool_tiers: tool_policy::ToolTierStore,
+    /// Per-bot read-only "always allow" records, kept apart from standing grants.
+    pub bot_read_only_allows: tool_policy::BotReadOnlyAllowStore,
+    /// The host's tool-less auto-review classifier; unset means every auto review escalates.
+    auto_review_classifier: std::sync::OnceLock<Arc<dyn auto_review::AutoReviewClassifier>>,
 }
 
 impl ConnectorService {
@@ -109,6 +120,9 @@ impl ConnectorService {
     pub fn open(data_dir: &Path) -> Result<Arc<Self>, String> {
         let registry = ConnectorRegistry::open(data_dir).map_err(|e| e.to_string())?;
         let standing_grants = StandingGrantStore::open(data_dir).map_err(|e| e.to_string())?;
+        let tool_tiers = tool_policy::ToolTierStore::open(data_dir).map_err(|e| e.to_string())?;
+        let bot_read_only_allows =
+            tool_policy::BotReadOnlyAllowStore::open(data_dir).map_err(|e| e.to_string())?;
         Ok(Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
             registry,
@@ -121,6 +135,9 @@ impl ConnectorService {
             draft_send_receipts: std::sync::Mutex::new(BTreeMap::new()),
             dispatch_bound_receipts: std::sync::Mutex::new(BTreeMap::new()),
             pending_draft_dispatches: std::sync::Mutex::new(BTreeMap::new()),
+            tool_tiers,
+            bot_read_only_allows,
+            auto_review_classifier: std::sync::OnceLock::new(),
         }))
     }
 
@@ -155,6 +172,320 @@ impl ConnectorService {
             standing_grants: self.standing_grants.list_grants(),
             pending_approvals: self.approvals.list_pending(now),
             bot_connector_scopes_supported: true,
+            tool_tiers: self.tool_tiers.list_tiers(),
+            bot_read_only_allows: self.bot_read_only_allows.list(),
+            connector_tools: self.connector_tools(),
+            default_write_tier: self.tool_tiers.default_write_tier(),
+        }
+    }
+
+    /// Installs the host's tool-less auto-review classifier (once; later calls are ignored).
+    pub fn set_auto_review_classifier(
+        &self,
+        classifier: Arc<dyn auto_review::AutoReviewClassifier>,
+    ) {
+        let _ = self.auto_review_classifier.set(classifier);
+    }
+
+    /// The installed auto-review classifier, if any.
+    pub fn auto_review_classifier(&self) -> Option<Arc<dyn auto_review::AutoReviewClassifier>> {
+        self.auto_review_classifier.get().cloned()
+    }
+
+    /// The connector's upstream URL and catalog preset, used by every host classification.
+    pub fn connector_context(&self, connector_id: &str) -> (Option<String>, Option<String>) {
+        match self.registry.get(connector_id) {
+            Some(rec) => {
+                let url = match &rec.spec {
+                    goat2_contracts::ConnectorTierSpec::Mcp { url, .. } => url.clone(),
+                    _ => None,
+                };
+                (url, rec.catalog_preset_id.clone())
+            }
+            None => (None, None),
+        }
+    }
+
+    /// The host's own classification of one connector tool (never the server's hints).
+    pub fn tool_action_class(
+        &self,
+        connector_id: &str,
+        tool_name: &str,
+    ) -> goat2_contracts::ExternalActionClass {
+        let (url, preset) = self.connector_context(connector_id);
+        tool_policy::host_action_class(connector_id, url.as_deref(), preset.as_deref(), tool_name)
+    }
+
+    /// Tools each connector has shown on a consented surface (any account), sorted by name.
+    pub fn connector_tools(&self) -> BTreeMap<String, Vec<goat2_contracts::ConnectorToolSummary>> {
+        let names: Vec<(String, String)> = {
+            let guard = self
+                .tool_meta_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard
+                .iter()
+                .flat_map(|((connector, _account), surface)| {
+                    surface
+                        .tools
+                        .iter()
+                        .filter(|(_, meta)| meta.consented_surface_verified)
+                        .map(|(tool, _)| (connector.clone(), tool.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let mut out: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for (connector, tool) in names {
+            out.entry(connector).or_default().insert(tool);
+        }
+        out.into_iter()
+            .map(|(connector, tools)| {
+                let summaries = tools
+                    .into_iter()
+                    .map(|tool_name| goat2_contracts::ConnectorToolSummary {
+                        action_class: self.tool_action_class(&connector, &tool_name),
+                        tool_name,
+                    })
+                    .collect();
+                (connector, summaries)
+            })
+            .collect()
+    }
+
+    /// Sets (or clears) one per-tool tier, validated against the connector's own classification.
+    pub fn set_tool_tier(
+        &self,
+        connector_id: &str,
+        tool_name: &str,
+        tier: Option<goat2_contracts::ToolApprovalTier>,
+    ) -> Result<(), tool_policy::ToolPolicyError> {
+        if !is_valid_connector_id(connector_id.trim()) {
+            return Err(tool_policy::ToolPolicyError::InvalidField("connector_id"));
+        }
+        let (url, preset) = self.connector_context(connector_id.trim());
+        self.tool_tiers.set_tier(
+            connector_id,
+            tool_name,
+            tier,
+            url.as_deref(),
+            preset.as_deref(),
+            Self::now_ms(),
+        )
+    }
+
+    /// Registers a pending external-action card for a held tool call and returns it.
+    #[allow(clippy::too_many_arguments)] // -- one held call: connector, account, bot, tool, args, target, hash, version, reason, origin, clock
+    pub fn register_external_action(
+        &self,
+        connector_id: &str,
+        account_id: &str,
+        bot_id: Option<&str>,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+        recipient_or_target: Option<&str>,
+        effective_payload_hash: &str,
+        policy_version: u64,
+        reason: &str,
+        origin: Option<ApprovalOrigin>,
+        // Approval ids this request already holds (one card per held item of a batch).
+        taken: &std::collections::HashSet<String>,
+        // Whether an unspent receipt for exactly this action exists (checked under the card lock).
+        receipt_live: &dyn Fn() -> bool,
+        now_ms: i64,
+    ) -> Option<ConnectorApprovalPreview> {
+        let (url, preset) = self.connector_context(connector_id);
+        let class = policy::ExternalSendLabeler::classify_with_context(
+            connector_id,
+            url.as_deref(),
+            preset.as_deref(),
+            tool_name,
+        );
+        let mut allowed_scopes = tool_policy::approval_allowed_scopes(
+            bot_id,
+            connector_id,
+            url.as_deref(),
+            preset.as_deref(),
+            tool_name,
+            class,
+            recipient_or_target,
+        );
+        // Offer only what the effective policy would honour on the next call: a bot's read-only
+        // allow beats Ask/Auto review (never Blocked); a standing grant counts only under the D5
+        // defaults (no own tier, no default write tier).
+        let inherited = tool_policy::inherited_tier(&self.tool_tiers, connector_id, tool_name);
+        allowed_scopes.retain(|scope| match scope {
+            goat2_contracts::ApprovalDecisionScope::Once => true,
+            goat2_contracts::ApprovalDecisionScope::AlwaysForThisBotReadOnly => {
+                inherited != Some(goat2_contracts::ToolApprovalTier::Blocked)
+            }
+            goat2_contracts::ApprovalDecisionScope::StandingGrantExact => inherited.is_none(),
+        });
+        let preview = ConnectorApprovalPreview::ExternalAction {
+            approval_id: format!("cap_{}", uuid::Uuid::new_v4().simple()),
+            approval_hash: effective_payload_hash.to_owned(),
+            request_id: goat2_contracts::RequestId::new(format!(
+                "creq_{}",
+                uuid::Uuid::new_v4().simple()
+            )),
+            connector_id: connector_id.to_owned(),
+            account_id: account_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+            action_class: tool_policy::host_action_class(
+                connector_id,
+                url.as_deref(),
+                preset.as_deref(),
+                tool_name,
+            ),
+            recipient_or_target: recipient_or_target
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned),
+            arguments_preview: policy::arguments_preview(arguments),
+            effective_payload_hash: effective_payload_hash.to_owned(),
+            policy_version,
+            bot_id: bot_id.map(str::to_owned),
+            allowed_scopes,
+            reason: reason.to_owned(),
+            origin,
+            expires_at_ms: now_ms.saturating_add(provenance::APPROVAL_TTL_MS),
+        };
+        // One live card per identical held action: a hold while an identical card is still open
+        // (same thread, account, connector, tool, canonical arguments, policy version, bot and
+        // offered scopes) returns that card, and a hold whose identical card was approved
+        // meanwhile gets none (`None`: send again), so each approval maps to exactly one held
+        // action.
+        self.approvals.reuse_open_or_register(
+            preview.clone(),
+            taken,
+            |open| same_held_action(open, &preview),
+            receipt_live,
+            now_ms,
+        )
+    }
+
+    /// Checks a decision's scope against the pending card before anything is consumed.
+    pub fn validate_decision_scope(
+        &self,
+        approval_id: &str,
+        approve: bool,
+        scope: goat2_contracts::ApprovalDecisionScope,
+        now_ms: i64,
+    ) -> Result<(), ProvenanceApprovalError> {
+        if scope.is_once() {
+            return Ok(());
+        }
+        if !approve {
+            return Err(ProvenanceApprovalError::ScopeNotOffered);
+        }
+        let offered = self.approvals.list_pending(now_ms).into_iter().any(|p| {
+            matches!(
+                &p,
+                ConnectorApprovalPreview::ExternalAction { approval_id: id, allowed_scopes, .. }
+                    if id == approval_id && allowed_scopes.contains(&scope)
+            )
+        });
+        if offered {
+            Ok(())
+        } else {
+            Err(ProvenanceApprovalError::ScopeNotOffered)
+        }
+    }
+
+    /// Commits a person's approval of an external-action card: always a single-use receipt bound
+    /// to the card's request id and payload hash, plus the exact read-only bot allow or the exact
+    /// 4-tuple standing grant when that scope was offered and chosen.
+    #[allow(clippy::too_many_arguments)] // -- the card's binding fields
+    fn commit_external_action_approval(
+        &self,
+        scope: goat2_contracts::ApprovalDecisionScope,
+        // The card's request id and the thread whose call it held: only that thread spends it.
+        (request_id, thread_id): (&goat2_contracts::RequestId, Option<&str>),
+        connector_id: &str,
+        account_id: &str,
+        tool_name: &str,
+        recipient_or_target: Option<&str>,
+        effective_payload_hash: &str,
+        policy_version: u64,
+        bot_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let (url, preset) = self.connector_context(connector_id);
+        let target = recipient_or_target.unwrap_or("");
+        match scope {
+            // One write: the single-use receipt only.
+            goat2_contracts::ApprovalDecisionScope::Once => self
+                .standing_grants
+                .issue_request_bound_receipt_in_thread(
+                    thread_id,
+                    request_id.clone(),
+                    account_id,
+                    connector_id,
+                    tool_name,
+                    target,
+                    effective_payload_hash,
+                    policy_version,
+                    now_ms,
+                )
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            // Two files: the receipt first, then the allow; a failed allow removes the receipt
+            // again, so the decision either lands whole or not at all (the card stays pending).
+            goat2_contracts::ApprovalDecisionScope::AlwaysForThisBotReadOnly => {
+                let Some(bot_id) = bot_id else {
+                    return Err("this card has no bot".to_owned());
+                };
+                let receipt = self
+                    .standing_grants
+                    .issue_request_bound_receipt_in_thread(
+                        thread_id,
+                        request_id.clone(),
+                        account_id,
+                        connector_id,
+                        tool_name,
+                        target,
+                        effective_payload_hash,
+                        policy_version,
+                        now_ms,
+                    )
+                    .map_err(|e| e.to_string())?;
+                if let Err(e) = self.bot_read_only_allows.add(
+                    goat2_contracts::BotReadOnlyAllowRecord {
+                        bot_id: bot_id.to_owned(),
+                        connector_id: connector_id.to_owned(),
+                        account_id: account_id.to_owned(),
+                        tool_name: tool_name.to_owned(),
+                    },
+                    url.as_deref(),
+                    preset.as_deref(),
+                ) {
+                    if let Err(rollback) = self.standing_grants.remove_receipt(&receipt.receipt_id)
+                    {
+                        tracing::error!(%rollback, "could not roll back an approval receipt after its allow failed");
+                    }
+                    return Err(e.to_string());
+                }
+                Ok(())
+            }
+            // One file: the grant and the receipt land in a single write.
+            goat2_contracts::ApprovalDecisionScope::StandingGrantExact => {
+                if target.trim().is_empty() {
+                    return Err("this card has no exact target".to_owned());
+                }
+                self.standing_grants
+                    .add_grant_with_request_bound_receipt(
+                        (request_id.clone(), thread_id),
+                        account_id,
+                        connector_id,
+                        tool_name,
+                        target,
+                        effective_payload_hash,
+                        policy_version,
+                        now_ms,
+                    )
+                    .map(drop)
+                    .map_err(|e| e.to_string())
+            }
         }
     }
 
@@ -353,110 +684,171 @@ impl ConnectorService {
         approve: bool,
         now_ms: i64,
     ) -> Result<ApprovalOutcome, ProvenanceApprovalError> {
+        self.decide_approval_with_scope(
+            actor,
+            approval_id,
+            approval_hash,
+            approve,
+            now_ms,
+            goat2_contracts::ApprovalDecisionScope::Once,
+        )
+    }
+
+    /// Same as decide_approval, with an explicit approval scope checked against the card.
+    pub fn decide_approval_with_scope(
+        &self,
+        actor: ApprovalActor,
+        approval_id: &str,
+        approval_hash: &str,
+        approve: bool,
+        now_ms: i64,
+        scope: goat2_contracts::ApprovalDecisionScope,
+    ) -> Result<ApprovalOutcome, ProvenanceApprovalError> {
+        self.validate_decision_scope(approval_id, approve, scope, now_ms)?;
         let outcome = self.approvals.decide_atomic_with_effect(
             actor,
             approval_id,
             approval_hash,
             approve,
             now_ms,
-            |preview, frozen_manifest, is_approve| match (preview, is_approve) {
-                (ConnectorApprovalPreview::InstallPreview { connector_id, .. }, true) => {
-                    let mut rec = frozen_manifest
-                        .cloned()
-                        .or_else(|| self.registry.get(connector_id))
-                        .ok_or_else(|| {
-                            format!("Pending install manifest missing for '{connector_id}'.")
-                        })?;
-                    rec.enabled = true;
-                    rec.consented_surface_hash = None;
-                    rec.onboarding_state = ConnectorOnboardingState::NeedsAuth;
-                    rec.health = ConnectorHealthStatus::NeedsAuth;
-                    rec.health_detail = None;
-                    self.registry.upsert(rec).map_err(|e| e.to_string())?;
-                    Ok(())
-                }
-                (ConnectorApprovalPreview::InstallPreview { connector_id, .. }, false) => {
-                    if let Some(mut rec) = self.registry.get(connector_id)
-                        && rec.onboarding_state == ConnectorOnboardingState::PendingApproval
-                    {
-                        rec.enabled = false;
-                        rec.onboarding_state = ConnectorOnboardingState::Disabled;
-                        rec.health = ConnectorHealthStatus::Stopped;
-                        rec.health_detail = Some("Installation denied by owner.".to_owned());
-                        self.registry.upsert(rec).map_err(|e| e.to_string())?;
-                    }
-                    Ok(())
-                }
-                (
-                    ConnectorApprovalPreview::DraftToSend {
-                        approval_id: aid,
-                        connector_id,
-                        account_id,
-                        effective_payload_hash,
-                        policy_version,
-                        to,
-                        ..
-                    },
-                    true,
-                ) => {
-                    let recipient_target = if to.is_empty() {
-                        "draft".to_owned()
-                    } else {
-                        to.join(",")
+            |preview, frozen_manifest, is_approve| {
+                if !scope.is_once() {
+                    let offered = match preview {
+                        ConnectorApprovalPreview::ExternalAction { allowed_scopes, .. } => {
+                            allowed_scopes.contains(&scope)
+                        }
+                        _ => false,
                     };
-                    let receipt = self
-                        .standing_grants
-                        .issue_receipt(
-                            account_id,
+                    if !offered {
+                        return Err("approval scope is not offered on this card".to_owned());
+                    }
+                }
+                match (preview, is_approve) {
+                    (ConnectorApprovalPreview::InstallPreview { connector_id, .. }, true) => {
+                        let mut rec = frozen_manifest
+                            .cloned()
+                            .or_else(|| self.registry.get(connector_id))
+                            .ok_or_else(|| {
+                                format!("Pending install manifest missing for '{connector_id}'.")
+                            })?;
+                        rec.enabled = true;
+                        rec.consented_surface_hash = None;
+                        rec.onboarding_state = ConnectorOnboardingState::NeedsAuth;
+                        rec.health = ConnectorHealthStatus::NeedsAuth;
+                        rec.health_detail = None;
+                        self.registry.upsert(rec).map_err(|e| e.to_string())?;
+                        Ok(())
+                    }
+                    (ConnectorApprovalPreview::InstallPreview { connector_id, .. }, false) => {
+                        if let Some(mut rec) = self.registry.get(connector_id)
+                            && rec.onboarding_state == ConnectorOnboardingState::PendingApproval
+                        {
+                            rec.enabled = false;
+                            rec.onboarding_state = ConnectorOnboardingState::Disabled;
+                            rec.health = ConnectorHealthStatus::Stopped;
+                            rec.health_detail = Some("Installation denied by owner.".to_owned());
+                            self.registry.upsert(rec).map_err(|e| e.to_string())?;
+                        }
+                        Ok(())
+                    }
+                    (
+                        ConnectorApprovalPreview::DraftToSend {
+                            approval_id: aid,
                             connector_id,
-                            "draft_send",
-                            &recipient_target,
+                            account_id,
                             effective_payload_hash,
-                            *policy_version,
-                            now_ms,
-                        )
-                        .map_err(|e| e.to_string())?;
-                    let dispatch_thread_id = self
-                        .pending_draft_dispatches
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(aid)
-                        .map(|d| d.thread_id.clone());
-                    if let Some(tid) = dispatch_thread_id {
-                        // Bind receipt strictly to `(approval_id, thread_id)` so a concurrent
-                        // gateway retry cannot steal the receipt intended for HTTP Approve & Send.
-                        self.dispatch_bound_receipts
+                            policy_version,
+                            to,
+                            ..
+                        },
+                        true,
+                    ) => {
+                        let recipient_target = if to.is_empty() {
+                            "draft".to_owned()
+                        } else {
+                            to.join(",")
+                        };
+                        let receipt = self
+                            .standing_grants
+                            .issue_receipt(
+                                account_id,
+                                connector_id,
+                                "draft_send",
+                                &recipient_target,
+                                effective_payload_hash,
+                                *policy_version,
+                                now_ms,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        let dispatch_thread_id = self
+                            .pending_draft_dispatches
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .insert(aid.clone(), (tid, receipt.receipt_id));
-                    } else {
-                        let mut queue = self
-                            .draft_send_receipts
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        queue
-                            .entry((
-                                connector_id.clone(),
-                                account_id.clone(),
-                                effective_payload_hash.clone(),
-                                *policy_version,
-                            ))
-                            .or_default()
-                            .push(receipt.receipt_id);
+                            .get(aid)
+                            .map(|d| d.thread_id.clone());
+                        if let Some(tid) = dispatch_thread_id {
+                            // Bind receipt strictly to `(approval_id, thread_id)` so a concurrent
+                            // gateway retry cannot steal the receipt intended for HTTP Approve & Send.
+                            self.dispatch_bound_receipts
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(aid.clone(), (tid, receipt.receipt_id));
+                        } else {
+                            let mut queue = self
+                                .draft_send_receipts
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            queue
+                                .entry((
+                                    connector_id.clone(),
+                                    account_id.clone(),
+                                    effective_payload_hash.clone(),
+                                    *policy_version,
+                                ))
+                                .or_default()
+                                .push(receipt.receipt_id);
+                        }
+                        Ok(())
                     }
-                    Ok(())
-                }
-                (
-                    ConnectorApprovalPreview::DraftToSend {
-                        approval_id: aid, ..
-                    },
-                    false,
-                ) => {
-                    self.pending_draft_dispatches
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(aid);
-                    Ok(())
+                    (
+                        ConnectorApprovalPreview::DraftToSend {
+                            approval_id: aid, ..
+                        },
+                        false,
+                    ) => {
+                        self.pending_draft_dispatches
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(aid);
+                        Ok(())
+                    }
+                    (ConnectorApprovalPreview::ExternalAction { .. }, false) => Ok(()),
+                    (
+                        ConnectorApprovalPreview::ExternalAction {
+                            request_id,
+                            connector_id,
+                            account_id,
+                            tool_name,
+                            recipient_or_target,
+                            effective_payload_hash,
+                            policy_version,
+                            bot_id,
+                            origin,
+                            ..
+                        },
+                        true,
+                    ) => self.commit_external_action_approval(
+                        scope,
+                        (request_id, origin.as_ref().map(|o| o.thread_id.as_str())),
+                        connector_id,
+                        account_id,
+                        tool_name,
+                        recipient_or_target.as_deref(),
+                        effective_payload_hash,
+                        *policy_version,
+                        bot_id.as_deref(),
+                        now_ms,
+                    ),
                 }
             },
         )?;
@@ -1220,6 +1612,41 @@ impl ConnectorService {
 
 /// Decodes RFC 4648 standard (`+/`) or URL-safe (`-_`) base64 (with or without `=` padding)
 /// into raw attachment bytes so SHA-256 hashes bind the true decoded attachment content.
+/// Lane W2-B12: whether an open external-action card holds exactly the action `fresh` would.
+fn same_held_action(open: &ConnectorApprovalPreview, fresh: &ConnectorApprovalPreview) -> bool {
+    let (
+        ConnectorApprovalPreview::ExternalAction {
+            connector_id: c1,
+            account_id: a1,
+            tool_name: t1,
+            recipient_or_target: r1,
+            effective_payload_hash: h1,
+            policy_version: v1,
+            bot_id: b1,
+            allowed_scopes: s1,
+            origin: o1,
+            ..
+        },
+        ConnectorApprovalPreview::ExternalAction {
+            connector_id: c2,
+            account_id: a2,
+            tool_name: t2,
+            recipient_or_target: r2,
+            effective_payload_hash: h2,
+            policy_version: v2,
+            bot_id: b2,
+            allowed_scopes: s2,
+            origin: o2,
+            ..
+        },
+    ) = (open, fresh)
+    else {
+        return false;
+    };
+    (c1, a1, t1, r1, h1, v1, b1, s1) == (c2, a2, t2, r2, h2, v2, b2, s2)
+        && o1.as_ref().map(|o| &o.thread_id) == o2.as_ref().map(|o| &o.thread_id)
+}
+
 fn decode_base64_attachment_bytes(input: &str) -> Option<Vec<u8>> {
     let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if cleaned.is_empty() {

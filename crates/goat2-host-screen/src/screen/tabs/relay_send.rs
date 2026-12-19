@@ -69,6 +69,14 @@ pub(super) fn unwrap_tab_outcome(
             }
             let message =
                 format!("The desktop refused the tab request ({reason}); nothing was sent.");
+            if reason == "chrome_access_refused" {
+                return Err((
+                    json!({"error": {"code": reason, "message": message,
+                    "effectStarted": false, "nothingSent": true,
+                    "nextStep": "Use an owner-authorized run to access Chrome."}}),
+                    false,
+                ));
+            }
             let body = if reason == "transient_frame_navigation" {
                 refused_retryable(&reason, &message, refusal_step(&reason), 300)
             } else {

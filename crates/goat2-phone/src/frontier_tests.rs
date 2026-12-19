@@ -693,7 +693,9 @@ async fn sidecar_observe_preserves_android_refusal_codes_and_honors_short_timeou
     let (_dir, sock_path, task) = spawn_mock_sidecar(move |method, _params| {
         assert_eq!(method, "observe");
         let n = call_idx_srv.fetch_add(1, Ordering::SeqCst);
-        let code = if n == 0 {
+        // A transition refusal is retried (#6580): the first observe makes 1 + 4 sidecar calls and
+        // still surfaces the transition code when the surface never settles.
+        let code = if n < 5 {
             "window_offscreen_transition"
         } else {
             "uiautomation_connect_failed"

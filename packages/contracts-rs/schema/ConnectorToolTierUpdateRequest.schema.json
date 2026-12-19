@@ -1,0 +1,56 @@
+{
+  "$defs": {
+    "ToolApprovalTier": {
+      "description": "Per-tool approval tier chosen in the Connectors Hub.\n\nPrecedence is fixed and never relaxed by a tier: the host's non-consuming D5 check runs first\n(permanent email deletion stays blocked, email sends and high-risk one-shot actions always need\na human receipt), then the tier, then the single-use receipt is consumed at dispatch.",
+      "oneOf": [
+        {
+          "const": "always_allow",
+          "description": "Runs without asking. Only for host-verified read-only tool names.",
+          "type": "string"
+        },
+        {
+          "const": "auto_review",
+          "description": "A tool-less classifier decides; any untrusted input in the run, a timeout, an error or low\nconfidence falls back to [ToolApprovalTier::NeedsApproval].",
+          "type": "string"
+        },
+        {
+          "const": "needs_approval",
+          "description": "Every call waits for a person.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Never runs and is hidden from the agent's tool list.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Request body for `POST /api/connectors/tool-tiers`. `tier: null` clears the tool's tier.",
+  "properties": {
+    "connectorId": {
+      "type": "string"
+    },
+    "tier": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolApprovalTier"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "toolName": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "connectorId",
+    "toolName"
+  ],
+  "title": "ConnectorToolTierUpdateRequest",
+  "type": "object"
+}

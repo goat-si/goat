@@ -86,7 +86,7 @@ class Wave12F2InterfaceTest {
 
         // Paired but disconnected empty state
         val disconnected = base.copy(
-            environments = listOf(SettingsEnvironment("env-1", "Studio Mac", SettingsEnvironmentKind.GOAT2, connected = false)),
+            environments = listOf(SettingsEnvironment("env-1", "Mac Studio (Office)", SettingsEnvironmentKind.GOAT2, connected = false)),
             decisions = emptyList(),
         )
         val disconnectedPage = SettingsPages.build(SettingsRoute.DECISION_INBOX, disconnected, SettingsPageUi())
@@ -251,7 +251,7 @@ class Wave12F2InterfaceTest {
 
         // Disconnected host hides Delivery & quiet hours, Finished turns, and Desktop grace
         val disconnected = base.copy(
-            environments = listOf(SettingsEnvironment("env-1", "Studio Mac", SettingsEnvironmentKind.GOAT2, connected = false)),
+            environments = listOf(SettingsEnvironment("env-1", "Mac Studio (Office)", SettingsEnvironmentKind.GOAT2, connected = false)),
             notifications = base.notifications.copy(permission = SettingsNotificationPermission.NOT_ASKED),
         )
         val disconnectedPage = SettingsPages.build(SettingsRoute.NOTIFICATIONS, disconnected, SettingsPageUi())
@@ -335,9 +335,9 @@ class Wave12F2InterfaceTest {
         assertEquals(listOf("Voice input", "Environment voice models"), initialPage.sections.map { it.title })
         val envSection = initialPage.sections[1]
         val envActions = envSection.controls.filterIsInstance<SettingsControl.Action>()
-        assertEquals(listOf("Manage models on Studio Mac", "Manage models on Build Box"), envActions.map { it.label })
+        assertEquals(listOf("Manage models on Mac Studio (Office)", "Manage models on cc-03 (Linux Builder)"), envActions.map { it.label })
 
-        // Select Studio Mac -> loads voice models, shows Use an existing model & Voice models
+        // Select Mac Studio (Office) -> loads voice models, shows Use an existing model & Voice models
         val vm = SettingsSuiteViewModel(PreviewSettingsSuiteService(base))
         vm.load()
         advanceUntilIdle()
@@ -469,9 +469,9 @@ class Wave12F2InterfaceTest {
         val buildRoute = SettingsSuiteRoutes.goatRoute(SettingsTarget.Page(SettingsRoute.MEMORY, "env-build"))!!
         val studioPage = vm.uiState.value.page(SettingsRoute.MEMORY, SettingsSuiteRoutes.environmentIdOf(studioRoute))!!
         val buildPage = vm.uiState.value.page(SettingsRoute.MEMORY, SettingsSuiteRoutes.environmentIdOf(buildRoute))!!
-        assertEquals("Studio Mac", studioPage.sections.single().title)
+        assertEquals("Mac Studio (Office)", studioPage.sections.single().title)
         assertEquals(listOf("Studio note"), studioPage.sections.single().controls.filterIsInstance<SettingsControl.Action>().map { it.subtitle })
-        assertEquals("Build Box", buildPage.sections.single().title)
+        assertEquals("cc-03 (Linux Builder)", buildPage.sections.single().title)
         assertEquals(listOf("Build note"), buildPage.sections.single().controls.filterIsInstance<SettingsControl.Action>().map { it.subtitle })
     }
 
@@ -544,7 +544,7 @@ class Wave12F2InterfaceTest {
         assertEquals("Restored USER.md", offlineVm.uiState.value.statusBannerMessage)
 
         // Interrupted restore notice surfaces on fresh launch from persisted store
-        val restartStore = InMemoryUndoNoticeStore(MemoryInterruptedUndoNotice("USER.md", "pen-studio", "Studio Mac"))
+        val restartStore = InMemoryUndoNoticeStore(MemoryInterruptedUndoNotice("USER.md", "pen-studio", "Mac Studio (Office)"))
         val relaunchedVm = SettingsSuiteViewModel(PreviewSettingsSuiteService(base), memoryUndoStore = restartStore)
         relaunchedVm.load()
         advanceUntilIdle()

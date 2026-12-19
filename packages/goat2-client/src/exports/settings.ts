@@ -145,3 +145,14 @@ export {
   parseUsageLedgerSnapshot,
   type ScopedUsageLedger,
 } from "../usageLedger.ts";
+export {
+  GOAT2_BOT_API_METHODS,
+  isMobileBotApiPhoneOp,
+  redactBotApiSecrets,
+  type BotApiAttemptView,
+  type BotApiKeyStatus,
+  type BotApiOp,
+  type BotApiResult,
+  type Goat2BotApiOpResult,
+  type MobileBotApiPhoneOp,
+} from "../appState/botApi.ts";

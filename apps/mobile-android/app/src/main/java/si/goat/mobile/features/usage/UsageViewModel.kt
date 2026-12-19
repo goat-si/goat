@@ -115,7 +115,7 @@ data class UsageScreenUiState(
             UsageTab.USAGE -> when (scope) {
                 UsageScope.Connected -> {
                     val selected = if (selectedEnvironmentIds == null) environments else environments.filter { it.environmentId in selectedEnvironmentIds }
-                    selected.any { it.canReadDiagnostics } || snapshot == null
+                    !isNotAttached && (selected.any { it.canReadDiagnostics } || snapshot == null)
                 }
                 UsageScope.Fleet, is UsageScope.Machine ->
                     environments.any { it.connected && it.canReadDiagnostics }

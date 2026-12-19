@@ -1,0 +1,5 @@
+{
+  "op": "set_acts_as_owner",
+  "botId": "bot_main",
+  "actsAsOwner": true
+}

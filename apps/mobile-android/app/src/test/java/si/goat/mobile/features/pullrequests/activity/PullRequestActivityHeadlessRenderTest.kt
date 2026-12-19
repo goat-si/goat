@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.activity
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -28,7 +29,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.MainActivity
 import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.ChangeRequestTerminology
 import si.goat.mobile.features.pullrequests.data.PullRequestActivity
 import si.goat.mobile.features.pullrequests.data.PullRequestDetail
@@ -57,8 +57,8 @@ import si.goat.mobile.ui.theme.GoatTheme
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class PullRequestActivityHeadlessRenderTest {
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-    private val target6550 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6550)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+    private val target6550 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6550)
 
     private fun idle(animated: Boolean = false) {
         val looper = shadowOf(Looper.getMainLooper())
@@ -90,9 +90,9 @@ class PullRequestActivityHeadlessRenderTest {
     )
 
     private fun loadFixtures(): Fixtures = runBlocking {
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         val envs = (preview.loadPullRequestEnvironments() as CoreValueResult.Success).value
-        val office = envs.first { it.id == "env-office" }
+        val office = envs.first { it.id == "host-mac-lan" }
         val detail = (preview.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success).value
         val activity = (preview.loadPullRequestActivity(target6537.ref) as CoreValueResult.Success).value
         val guide = (preview.loadPullRequestReviewGuide(target6537.ref) as CoreValueResult.Success).value

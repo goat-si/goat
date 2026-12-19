@@ -4,6 +4,10 @@ use super::*;
 
 impl Inner {
     pub(super) fn on_control_request(&self, request_id: &str, request: &Value) {
+        if self.bot_api_confined {
+            self.decline_confined_control(request_id, request);
+            return;
+        }
         let subtype = request.get("subtype").and_then(Value::as_str).unwrap_or("");
         match subtype {
             "can_use_tool" => self.on_can_use_tool(request_id, request),
@@ -34,6 +38,58 @@ impl Inner {
                 self.write(&protocol::control_success(
                     request_id,
                     json!({"action": "cancel"}),
+                ));
+            }
+            other => {
+                self.write(&protocol::control_error(
+                    request_id,
+                    &format!("Unsupported control request subtype: {other}"),
+                ));
+            }
+        }
+    }
+
+    /// A confined session never surfaces a provider request. Tool use (command, file
+    /// change, permission, user input) is denied. Elicitation is declined.
+    pub(super) fn decline_confined_control(&self, request_id: &str, request: &Value) {
+        let subtype = request.get("subtype").and_then(Value::as_str).unwrap_or("");
+        match subtype {
+            "can_use_tool" => {
+                let tool_use_id = protocol::str_field(request, "tool_use_id").unwrap_or_default();
+                self.deny(
+                    request_id,
+                    &tool_use_id,
+                    "Bot API confinement declines tool use.",
+                    false,
+                );
+            }
+            "elicitation" => {
+                self.write(&protocol::control_success(
+                    request_id,
+                    json!({"action": "decline"}),
+                ));
+            }
+            "ui_request" => {
+                self.write(&protocol::control_success(
+                    request_id,
+                    json!({"action": "cancel"}),
+                ));
+            }
+            "ui_push" => {
+                self.write(&protocol::control_success(request_id, json!({})));
+            }
+            "hook_callback" => {
+                let id = protocol::str_field(request, "callback_id").unwrap_or_default();
+                self.write(&protocol::control_error(
+                    request_id,
+                    &format!("No hook callback found for ID: {id}"),
+                ));
+            }
+            "mcp_message" => {
+                let name = protocol::str_field(request, "server_name").unwrap_or_default();
+                self.write(&protocol::control_error(
+                    request_id,
+                    &format!("SDK MCP server not found: {name}"),
                 ));
             }
             other => {

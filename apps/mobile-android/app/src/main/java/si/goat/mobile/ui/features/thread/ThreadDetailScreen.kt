@@ -53,6 +53,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,6 +70,7 @@ import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
+import si.goat.mobile.features.composerattach.resolve
 import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
 import si.goat.mobile.features.git.GitActionProgressOverlay
@@ -116,12 +118,14 @@ fun ThreadDetailScreen(
     DisposableEffect(vmScope) {
         onDispose { vmScope.cancel() }
     }
-    val viewModel = remember(coreClient, threadId, vmScope, draftStore) {
+    val resources = LocalContext.current.resources
+    val viewModel = remember(coreClient, threadId, vmScope, draftStore, resources) {
         ThreadViewModel(
             threadId = threadId,
             coreClient = coreClient,
             scope = vmScope,
             draftStore = draftStore,
+            resolveComposerText = { it.resolve(resources) },
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -215,7 +219,9 @@ fun ThreadDetailScreen(
             onOpenTerminal = { activeDevSheet = ThreadDevSurfaceSheet.TERMINAL },
             onOpenPullRequests = onOpenPullRequests,
             // RN ThreadHeader.tsx:171-176 "Open git controls" -> ThreadRouteScreen.tsx:674-684 GitOverview on phones.
-            onOpenGitControls = if (environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)) {
+            onOpenGitControls = if (
+                state.localWorkspaceAvailable && environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)
+            ) {
                 { navigator.navigate(GoatRoute.GitOverview(GoatThreadRef(environmentId, threadId))) }
             } else {
                 null
@@ -282,6 +288,11 @@ fun ThreadDetailScreen(
                             onAskDraftChange = viewModel::updateAskDraft,
                             onSubmitAskAnswer = viewModel::submitAskAnswer,
                             onCopyCode = { /* clipboard write handled in component */ },
+                            environmentId = environmentId,
+                            hostCalls = coreClient,
+                            draftQuestionAttachments = state.draftQuestionAttachments,
+                            onQuestionAttachmentsAdded = viewModel::addQuestionAttachments,
+                            onRemoveQuestionAttachment = viewModel::removeQuestionAttachment,
                         )
                     }
                 }

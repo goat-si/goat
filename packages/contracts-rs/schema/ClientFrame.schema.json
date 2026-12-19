@@ -5,6 +5,14 @@
       "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
       "type": "string"
     },
+    "AgentNotificationScope": {
+      "description": "Which agents may produce notifications.",
+      "enum": [
+        "all_agents",
+        "owned_agents_only"
+      ],
+      "type": "string"
+    },
     "AgentToolListing": {
       "description": "What `tools/list` shows agents (v1 `AgentToolListing`, `agentSurface/listing.ts:7-8`).",
       "enum": [
@@ -968,6 +976,115 @@
         }
       ]
     },
+    "BotApiOp": {
+      "description": "`ClientFrame::BotApi`: Settings > Bots > API. Reads may come from a paired phone; every write\nstays on this computer.",
+      "oneOf": [
+        {
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "list_attempts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn the API on with a new key (shown once). Owner grant off.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "enable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replace the key (shown once); the old one stops at once. Owner grant off.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "rotate_key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn the API off; the key stops at once.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "disable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Let API turns run as the owner, or stop that.",
+          "properties": {
+            "actsAsOwner": {
+              "type": "boolean"
+            },
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "set_acts_as_owner",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId",
+            "actsAsOwner"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "BotCachePolicyConfig": {
       "description": "`BotProfile.cachePolicy`: the 1-hour prompt-cache policy of a bot's own chats. Absent (the\ndefault) = off. Applies only to subscription sign-ins with the 1-hour cache; a metered API key\nwith the 5-minute cache is never pinged.",
       "properties": {
@@ -1734,9 +1851,28 @@
             "type": "string"
           },
           "type": "array"
+        },
+        {
+          "$ref": "#/$defs/BotToolDenyList"
         }
       ],
-      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
+      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both). GOAT 2 adds every one except the named ones\n(`{\"except\": [...]}`, skills only; B-14), which neither of v1's shapes can be read as. A host\nthat keeps it says `botSkillsDenylist` in `host_status`."
+    },
+    "BotToolDenyList": {
+      "additionalProperties": false,
+      "description": "The names a [BotToolAllowlist::Except] keeps out: `{\"except\": [\"name\", ...]}` (B-14).",
+      "properties": {
+        "except": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "except"
+      ],
+      "type": "object"
     },
     "BotTools": {
       "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",
@@ -1907,6 +2043,38 @@
         "listed"
       ],
       "type": "string"
+    },
+    "ChatApprovalTargetBinding": {
+      "description": "The approval card a person saw when they typed a short approval (\"yes\", \"승인\") or denial\n(\"no\", \"거절\") into the composer (`send_chat_approval`). The host compares every field with\nits own open request inside the thread's actor and refuses on any difference, so a card that\nchanged, was replaced or expired between render and send is never answered from chat.\n\n- `approvalContentHash`: `\"sha256:\"` + lowercase hex SHA-256 of the UTF-8 JSON array\n  `[requestId, kind, summary, context ?? \"\", itemId ?? \"\", expiresAt ?? \"\"]` (compact JSON,\n  as `JSON.stringify` writes it).\n- `cardRevision`: the request's `openedAt` in Unix milliseconds (floor).\n- `expiresAtMs`: `expiresAt` in Unix milliseconds, or `openedAt` plus\n  [CHAT_APPROVAL_WINDOW_MS] when the request has none.",
+      "properties": {
+        "approvalContentHash": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cardRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "requestId",
+        "approvalContentHash",
+        "cardRevision",
+        "expiresAtMs"
+      ],
+      "type": "object"
     },
     "ChatAttachment": {
       "description": "v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.",
@@ -3271,6 +3439,17 @@
     "HostNotificationSettings": {
       "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
       "properties": {
+        "agentScope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentNotificationScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scope of agent notifications; absent keeps the existing all-agents behavior."
+        },
         "awayAfterSecs": {
           "default": 60,
           "description": "Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).",
@@ -11947,6 +12126,36 @@
       "type": "object"
     },
     {
+      "description": "B-08 external bot HTTP API settings (`gbak_` keys, owner grant, call audit).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/BotApiOp",
+          "description": "B-08 Settings > Bots > API: this computer's bots only. `enable` and\n`rotate_key` answer the new key once: never log, cache or persist the answer."
+        },
+        "type": {
+          "const": "bot_api",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Proactive Bot Activity Memory, Morning Briefing, Contextual Nudge, and human-confirmed\nchannel Draft Reply operations. Authenticated owner UI / paired-phone sessions only.",
       "properties": {
         "action": {
@@ -17632,6 +17841,44 @@
         "threadId",
         "requestId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A person's short chat reply to the one approval card they see (\"yes\", \"y\", \"approve\",\n\"승인\", \"허용\", \"응\", \"ㅇㅇ\" accept; \"no\", \"n\", \"deny\", \"reject\", \"거절\", \"취소\" decline),\nsent instead of `send_input` only when the composer shows exactly one card that is\neligible for a chat answer. The host answers that card once (`accept` or\n`decline`), starts no turn and grants nothing beyond this request. Refusals:\n`invalid_request` (\"Approval card changed; tap the card to review.\") when the\nbinding no longer matches the thread's single open request or that request cannot\nbe answered from chat; `not_allowed` for any caller other than the owner's local\napp or a listed owner phone; `invalid_params` for text that is not exactly one of\nthe words above (send it with `send_input` as a normal message).",
+      "properties": {
+        "chatApprovalBinding": {
+          "$ref": "#/$defs/ChatApprovalTargetBinding"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "send_chat_approval",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "text",
+        "chatApprovalBinding"
       ],
       "type": "object"
     },

@@ -7,8 +7,22 @@ impl McpSurface {
     pub(super) async fn mcp_thread_send(
         &self,
         caller: &Caller,
-        mut args: ThreadSendArgs,
+        args: ThreadSendArgs,
     ) -> SurfaceResult {
+        self.mcp_thread_send_with_staged(caller, args, None).await
+    }
+
+    /// A thread.send whose path attachments came from the caller's staged uploads. Their original
+    /// metadata is restored only after the ordinary path admission checks. The caller fence is
+    /// dropped before the target actor is awaited, as cross-thread attachment delivery requires.
+    pub(super) async fn mcp_thread_send_with_staged(
+        &self,
+        caller: &Caller,
+        mut args: ThreadSendArgs,
+        staged: Option<Vec<crate::api::McpAttachmentInput>>,
+    ) -> SurfaceResult {
+        let staged_send = staged.is_some();
+        debug_assert!(!staged_send || args.host.is_none());
         // waitForReply (lane goat2_mcp_reply_delivery S1): send without it, so the fence and any
         // child reservation end with the send, then wait for the reply to that input.
         if args.wait_for_reply == Some(true) {
@@ -353,7 +367,23 @@ impl McpSurface {
             caller,
             args.attachments.as_deref(),
         )
-        .await;
+        .await
+        .map(|admitted| {
+            let Some(staged) = staged else {
+                return admitted;
+            };
+            debug_assert_eq!(admitted.len(), staged.len());
+            admitted
+                .into_iter()
+                .zip(staged)
+                .map(|(mut file, source)| {
+                    file.name = source.name;
+                    file.kind = source.kind;
+                    file.mime_type = source.mime_type;
+                    file
+                })
+                .collect()
+        });
         let _attachment_guard = match (requested, &args.client_request_id) {
             (true, Some(key)) => match crate::mcp::agent_attachments::guard(
                 self,
@@ -681,6 +711,9 @@ impl McpSurface {
                 &caller.run_id,
                 self.store().last_seq(&caller.thread_id),
             );
+        }
+        if staged_send {
+            drop(_fenced);
         }
         let delivered = crate::mcp::agent_attachments::deliver(
             self,

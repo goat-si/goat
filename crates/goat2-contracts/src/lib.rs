@@ -21,6 +21,7 @@ pub mod attention;
 pub mod blocked_browser_hosts;
 pub mod board;
 pub mod bot;
+pub mod bot_api;
 pub mod bot_channels;
 pub mod bot_waits;
 pub mod branch;

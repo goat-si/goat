@@ -75,6 +75,8 @@ impl Host {
         self.spawn_upload_sweep();
         crate::bot::capabilities::install_vault_policy(self);
         self.install_screen_surface_policy();
+        // The MCP surface installs the live browser authorizer for both kinds of cells.
+        let _ = self.mcp_tools();
         if let Some(secrets) = self.secret_requests() {
             self.inner
                 .screen

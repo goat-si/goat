@@ -10,22 +10,10 @@ use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
 /// An option or feed a caller can ask for that this host does not serve yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unshipped {
-    /// `freshSession: true` on `schedule.create` / `schedule.update` (MCP).
-    FreshSession,
-    /// `freshSession: true` on the WebSocket `CreateScheduledTask` command.
-    FreshSessionWsCreate,
-    /// `freshSession: true` on the WebSocket `UpdateScheduledTask` command.
-    FreshSessionWsUpdate,
-    /// `freshSession: true` on a schedule sent to another machine.
-    FreshSessionRemote,
     /// `thread.fork` from a checkpoint source point.
     CheckpointFork,
     /// `thread.merge_back` from a checkpoint source point.
     CheckpointMergeBack,
-    /// `attachment.send` to a thread other than the caller's.
-    CrossThreadAttachment,
-    /// `reportDelivery: "inbox"` on a launch.
-    InboxReportDelivery,
     /// A `watch_*` feed this host does not provide.
     Feed,
 }
@@ -37,24 +25,8 @@ impl Unshipped {
     /// The refusal text, byte-identical on every path that refuses this option.
     pub const fn message(self) -> &'static str {
         match self {
-            Self::FreshSession => {
-                "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run"
-            }
-            Self::FreshSessionWsCreate => {
-                "freshSession is not available yet; omit boundThreadId for a fresh thread per run"
-            }
-            Self::FreshSessionWsUpdate => {
-                "freshSession is not available yet; unbind boundThreadId for a fresh thread per run"
-            }
-            Self::FreshSessionRemote => "freshSession is not available yet",
             Self::CheckpointFork => "checkpoint fork is not available yet",
             Self::CheckpointMergeBack => "checkpoint merge-back is not available yet",
-            Self::CrossThreadAttachment => {
-                "Attachments can be sent only to the calling thread; other threads are not available yet"
-            }
-            Self::InboxReportDelivery => {
-                "reportDelivery 'inbox' is not available yet; use 'wake' or 'none'"
-            }
             Self::Feed => "this feed is not available yet",
         }
     }

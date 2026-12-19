@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import si.goat.mobile.core.pairing.ConnectHubIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -62,7 +63,7 @@ internal fun SettingsMachinesScreen(
     val machines = snapshot.machines
     val hub = machines.firstOrNull { it.isHub }
     val onlineCount = machines.count { it.online }
-    val canPair = actions.canOpen(SettingsTarget.PairMachine)
+    val canPair = actions.canOpen(SettingsTarget.PairMachine())
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -87,7 +88,7 @@ internal fun SettingsMachinesScreen(
                     PairingActionCard(
                         label = "Pair a machine",
                         subtitle = null,
-                        onClick = { actions.open(SettingsTarget.PairMachine) },
+                        onClick = { actions.open(machinesPairingTarget(hubEnvironmentId = null)) },
                     )
                 }
             }
@@ -99,7 +100,7 @@ internal fun SettingsMachinesScreen(
                 PairingActionCard(
                     label = if (hub != null) "Change machine" else "Pair a machine",
                     subtitle = hub?.label,
-                    onClick = { actions.open(SettingsTarget.PairMachine) },
+                    onClick = { actions.open(machinesPairingTarget(hub?.id)) },
                 )
             }
         }
@@ -151,7 +152,7 @@ internal fun SettingsMachinesScreen(
                     PairingActionCard(
                         label = "Pair another machine",
                         subtitle = null,
-                        onClick = { actions.open(SettingsTarget.PairMachine) },
+                        onClick = { actions.open(PAIR_ANOTHER_MACHINE_TARGET) },
                     )
                 }
             }
@@ -442,3 +443,17 @@ private fun PullRequestRoutingSection(
         )
     }
 }
+
+/**
+ * The Machines page's pairing row (RN SettingsEnvironmentsRouteScreen.tsx:109-118): Change machine replaces the
+ * hub, Pair a machine pairs the first one.
+ */
+internal fun machinesPairingTarget(hubEnvironmentId: String?): SettingsTarget.PairMachine =
+    if (hubEnvironmentId != null) {
+        SettingsTarget.PairMachine(ConnectHubIntent.CHANGE_HUB, replaceEnvironmentId = hubEnvironmentId)
+    } else {
+        SettingsTarget.PairMachine(ConnectHubIntent.HUB)
+    }
+
+/** Advanced -> Pair another machine (RN SettingsEnvironmentsRouteScreen.tsx:271). */
+internal val PAIR_ANOTHER_MACHINE_TARGET = SettingsTarget.PairMachine(ConnectHubIntent.ADD_SERVER)
