@@ -95,6 +95,8 @@ class LiveHostRecoveryTest {
         client.didBecomeActive()
         runCurrent()
         assertEquals(4, bridge.openedManagedSockets.size)
+        bridge.emitCloseDetail("a", old, 4401, "superseded", "unlisted")
+        assertFalse(client.workspace.value.hosts.single { it.id == "a" }.authExpired)
         bridge.emitChange(NativeClientChange(kind = NativeChangeKind.SOCKET_STATE_CHANGED,
             environmentId = "a", socketId = old, connected = true, revision = 1L))
         runCurrent()

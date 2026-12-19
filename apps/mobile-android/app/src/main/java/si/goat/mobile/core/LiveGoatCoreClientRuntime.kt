@@ -49,6 +49,7 @@ internal class LiveGoatCoreClientRuntime(
 
     private val attachedSockets = ConcurrentHashMap<String, AttachedSocket>()
     private val dialLocks = ConcurrentHashMap<String, Any>()
+    private val managedHosts = ConcurrentHashMap.newKeySet<String>()
     private fun dialLock(id: String) = dialLocks.computeIfAbsent(id) { Any() }
     private val pendingSockets = ConcurrentHashMap<String, String>()
     private val latestEpochByEnv = ConcurrentHashMap<String, Long>()
@@ -65,6 +66,7 @@ internal class LiveGoatCoreClientRuntime(
         hasPendingSocket = { envId -> pendingSockets.containsKey(envId) },
         reconnectHost = { host -> reconnectHostCallback?.invoke(host) },
         baseDelayMs = reconnectBaseDelayMs,
+        dialLock = ::dialLock,
     )
 
     private val rpc = LiveGoatCoreClientRpc(
@@ -107,18 +109,13 @@ internal class LiveGoatCoreClientRuntime(
             }
         }
         bridge.setSocketCloseDetailListener { envId, socketId, code, _, refusalReason ->
-            if (!refusalReason.isNullOrBlank() && isCurrentOrPendingSocket(envId, socketId)) {
-                lastRefusalReasonByEnv[envId] = refusalReason
-            }
-            if (socketId.isNotBlank() && pendingSockets.remove(envId, socketId)) {
-                handleTerminalSocketClose(
-                    envId = envId,
-                    socketId = socketId,
-                    attachmentEpoch = 0L,
-                    closeCode = code,
-                    explicitRefusalReason = refusalReason,
-                    alreadyRemovedPending = true,
-                )
+            synchronized(dialLock(envId)) {
+                if (!refusalReason.isNullOrBlank() && isCurrentOrPendingSocket(envId, socketId)) {
+                    lastRefusalReasonByEnv[envId] = refusalReason
+                }
+                if (socketId.isNotBlank() && pendingSockets[envId] == socketId) {
+                    handleTerminalSocketClose(envId, socketId, 0L, code, refusalReason)
+                }
             }
         }
     }
@@ -127,11 +124,11 @@ internal class LiveGoatCoreClientRuntime(
         if (socketId.isBlank()) return true
         val active = attachedSockets[environmentId]
         val pending = pendingSockets[environmentId]
-        if (active == null && pending == null) return !dialLocks.containsKey(environmentId)
+        if (active == null && pending == null) return !managedHosts.contains(environmentId)
         return active?.socketId == socketId || pending == socketId
     }
 
-    fun markUserDisconnected(environmentId: String) {
+    fun markUserDisconnected(environmentId: String) = synchronized(dialLock(environmentId)) {
         reconnect.markUserDisconnected(environmentId)
         pendingSockets.remove(environmentId)?.let { bridge.closePenSocket(it, 1000, "user_disconnect") }
     }
@@ -191,6 +188,7 @@ internal class LiveGoatCoreClientRuntime(
         reconnect.cancelPendingTimer(host.environmentId)
         val gen = socketGenerationCounter.getAndIncrement()
         val socketId = "pen-${host.environmentId}-$gen"
+        managedHosts.add(host.environmentId)
         val previousPending = pendingSockets.put(host.environmentId, socketId)
         if (previousPending != null && previousPending != socketId) {
             bridge.closePenSocket(previousPending, 1000, "superseded_pending")
@@ -301,7 +299,7 @@ internal class LiveGoatCoreClientRuntime(
         }
     }
 
-    private fun handleSocketStateChanged(change: NativeClientChange) {
+    private fun handleSocketStateChanged(change: NativeClientChange) = synchronized(dialLock(change.environmentId)) {
         if (change.connected) {
             markSocketConnected(change.environmentId, change.socketId, change.attachmentEpoch)
         } else {
@@ -311,7 +309,6 @@ internal class LiveGoatCoreClientRuntime(
                 attachmentEpoch = change.attachmentEpoch,
                 closeCode = change.closeCode,
                 explicitRefusalReason = null,
-                alreadyRemovedPending = false,
             )
         }
     }
@@ -324,7 +321,7 @@ internal class LiveGoatCoreClientRuntime(
 
     private fun attachCurrent(envId: String, socketId: String, incomingEpoch: Long) {
         if (envId.isBlank() || socketId.isBlank()) return
-        if (dialLocks.containsKey(envId) && pendingSockets[envId] != socketId &&
+        if (managedHosts.contains(envId) && pendingSockets[envId] != socketId &&
             attachedSockets[envId]?.socketId != socketId) return
         val existing = attachedSockets[envId]
         val prevEpoch = latestEpochByEnv[envId] ?: 0L
@@ -369,7 +366,6 @@ internal class LiveGoatCoreClientRuntime(
         attachmentEpoch: Long,
         closeCode: Int?,
         explicitRefusalReason: String?,
-        alreadyRemovedPending: Boolean,
     ) {
         val active = attachedSockets[envId]
         val pendingId = pendingSockets[envId]
@@ -378,7 +374,7 @@ internal class LiveGoatCoreClientRuntime(
         } else {
             attachmentEpoch == 0L || active.attachmentEpoch <= attachmentEpoch
         }
-        val matchesPending = alreadyRemovedPending || (pendingId != null && (socketId.isBlank() || pendingId == socketId))
+        val matchesPending = (pendingId != null && (socketId.isBlank() || pendingId == socketId))
         if (!matchesActive && !matchesPending) return
         // If a pending dial failed while an older socket is still actively connected, leave the active socket intact.
         if (!matchesActive && active != null) {

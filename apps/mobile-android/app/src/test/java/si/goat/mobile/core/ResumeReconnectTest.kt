@@ -30,4 +30,27 @@ class ResumeReconnectTest {
             scope.cancel()
         }
     }
+
+    @Test fun disconnectWhileWaitingForDialLockStopsTheQueuedRetry() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val host = PersistedPairedHost("a", "A", "a", "", "", emptyList(), emptyList(), ConnectionRouteKind.PEN_RELAY)
+        lateinit var reconnect: LiveGoatCoreClientReconnect
+        val lock = Any()
+        var waiting = true
+        var dials = 0
+        reconnect = LiveGoatCoreClientReconnect(scope, { host }, { listOf(host) },
+            { false }, { false }, { dials++ }, dialLock = {
+                if (waiting) {
+                    waiting = false
+                    reconnect.markUserDisconnected(it)
+                }
+                lock
+            })
+        try {
+            reconnect.retryOfflineHostsImmediately("foreground")
+            assertEquals(0, dials)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

@@ -27,6 +27,7 @@ internal class LiveGoatCoreClientReconnect(
     private val reconnectHost: (PersistedPairedHost) -> Unit,
     private val baseDelayMs: Long = DEFAULT_BASE_DELAY_MS,
     private val maxDelayMs: Long = DEFAULT_MAX_DELAY_MS,
+    private val dialLock: (String) -> Any = { it },
 ) {
     private val userDisconnectedEnvs = ConcurrentHashMap.newKeySet<String>()
     private val revokedEnvs = ConcurrentHashMap.newKeySet<String>()
@@ -43,7 +44,7 @@ internal class LiveGoatCoreClientReconnect(
     private fun eligible(id: String) =
         foreground && !isConnected(id) && !isRevoked(id) && !isUserDisconnected(id)
 
-    private fun retry(id: String) {
+    private fun retry(id: String) = synchronized(dialLock(id)) {
         val host = hostLookup(id) ?: return
         if (!eligible(id)) return
         try {
@@ -56,7 +57,7 @@ internal class LiveGoatCoreClientReconnect(
         }
     }
 
-    fun markUserDisconnected(environmentId: String) {
+    fun markUserDisconnected(environmentId: String) = synchronized(dialLock(environmentId)) {
         userDisconnectedEnvs.add(environmentId)
         resetBackoff(environmentId)
     }
