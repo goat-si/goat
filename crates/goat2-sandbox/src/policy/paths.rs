@@ -1,0 +1,154 @@
+//! Path and network allowlist validation helpers for [`super::SandboxPolicy`].
+
+use std::net::IpAddr;
+use std::path::{Component, Path};
+
+use crate::error::SandboxError;
+
+pub(crate) fn validate_allowlist_host(host: &str) -> Result<(), SandboxError> {
+    if host.is_empty() || host.len() > 253 {
+        return Err(SandboxError::InvalidNetworkPolicy(format!(
+            "invalid allowlist host {host:?}: length must be 1..=253"
+        )));
+    }
+    if host
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
+    {
+        return Err(SandboxError::InvalidNetworkPolicy(format!(
+            "invalid allowlist host {host:?}: contains control or whitespace characters"
+        )));
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    if host.starts_with('.') || host.ends_with('.') {
+        return Err(SandboxError::InvalidNetworkPolicy(format!(
+            "invalid allowlist host {host:?}: leading or trailing dot is forbidden"
+        )));
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err(SandboxError::InvalidNetworkPolicy(format!(
+                "invalid allowlist host {host:?}: invalid DNS label length"
+            )));
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err(SandboxError::InvalidNetworkPolicy(format!(
+                "invalid allowlist host {host:?}: DNS label must not start or end with '-'"
+            )));
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(SandboxError::InvalidNetworkPolicy(format!(
+                "invalid allowlist host {host:?}: contains forbidden characters"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Checks whether a string represents a Windows drive-qualified absolute path
+/// such as `C:\work` or `C:/work`.
+pub(crate) fn is_windows_drive_absolute(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+/// Checks whether a string represents a Unix absolute path (leading `/`).
+pub(crate) fn is_unix_absolute(raw: &str) -> bool {
+    raw.starts_with('/')
+}
+
+pub(super) fn validate_policy_path(
+    field: &'static str,
+    path: &Path,
+    reject_root: bool,
+) -> Result<(), SandboxError> {
+    let Some(raw) = path.to_str() else {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: path.to_string_lossy().into_owned(),
+            reason: "path must be valid UTF-8",
+        });
+    };
+
+    if raw.is_empty() {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: raw.to_string(),
+            reason: "path must not be empty",
+        });
+    }
+
+    if raw.contains('\0') {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: raw.to_string(),
+            reason: "path must not contain NUL bytes",
+        });
+    }
+
+    // Cross-OS check rejecting dangerous Windows device names, NTFS ADS (`:`), Win32 device
+    // namespaces (`\\.\`), and UNC `IPC$` targets regardless of the host OS.
+    crate::windows_paths::validate_windows_file_link_target(field, raw)?;
+
+    let is_unix = is_unix_absolute(raw);
+    let is_win = is_windows_drive_absolute(raw);
+    if !is_unix && !is_win {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: raw.to_string(),
+            reason: "path must be absolute",
+        });
+    }
+
+    // Reject parent-directory traversal both via `std::path::Component` and
+    // cross-platform separator splitting so Windows paths are checked on Unix
+    // and Unix paths are checked on Windows.
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: raw.to_string(),
+            reason: "path must not contain parent-directory traversal (`..`)",
+        });
+    }
+    let remainder = if is_win { &raw[3..] } else { &raw[1..] };
+    if remainder.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: raw.to_string(),
+            reason: "path must not contain parent-directory traversal (`..`)",
+        });
+    }
+
+    if reject_root {
+        let has_non_trivial_segment = remainder
+            .split(['/', '\\'])
+            .any(|seg| !seg.is_empty() && seg != ".");
+        if !has_non_trivial_segment {
+            return Err(SandboxError::InvalidPath {
+                field,
+                path: raw.to_string(),
+                reason: "filesystem or drive root is forbidden for write access",
+            });
+        }
+        if is_unix {
+            let normalized = crate::unix_paths::normalize_lexical_unix(raw);
+            if crate::unix_paths::is_static_forbidden_write_root(&normalized) {
+                return Err(SandboxError::InvalidPath {
+                    field,
+                    path: raw.to_string(),
+                    reason: "system or top-level root is forbidden for write access",
+                });
+            }
+        }
+    }
+
+    Ok(())
+}

@@ -8,6 +8,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.devicepreview.DevicePreviewDestination
+import si.goat.mobile.features.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.git.GitBranchesDestination
 import si.goat.mobile.features.git.GitCommitDestination
@@ -19,11 +21,15 @@ import si.goat.mobile.features.notes.NoteDestination
 import si.goat.mobile.features.notes.NoteStartWorkDestination
 import si.goat.mobile.features.notes.NotesDestination
 import si.goat.mobile.features.pullrequests.PullRequestsScreen
+import si.goat.mobile.features.remotebrowser.RemoteBrowserDestination
+import si.goat.mobile.features.remotebrowser.RemoteBrowserSource
+import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.features.pairing.registerPairingDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 
@@ -31,11 +37,16 @@ import si.goat.mobile.ui.features.thread.ThreadDraftStore
  * The native screens behind RN routes. A lane mounts its screen with one line here, for example
  * `registry.register(GoatRouteName.SettingsUsage) { UsageScreen(coreClient) }`. A route without a line stays
  * closed: the navigator refuses it and entry points gated on `canOpen` stay hidden.
+ *
+ * `ThreadBrowserPreview` and `ThreadDevicePreview` open only with a host source for their streams. The Android
+ * core client carries none yet, so the shell passes none and both stay closed until a transport provides one.
  */
 internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     coreClient: GoatCoreClient,
     draftStore: ThreadDraftStore,
     isPreviewDemoActive: Boolean,
+    remoteBrowserSource: RemoteBrowserSource? = null,
+    devicePreviewSource: DevicePreviewSource? = null,
     lastOpenedThreadId: () -> String?,
 ) {
     // Existing threads only; drafts belong to the thread lane (A3) and stay closed until it registers them.
@@ -52,6 +63,8 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             isPreviewDemoActive = isPreviewDemoActive,
         )
     }
+    registerPairingDestinations(coreClient)
+    registerUsageDestinations(coreClient)
     register(GoatRouteName.PullRequests) {
         PullRequestsDestination(coreClient, lastOpenedThreadId)
     }
@@ -67,6 +80,18 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     register(GoatRouteName.NoteStartWork) { route -> NoteStartWorkDestination(route as GoatRoute.NoteStartWork, coreClient) }
     // Lane A8: RN MediaStudio (Stack.tsx:675-683), opened from the account menu and the composer + menu.
     register(GoatRouteName.MediaStudio) { route -> MediaStudioDestination(route as GoatRoute.MediaStudio, coreClient) }
+    if (remoteBrowserSource != null) {
+        register(GoatRouteName.ThreadBrowserPreview) { route ->
+            val navigator = LocalGoatNavigator.current
+            RemoteBrowserDestination(checkNotNull(route.threadRef).threadId, remoteBrowserSource) { navigator.goBack() }
+        }
+    }
+    if (devicePreviewSource != null) {
+        register(GoatRouteName.ThreadDevicePreview) { route ->
+            val navigator = LocalGoatNavigator.current
+            DevicePreviewDestination(checkNotNull(route.threadRef).threadId, devicePreviewSource) { navigator.goBack() }
+        }
+    }
 }
 
 /**

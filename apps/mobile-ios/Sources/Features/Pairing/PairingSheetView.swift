@@ -59,7 +59,7 @@ public struct PairingSheetView: View {
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
             }
-            Text("Scan a desktop QR code, paste a Pen 2 pairing URL, or enter a 6-character pairing code.")
+            Text("Paste a QR payload or pairing URL from Settings -> Mobile Pairing on your computer, or enter a 6-character pairing code.")
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -89,27 +89,27 @@ public struct PairingSheetView: View {
         case .qrScan:
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
-                    Image(systemName: "qrcode.viewfinder")
+                    Image(systemName: "qrcode")
                         .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(palette.icon.color)
-                    Text("Scan or paste QR payload")
+                        .accessibilityHidden(true)
+                    Text("Paste QR payload")
                         .font(GoatTokens.Typography.sectionTitle)
                         .foregroundStyle(palette.foreground.color)
                 }
-                Text("Point the camera at Settings -> Mobile Pairing on your computer, or paste the scanned URI below.")
+                Text("Copy the QR payload from Settings -> Mobile Pairing on your computer and paste the URI below.")
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                 TextField("\(viewModel.identity.urlScheme)://pair?host=192.168.1.42:47021", text: $viewModel.qrPayloadText)
                     .font(GoatTokens.Typography.mono)
-                    .padding(12)
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(palette.groupedCard.color)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                    )
+                    .accessibilityLabel("QR payload URI")
                 GoatPrimaryButton(
-                    "Connect scanned QR",
+                    "Connect QR payload",
                     systemImage: "qrcode",
                     isFullWidth: true,
                     isDisabled: viewModel.submissionState.isBusy
@@ -130,13 +130,12 @@ public struct PairingSheetView: View {
                     .foregroundStyle(palette.foreground.color)
                 TextField("\(viewModel.identity.urlScheme)://pair/...", text: $viewModel.pairingLinkText)
                     .font(GoatTokens.Typography.mono)
-                    .padding(12)
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(palette.groupedCard.color)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                    )
+                    .accessibilityLabel("Pairing link URL")
                 GoatPrimaryButton(
                     "Connect via link",
                     systemImage: "link",
@@ -159,13 +158,12 @@ public struct PairingSheetView: View {
                     .foregroundStyle(palette.foreground.color)
                 TextField("Enter 6+ character code", text: $viewModel.manualCodeText)
                     .font(GoatTokens.Typography.mono)
-                    .padding(12)
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(palette.groupedCard.color)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                    )
+                    .accessibilityLabel("Manual pairing code")
                 GoatPrimaryButton(
                     "Connect with code",
                     systemImage: "key",
@@ -186,7 +184,7 @@ public struct PairingSheetView: View {
     private var routePreviewCard: some View {
         let preview = viewModel.activeRoutePreview
         return HStack(spacing: 10) {
-            GoatRouteBadge(routeKind: preview.routeKind)
+            GoatCardRouteBadge(routeKind: preview.routeKind)
             Text(preview.detailText)
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)

@@ -10,12 +10,15 @@ struct GoatMobileiOSApp: App {
     var body: some Scene {
         WindowGroup {
             #if canImport(UIKit)
-            GoatAppRootView(
-                client: UnconfiguredGoatCoreClient(),
-                identity: appDelegate.bootstrap.identity,
-                protectedDataGate: appDelegate.bootstrap.protectedDataGate,
-                cutoverGate: appDelegate.bootstrap.cutoverGate
-            )
+            #if DEBUG
+            if GoatPreviewDemoLaunch.isRequested() {
+                GoatAppRootView(client: PreviewGoatCoreClient(), identity: .preview)
+            } else {
+                liveRootView
+            }
+            #else
+            liveRootView
+            #endif
             #else
             GoatAppRootView(
                 client: UnconfiguredGoatCoreClient(),
@@ -24,4 +27,15 @@ struct GoatMobileiOSApp: App {
             #endif
         }
     }
+
+    #if canImport(UIKit)
+    private var liveRootView: GoatAppRootView {
+        GoatAppRootView(
+            client: UnconfiguredGoatCoreClient(),
+            identity: appDelegate.bootstrap.identity,
+            protectedDataGate: appDelegate.bootstrap.protectedDataGate,
+            cutoverGate: appDelegate.bootstrap.cutoverGate
+        )
+    }
+    #endif
 }

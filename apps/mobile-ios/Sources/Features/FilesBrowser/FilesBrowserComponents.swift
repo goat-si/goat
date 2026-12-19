@@ -20,13 +20,15 @@ struct FileBreadcrumbBarView: View {
                     } label: {
                         Text(crumb.title)
                             .font(GoatTokens.Typography.pill)
-                            .foregroundStyle(isLast ? palette.primary.color : palette.foregroundMuted.color)
+                            .foregroundStyle(isLast ? palette.foreground.color : palette.foregroundMuted.color)
                             .padding(.horizontal, 10)
                             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                             .background(isLast ? palette.groupedCard.color : Color.clear)
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Directory \(crumb.title)")
+                    .accessibilityAddTraits(isLast ? .isSelected : [])
                 }
             }
         }
@@ -51,7 +53,7 @@ struct FileTreeRowView: View {
                     }
                     Image(systemName: rowSymbol)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(entry.kind == .directory ? palette.focus.color : palette.icon.color)
+                        .foregroundStyle(entry.ignored ? palette.iconMuted.color : palette.icon.color)
                         .frame(width: 22)
 
                     VStack(alignment: .leading, spacing: 2) {
@@ -79,6 +81,8 @@ struct FileTreeRowView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(rowAccessibilityLabel)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             if entry.kind == .directory, let onNavigateIntoDirectory {
                 Button(action: onNavigateIntoDirectory) {
@@ -91,17 +95,11 @@ struct FileTreeRowView: View {
                 .accessibilityLabel("Open \(entry.name) folder")
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 12)
+        .padding(.trailing, entry.kind == .directory ? 4 : 12)
         .padding(.vertical, 4)
-        .background(isSelected ? palette.groupedCard.color : palette.card.color)
-        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                .strokeBorder(
-                    isSelected ? palette.primary.color : palette.border.color,
-                    lineWidth: GoatTokens.Layout.borderWidth
-                )
-        )
+        // PHIL-01: Single neutral fill for selection inside a single grouped container (zero card-per-row or double border).
+        .background(isSelected ? palette.groupedCard.color : Color.clear)
     }
 
     private var rowSymbol: String {
@@ -111,13 +109,27 @@ struct FileTreeRowView: View {
         case .file: return "doc.text"
         }
     }
+
+    private var rowAccessibilityLabel: String {
+        switch entry.kind {
+        case .directory:
+            return "\(entry.name), folder, \(entry.expanded ? "expanded" : "collapsed")"
+        case .symlink:
+            return "\(entry.name), symbolic link"
+        case .file:
+            return "\(entry.name), file"
+        }
+    }
 }
 
 struct FilePreviewPanelView: View {
     @Environment(\.goatPalette) private var palette
     let preview: FilePreviewResult
     let onClose: () -> Void
-    let onLoadMore: (() -> Void)?
+    let onLoadPrevious: (() -> Void)?
+    let onLoadNext: (() -> Void)?
+
+    @State private var viewportWidth: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -157,22 +169,21 @@ struct FilePreviewPanelView: View {
                     detail: "This file is \(StorageCacheBreakdown.formatBytes(Int64(preview.meta.totalBytes))), exceeding the \(StorageCacheBreakdown.formatBytes(Int64(preview.meta.maxPreviewBytes))) safety cap. Inspect it in Terminal or on the host."
                 )
             } else if let slice = preview.slice {
-                if preview.meta.truncated {
+                let showsPagination = slice.startLine > 1 || slice.hasMore
+                if preview.meta.truncated || showsPagination {
                     HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .foregroundStyle(palette.warning.color)
-                        Text("Showing lines \(slice.startLine)–\(slice.endLine) of \(slice.totalLines) (preview truncated to mobile cap).")
+                        Image(systemName: preview.meta.truncated ? "exclamationmark.triangle" : "doc.plaintext")
+                            .foregroundStyle(preview.meta.truncated ? palette.warning.color : palette.iconMuted.color)
+                        Text("Lines \(slice.startLine)–\(slice.endLine) of \(slice.totalLines)")
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .goatTabularDigits()
                     }
-                    .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.groupedCard.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+
                 ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(slice.lines) { line in
                             HStack(spacing: 10) {
                                 Text("\(line.lineNumber)")
@@ -186,15 +197,49 @@ struct FilePreviewPanelView: View {
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             .padding(.vertical, 2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
+                    .frame(minWidth: max(0, viewportWidth - 20), alignment: .leading)
                     .padding(10)
                 }
                 .background(palette.groupedCard.color)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { viewportWidth = geo.size.width }
+                            .onChange(of: geo.size.width) { _, newWidth in
+                                if viewportWidth != newWidth {
+                                    viewportWidth = newWidth
+                                }
+                            }
+                    }
+                )
 
-                if slice.hasMore, let onLoadMore {
-                    GoatSecondaryButton("Next \(FilesBrowserViewModel.maxPreviewWindowLines) lines", systemImage: "arrow.down.circle", isFullWidth: true, action: onLoadMore)
+                // P0-8 & PHIL-04: Bidirectional pagination with invariant disabled silhouette (never traps users one-way).
+                if showsPagination {
+                    HStack(spacing: 8) {
+                        GoatSecondaryButton(
+                            "Previous \(FilesBrowserViewModel.maxPreviewWindowLines)",
+                            systemImage: "arrow.up.circle",
+                            isFullWidth: true,
+                            isDisabled: onLoadPrevious == nil
+                        ) {
+                            onLoadPrevious?()
+                        }
+                        .accessibilityLabel("Previous \(FilesBrowserViewModel.maxPreviewWindowLines) lines")
+
+                        GoatSecondaryButton(
+                            "Next \(FilesBrowserViewModel.maxPreviewWindowLines)",
+                            systemImage: "arrow.down.circle",
+                            isFullWidth: true,
+                            isDisabled: onLoadNext == nil
+                        ) {
+                            onLoadNext?()
+                        }
+                        .accessibilityLabel("Next \(FilesBrowserViewModel.maxPreviewWindowLines) lines")
+                    }
                 }
             }
         }

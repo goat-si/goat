@@ -2483,6 +2483,39 @@
             "messageId"
           ],
           "type": "object"
+        },
+        {
+          "description": "A message relayed by a loopback sidecar slot from an unlinked external sender.",
+          "properties": {
+            "conversationId": {
+              "description": "The sidecar's conversation id, when the event named one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "eventKey": {
+              "description": "The host's restart-durable dedup key of the event.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "sidecar",
+              "type": "string"
+            },
+            "senderId": {
+              "type": "string"
+            },
+            "slotId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "slotId",
+            "senderId",
+            "eventKey"
+          ],
+          "type": "object"
         }
       ]
     },

@@ -1,0 +1,135 @@
+import Foundation
+import Observation
+#if canImport(UserNotifications)
+import UserNotifications
+#endif
+
+/// Reads this device's notification permission (RN useNotificationPermissionStatus).
+public protocol SettingsNotificationPermissionReading: Sendable {
+    func currentPermission() async -> SettingsNotificationPermission
+}
+
+#if canImport(UserNotifications)
+/// Production reader over UNUserNotificationCenter.
+public struct SystemNotificationPermissionReader: SettingsNotificationPermissionReading {
+    public init() {}
+
+    public func currentPermission() async -> SettingsNotificationPermission {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined: return .undetermined
+        case .denied: return .disabled
+        case .authorized, .provisional, .ephemeral: return .enabled
+        @unknown default: return .unsupported
+        }
+    }
+}
+#endif
+
+/// State behind the Settings list. Navigation leaves through `onOpen` with RN route names; this view model
+/// presents nothing itself.
+@Observable
+@MainActor
+public final class SettingsHubViewModel {
+    public private(set) var machines: [SettingsHubMachine] = []
+    public private(set) var notificationPermission: SettingsNotificationPermission = .checking
+    public private(set) var scope = SettingsScopeSelection()
+    public let capabilities: SettingsHostCapabilities
+    public let preferences: SettingsPreferences
+    /// RN `reviewOpen` (MobileSetupChecklistSection.tsx:92): Show on a finished checklist opens it for this visit.
+    private var checklistReviewOpen = false
+
+    @ObservationIgnored private let loadMachines: @MainActor () async throws -> [SettingsHubMachine]
+    @ObservationIgnored private let permissionReader: any SettingsNotificationPermissionReading
+    @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
+
+    public init(
+        loadMachines: @escaping @MainActor () async throws -> [SettingsHubMachine],
+        preferences: SettingsPreferences,
+        capabilities: SettingsHostCapabilities = .notExposed,
+        permissionReader: any SettingsNotificationPermissionReading,
+        onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
+    ) {
+        self.loadMachines = loadMachines
+        self.preferences = preferences
+        self.capabilities = capabilities
+        self.permissionReader = permissionReader
+        self.onOpen = onOpen
+    }
+
+    /// Machines from the client's workspace snapshot.
+    public static func machinesLoader(client: any GoatCoreClientProtocol) -> @MainActor () async throws -> [SettingsHubMachine] {
+        { try await client.loadWorkspaceSnapshot().machines.map(SettingsHubMachine.init(summary:)) }
+    }
+
+    /// Loads machines and permission. A failed snapshot leaves the paired list empty, which reads "None" like RN
+    /// before its catalog loads.
+    public func load() async {
+        notificationPermission = await permissionReader.currentPermission()
+        // A failed reload keeps the machines already shown; only a first failure leaves the list empty.
+        if let loaded = try? await loadMachines() {
+            machines = loaded
+        }
+    }
+
+    public var sections: [SettingsHubSection] {
+        SettingsHubModel.sections(SettingsHubInput(
+            machines: machines, capabilities: capabilities, scope: scope, preferences: preferences.document
+        ))
+    }
+
+    public var checklist: SettingsChecklist {
+        SettingsChecklistModel.derive(SettingsChecklistInput(
+            pairedCount: machines.count,
+            onlineCount: machines.filter(\.isOnline).count,
+            hasErroredMachine: machines.contains(where: \.hasConnectionError),
+            notificationPermission: notificationPermission,
+            goatBotLocalAlerts: preferences.document.goatBotLocalAlerts,
+            dismissed: preferences.document.resolvedOnboardingChecklistDismissed,
+            // RN probes Computer Use only while the checklist is open or under review (MobileSetupChecklistSection.tsx:110-114).
+            computerUse: preferences.document.resolvedOnboardingChecklistDismissed && !checklistReviewOpen
+                ? nil : capabilities.computerUseStatus,
+            liveMachineID: machines.first(where: \.isOnline)?.id
+        ))
+    }
+
+    public var isChecklistCollapsed: Bool {
+        checklist.collapsed && !checklistReviewOpen
+    }
+
+    /// MobileSetupChecklistSection.tsx:218-222.
+    public func toggleChecklist() {
+        let collapseNext = !isChecklistCollapsed
+        checklistReviewOpen = !collapseNext
+        preferences.update { $0.onboardingChecklistDismissed = collapseNext }
+    }
+
+    // MARK: Scope menu
+
+    public var projectGroups: [SettingsProjectGroup] { capabilities.projectGroups ?? [] }
+
+    /// Connected machines are the ones the scope menu lists (RN connectedSettingsTargets).
+    public var connectedMachines: [SettingsHubMachine] { machines.filter(\.isOnline) }
+
+    public func toggleEnvironment(_ id: String) {
+        scope.toggleEnvironment(id, connected: connectedMachines.map(\.id), known: machines.map(\.id))
+    }
+
+    public func selectAllEnvironments() {
+        scope.selectAllEnvironments()
+    }
+
+    public func selectProject(_ key: String?) {
+        scope.selectProject(key)
+    }
+
+    /// The shell calls this when the Settings tab closes.
+    public func settingsClosed() {
+        scope.reset()
+        checklistReviewOpen = false
+    }
+
+    public func open(_ request: SettingsRouteRequest) {
+        onOpen(request)
+    }
+}

@@ -151,6 +151,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.security.crypto)
+    // Fold and hinge posture for the adaptive workspace (ui/adaptive/WindowFoldObserver.kt only).
+    implementation(libs.androidx.window)
     implementation(libs.kotlinx.coroutines.android)
 
     // Pinned 16 KB page-aligned JNA runtime required for UniFFI Rust bindings (M1-INT).
@@ -189,10 +191,12 @@ tasks.register("testDebugUnitTest") {
 // process-wide recomposer getting frames. After other Compose tests in the same JVM it can stop getting
 // them under Robolectric, and clicks no longer recompose. These tests therefore run in their own task,
 // one fresh JVM per test class, and the regular preview debug unit-test task skips them.
-val contactSheetTestPattern = "si.goat.mobile.contactsheet.*"
+// The shared component gallery and its semantics test (src/testPreviewDebug/.../gallery) host Compose
+// the same way, so they run in that task too.
+val contactSheetTestPatterns = listOf("si.goat.mobile.contactsheet.*", "si.goat.mobile.gallery.*")
 tasks.withType<Test>().configureEach {
     if (name == "testPreviewDebugUnitTest") {
-        filter.excludeTestsMatching(contactSheetTestPattern)
+        contactSheetTestPatterns.forEach { filter.excludeTestsMatching(it) }
     }
 }
 afterEvaluate {
@@ -202,7 +206,7 @@ afterEvaluate {
         description = "Runs the headless contact sheet walk (preview debug) with one JVM per test class."
         testClassesDirs = previewDebugUnitTest.get().testClassesDirs
         classpath = previewDebugUnitTest.get().classpath
-        filter.includeTestsMatching(contactSheetTestPattern)
+        contactSheetTestPatterns.forEach { filter.includeTestsMatching(it) }
         forkEvery = 1
         outputs.upToDateWhen { false }
     }

@@ -42,17 +42,27 @@ public struct FilesBrowserView: View {
                 await viewModel.load()
             }
         }
+        // P0-5: Drive debounced search via .task(id:) instead of async Binding.set so CJK IME composition stays intact.
+        .task(id: viewModel.searchQuery) {
+            let query = viewModel.searchQuery
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                viewModel.clearSearchResults()
+                return
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await viewModel.executeSearch(for: query)
+        }
     }
 
     private var headerControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            GoatSearchField(
-                "Search workspace files",
-                text: Binding(
-                    get: { viewModel.searchQuery },
-                    set: { next in Task { await viewModel.updateSearchQuery(next) } }
-                )
-            )
+            GoatSearchField("Search workspace files", text: $viewModel.searchQuery)
             FileBreadcrumbBarView(breadcrumbs: viewModel.breadcrumbs) { crumb in
                 Task { await viewModel.navigateToDirectory(crumb.path) }
             }
@@ -85,15 +95,22 @@ public struct FilesBrowserView: View {
                     title: "No matching files",
                     subtitle: "No workspace files matched \"\(viewModel.searchQuery)\".",
                     actionTitle: "Clear search",
-                    onAction: { Task { await viewModel.updateSearchQuery("") } }
+                    onAction: {
+                        viewModel.searchQuery = ""
+                        viewModel.clearSearchResults()
+                    }
                 )
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(viewModel.searchResults) { match in
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(viewModel.searchResults.enumerated()), id: \.element.id) { index, match in
+                            if index > 0 {
+                                Divider().overlay(palette.border.color)
+                            }
                             Button {
+                                viewModel.searchQuery = ""
+                                viewModel.clearSearchResults()
                                 Task {
-                                    await viewModel.updateSearchQuery("")
                                     if match.kind == .directory {
                                         await viewModel.navigateToDirectory(match.path)
                                     } else {
@@ -103,7 +120,7 @@ public struct FilesBrowserView: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: match.kind == .directory ? "folder" : "doc.text")
-                                        .foregroundStyle(match.kind == .directory ? palette.focus.color : palette.icon.color)
+                                        .foregroundStyle(palette.icon.color)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(match.name)
                                             .font(GoatTokens.Typography.rowTitle)
@@ -116,13 +133,16 @@ public struct FilesBrowserView: View {
                                     }
                                     Spacer()
                                 }
-                                .padding(GoatTokens.Layout.cardPadding)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
                                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                                .goatCardStyle(palette)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("\(match.name), \(match.path)")
                         }
                     }
+                    .goatCardStyle(palette)
                     .padding(GoatTokens.Layout.screenHorizontalPadding)
                 }
             }
@@ -146,7 +166,7 @@ public struct FilesBrowserView: View {
                 ? 0
                 : viewModel.currentDirectoryPath.split(separator: "/").count
             ScrollView {
-                VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
+                LazyVStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
                     previewSection
                     if entries.isEmpty {
                         GoatEmptyStateView(
@@ -157,25 +177,32 @@ public struct FilesBrowserView: View {
                             onAction: { Task { await viewModel.navigateToDirectory("") } }
                         )
                     } else {
-                        ForEach(entries) { entry in
-                            FileTreeRowView(
-                                entry: entry,
-                                baseDepth: baseDepth,
-                                isSelected: viewModel.selectedFilePath == entry.path,
-                                onTap: {
-                                    Task {
-                                        if entry.kind == .directory {
-                                            await viewModel.toggleDirectory(entry)
-                                        } else {
-                                            await viewModel.openFilePreview(path: entry.path)
+                        // PHIL-01: Single grouped container with hairline row dividers instead of card-per-row soup.
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                                if index > 0 {
+                                    Divider().overlay(palette.border.color)
+                                }
+                                FileTreeRowView(
+                                    entry: entry,
+                                    baseDepth: baseDepth,
+                                    isSelected: viewModel.selectedFilePath == entry.path,
+                                    onTap: {
+                                        Task {
+                                            if entry.kind == .directory {
+                                                await viewModel.toggleDirectory(entry)
+                                            } else {
+                                                await viewModel.openFilePreview(path: entry.path)
+                                            }
                                         }
-                                    }
-                                },
-                                onNavigateIntoDirectory: entry.kind == .directory ? {
-                                    Task { await viewModel.navigateToDirectory(entry.path) }
-                                } : nil
-                            )
+                                    },
+                                    onNavigateIntoDirectory: entry.kind == .directory ? {
+                                        Task { await viewModel.navigateToDirectory(entry.path) }
+                                    } : nil
+                                )
+                            }
                         }
+                        .goatCardStyle(palette)
                     }
                 }
                 .padding(GoatTokens.Layout.screenHorizontalPadding)
@@ -204,10 +231,11 @@ public struct FilesBrowserView: View {
             FilePreviewPanelView(
                 preview: result,
                 onClose: { viewModel.closePreview() },
-                onLoadMore: (result.slice?.hasMore == true) ? {
-                    let nextStart = (result.slice?.endLine ?? 0) + 1
-                    let nextEnd = nextStart + FilesBrowserViewModel.maxPreviewWindowLines - 1
-                    Task { await viewModel.openFilePreview(path: result.meta.path, startLine: nextStart, endLine: nextEnd) }
+                onLoadPrevious: viewModel.canLoadPreviousPreviewPage ? {
+                    Task { await viewModel.loadPreviousPreviewPage() }
+                } : nil,
+                onLoadNext: viewModel.canLoadNextPreviewPage ? {
+                    Task { await viewModel.loadNextPreviewPage() }
                 } : nil
             )
         }

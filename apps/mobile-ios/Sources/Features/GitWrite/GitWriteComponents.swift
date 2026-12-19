@@ -1,5 +1,48 @@
 import SwiftUI
 
+/// Tactile monochrome switch enforcing WCAG AAA thumb-to-track contrast in both Light and Dark themes
+/// (`#FFFFFF` thumb on `#0D0D0D` track in Light; `#181818` thumb on `#ECECEC` track in Dark, `PHIL-03`).
+public struct GitMonochromeToggleStyle: ToggleStyle {
+    @Environment(\.goatPalette) private var palette
+
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(spacing: 12) {
+                configuration.label
+                    .foregroundStyle(palette.foreground.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    Capsule()
+                        .fill(configuration.isOn ? palette.primary.color : palette.groupedCard.color)
+                        .frame(width: 48, height: 28)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    configuration.isOn ? Color.clear : palette.border.color,
+                                    lineWidth: GoatTokens.Layout.borderWidth
+                                )
+                        )
+
+                    Circle()
+                        .fill(configuration.isOn ? palette.primaryForeground.color : palette.foregroundMuted.color)
+                        .frame(width: 22, height: 22)
+                        .padding(3)
+                }
+            }
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
+    }
+}
+
 private extension View {
     func gitInputChrome(_ palette: GoatColorPalette) -> some View {
         self
@@ -214,10 +257,10 @@ public struct GitWorkingFileRow: View {
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 .background(palette.groupedCard.color)
                 .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
             }
             .buttonStyle(.plain)
             .disabled(isBusy)
+            .accessibilityLabel("\(actionTitle) \(file.path)")
         }
         .padding(.vertical, 4)
     }
@@ -286,7 +329,7 @@ public struct GitCommitComposerCard: View {
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foreground.color)
             }
-            .tint(palette.primary.color)
+            .toggleStyle(GitMonochromeToggleStyle())
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
 
             if let validationMessage {
@@ -322,6 +365,25 @@ public struct GitBranchWorktreePickerSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if viewModel.hasMergeConflicts {
+                        GitWriteStatusBanner(
+                            symbolName: "exclamationmark.triangle.fill",
+                            title: "Unresolved merge conflicts",
+                            message: "Branch checkout is blocked until conflicts are resolved.",
+                            tone: .danger
+                        )
+                    }
+
+                    if let feedback = viewModel.feedback, feedback.isError {
+                        GitWriteStatusBanner(
+                            symbolName: "xmark.octagon",
+                            title: "Action failed",
+                            message: feedback.message,
+                            tone: .danger,
+                            onDismiss: { viewModel.dismissFeedback() }
+                        )
+                    }
+
                     HStack(spacing: 8) {
                         ForEach(GitWriteSheetTab.allCases) { tab in
                             let count = tab == .branches
@@ -389,7 +451,8 @@ public struct GitBranchWorktreePickerSheet: View {
                 pickerInput("Base ref (optional)", text: $viewModel.pickerState.newBranchBaseRef)
                 Toggle("Checkout after creating", isOn: $viewModel.pickerState.checkoutNewBranch)
                     .font(GoatTokens.Typography.body)
-                    .tint(palette.primary.color)
+                    .foregroundStyle(palette.foreground.color)
+                    .toggleStyle(GitMonochromeToggleStyle())
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 GoatPrimaryButton(
                     "Create branch",
@@ -481,24 +544,37 @@ public struct GitBranchWorktreePickerSheet: View {
 }
 
 /// Explicit single-use confirmation challenge dialog for destructive Git actions (Discard / Stash).
+/// Explicitly surfaces the target branch, repository path, affected file paths, and inline error feedback.
 public struct GitConfirmationChallengeDialog: View {
     @Environment(\.goatPalette) private var palette
     public let confirmation: ActiveConfirmationDialogState
     public let remainingSeconds: Int
     public let isBusy: Bool
+    public let errorMessage: String?
     @Binding public var isArmed: Bool
     public let onConfirm: () -> Void
     public let onCancel: () -> Void
 
     public init(
-        confirmation: ActiveConfirmationDialogState, remainingSeconds: Int, isBusy: Bool,
-        isArmed: Binding<Bool>, onConfirm: @escaping () -> Void, onCancel: @escaping () -> Void
+        confirmation: ActiveConfirmationDialogState,
+        remainingSeconds: Int,
+        isBusy: Bool,
+        errorMessage: String? = nil,
+        isArmed: Binding<Bool>,
+        onConfirm: @escaping () -> Void,
+        onCancel: @escaping () -> Void
     ) {
-        self.confirmation = confirmation; self.remainingSeconds = remainingSeconds; self.isBusy = isBusy
-        self._isArmed = isArmed; self.onConfirm = onConfirm; self.onCancel = onCancel
+        self.confirmation = confirmation
+        self.remainingSeconds = remainingSeconds
+        self.isBusy = isBusy
+        self.errorMessage = errorMessage
+        self._isArmed = isArmed
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
     }
 
     public var body: some View {
+        let paths = confirmation.displayAffectedPaths
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.shield")
@@ -514,10 +590,60 @@ public struct GitConfirmationChallengeDialog: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            if let errorMessage, !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.groupedCard.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
                 Text(confirmation.challenge.targetSummary)
                     .font(GoatTokens.Typography.rowTitle)
                     .foregroundStyle(palette.foreground.color)
+
+                if !confirmation.branchName.isEmpty || !confirmation.repoPath.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !confirmation.branchName.isEmpty {
+                            Text("Branch: \(confirmation.branchName)")
+                                .font(GoatTokens.Typography.mono)
+                                .foregroundStyle(palette.foreground.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !confirmation.repoPath.isEmpty {
+                            Text(confirmation.repoPath)
+                                .font(GoatTokens.Typography.mono)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+
+                if !paths.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Affected files (\(paths.count))")
+                            .font(GoatTokens.Typography.badge)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .goatTabularDigits()
+
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 3) {
+                                ForEach(paths, id: \.self) { path in
+                                    Text(path)
+                                        .font(GoatTokens.Typography.mono)
+                                        .foregroundStyle(palette.foreground.color)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 140)
+                    }
+                }
+
                 HStack {
                     Text("Token: \(confirmation.challenge.tokenPrefix)…")
                         .font(GoatTokens.Typography.mono)
@@ -538,7 +664,7 @@ public struct GitConfirmationChallengeDialog: View {
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foreground.color)
             }
-            .tint(palette.primary.color)
+            .toggleStyle(GitMonochromeToggleStyle())
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
 
             HStack(spacing: 10) {

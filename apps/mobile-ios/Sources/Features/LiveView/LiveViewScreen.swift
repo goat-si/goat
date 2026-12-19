@@ -51,7 +51,7 @@ public struct LiveViewScreen: View {
                 Text("Live View")
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
-                if let session = viewModel.selectedSession {
+                if let session = viewModel.selectedSession, session.status != .streaming {
                     Text("\(session.targetKind.label) · \(session.status.label)")
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -66,16 +66,6 @@ public struct LiveViewScreen: View {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
                     .foregroundStyle(palette.icon.color)
-                    .frame(
-                        width: GoatTokens.Layout.headerActionButtonSize,
-                        height: GoatTokens.Layout.headerActionButtonSize
-                    )
-                    .background(palette.groupedCard.color)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                    )
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
@@ -152,6 +142,7 @@ public struct LiveViewScreen: View {
                                 isCurtainVisible: isCurtainVisible,
                                 curtainReason: viewModel.activeCurtainReason,
                                 hasLocalLease: hasLocalLease,
+                                lastInteractionPoint: viewModel.lastViewportInteractionPoint,
                                 onTap: { x, y in
                                     Task { _ = await viewModel.dispatchTap(x: x, y: y) }
                                 },
@@ -178,7 +169,7 @@ public struct LiveViewScreen: View {
                                 keystrokeState: viewModel.keystrokeState,
                                 isEnabled: hasLocalLease && !isCurtainVisible,
                                 onSendText: { Task { _ = await viewModel.sendRedactedTextInput() } },
-                                onSendKey: { key in Task { _ = await viewModel.sendRedactedKeyPress(key: key, down: true) } }
+                                onSendKey: { key in Task { _ = await viewModel.sendRedactedKeyTap(key: key) } }
                             )
                         }
                         .padding(GoatTokens.Layout.screenHorizontalPadding)

@@ -51,7 +51,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// RustCrypto `sha2::Sha256`-backed hash provider injected into `goat2-client-core::cloud_auth`.
 struct Sha2DpopHasher;
@@ -65,75 +65,157 @@ impl DpopHashProvider for Sha2DpopHasher {
     }
 }
 
-struct SharedVaultEntry {
-    session: Arc<Mutex<CloudAuthSession>>,
-    bound_config: CloudAuthConfig,
-    bound_state_dir: PathBuf,
-    authoritative_store: Arc<SecretStoreBridgeAdapter>,
-    authoritative_signer: Arc<DpopSignerBridgeAdapter>,
+/// Hard ceiling on distinct vault namespaces registered process-wide. Existing namespace policy
+/// bindings remain immutable forever (never evicted) so a conflicting security policy can never
+/// slip in after churn; once capacity is reached, new distinct namespaces fail closed with Conflict.
+const MAX_VAULT_NAMESPACES: usize = 256;
+const INCARNATION_SHIFT: u32 = 32;
+const CORE_GEN_MASK: u64 = (1u64 << INCARNATION_SHIFT) - 1;
+
+pub(super) struct BoundVault {
+    pub(super) session: Mutex<CloudAuthSession>,
+    pub(super) authoritative_store: SecretStoreBridgeAdapter,
+    pub(super) authoritative_signer: DpopSignerBridgeAdapter,
+    /// Monotonic per-namespace vault incarnation incremented whenever all handles drop and a fresh
+    /// `CloudAuthSession` is built, fencing old `FfiRefreshTicket`s across handle recreations.
+    pub(super) incarnation: u64,
 }
 
-struct BoundVault {
-    session: Arc<Mutex<CloudAuthSession>>,
-    authoritative_store: Arc<SecretStoreBridgeAdapter>,
-    authoritative_signer: Arc<DpopSignerBridgeAdapter>,
+struct SharedVaultEntry {
+    /// Single atomic weak reference to the live `BoundVault`. Eliminates partial weak upgrades and
+    /// guarantees zero foreign bridge destructors ever execute under `shared_vault_registry()` lock.
+    live: Weak<BoundVault>,
+    bound_config: CloudAuthConfig,
+    bound_state_dir: PathBuf,
+    next_incarnation: u64,
+}
+
+#[derive(Default)]
+struct SharedVaultRegistry {
+    entries: BTreeMap<String, SharedVaultEntry>,
 }
 
 /// Process-wide authoritative vault registry keyed by stable `vault_namespace`.
 ///
 /// Binds one authoritative session, storage adapter, signer adapter, immutable security policy
 /// (`allow_loopback_http`, skew, nonce cap), and state directory per namespace. Subsequent handles
-/// with conflicting settings fail closed with `Conflict`, while matching handles share the single
-/// authoritative storage/signer adapters (preserving forwarding proxy support without split-brain).
-fn shared_vault_registry() -> &'static Mutex<BTreeMap<String, SharedVaultEntry>> {
-    static REGISTRY: OnceLock<Mutex<BTreeMap<String, SharedVaultEntry>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
+/// with conflicting settings fail closed with `Conflict`, while matching live handles share the
+/// single authoritative storage/signer adapters via a single `Weak<BoundVault>` (zero bridge pinning
+/// once all handles for a namespace drop, and monotonic incarnation fencing on recreate).
+fn shared_vault_registry() -> &'static Mutex<SharedVaultRegistry> {
+    static REGISTRY: OnceLock<Mutex<SharedVaultRegistry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(SharedVaultRegistry::default()))
 }
+
+type ForeignBridgePair = (Arc<dyn SecretStoreBridge>, Arc<dyn DpopSignerBridge>);
+type VaultBindOutcome = Result<
+    (Arc<BoundVault>, Option<ForeignBridgePair>),
+    (
+        FfiCloudAuthError,
+        Arc<dyn SecretStoreBridge>,
+        Arc<dyn DpopSignerBridge>,
+    ),
+>;
 
 fn get_or_create_shared_vault(
     core_cfg: CloudAuthConfig,
     state_dir: PathBuf,
     secret_store: Arc<dyn SecretStoreBridge>,
     dpop_signer: Arc<dyn DpopSignerBridge>,
-) -> Result<BoundVault, FfiCloudAuthError> {
-    let mut reg = shared_vault_registry()
-        .lock()
-        .map_err(|_| FfiCloudAuthError::Poisoned)?;
-    if let Some(existing) = reg.get(&core_cfg.vault_namespace) {
-        if existing.bound_config != core_cfg || existing.bound_state_dir != state_dir {
-            return Err(FfiCloudAuthError::Conflict {
-                reason:
-                    "vault namespace is already bound to a different security policy or state dir"
-                        .into(),
-            });
+) -> Result<Arc<BoundVault>, FfiCloudAuthError> {
+    let outcome: VaultBindOutcome = {
+        let mut reg = shared_vault_registry()
+            .lock()
+            .map_err(|_| FfiCloudAuthError::Poisoned)?;
+        if let Some(existing) = reg.entries.get_mut(&core_cfg.vault_namespace) {
+            if existing.bound_config != core_cfg || existing.bound_state_dir != state_dir {
+                Err((
+                    FfiCloudAuthError::Conflict {
+                        reason:
+                            "vault namespace is already bound to a different security policy or state dir"
+                                .into(),
+                    },
+                    secret_store,
+                    dpop_signer,
+                ))
+            } else if let Some(vault) = existing.live.upgrade() {
+                Ok((vault, Some((secret_store, dpop_signer))))
+            } else {
+                // All previous handles for this namespace have dropped; rebind fresh bridges under
+                // the same immutable policy and a fresh monotonic incarnation.
+                match CloudAuthSession::new(core_cfg) {
+                    Ok(fresh_session) => {
+                        let incarnation = existing.next_incarnation;
+                        if incarnation > CORE_GEN_MASK {
+                            Err((
+                                FfiCloudAuthError::Conflict {
+                                    reason: "vault incarnation space exhausted".into(),
+                                },
+                                secret_store,
+                                dpop_signer,
+                            ))
+                        } else {
+                            existing.next_incarnation = existing.next_incarnation.saturating_add(1);
+                            let vault = Arc::new(BoundVault {
+                                session: Mutex::new(fresh_session),
+                                authoritative_store: SecretStoreBridgeAdapter::new(secret_store),
+                                authoritative_signer: DpopSignerBridgeAdapter::new(dpop_signer),
+                                incarnation,
+                            });
+                            existing.live = Arc::downgrade(&vault);
+                            Ok((vault, None))
+                        }
+                    }
+                    Err(err) => Err((FfiCloudAuthError::from(err), secret_store, dpop_signer)),
+                }
+            }
+        } else if reg.entries.len() >= MAX_VAULT_NAMESPACES {
+            Err((
+                FfiCloudAuthError::Conflict {
+                    reason: "cloud auth vault namespace registry capacity reached".into(),
+                },
+                secret_store,
+                dpop_signer,
+            ))
+        } else {
+            let ns = core_cfg.vault_namespace.clone();
+            match CloudAuthSession::new(core_cfg.clone()) {
+                Ok(fresh_session) => {
+                    let vault = Arc::new(BoundVault {
+                        session: Mutex::new(fresh_session),
+                        authoritative_store: SecretStoreBridgeAdapter::new(secret_store),
+                        authoritative_signer: DpopSignerBridgeAdapter::new(dpop_signer),
+                        incarnation: 0,
+                    });
+                    reg.entries.insert(
+                        ns,
+                        SharedVaultEntry {
+                            live: Arc::downgrade(&vault),
+                            bound_config: core_cfg,
+                            bound_state_dir: state_dir,
+                            next_incarnation: 1,
+                        },
+                    );
+                    Ok((vault, None))
+                }
+                Err(err) => Err((FfiCloudAuthError::from(err), secret_store, dpop_signer)),
+            }
         }
-        return Ok(BoundVault {
-            session: Arc::clone(&existing.session),
-            authoritative_store: Arc::clone(&existing.authoritative_store),
-            authoritative_signer: Arc::clone(&existing.authoritative_signer),
-        });
+    };
+    // Always drop unused foreign bridge handles completely outside the registry mutex and inside
+    // `catch_unwind` so foreign destructors can never deadlock or unwind across FFI.
+    match outcome {
+        Ok((bound, unused)) => {
+            if let Some(unused_bridges) = unused {
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(move || drop(unused_bridges)));
+            }
+            Ok(bound)
+        }
+        Err((err, store, signer)) => {
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(move || drop((store, signer))));
+            Err(err)
+        }
     }
-    let ns = core_cfg.vault_namespace.clone();
-    let session = Arc::new(Mutex::new(
-        CloudAuthSession::new(core_cfg.clone()).map_err(FfiCloudAuthError::from)?,
-    ));
-    let authoritative_store = Arc::new(SecretStoreBridgeAdapter::new(secret_store));
-    let authoritative_signer = Arc::new(DpopSignerBridgeAdapter::new(dpop_signer));
-    reg.insert(
-        ns,
-        SharedVaultEntry {
-            session: Arc::clone(&session),
-            bound_config: core_cfg,
-            bound_state_dir: state_dir,
-            authoritative_store: Arc::clone(&authoritative_store),
-            authoritative_signer: Arc::clone(&authoritative_signer),
-        },
-    );
-    Ok(BoundVault {
-        session,
-        authoritative_store,
-        authoritative_signer,
-    })
 }
 
 /// Generate a cryptographically random RFC 4122 UUIDv4 string via OS CSPRNG (`getrandom`).
@@ -175,20 +257,63 @@ pub fn default_cloud_auth_config() -> FfiCloudAuthConfig {
 /// refresh fencing, and RFC 9449 DPoP proof minting over platform Keychain/Keystore and CryptoKit/JCA.
 #[derive(uniffi::Object)]
 pub struct CloudAuthManagerHandle {
-    pub(super) session: Arc<Mutex<CloudAuthSession>>,
+    pub(super) vault: Option<Arc<BoundVault>>,
     pub(super) vault_namespace: String,
-    pub(super) secret_store: Arc<SecretStoreBridgeAdapter>,
-    pub(super) dpop_signer: Arc<DpopSignerBridgeAdapter>,
     pub(super) marker_path: PathBuf,
 }
 
+impl Drop for CloudAuthManagerHandle {
+    fn drop(&mut self) {
+        if let Some(vault) = self.vault.take() {
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(move || drop(vault)));
+        }
+    }
+}
+
 impl CloudAuthManagerHandle {
+    fn vault_ref(&self) -> Result<&BoundVault, FfiCloudAuthError> {
+        self.vault.as_deref().ok_or(FfiCloudAuthError::Poisoned)
+    }
+
+    pub(super) fn secret_store_ref(&self) -> Result<&SecretStoreBridgeAdapter, FfiCloudAuthError> {
+        Ok(&self.vault_ref()?.authoritative_store)
+    }
+
+    fn dpop_signer_ref(&self) -> Result<&DpopSignerBridgeAdapter, FfiCloudAuthError> {
+        Ok(&self.vault_ref()?.authoritative_signer)
+    }
+
+    fn encode_ticket_generation(&self, core_gen: u64) -> Result<u64, FfiCloudAuthError> {
+        if core_gen > CORE_GEN_MASK {
+            return Err(FfiCloudAuthError::Conflict {
+                reason: "session generation overflow".into(),
+            });
+        }
+        let inc = self.vault_ref()?.incarnation;
+        Ok((inc << INCARNATION_SHIFT) | (core_gen & CORE_GEN_MASK))
+    }
+
+    fn decode_ticket(
+        &self,
+        ticket: FfiRefreshTicket,
+    ) -> Result<Option<RefreshTicket>, FfiCloudAuthError> {
+        let inc = self.vault_ref()?.incarnation;
+        if (ticket.session_generation >> INCARNATION_SHIFT) != inc {
+            return Ok(None);
+        }
+        Ok(Some(RefreshTicket {
+            session_generation: ticket.session_generation & CORE_GEN_MASK,
+            refresh_epoch: ticket.refresh_epoch,
+        }))
+    }
+
     pub(super) fn with_session<T, F>(&self, op: F) -> Result<T, FfiCloudAuthError>
     where
         F: FnOnce(&mut CloudAuthSession) -> Result<T, FfiCloudAuthError>,
     {
+        let vault = self.vault_ref()?;
         std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let mut guard = self
+            let mut guard = vault
                 .session
                 .lock()
                 .map_err(|_| FfiCloudAuthError::Poisoned)?;
@@ -223,10 +348,8 @@ impl CloudAuthManagerHandle {
         let marker_path = marker_path_for(&state_dir, &vault_namespace);
         let bound = get_or_create_shared_vault(core_cfg, state_dir, secret_store, dpop_signer)?;
         Ok(Arc::new(Self {
-            session: bound.session,
+            vault: Some(bound),
             vault_namespace,
-            secret_store: bound.authoritative_store,
-            dpop_signer: bound.authoritative_signer,
             marker_path,
         }))
     }
@@ -263,7 +386,7 @@ impl CloudAuthManagerHandle {
         };
 
         let loaded = match Self::catch_io(|| {
-            TokenVault::load_session_with_commit(self.secret_store.as_ref(), &self.vault_namespace)
+            TokenVault::load_session_with_commit(self.secret_store_ref()?, &self.vault_namespace)
                 .map_err(FfiCloudAuthError::from)
         }) {
             Ok(val) => val,
@@ -365,11 +488,21 @@ impl CloudAuthManagerHandle {
         now_ms: u64,
         force: bool,
     ) -> Result<FfiRefreshStartOutcome, FfiCloudAuthError> {
-        self.with_session(|s| {
+        let outcome = self.with_session(|s| {
             s.begin_refresh(now_ms, force)
-                .map(Into::into)
+                .map(FfiRefreshStartOutcome::from)
                 .map_err(FfiCloudAuthError::from)
-        })
+        })?;
+        match outcome {
+            FfiRefreshStartOutcome::Proceed {
+                session_generation,
+                refresh_epoch,
+            } => Ok(FfiRefreshStartOutcome::Proceed {
+                session_generation: self.encode_ticket_generation(session_generation)?,
+                refresh_epoch,
+            }),
+            other => Ok(other),
+        }
     }
 
     /// Atomically persist and commit rotated tokens for a winning `ticket` with positive-commit WAL.
@@ -379,7 +512,11 @@ impl CloudAuthManagerHandle {
         new_tokens: Arc<FfiCloudTokensInput>,
         now_ms: u64,
     ) -> Result<FfiCloudSessionMeta, FfiCloudAuthError> {
-        let core_ticket = RefreshTicket::from(ticket);
+        let Some(core_ticket) = self.decode_ticket(ticket)? else {
+            return Err(FfiCloudAuthError::Conflict {
+                reason: "stale refresh ticket from prior vault incarnation".into(),
+            });
+        };
         let core_tokens = new_tokens.to_core();
         let lease = self.with_session(|s| {
             s.begin_commit_refresh_op(core_ticket, &core_tokens)
@@ -395,7 +532,9 @@ impl CloudAuthManagerHandle {
 
     /// Release the single-flight refresh fence if `ticket` still owns it and is not committing.
     pub fn abort_refresh(&self, ticket: FfiRefreshTicket) -> Result<bool, FfiCloudAuthError> {
-        let core_ticket = RefreshTicket::from(ticket);
+        let Some(core_ticket) = self.decode_ticket(ticket)? else {
+            return Ok(false);
+        };
         self.with_session(|s| Ok(s.abort_refresh(core_ticket)))
     }
 
@@ -441,7 +580,7 @@ impl CloudAuthManagerHandle {
             mint_dpop_proof(
                 &plan.input,
                 policy,
-                self.dpop_signer.as_ref(),
+                self.dpop_signer_ref()?,
                 &Sha2DpopHasher,
             )
             .map_err(FfiCloudAuthError::from)
@@ -459,7 +598,7 @@ impl CloudAuthManagerHandle {
     pub fn public_key_thumbprint(&self) -> Result<String, FfiCloudAuthError> {
         Self::catch_io(|| {
             let jwk = self
-                .dpop_signer
+                .dpop_signer_ref()?
                 .public_key_jwk()
                 .map_err(CloudAuthError::from)
                 .map_err(FfiCloudAuthError::from)?;

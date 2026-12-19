@@ -63,6 +63,56 @@ public struct MemoryScreen: View {
             MemoryEditSheetView(viewModel: viewModel)
                 .environment(\.goatPalette, palette)
         }
+        .confirmationDialog(
+            "Delete memory entry?",
+            isPresented: Binding(
+                get: { viewModel.pendingDeleteConfirmation != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        viewModel.cancelDeleteConfirmation()
+                    }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Queue Delete", role: .destructive) {
+                if let capturedTarget = viewModel.pendingDeleteConfirmation {
+                    Task { _ = await viewModel.confirmDelete(target: capturedTarget) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                viewModel.cancelDeleteConfirmation()
+            }
+        } message: {
+            if let target = viewModel.pendingDeleteConfirmation {
+                Text("Queue deletion of \"\(target.title)\" (\(target.bucket.displayTitle) · \(target.scope.displayTitle) · \(target.expectedRevision))?")
+            }
+        }
+        .confirmationDialog(
+            "Flush memory queue?",
+            isPresented: Binding(
+                get: { viewModel.pendingFlushConfirmation != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        viewModel.cancelFlushConfirmation()
+                    }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Commit Changes", role: .destructive) {
+                if let capturedSummary = viewModel.pendingFlushConfirmation {
+                    Task { _ = await viewModel.confirmFlush(summary: capturedSummary) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                viewModel.cancelFlushConfirmation()
+            }
+        } message: {
+            if let summary = viewModel.pendingFlushConfirmation {
+                Text(summary.descriptionText)
+            }
+        }
         .task {
             if case .idle = viewModel.loadState {
                 await viewModel.load()
@@ -71,7 +121,7 @@ public struct MemoryScreen: View {
     }
 
     private var controlsHeader: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             MemoryBucketSegmentedControl(
                 selectedTab: viewModel.selectedBucketTab,
                 knownBotIds: viewModel.knownBotIds,
@@ -88,38 +138,120 @@ public struct MemoryScreen: View {
                 )
             )
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+            // Unified secondary filter grammar: monochrome dropdown menus (`PHIL-05`, zero pill soup).
+            HStack(spacing: 8) {
+                Menu {
                     ForEach(MemoryScope.allCases) { scope in
-                        GoatFilterChip(
-                            scope.displayTitle,
-                            isSelected: viewModel.searchState.scope == scope
-                        ) {
+                        Button {
                             viewModel.setScope(scope)
+                        } label: {
+                            if viewModel.searchState.scope == scope {
+                                Label(scope.displayTitle, systemImage: "checkmark")
+                            } else {
+                                Text(scope.displayTitle)
+                            }
                         }
                     }
+                } label: {
+                    filterMenuLabel(
+                        title: viewModel.searchState.scope.displayTitle,
+                        isNonDefault: viewModel.searchState.scope != .all
+                    )
+                }
+                .accessibilityLabel("Filter scope: \(viewModel.searchState.scope.displayTitle)")
 
-                    GoatFilterChip(
-                        "All Types",
-                        isSelected: viewModel.searchState.kindFilter == nil
-                    ) {
+                Menu {
+                    Button {
                         viewModel.setKindFilter(nil)
-                    }
-
-                    ForEach(MemoryEntryKind.allCases) { kind in
-                        GoatFilterChip(
-                            kind.displayTitle,
-                            isSelected: viewModel.searchState.kindFilter == kind
-                        ) {
-                            viewModel.setKindFilter(kind)
+                    } label: {
+                        if viewModel.searchState.kindFilter == nil {
+                            Label("All Types", systemImage: "checkmark")
+                        } else {
+                            Text("All Types")
                         }
                     }
+                    ForEach(MemoryEntryKind.allCases) { kind in
+                        Button {
+                            viewModel.setKindFilter(kind)
+                        } label: {
+                            if viewModel.searchState.kindFilter == kind {
+                                Label(kind.displayTitle, systemImage: "checkmark")
+                            } else {
+                                Text(kind.displayTitle)
+                            }
+                        }
+                    }
+                } label: {
+                    filterMenuLabel(
+                        title: viewModel.searchState.kindFilter?.displayTitle ?? "All Types",
+                        isNonDefault: viewModel.searchState.kindFilter != nil
+                    )
+                }
+                .accessibilityLabel("Filter entry type: \(viewModel.searchState.kindFilter?.displayTitle ?? "All Types")")
+
+                if viewModel.selectedBucketTab == .bot && !viewModel.knownBotIds.isEmpty {
+                    Menu {
+                        Button {
+                            viewModel.selectBot(nil)
+                        } label: {
+                            if viewModel.selectedBotId == nil {
+                                Label("All Bots", systemImage: "checkmark")
+                            } else {
+                                Text("All Bots")
+                            }
+                        }
+                        ForEach(viewModel.knownBotIds, id: \.self) { botId in
+                            Button {
+                                viewModel.selectBot(botId)
+                            } label: {
+                                if viewModel.selectedBotId == botId {
+                                    Label(botId, systemImage: "checkmark")
+                                } else {
+                                    Text(botId)
+                                }
+                            }
+                        }
+                    } label: {
+                        filterMenuLabel(
+                            title: viewModel.selectedBotId ?? "All Bots",
+                            isNonDefault: viewModel.selectedBotId != nil
+                        )
+                    }
+                    .accessibilityLabel("Filter bot: \(viewModel.selectedBotId ?? "All Bots")")
+                }
+
+                Spacer(minLength: 0)
+
+                if viewModel.hasActiveFilters {
+                    Button("Clear") {
+                        viewModel.clearFilters()
+                    }
+                    .font(GoatTokens.Typography.pill)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .buttonStyle(.plain)
+                    .goatMinTouchTarget()
+                    .accessibilityLabel("Clear memory filters")
                 }
             }
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.vertical, 10)
         .background(palette.screen.color)
+    }
+
+    private func filterMenuLabel(title: String, isNonDefault: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .font(GoatTokens.Typography.pill)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundStyle(isNonDefault ? palette.primaryForeground.color : palette.foreground.color)
+        .padding(.horizontal, 12)
+        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .background(isNonDefault ? palette.primary.color : palette.groupedCard.color)
+        .clipShape(Capsule())
     }
 
     @ViewBuilder
@@ -160,7 +292,7 @@ public struct MemoryScreen: View {
                             pendingMutations: viewModel.pendingMutations,
                             conflictedMutations: viewModel.conflictedMutations,
                             isFlushing: viewModel.isFlushingQueue,
-                            onFlush: { Task { _ = await viewModel.flushPendingMutations() } },
+                            onFlush: { viewModel.requestFlushConfirmation() },
                             onCancel: { id in Task { _ = await viewModel.cancelMutation(mutationId: id) } },
                             onDismissConflict: { id in viewModel.dismissConflictedMutation(mutationId: id) }
                         )
@@ -176,7 +308,7 @@ public struct MemoryScreen: View {
                                     entry: entry,
                                     pendingMutation: viewModel.pendingMutation(for: entry.entryId),
                                     onEdit: { viewModel.beginEdit(for: entry) },
-                                    onDelete: { Task { _ = await viewModel.queueDelete(for: entry) } }
+                                    onDelete: { viewModel.requestDeleteConfirmation(for: entry) }
                                 )
                             }
                         }
@@ -211,7 +343,7 @@ public struct MemoryScreen: View {
             )
         } else {
             GoatEmptyStateView(
-                symbolName: "brain",
+                symbolName: "archivebox",
                 title: viewModel.emptyStateTitle,
                 subtitle: viewModel.emptyStateSubtitle
             )

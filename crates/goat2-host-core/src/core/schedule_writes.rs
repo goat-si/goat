@@ -11,7 +11,9 @@ use goat2_host_ports::core::mcp_ops::{
     convert_notification_policy, convert_schedule_trigger, normalize_runtime_mode,
     runtime_mode_rank, schedule_error_to_surface,
 };
-pub use goat2_host_ports::core::mcp_ops::{schedule_create_refusal, schedule_update_refusal};
+pub use goat2_host_ports::core::mcp_ops::{
+    peer_schedule_webhook_refusal, schedule_create_refusal, schedule_update_refusal,
+};
 use goat2_host_ports::scheduled_tasks::derive_schedule_title;
 
 impl Host {
@@ -145,7 +147,9 @@ impl Host {
                     Ok(a) => a,
                     Err(e) => return invalid(e),
                 };
-                if let Some(refused) = schedule_create_refusal(&a) {
+                if let Some(refused) = schedule_create_refusal(&a)
+                    .or_else(|| peer_schedule_webhook_refusal(Some(&a.schedule)))
+                {
                     return refused;
                 }
                 let id = a
@@ -179,7 +183,9 @@ impl Host {
                 }
             }
             "schedule.update" => match serde_json::from_value::<s::ScheduleUpdateArgs>(args) {
-                Ok(a) => match schedule_update_refusal(&a) {
+                Ok(a) => match schedule_update_refusal(&a)
+                    .or_else(|| peer_schedule_webhook_refusal(a.schedule.as_ref()))
+                {
                     Some(refused) => refused,
                     None => {
                         self.peer_schedule_effect(&a.scheduled_task_id.clone(), async {

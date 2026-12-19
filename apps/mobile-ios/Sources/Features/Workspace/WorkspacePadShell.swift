@@ -1,0 +1,179 @@
+import SwiftUI
+
+/// iPad workspace (RN `createWorkspaceStackNavigator.ios.tsx:340-445`, `WorkspaceNativeTabs.ios.tsx:376-405`):
+/// the selected tab fills the primary column with the tab bar at its bottom (four tabs and Settings), the
+/// workspace page fills the detail column, and a `sidebar.left` button in the detail bar toggles the column.
+/// Without room for columns the primary column shows alone and pages push over it.
+struct WorkspacePadShell: View {
+    @Environment(\.goatPalette) private var palette
+    let viewModel: WorkspaceViewModel
+    let collapsed: Bool
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+
+    var body: some View {
+        @Bindable var navigator = viewModel.navigator
+        if collapsed {
+            NavigationStack(path: $navigator.path) {
+                primaryColumn
+                    .goatRouteDestinations()
+            }
+        } else {
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                primaryColumn
+                    .toolbar(removing: .sidebarToggle)
+            } detail: {
+                // The first workspace page is the detail column's root, with no Back to the empty detail: RN
+                // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
+                NavigationStack(path: detailTail) {
+                    detailRoot
+                    .toolbar {
+                        ToolbarItem(placement: .navigation) {
+                            Button {
+                                withAnimation {
+                                    columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+                                }
+                            } label: {
+                                Image(systemName: "sidebar.left")
+                            }
+                            .accessibilityLabel("Toggle sidebar")
+                        }
+                    }
+                    .goatRouteDestinations()
+                }
+            }
+            .navigationSplitViewStyle(.balanced)
+        }
+    }
+
+    @ViewBuilder
+    private var detailRoot: some View {
+        if let first = viewModel.navigator.path.first {
+            GoatRouteView(route: first)
+                .id(first)
+        } else {
+            WorkspaceEmptyDetail(
+                slot: viewModel.navigator.activeSlot,
+                onStartNewTask: viewModel.canStartNewTask ? { viewModel.startNewTask() } : nil
+            )
+        }
+    }
+
+    /// The pages pushed above the detail column's root page.
+    private var detailTail: Binding<[GoatRoute]> {
+        let navigator = viewModel.navigator
+        return Binding(
+            get: { Array(navigator.path.dropFirst()) },
+            set: { tail in
+                if let first = navigator.path.first {
+                    navigator.path = [first] + tail
+                }
+            }
+        )
+    }
+
+    private var primaryColumn: some View {
+        let navigator = viewModel.navigator
+        return WorkspaceRetainedSlots(viewModel: viewModel)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.screen.color.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                WorkspaceGlassGroup {
+                    HStack(spacing: 8) {
+                        WorkspaceTabStrip(
+                            slots: WorkspaceTab.allCases.map { .tab($0) } + [.settings],
+                            selected: navigator.activeSlot,
+                            needsYouCount: viewModel.needsYouCount,
+                            onSelect: { slot in
+                                switch slot {
+                                case .tab(let tab): navigator.selectTab(tab)
+                                case .settings: navigator.selectSettingsTab()
+                                }
+                            }
+                        )
+                        .padding(7)
+                        .workspaceFloatingGlass(palette, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+                        if showsCompose {
+                            Button {
+                                viewModel.startNewTask()
+                            } label: {
+                                Image(systemName: "square.and.pencil")
+                                    .font(.system(size: 19, weight: .medium))
+                                    .foregroundStyle(palette.icon.color)
+                                    .frame(width: 56, height: 56)
+                                    .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("New thread")
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+    }
+
+    /// RN gives the collapsed iPad tab bar a New thread button while Threads is showing
+    /// (`WorkspaceNativeTabs.ios.tsx:401-404`, `WorkspaceSidebarTabs.ios.tsx:60-62`).
+    private var showsCompose: Bool {
+        collapsed && !viewModel.navigator.isSettingsOpen && viewModel.selectedTab == .threads && viewModel.canStartNewTask
+    }
+}
+
+/// RN `WorkspaceEmptyDetail` (`features/layout/WorkspaceEmptyDetail.tsx:11-79`): Inbox and Library show a
+/// blank detail; Settings asks for a page; the other tabs ask for a thread and offer New thread.
+struct WorkspaceEmptyDetail: View {
+    @Environment(\.goatPalette) private var palette
+    let slot: WorkspaceSlot
+    /// `nil` while New thread has no screen to open; the button then stays hidden.
+    let onStartNewTask: (() -> Void)?
+
+    var body: some View {
+        switch slot {
+        case .tab(.inbox), .tab(.library):
+            palette.screen.color.ignoresSafeArea()
+        case .settings:
+            prompt(title: "Select a setting", detail: "Choose a page from the sidebar.", showsNewThread: false)
+        case .tab:
+            prompt(
+                title: "Select a thread",
+                detail: "Choose a thread from the sidebar or start a new thread.",
+                showsNewThread: true
+            )
+        }
+    }
+
+    private func prompt(title: String, detail: String, showsNewThread: Bool) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 34))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(palette.iconMuted.color)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(palette.foreground.color)
+                .multilineTextAlignment(.center)
+            Text(detail)
+                .font(.body)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+            if showsNewThread, let onStartNewTask {
+                Button(action: onStartNewTask) {
+                    Text("New thread")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(palette.primaryForeground.color)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .background(palette.primary.color, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 8)
+            }
+        }
+        .frame(maxWidth: 360)
+        .padding(.horizontal, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.screen.color.ignoresSafeArea())
+    }
+}

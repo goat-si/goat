@@ -1,11 +1,14 @@
 package si.goat.mobile.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,36 +16,56 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
+import si.goat.mobile.ui.theme.icon
+import si.goat.mobile.ui.theme.iconMuted
 
+/**
+ * Pill search field built on [BasicTextField] with leading search icon and trailing clear action.
+ *
+ * Mirrors iOS `WorkspaceSearchField` (`WorkspaceTabHeader.swift:159-212`): 48dp height
+ * ([GoatLayout.SearchFieldHeight]), 24dp radius ([GoatRadius.SearchField]), `card` fill, 1dp
+ * `border`, 18dp `iconMuted` search glyph, and [GoatType.Input] text.
+ * Android deviations: a focus-ink border while focused, the whole pill focusing the editor on tap,
+ * [ImeAction.Search] clearing focus on submit, a 48dp ripple clear button,
+ * and exposes [placeholder] as `contentDescription` on the text field node while keeping outer
+ * padding with the caller.
+ */
 @Composable
 fun GoatSearchField(
     query: String,
@@ -51,63 +74,87 @@ fun GoatSearchField(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    OutlinedTextField(
+    val focusManager = LocalFocusManager.current
+    val shape = RoundedCornerShape(GoatRadius.SearchField)
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+
+    // The whole pill is the text field's decoration, so a tap anywhere outside the clear button
+    // focuses the editor; the focused border uses the focus ink like the trunk field did.
+    BasicTextField(
         value = query,
         onValueChange = onQueryChange,
-        placeholder = {
-            Text(
-                text = placeholder,
-                color = colors.foregroundTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
         singleLine = true,
-        leadingIcon = {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                tint = colors.foregroundMuted,
-                modifier = Modifier.size(18.dp),
-            )
-        },
-        trailingIcon = if (query.isNotEmpty()) {
-            {
-                IconButton(
-                    onClick = { onQueryChange("") },
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear search",
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        } else {
-            null
-        },
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = colors.focus,
-            unfocusedBorderColor = colors.border,
-            focusedContainerColor = colors.card,
-            unfocusedContainerColor = colors.card,
-            focusedTextColor = colors.foreground,
-            unfocusedTextColor = colors.foreground,
-        ),
+        textStyle = GoatType.Input.copy(color = colors.foreground),
+        cursorBrush = SolidColor(colors.focus),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+        interactionSource = interactionSource,
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget),
+            .heightIn(min = GoatLayout.SearchFieldHeight)
+            .semantics { contentDescription = placeholder },
+        decorationBox = { innerTextField ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatLayout.SearchFieldHeight)
+                    .clip(shape)
+                    .background(colors.card, shape)
+                    .border(GoatLayout.BorderWidth, if (focused) colors.focus else colors.border, shape)
+                    .padding(start = 16.dp, end = if (query.isEmpty()) 16.dp else 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = colors.iconMuted,
+                    modifier = Modifier.size(GoatLayout.HeaderIconSize),
+                )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = GoatType.Input,
+                            color = colors.iconMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    innerTextField()
+                }
+                if (query.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(GoatLayout.MinTouchTarget)
+                            .clip(CircleShape)
+                            .semantics { contentDescription = "Clear search" }
+                            .clickable(role = Role.Button, onClick = { onQueryChange("") }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cancel,
+                            contentDescription = null,
+                            tint = colors.iconMuted,
+                            modifier = Modifier.size(GoatLayout.HeaderIconSize),
+                        )
+                    }
+                }
+            }
+        },
     )
 }
 
 /**
- * Neutral-ink selectable filter pill enforcing the 48dp minimum touch target height.
+ * Neutral-ink selectable filter capsule with optional tabular count.
  *
- * Uses a single tonal fill (zero resting pill border) so filter rows never stack pill-in-card
- * outlines (`DESIGN.md` PHIL-01, INV-03).
+ * Mirrors iOS `GoatFilterChip` (`GoatChromeComponents.swift:531-593`) and
+ * `GoatChromeStyleResolver.filterChip` (`GoatChromeComponents.swift:144-168`): capsule shape,
+ * 13dp x 8dp padding, `primary`/`onPrimary` without border when selected, `groupedCard` + 1dp
+ * `border`/`foreground` when unselected.
+ * Android deviations: keeps the existing `GoatFilterPill` signature, enforces the 48dp minimum
+ * touch target (iOS uses 44pt), uses [Role.Tab] selectable semantics, and keeps platform ripple.
  */
 @Composable
 fun GoatFilterPill(
@@ -123,38 +170,59 @@ fun GoatFilterPill(
 
     Box(
         modifier = modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics { this.selected = selected }
-            .clickable(role = Role.Tab, onClick = onClick),
+            .sizeIn(
+                minWidth = GoatLayout.MinTouchTarget,
+                minHeight = GoatLayout.MinTouchTarget,
+            )
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = container,
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(container, CircleShape)
+                .then(
+                    if (selected) {
+                        Modifier
+                    } else {
+                        Modifier.border(GoatLayout.BorderWidth, colors.border, CircleShape)
+                    },
+                )
+                .padding(horizontal = 13.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            Text(
+                text = label,
+                style = GoatType.Pill,
+                color = content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (count != null) {
                 Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
+                    text = count.toString(),
+                    style = GoatType.Badge,
                     color = content,
                     maxLines = 1,
                 )
-                if (count != null) {
-                    Text(
-                        text = count.toString(),
-                        style = GoatTokens.TabularNumericStyle,
-                        color = if (selected) content.copy(alpha = 0.85f) else colors.foregroundMuted,
-                    )
-                }
             }
         }
     }
 }
 
+/**
+ * Compact semantic status capsule with an optional leading dot.
+ *
+ * Mirrors the capsule badge proportions of iOS `GoatCardRouteBadge`
+ * (`WorkspaceCardPrimitives.swift:320-345`) and `GoatRouteBadge`
+ * (`GoatChromeComponents.swift:606-635`) using [GoatType.Badge] (12sp tabular numerals).
+ * Android keeps the existing caller-driven color parameters.
+ */
 @Composable
 fun GoatSemanticBadge(
     label: String,
@@ -163,34 +231,40 @@ fun GoatSemanticBadge(
     modifier: Modifier = Modifier,
     dotColor: Color? = null,
 ) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = containerColor,
-        modifier = modifier,
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(containerColor, CircleShape)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            if (dotColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = contentColor,
-                maxLines = 1,
+        if (dotColor != null) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor, CircleShape),
             )
         }
+        Text(
+            text = label,
+            style = GoatType.Badge,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
+/**
+ * Inline status/feedback banner with optional capsule text action and borderless dismiss button.
+ *
+ * Mirrors iOS card corner and border geometry (`GoatTokens.swift:191, :226`) and borderless
+ * capsule action rhythm (`WorkspaceCardPrimitives.swift:168-217`).
+ * Android deviations: preserves the existing `GoatFeedbackBanner` signature and uses 48dp ripple
+ * targets for both action and dismiss controls without Material `TextButton` or `IconButton`.
+ */
 @Composable
 fun GoatFeedbackBanner(
     message: String,
@@ -207,7 +281,7 @@ fun GoatFeedbackBanner(
         isWarning -> colors.warningSurface
         else -> colors.groupedCard
     }
-    val border = when {
+    val borderColor = when {
         isDanger -> colors.dangerBorder
         isWarning -> colors.warningBorder
         else -> colors.border
@@ -217,50 +291,87 @@ fun GoatFeedbackBanner(
         isWarning -> colors.warning
         else -> colors.foreground
     }
+    val shape = RoundedCornerShape(GoatRadius.Card)
 
-    Surface(
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = container,
-        border = BorderStroke(GoatTokens.BorderWidth, border),
-        modifier = modifier.fillMaxWidth(),
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(container, shape)
+            .border(GoatLayout.BorderWidth, borderColor, shape)
+            .padding(
+                start = 14.dp,
+                end = if (onDismiss != null) 4.dp else 14.dp,
+                top = 6.dp,
+                bottom = 6.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = textColor,
-                modifier = Modifier.weight(1f),
-            )
-            if (actionLabel != null && onAction != null) {
-                TextButton(
-                    onClick = onAction,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                ) {
-                    Text(text = actionLabel, color = textColor, style = MaterialTheme.typography.labelLarge)
-                }
-            }
-            if (onDismiss != null) {
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Dismiss",
-                        tint = textColor,
-                        modifier = Modifier.size(16.dp),
+        Text(
+            text = message,
+            style = GoatType.Caption,
+            color = textColor,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 4.dp),
+        )
+        if (actionLabel != null && onAction != null) {
+            Box(
+                modifier = Modifier
+                    .sizeIn(
+                        minWidth = GoatLayout.MinTouchTarget,
+                        minHeight = GoatLayout.MinTouchTarget,
                     )
-                }
+                    .clip(CircleShape)
+                    .clickable(
+                        role = Role.Button,
+                        onClick = onAction,
+                    )
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = GoatType.Pill,
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (onDismiss != null) {
+            Box(
+                modifier = Modifier
+                    .size(GoatLayout.MinTouchTarget)
+                    .clip(CircleShape)
+                    .semantics { contentDescription = "Dismiss" }
+                    .clickable(
+                        role = Role.Button,
+                        onClick = onDismiss,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = null,
+                    tint = textColor,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }
 }
 
+/**
+ * Structured loading, empty, or error state card with primary and optional secondary actions.
+ *
+ * Mirrors iOS `GoatErrorStateView` / `GoatEmptyStateView` (`GoatChromeComponents.swift:694-790`)
+ * action controls (`GoatPrimaryButton`, `GoatSecondaryButton`) inside an expanded card
+ * (`GoatTokens.swift:193`, `GoatTokens.ExpandedCardRadius`).
+ * Android deviations: preserves the existing `GoatStateCard` signature and card container,
+ * marks [headline] as a TalkBack heading, and uses 48dp ripple buttons.
+ */
 @Composable
 fun GoatStateCard(
     icon: ImageVector,
@@ -274,19 +385,17 @@ fun GoatStateCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    Surface(
-        shape = RoundedCornerShape(GoatTokens.ExpandedCardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+    GoatCard(
         modifier = modifier.fillMaxWidth(),
+        radius = GoatTokens.ExpandedCardRadius,
+        contentPadding = PaddingValues(24.dp),
     ) {
         Column(
-            modifier = Modifier.padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (isLoading) {
                 CircularProgressIndicator(
-                    color = colors.foreground,
+                    color = colors.primary,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(24.dp),
                 )
@@ -294,50 +403,37 @@ fun GoatStateCard(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = colors.foreground,
+                    tint = colors.icon,
                     modifier = Modifier.size(26.dp),
                 )
             }
             Text(
                 text = headline,
-                style = MaterialTheme.typography.titleLarge,
+                style = GoatType.HeaderTitle,
                 color = colors.foreground,
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 text = detail,
-                style = MaterialTheme.typography.bodyMedium,
+                style = GoatType.Body,
                 color = colors.foregroundMuted,
             )
-            if (primaryLabel != null && onPrimaryClick != null) {
+            if ((primaryLabel != null && onPrimaryClick != null) ||
+                (secondaryLabel != null && onSecondaryClick != null)
+            ) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = onPrimaryClick,
-                        shape = RoundedCornerShape(GoatTokens.CardRadius),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary,
-                        ),
-                        modifier = Modifier.height(GoatTokens.MinTouchTarget),
-                    ) {
-                        Text(text = primaryLabel)
+                    if (primaryLabel != null && onPrimaryClick != null) {
+                        GoatPrimaryButton(
+                            text = primaryLabel,
+                            onClick = onPrimaryClick,
+                        )
                     }
                     if (secondaryLabel != null && onSecondaryClick != null) {
-                        Button(
+                        GoatSecondaryButton(
+                            text = secondaryLabel,
                             onClick = onSecondaryClick,
-                            shape = RoundedCornerShape(GoatTokens.CardRadius),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.secondarySurface,
-                                contentColor = colors.onSecondarySurface,
-                            ),
-                            elevation = ButtonDefaults.buttonElevation(
-                                defaultElevation = 0.dp,
-                                pressedElevation = 0.dp,
-                            ),
-                            modifier = Modifier.height(GoatTokens.MinTouchTarget),
-                        ) {
-                            Text(text = secondaryLabel, color = colors.onSecondarySurface)
-                        }
+                        )
                     }
                 }
             }

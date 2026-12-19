@@ -3,7 +3,8 @@ import Observation
 
 @Observable
 @MainActor
-public final class PairingViewModel {
+public final class PairingViewModel: Identifiable {
+    public nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
     public let client: any GoatCoreClientProtocol
     public let identity: GoatAppIdentity
     public let cutoverGate: BootstrapCutoverGate?
@@ -51,7 +52,7 @@ public final class PairingViewModel {
     public func submitQRPayload() async {
         let trimmed = qrPayloadText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            submissionState = .failed("Scan or paste a GOAT QR payload before connecting.")
+            submissionState = .failed("Paste a GOAT QR payload before connecting.")
             return
         }
         await submit(.qrPayload(trimmed))
@@ -157,7 +158,7 @@ public final class PairingViewModel {
         case .environmentOffline(let env):
             submissionState = .offline("Host \(env) is unreachable. Verify it is awake and on network.")
         case .authExpired(let env):
-            submissionState = .authExpired("Pairing credentials for \(env) expired. Scan a fresh QR or link.")
+            submissionState = .authExpired("Pairing credentials for \(env) expired. Paste a fresh QR payload or pairing link.")
         case .invalidPairingInput(let reason):
             submissionState = .failed(reason)
         case .coreBindingNotAttached, .rpcFailure:

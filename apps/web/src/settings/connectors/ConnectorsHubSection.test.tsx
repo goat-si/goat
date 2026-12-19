@@ -235,4 +235,52 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
     });
     expect(opened).toEqual(["github"]);
   });
+
+  it("mounts sidecar slot status for a sidecar-tier connector", async () => {
+    const sidecar = MOCK_SNAPSHOT.connectors[0];
+    const snapshot = {
+      ...MOCK_SNAPSHOT,
+      connectors: [{
+        ...sidecar,
+        id: "local-bot",
+        displayName: "Local bot",
+        tier: "tier3_sidecar" as const,
+        spec: { tierKind: "sidecar" as const, slot_id: "local-bot" },
+      }],
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(snapshot), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    const el = mount(<ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(el.querySelector('[data-connector-card="local-bot"]')).not.toBeNull();
+    expect(el.querySelector('[data-connector-sidecar="local-bot"]')).not.toBeNull();
+  });
+
+  it("never shows this host's sidecar status on another machine's connector card", async () => {
+    const sidecar = MOCK_SNAPSHOT.connectors[0];
+    const snapshot = {
+      ...MOCK_SNAPSHOT,
+      connectors: [{
+        ...sidecar,
+        id: "local-bot",
+        displayName: "Local bot",
+        tier: "tier3_sidecar" as const,
+        spec: { tierKind: "sidecar" as const, slot_id: "local-bot" },
+      }],
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(snapshot), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    const el = mount(<ConnectorsHubSection remoteMachineId="studio-mac" targetLabel="Studio Mac" isLive />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(el.querySelector('[data-connector-card="local-bot"]')).not.toBeNull();
+    expect(el.querySelector("[data-connector-sidecar]")).toBeNull();
+  });
 });

@@ -340,7 +340,63 @@ public protocol NotesClientProtocol: Sendable {
         localTags: [String],
         nowMs: UInt64
     ) async throws -> NoteConflictOutcome
+    func resolveConflict(
+        noteId: String,
+        strategy: NoteConflictResolution,
+        localTitle: String,
+        localBody: String,
+        localTags: [String],
+        expectedRemoteVersion: UInt64?,
+        nowMs: UInt64
+    ) async throws -> NoteConflictOutcome
     func deleteNote(noteId: String) async throws
+    func deleteNote(noteId: String, expectedVersion: UInt64?) async throws
+    func recordRemoteConflict(_ conflict: NoteConflict) async
+}
+
+public extension NotesClientProtocol {
+    func deleteNote(noteId: String, expectedVersion: UInt64?) async throws {
+        if let expectedVersion {
+            // Fail closed: legacy clients without an atomic version-checked delete cannot safely
+            // prevent deleting a newer remote revision written concurrently during deletion.
+            throw NotesDomainError.revisionConflict(
+                noteId: noteId,
+                expectedVersion: expectedVersion,
+                actualVersion: expectedVersion
+            )
+        }
+        try await deleteNote(noteId: noteId)
+    }
+
+    func recordRemoteConflict(_ conflict: NoteConflict) async {}
+
+    func resolveConflict(
+        noteId: String,
+        strategy: NoteConflictResolution,
+        localTitle: String,
+        localBody: String,
+        localTags: [String],
+        expectedRemoteVersion: UInt64?,
+        nowMs: UInt64
+    ) async throws -> NoteConflictOutcome {
+        if let expectedRemoteVersion {
+            // Fail closed: legacy conformers that do not implement atomic expectedRemoteVersion conflict checks
+            // must not silently drop expectedRemoteVersion and overwrite an unseen remote revision.
+            throw NotesDomainError.revisionConflict(
+                noteId: noteId,
+                expectedVersion: expectedRemoteVersion,
+                actualVersion: expectedRemoteVersion
+            )
+        }
+        return try await resolveConflict(
+            noteId: noteId,
+            strategy: strategy,
+            localTitle: localTitle,
+            localBody: localBody,
+            localTags: localTags,
+            nowMs: nowMs
+        )
+    }
 }
 
 /// Deterministic in-memory actor implementing `NotesClientProtocol` with `expected_version` conflict detection.
@@ -422,18 +478,8 @@ public actor PreviewNotesClient: NotesClientProtocol {
             throw NotesDomainError.notFound(noteId: noteId)
         }
         if existing.version != expectedVersion {
-            let conflict = NoteConflict(
-                noteId: noteId,
-                baseVersion: expectedVersion,
-                remoteVersion: existing.version,
-                localTitle: title,
-                localBody: body,
-                localTags: NotesValidation.normalizeTagsLossy(tags),
-                remoteTitle: existing.title,
-                remoteBody: existing.body,
-                remoteTags: existing.tags
-            )
-            conflictsById[noteId] = conflict
+            // Do NOT silently register unseen remote revisions into conflictsById here:
+            // require the caller/UI to fetch, display, and explicitly record the conflict before resolving.
             throw NotesDomainError.revisionConflict(
                 noteId: noteId,
                 expectedVersion: expectedVersion,
@@ -465,12 +511,36 @@ public actor PreviewNotesClient: NotesClientProtocol {
         return normalized
     }
 
+    public func recordRemoteConflict(_ conflict: NoteConflict) async {
+        conflictsById[conflict.noteId] = conflict
+    }
+
     public func resolveConflict(
         noteId: String,
         strategy: NoteConflictResolution,
         localTitle: String,
         localBody: String,
         localTags: [String],
+        nowMs: UInt64
+    ) async throws -> NoteConflictOutcome {
+        try await resolveConflict(
+            noteId: noteId,
+            strategy: strategy,
+            localTitle: localTitle,
+            localBody: localBody,
+            localTags: localTags,
+            expectedRemoteVersion: nil,
+            nowMs: nowMs
+        )
+    }
+
+    public func resolveConflict(
+        noteId: String,
+        strategy: NoteConflictResolution,
+        localTitle: String,
+        localBody: String,
+        localTags: [String],
+        expectedRemoteVersion: UInt64?,
         nowMs: UInt64
     ) async throws -> NoteConflictOutcome {
         if isOffline {
@@ -482,6 +552,15 @@ public actor PreviewNotesClient: NotesClientProtocol {
         guard let remote = recordsById[noteId] else {
             conflictsById.removeValue(forKey: noteId)
             throw NotesDomainError.notFound(noteId: noteId)
+        }
+        let requiredVersion = expectedRemoteVersion ?? conflict.remoteVersion
+        if remote.version != requiredVersion || remote.version > conflict.remoteVersion {
+            // Atomically bind resolution to the displayed revision; never overwrite an unseen remote revision.
+            throw NotesDomainError.revisionConflict(
+                noteId: noteId,
+                expectedVersion: requiredVersion,
+                actualVersion: remote.version
+            )
         }
 
         switch strategy {
@@ -550,12 +629,24 @@ public actor PreviewNotesClient: NotesClientProtocol {
     }
 
     public func deleteNote(noteId: String) async throws {
+        try await deleteNote(noteId: noteId, expectedVersion: nil)
+    }
+
+    public func deleteNote(noteId: String, expectedVersion: UInt64?) async throws {
         if isOffline {
             throw NotesDomainError.offline
         }
-        guard recordsById.removeValue(forKey: noteId) != nil else {
+        guard let existing = recordsById[noteId] else {
             throw NotesDomainError.notFound(noteId: noteId)
         }
+        if let expectedVersion, existing.version != expectedVersion {
+            throw NotesDomainError.revisionConflict(
+                noteId: noteId,
+                expectedVersion: expectedVersion,
+                actualVersion: existing.version
+            )
+        }
+        recordsById.removeValue(forKey: noteId)
         conflictsById.removeValue(forKey: noteId)
     }
 

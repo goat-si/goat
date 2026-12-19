@@ -95,11 +95,12 @@
       "type": "object"
     },
     "ChannelPlatform": {
-      "description": "Supported external messaging platforms for GOAT Bot channels.",
+      "description": "Supported external messaging platforms for GOAT Bot channels. `Sidecar` names a loopback\nHTTP+SSE sidecar slot; it owns no connection and is managed with the `*_sidecar_slot` ops.",
       "enum": [
         "slack",
         "discord",
-        "telegram"
+        "telegram",
+        "sidecar"
       ],
       "type": "string"
     },
@@ -130,6 +131,124 @@
     "SecretPlaintext": {
       "description": "Write-only secret plaintext carried on client create and rotate commands.\nNever printed in `Debug` output, never echoed in deserialization errors, and never returned on\nany host frame.",
       "type": "string"
+    },
+    "SidecarBackpressurePolicy": {
+      "description": "Policy applied when a sidecar slot's bounded inbound event queue is full.",
+      "enum": [
+        "drop_newest",
+        "block_with_timeout"
+      ],
+      "type": "string"
+    },
+    "SidecarSlotInput": {
+      "description": "Create-or-update input for one sidecar slot. Omitted optional fields keep their saved value\n(or the default for a new slot). `bearer_token` is write-only.",
+      "properties": {
+        "allowAttachments": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "allowedSenderIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "backpressurePolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidecarBackpressurePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "bearerToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "New bearer token; required for a new slot, kept when omitted on an update."
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "effectiveRuntimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "eventsPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "healthPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openDm": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "outboundPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shutdownPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slotId": {
+          "type": "string"
+        },
+        "targetBotId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "slotId",
+        "displayName",
+        "baseUrl",
+        "enabled"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -544,6 +663,87 @@
         "op",
         "platform",
         "connectionId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Lists the loopback sidecar slots with their saved settings and live status.",
+      "properties": {
+        "op": {
+          "const": "list_sidecar_slots",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Creates or updates one sidecar slot. Carries the write-only bearer token, so it stays local.",
+      "properties": {
+        "op": {
+          "const": "upsert_sidecar_slot",
+          "type": "string"
+        },
+        "slot": {
+          "$ref": "#/$defs/SidecarSlotInput"
+        }
+      },
+      "required": [
+        "op",
+        "slot"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Reopens the slot's event stream without telling the sidecar to shut down.",
+      "properties": {
+        "op": {
+          "const": "reconnect_sidecar_slot",
+          "type": "string"
+        },
+        "slotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "slotId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Sends `POST /shutdown` to the sidecar, then starts the slot again.",
+      "properties": {
+        "op": {
+          "const": "stop_and_restart_sidecar_slot",
+          "type": "string"
+        },
+        "slotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "slotId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Stops the slot (`POST /shutdown`), deletes its settings and its bearer token.",
+      "properties": {
+        "op": {
+          "const": "remove_sidecar_slot",
+          "type": "string"
+        },
+        "slotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "slotId"
       ],
       "type": "object"
     }

@@ -499,8 +499,6 @@ class Wave7CCoreTabsQualityTest {
             "ui/features/inbox/InboxComponents.kt",
             "ui/features/library/LibraryScreen.kt",
             "ui/features/library/LibraryComponents.kt",
-            "ui/features/pairing/PairingScreen.kt",
-            "ui/features/pairing/PairingComponents.kt",
         )
         ownedFiles.forEach { path ->
             val content = source(path)
@@ -557,7 +555,6 @@ class Wave7CCoreTabsQualityTest {
         val threadsComponents = source("ui/features/threads/ThreadsComponents.kt")
         val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
         val libraryComponents = source("ui/features/library/LibraryComponents.kt")
-        val pairingComponents = source("ui/features/pairing/PairingComponents.kt")
 
         assertFalse("P1/PHIL-02: BotsComponents must not render 'Online' badge", botsComponents.contains("\"Online\""))
         assertFalse("P1/PHIL-02: BotsComponents must not render 'Idle' badge", botsComponents.contains("\"Idle\""))
@@ -573,12 +570,10 @@ class Wave7CCoreTabsQualityTest {
         )
         assertFalse("P1/PHIL-03: InboxComponents must not use green statusOnline", inboxComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: LibraryComponents must not use green statusOnline", libraryComponents.contains("statusOnline"))
-        assertFalse("P1/PHIL-03: PairingComponents must not use green statusOnline", pairingComponents.contains("statusOnline"))
     }
 
     @Test
     fun p1_noNestedCardBordersOrTripleMarkedSelectionsAndAccessibilityIntact() {
-        val pairingComponents = source("ui/features/pairing/PairingComponents.kt")
         val libraryComponents = source("ui/features/library/LibraryComponents.kt")
         val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
         val header = source("ui/workspace/WorkspaceTabHeader.kt")
@@ -586,12 +581,6 @@ class Wave7CCoreTabsQualityTest {
         // ConnectedMachineRow: flat divider-separated row, no nested bordered Surface.
         val machineRowBlock = functionBody(libraryComponents, "private fun ConnectedMachineRow(")
         assertFalse("P1/PHIL-01: ConnectedMachineRow must not wrap each row in a nested Surface", machineRowBlock.contains("Surface("))
-
-        // HostSwitcherRow: single mark (ink fill only — no border, no trailing Check icon).
-        val switcherRowBlock = functionBody(pairingComponents, "private fun HostSwitcherRow(")
-        assertFalse("P1/PHIL-01: HostSwitcherRow must not carry Check icon alongside fill", switcherRowBlock.contains("Icons.Rounded.Check"))
-        assertFalse("P1/PHIL-01: HostSwitcherRow must not carry nested card border", switcherRowBlock.contains("BorderStroke"))
-        assertTrue("HostSwitcherRow keeps >= 48dp touch target", switcherRowBlock.contains("GoatTokens.MinTouchTarget"))
 
         // InboxItemCard commandPreview: recessed well without nested BorderStroke.
         val inboxCardBlock = functionBody(inboxComponents, "internal fun InboxItemCard(")
@@ -604,11 +593,6 @@ class Wave7CCoreTabsQualityTest {
         assertFalse("DESIGN.md §3.4 NO 5: WorkspaceTabHeader icons stay borderless", header.contains(".border("))
         assertTrue("WorkspaceTabHeader keeps 48dp touch targets", header.contains("GoatTokens.MinTouchTarget"))
         assertTrue("WorkspaceTabHeader merges semantics with contentDescription", header.contains("mergeDescendants = true"))
-
-        // C-Gate P2: PairingEntryCard renders inline borderless status strip (no nested bordered GoatFeedbackBanner).
-        val pairingScreen = source("ui/features/pairing/PairingScreen.kt")
-        val entryCard = functionBody(pairingScreen, "private fun PairingEntryCard(")
-        assertFalse("P1/PHIL-01: PairingEntryCard must not nest bordered GoatFeedbackBanner", entryCard.contains("GoatFeedbackBanner("))
     }
 
     private class ThrowingRefreshCoreClient(

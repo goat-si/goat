@@ -264,6 +264,7 @@ public actor PreviewGitWriteClient: GitWriteClientProtocol {
     private struct PendingConfirmation {
         let environmentId: String
         let repoPath: String
+        let currentBranch: String
         let action: GitWriteAction
         let targetFingerprint: String
         let issuedAtMs: UInt64
@@ -443,7 +444,8 @@ public actor PreviewGitWriteClient: GitWriteClientProtocol {
             summary = "discard \(canonical.count) file(s)"
         case .stash:
             let includeUntracked = targets.contains("include_untracked")
-            canonicalFp = "stash:untracked=\(includeUntracked)"
+            let affectedStashPaths = currentStashAffectedPaths(includeUntracked: includeUntracked)
+            canonicalFp = "stash:untracked=\(includeUntracked):\(affectedStashPaths.joined(separator: "\0"))"
             summary = includeUntracked ? "stash working tree + untracked files" : "stash working tree changes"
         default:
             throw GitWriteDomainError.invalidConfirmationToken
@@ -454,13 +456,14 @@ public actor PreviewGitWriteClient: GitWriteClientProtocol {
             pendingConfirmations.removeValue(forKey: oldest)
         }
         nextSeq = nextSeq == UInt64.max ? UInt64.max : nextSeq + 1
-        let digest = GitWriteValidation.fnv1a64("\(snapshot.environmentId):\(snapshot.repoPath):\(nextSeq):\(nowMs):\(canonicalFp)")
+        let digest = GitWriteValidation.fnv1a64("\(snapshot.environmentId):\(snapshot.repoPath):\(snapshot.currentBranch):\(nextSeq):\(nowMs):\(canonicalFp)")
         let rawHex = String(digest, radix: 16, uppercase: false)
         let token = "gitc_\(nextSeq)_\(String(repeating: "0", count: max(0, 16 - rawHex.count)))\(rawHex)"
         let expiresAtMs = nowMs > UInt64.max - CONFIRMATION_TTL_MS ? UInt64.max : nowMs + CONFIRMATION_TTL_MS
         pendingConfirmations[token] = PendingConfirmation(
             environmentId: snapshot.environmentId,
             repoPath: snapshot.repoPath,
+            currentBranch: snapshot.currentBranch,
             action: action,
             targetFingerprint: canonicalFp,
             issuedAtMs: nowMs,
@@ -499,9 +502,10 @@ public actor PreviewGitWriteClient: GitWriteClientProtocol {
         try ensureOnline()
         if snapshot.effectiveHasMergeConflicts { throw GitWriteDomainError.mergeConflict }
         let summary = includeUntracked ? "stash working tree + untracked files" : "stash working tree changes"
+        let affectedStashPaths = currentStashAffectedPaths(includeUntracked: includeUntracked)
         try consumeConfirmation(
             action: .stash,
-            expectedFp: "stash:untracked=\(includeUntracked)",
+            expectedFp: "stash:untracked=\(includeUntracked):\(affectedStashPaths.joined(separator: "\0"))",
             targetSummary: summary,
             token: confirmationToken,
             nowMs: nowMs
@@ -509,6 +513,13 @@ public actor PreviewGitWriteClient: GitWriteClientProtocol {
         let remaining = snapshot.files.filter { !includeUntracked && $0.untracked && !$0.staged && !$0.unstaged }
         snapshot = rebuildingSnapshot(files: remaining)
         return snapshot
+    }
+
+    private func currentStashAffectedPaths(includeUntracked: Bool) -> [String] {
+        snapshot.files
+            .filter { includeUntracked || $0.staged || $0.unstaged || !$0.untracked }
+            .map(\.path)
+            .sorted()
     }
 
     private func ensureOnline() throws {
@@ -533,6 +544,7 @@ public actor PreviewGitWriteClient: GitWriteClientProtocol {
         }
         guard pending.environmentId == snapshot.environmentId,
               pending.repoPath == snapshot.repoPath,
+              pending.currentBranch == snapshot.currentBranch,
               pending.action == action,
               pending.targetFingerprint == expectedFp
         else {

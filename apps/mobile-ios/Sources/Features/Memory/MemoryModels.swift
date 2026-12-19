@@ -353,7 +353,7 @@ public actor PreviewMemoryClient: MemoryClientProtocol {
         if isOffline {
             throw MemoryDomainError.offline
         }
-        try ensureQueueCapacity()
+        try ensureQueueCapacity(forEntryId: entryId)
         let entry = try requireWritableMatchingRevision(entryId: entryId, expectedRevision: expectedRevision)
         if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw MemoryDomainError.emptyContent
@@ -381,7 +381,7 @@ public actor PreviewMemoryClient: MemoryClientProtocol {
         if isOffline {
             throw MemoryDomainError.offline
         }
-        try ensureQueueCapacity()
+        try ensureQueueCapacity(forEntryId: entryId)
         let entry = try requireWritableMatchingRevision(entryId: entryId, expectedRevision: expectedRevision)
         let cleanedReason = reason.flatMap { raw -> String? in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -503,8 +503,11 @@ public actor PreviewMemoryClient: MemoryClientProtocol {
         )
     }
 
-    private func ensureQueueCapacity() throws {
-        let activeCount = mutationsById.values.filter { $0.status.isPending }.count
+    private func ensureQueueCapacity(forEntryId entryId: String) throws {
+        // Replacing an existing queued mutation for the same entry does not increase queue occupancy.
+        let activeCount = mutationsById.values.filter {
+            $0.status.isPending && !($0.entryId == entryId && $0.status == .queued)
+        }.count
         if activeCount >= MAX_MUTATION_QUEUE {
             throw MemoryDomainError.mutationQueueFull(limit: MAX_MUTATION_QUEUE)
         }
@@ -536,6 +539,12 @@ public actor PreviewMemoryClient: MemoryClientProtocol {
         kind: MemoryMutationKind,
         nowMs: UInt64
     ) -> PendingMemoryMutation {
+        // Supersede any existing queued mutation for the same entryId to prevent duplicate mutation corruption.
+        for (existingId, var existing) in mutationsById where existing.entryId == entry.entryId && existing.status == .queued {
+            existing.status = .cancelled
+            mutationsById[existingId] = existing
+        }
+
         let seq = nextMutationSeq
         nextMutationSeq &+= 1
         let raw = String(seq)
