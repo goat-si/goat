@@ -54,6 +54,22 @@ class BotsTabStateTest {
         assertEquals(BotsAlert.Member("Helper", "Unavailable"), state.alert)
     }
 
+    @Test fun emptyFleetPairActionsRespectRouteAvailability() = runTest {
+        val client = DeferredClient()
+        var available = false
+        var paired = 0
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, { paired++ }, { _, _ -> }, { true }, canPair = { available })
+        val empty = client.workspace.value.copy(hosts = emptyList(), isLoading = false)
+        val roster = client.botRoster.value.copy(catalogLoading = false)
+        state.openFleet(empty)
+        state.openNewBot(empty, roster)
+        assertEquals(0, paired)
+        available = true
+        state.openFleet(empty)
+        state.openNewBot(empty, roster)
+        assertEquals(2, paired)
+    }
+
     @Test fun restoredFleetSelectionAlsoSelectsTheRoster() = runTest {
         val client = DeferredClient()
         val storage = InMemoryFleetKeyValueStore()

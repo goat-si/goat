@@ -10,7 +10,7 @@ import si.goat.mobile.ui.workspace.WorkspaceHeaderIconButton
 
 /** RN features/workspace/BotsTabScreen.tsx:763-774. */
 @Composable
-fun BotsTabHeaderTitle(machineName: String?, online: Int, total: Int, needsYou: Int, active: Boolean, onClick: () -> Unit) {
+fun BotsTabHeaderTitle(machineName: String?, online: Int, total: Int, needsYou: Int, active: Boolean, onClick: (() -> Unit)?) {
     MachinePill(machineName, online, total, needsYou, active, onClick)
 }
 

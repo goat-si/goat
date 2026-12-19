@@ -23,6 +23,7 @@ internal class BotsTabState(
     private val onOpenBot: (String?, String?) -> Unit,
     private val appIsActive: () -> Boolean,
     val canOpenBot: () -> Boolean = { true },
+    val canPair: () -> Boolean = { true },
 ) {
     private val fleet = FleetSelectionStore(storage)
     private val pins = BotsRosterController(storage)
@@ -59,7 +60,7 @@ internal class BotsTabState(
         }
     }
     fun openFleet(snapshot: WorkspaceSnapshot) {
-        if (snapshot.hosts.isEmpty()) onOpenPairing() else fleetSheetOpen = true
+        if (snapshot.hosts.isEmpty()) { if (canPair()) onOpenPairing() } else fleetSheetOpen = true
     }
     fun selectMachine(id: String?) {
         when (val result = rosterClient?.selectBotRosterMachine(id)) {
@@ -84,7 +85,7 @@ internal class BotsTabState(
     fun openNewBot(snapshot: WorkspaceSnapshot, roster: BotRosterSnapshot) {
         when (val action = newBotAction(snapshot.hosts.isEmpty() && (snapshot.isLoading || roster.catalogLoading), snapshot.hosts.isNotEmpty(), newBotUnavailable(roster))) {
             NewBotAction.NoOp -> Unit
-            NewBotAction.Pair -> onOpenPairing()
+            NewBotAction.Pair -> if (canPair()) onOpenPairing()
             is NewBotAction.Alert -> alert = BotsAlert.NewBot(roster)
             NewBotAction.OpenSheet -> { sheetRevision++; lastCreate = null; creating = false; sheetError = null; newBotOrigin = roster.environmentId; newBotOn = roster.environmentId }
         }

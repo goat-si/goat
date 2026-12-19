@@ -84,7 +84,8 @@ internal fun AdaptiveRailWorkspace(
                     val machines = snapshot.fleetMachines()
                     BotsTabHeaderTitle(machines.find { it.id == botsState.fleetState.selectedMachineId }?.label,
                         machines.count { it.status == si.goat.mobile.core.FleetStatus.ONLINE }, machines.size,
-                        machines.sumOf { it.waitingCount }, botsState.fleetState.selectedMachineId != null) { botsState.openFleet(snapshot) }
+                        machines.sumOf { it.waitingCount }, botsState.fleetState.selectedMachineId != null,
+                        if (machines.isEmpty() && !botsState.canPair()) null else { { botsState.openFleet(snapshot) } })
                 }} else null,
                 subRow = if (showTopCutoverAlert || workspaceNotice != null) {
                     {

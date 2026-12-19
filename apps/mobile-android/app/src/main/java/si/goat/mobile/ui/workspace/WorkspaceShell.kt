@@ -205,19 +205,21 @@ fun GoatWorkspaceApp(
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val botsState = remember(coreClient) { BotsTabState(coreClient,
-        FleetPreferences(context.getSharedPreferences("goat.fleet.ui", 0)), scope,
-        onOpenPairing = { navigator.openAddEnvironment() },
-        onOpenBot = { id, environment -> navigator.selectDetail(si.goat.mobile.navigation.GoatRoute.GoatBot(id, environment)) },
-        appIsActive = { lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
-        canOpenBot = { navigator.canOpen(si.goat.mobile.navigation.GoatRouteName.GoatBot) }) }
-    SideEffect { botsState.updateVisibility(selectedTab == WorkspaceTab.BOTS && navigation.stack.isEmpty()) }
-
-
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
     GoatNavigationHost(navigator = navigator, modifier = modifier) {
+        val botsNavigator = si.goat.mobile.navigation.LocalGoatNavigator.current
+        val botsState = remember(coreClient, botsNavigator) { BotsTabState(coreClient,
+            FleetPreferences(context.getSharedPreferences("goat.fleet.ui", 0)), scope,
+            onOpenPairing = { botsNavigator.openSettings(requireNotNull(si.goat.mobile.navigation.GoatRoute.settingsPageRoute(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew))) },
+            onOpenBot = { id, environment -> botsNavigator.selectDetail(si.goat.mobile.navigation.GoatRoute.GoatBot(id, environment)) },
+            appIsActive = { lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
+            canOpenBot = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.GoatBot) },
+            canPair = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.Settings) && botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew) }) }
+        SideEffect { botsState.updateVisibility(selectedTab == WorkspaceTab.BOTS && navigation.stack.isEmpty()) }
+
+
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -269,7 +271,7 @@ fun GoatWorkspaceApp(
                 cutoverState is CutoverMigrationState.Failed
 
             val headerTrailingAction: (@Composable () -> Unit)? = if (selectedTab == WorkspaceTab.BOTS) {
-                { BotsTabHeaderTrailing { botsState.openNewBot(snapshot, (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()) } }
+                if (snapshot.hosts.isEmpty() && !botsState.canPair()) null else { { BotsTabHeaderTrailing { botsState.openNewBot(snapshot, (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()) } } }
             } else buildHeaderTrailingAction(
                 selectedTab = selectedTab,
                 threadsGroupingMode = threadsState.groupingMode,
@@ -405,7 +407,8 @@ private fun CompactBottomBarWorkspace(
                     val machines = snapshot.fleetMachines()
                     BotsTabHeaderTitle(machines.find { it.id == botsState.fleetState.selectedMachineId }?.label,
                         machines.count { it.status == si.goat.mobile.core.FleetStatus.ONLINE }, machines.size,
-                        machines.sumOf { it.waitingCount }, botsState.fleetState.selectedMachineId != null) { botsState.openFleet(snapshot) }
+                        machines.sumOf { it.waitingCount }, botsState.fleetState.selectedMachineId != null,
+                        if (machines.isEmpty() && !botsState.canPair()) null else { { botsState.openFleet(snapshot) } })
                 }} else null,
                 subRow = if (showTopCutoverAlert || workspaceNotice != null) {
                     {
@@ -514,7 +517,7 @@ internal fun TabContentHost(
             BotsScreen(
             coreClient = coreClient,
             state = botsState,
-            onOpenPairing = onOpenPairing,
+            onOpenPairing = if (botsState.canPair()) ({ navigator.openSettings(requireNotNull(si.goat.mobile.navigation.GoatRoute.settingsPageRoute(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew))) }) else null,
             onManageMachines = manage,
         )
         }

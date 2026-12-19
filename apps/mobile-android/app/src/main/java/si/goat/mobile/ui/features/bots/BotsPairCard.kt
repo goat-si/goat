@@ -27,7 +27,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 
 /** RN features/workspace/BotsTabScreen.tsx:919-948. */
 @Composable
-internal fun BotsPairCard(onOpenPairing: () -> Unit, modifier: Modifier = Modifier) {
+internal fun BotsPairCard(onOpenPairing: (() -> Unit)?, modifier: Modifier = Modifier) {
     val scanDescription = stringResource(R.string.bot_roster_scan_a11y)
     GoatRosterInsetCard(modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -39,7 +39,7 @@ internal fun BotsPairCard(onOpenPairing: () -> Unit, modifier: Modifier = Modifi
                 }
             }
             Text(stringResource(R.string.bot_roster_pair_detail), fontSize = 14.sp, lineHeight = 20.sp, color = GoatTheme.colors.foregroundMuted)
-            Button(onClick = onOpenPairing, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { contentDescription = scanDescription }) {
+            if (onOpenPairing != null) Button(onClick = onOpenPairing, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { contentDescription = scanDescription }) {
                 Icon(Icons.Outlined.QrCodeScanner, null, modifier = Modifier.padding(end = 8.dp))
                 Text(stringResource(R.string.bot_roster_scan))
             }

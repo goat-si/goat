@@ -3,6 +3,7 @@ package si.goat.mobile.contactsheet
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -29,6 +30,16 @@ class BotsHeaderTest {
         ui.click("Pair machine")
         ui.click("New bot")
         assertEquals(listOf("machine", "new"), actions)
+        controller.pause().stop().destroy()
+    }
+    @Test fun unregisteredPairingHasNoPillTapTarget() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        controller.get().setContent { GoatNativeTheme {
+            BotsTabHeaderTitle(null, 0, 0, 0, false, onClick = null)
+        } }
+        val ui = ComposeWindowDriver()
+        ui.settle()
+        assertFalse(ui.describeClickables().contains("Pair machine"))
         controller.pause().stop().destroy()
     }
 }

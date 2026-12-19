@@ -28,7 +28,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 
 /** RN features/workspace/BotsTabScreen.tsx:780-976. */
 @Composable
-internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenPairing: () -> Unit,
+internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenPairing: (() -> Unit)?,
     onManageMachines: (() -> Unit)?, modifier: Modifier = Modifier) {
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val rosterClient = coreClient as? GoatBotRosterClient
