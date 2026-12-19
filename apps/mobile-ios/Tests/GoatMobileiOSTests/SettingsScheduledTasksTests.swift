@@ -51,4 +51,35 @@ struct SettingsScheduledTasksTests {
         #expect(text.hasPrefix("Weekdays at "))
         #expect(text.hasSuffix(" PST"))
     }
+
+    @Test @MainActor func permissionGatesAndWebhookPreventActions() async {
+        var calls: [String] = []
+        let task = GoatScheduledTask(id: "hook", projectID: "p", title: "Hook", enabled: true, schedule: .webhook)
+        let target = SettingsScheduledTasksTarget(id: "env", label: "Studio")
+        let model = SettingsScheduledTasksModel(targets: [target], hasAvailableTargets: true,
+            load: { _ in GoatScheduledTasksResult(tasks: [task], timeZone: nil, canToggle: false, canRunNow: true) },
+            setEnabled: { _, _, _ in calls.append("toggle") }, runNow: { _, _ in calls.append("run") })
+        await model.refresh(target)
+        await model.setEnabled(false, target: target, task: task)
+        await model.runNow(target: target, task: task)
+        #expect(calls.isEmpty)
+    }
+
+    @Test @MainActor func actionsUseTargetAndReportErrors() async {
+        struct Failure: LocalizedError { var errorDescription: String? { "offline" } }
+        var calls: [String] = []
+        let task = GoatScheduledTask(id: "task", projectID: "p", title: "Check", enabled: true,
+                                     schedule: .interval(everyMilliseconds: 60_000))
+        let target = SettingsScheduledTasksTarget(id: "env", label: "Studio")
+        let model = SettingsScheduledTasksModel(targets: [target], hasAvailableTargets: true,
+            load: { _ in GoatScheduledTasksResult(tasks: [task], timeZone: nil, canToggle: true, canRunNow: true) },
+            setEnabled: { env, id, enabled in calls.append("\(env):\(id):\(enabled)"); throw Failure() },
+            runNow: { env, id in calls.append("\(env):\(id)"); throw Failure() })
+        await model.refresh(target)
+        await model.setEnabled(false, target: target, task: task)
+        #expect(model.actionError(target, task) == "Could not pause routine: offline")
+        await model.runNow(target: target, task: task)
+        #expect(model.actionError(target, task) == "Could not start routine: offline")
+        #expect(calls == ["env:task:false", "env:task"])
+    }
 }
