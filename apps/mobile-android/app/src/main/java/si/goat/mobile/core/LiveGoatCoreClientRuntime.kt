@@ -192,11 +192,15 @@ internal class LiveGoatCoreClientRuntime(
         }
         val fallbackRelays = runCatching { bridge.compiledRelays() }
             .getOrDefault(penChannel.compiledDefaultRelays())
-        workspaceFlow.update {
-            it.copy(
-                connectionState = CoreConnectionState.Connecting(host.label),
-                activeEnvironmentName = host.label,
-            )
+        // Only the active machine drives the header; dialing another paired machine must not relabel it.
+        val active = activeEnvironmentId
+        if (active == null || active == host.environmentId) {
+            workspaceFlow.update {
+                it.copy(
+                    connectionState = CoreConnectionState.Connecting(host.label),
+                    activeEnvironmentName = host.label,
+                )
+            }
         }
         try {
             bridge.openManagedSocket(
