@@ -470,13 +470,17 @@ pub async fn registered(
             return Ok(());
         }
     }
+    let repo_is_verified_managed_bare = ctx.managed_repos_root.as_deref().is_some_and(|root| {
+        super::managed_repo::is_verified_managed_bare_repo_under_repos_root(root, repo)
+    });
     for record in &ctx.managed_records {
         let main_git = super::managed_repo::git_for_verified_repos_root(
             git,
             ctx.managed_repos_root.as_deref(),
             &record.main_checkout,
         );
-        if (super::managed_record::owns(record, repo) || real(&record.main_checkout) == real(repo))
+        if (super::managed_record::owns(record, repo)
+            || (repo_is_verified_managed_bare && real(&record.main_checkout) == real(repo)))
             && repository_of(&main_git, &record.main_checkout)
                 .await
                 .as_ref()
