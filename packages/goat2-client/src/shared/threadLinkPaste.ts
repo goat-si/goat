@@ -38,13 +38,20 @@ export interface ThreadLinkMatch {
 
 /** NextIndex for a character predicate, built once and reused by every failed scanner candidate. */
 class NextClassIndex {
+  private readonly text: string;
+  private readonly excluded: (char: string) => boolean;
+  private readonly meter: LinearScanMeter | undefined;
   private table: Int32Array | undefined;
 
   constructor(
-    private readonly text: string,
-    private readonly excluded: (char: string) => boolean,
-    private readonly meter: LinearScanMeter | undefined,
-  ) {}
+    text: string,
+    excluded: (char: string) => boolean,
+    meter: LinearScanMeter | undefined,
+  ) {
+    this.text = text;
+    this.excluded = excluded;
+    this.meter = meter;
+  }
 
   next(from: number): number {
     if (from >= this.text.length) return -1;
