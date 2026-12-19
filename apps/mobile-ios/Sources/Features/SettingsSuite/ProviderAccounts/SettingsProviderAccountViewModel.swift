@@ -34,23 +34,23 @@ final class SettingsProviderAccountViewModel {
     private(set) var authError: String?
     private(set) var pending = false
     private(set) var state: SettingsProviderAuthState?
-    private(set) var signedInOverride: Bool?
     private var permissionOverride: Bool?
     private var removePermissionOverride: Bool?
     var values: [String: String] = [:]
     @ObservationIgnored private let auth: any SettingsProviderAuthServing
     @ObservationIgnored private let canManage: @MainActor () -> Bool
     @ObservationIgnored private let canRemoveMethod: @MainActor () -> Bool
+    @ObservationIgnored private let onChange: @MainActor () async -> Void
     init(environmentID: String, instanceID: String, auth: any SettingsProviderAuthServing,
-         canManage: @escaping @MainActor () -> Bool, canRemoveMethod: @escaping @MainActor () -> Bool = { false }) {
-        self.environmentID = environmentID; self.instanceID = instanceID; self.auth = auth; self.canManage = canManage; self.canRemoveMethod = canRemoveMethod
+         canManage: @escaping @MainActor () -> Bool, canRemoveMethod: @escaping @MainActor () -> Bool = { false },
+         onChange: @escaping @MainActor () async -> Void = {}) {
+        self.environmentID = environmentID; self.instanceID = instanceID; self.auth = auth; self.canManage = canManage; self.canRemoveMethod = canRemoveMethod; self.onChange = onChange
     }
-    func syncProviderStatus() { signedInOverride = nil }
     func updatePermission(_ allowed: Bool, canRemove: Bool) { permissionOverride = allowed; removePermissionOverride = canRemove }
-    private var permitted: Bool { canManage() && (permissionOverride ?? true) }
+    private var permitted: Bool { permissionOverride ?? canManage() }
     var active: Bool { SettingsProviderAuthPresentation.isActive(state?.phase) }
     func signedIn(status: String) -> Bool {
-        signedInOverride ?? SettingsProviderAuthPresentation.isSignedIn(status: status, phase: state?.phase)
+        SettingsProviderAuthPresentation.isSignedIn(status: status, phase: state?.phase)
     }
     func watch() async {
         do {
@@ -65,13 +65,12 @@ final class SettingsProviderAccountViewModel {
         if state?.flowID != next.flowID || state?.interaction?.id != next.interaction?.id { values = [:] }
         authError = nil
         state = next
-        if next.phase == "succeeded" { signedInOverride = true }
     }
     private func run(_ operation: () async throws -> SettingsProviderAuthState) async -> Bool {
         guard !pending, permitted else { return false }
         pending = true; errorMessage = nil
         defer { pending = false }
-        do { update(try await operation()); return true }
+        do { update(try await operation()); await onChange(); return true }
         catch { errorMessage = SettingsHostErrorText.message(error); return false }
     }
     func chooseSignIn() async {
@@ -102,7 +101,7 @@ final class SettingsProviderAccountViewModel {
         _ = await run { try await auth.cancel(environmentID: environmentID, instanceID: instanceID, flowID: flowID) }
     }
     func removeMethod(_ methodID: String) async {
-        guard !active, canRemoveMethod(), removePermissionOverride != false, state?.methods?.contains(where: { $0.id == methodID && $0.canRemove }) == true else { return }
+        guard !active, (removePermissionOverride ?? canRemoveMethod()), state?.methods?.contains(where: { $0.id == methodID && $0.canRemove }) == true else { return }
         _ = await run { try await auth.removeMethod(environmentID: environmentID, instanceID: instanceID, methodID: methodID) }
     }
     func requestSignOut() {
@@ -114,7 +113,7 @@ final class SettingsProviderAccountViewModel {
         guard signOutConfirmationPresented, !pending, permitted else { return }
         signOutConfirmationPresented = false; pending = true; errorMessage = nil
         defer { pending = false }
-        do { try await auth.logout(environmentID: environmentID, instanceID: instanceID); signedInOverride = false }
+        do { try await auth.logout(environmentID: environmentID, instanceID: instanceID); await onChange() }
         catch { errorMessage = SettingsHostErrorText.message(error) }
     }
 }

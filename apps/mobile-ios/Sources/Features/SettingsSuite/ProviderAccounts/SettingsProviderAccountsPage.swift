@@ -12,44 +12,44 @@ struct SettingsProviderAccountsPage: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-        List {
-            if model.environmentMissing {
-                Section { state("Machine not connected", "Connect this environment to finish provider setup.") }
-            }
-            if model.orderedIDs.isEmpty {
-                Section { state("No connected environment", "Select a connected environment.") }
-            }
-            if model.loading && model.environments.isEmpty { Section { ProgressView() } }
-            if let error = model.errorMessage {
-                Section { Text(error).foregroundStyle(palette.danger.color); Button("Try again") { Task { await model.load() } } }
-            }
-            ForEach(model.environments) { environment in
-                Section(environment.label) {
-                    if !environment.canManageProviders {
-                        VStack(alignment: .leading) {
-                            Text("Limited permissions")
-                            Text("This session can view \(environment.label)'s providers but can't change their settings.")
-                                .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+            List {
+                if model.environmentMissing {
+                    Section { state("Machine not connected", "Connect this environment to finish provider setup.") }
+                }
+                if model.orderedIDs.isEmpty {
+                    Section { state("No connected environment", "Select a connected environment.") }
+                }
+                if model.loading && model.environments.isEmpty { Section { ProgressView() } }
+                if let error = model.errorMessage {
+                    Section { Text(error).foregroundStyle(palette.danger.color); Button("Try again") { Task { await model.load() } } }
+                }
+                ForEach(model.environments) { environment in
+                    Section(environment.label) {
+                        if !environment.canManageProviders {
+                            VStack(alignment: .leading) {
+                                Text("Limited permissions")
+                                Text("This session can view \(environment.label)'s providers but can't change their settings.")
+                                    .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                            }
+                        } else {
+                            environmentContent(environment)
                         }
-                    } else {
-                        environmentContent(environment)
-                    }
-                }.id(environment.id)
+                    }.listRowBackground(palette.groupedCard.color).id(environment.id)
+                }
             }
-        }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .scrollContentBackground(.hidden)
-        .background(palette.screen.color)
-        .navigationTitle(SettingsRouteName.settingsProviderAccounts.title)
-        .refreshable { await model.load() }
-        .task {
-            await model.load()
-            await Task.yield()
-            if let requested = model.requested { proxy.scrollTo(requested, anchor: .top) }
-        }
+            #if os(iOS)
+            .listStyle(.insetGrouped)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .scrollContentBackground(.hidden)
+            .background(palette.screen.color)
+            .navigationTitle(SettingsRouteName.settingsProviderAccounts.title)
+            .refreshable { await model.load() }
+            .task {
+                await model.load()
+                await Task.yield()
+                if let requested = model.requested { proxy.scrollTo(requested, anchor: .top) }
+            }
         }
     }
     private func state(_ title: String, _ detail: String) -> some View {
@@ -75,7 +75,7 @@ struct SettingsProviderAccountsPage: View {
         ForEach(selected) { provider in
             VStack(alignment: .leading, spacing: 12) {
                 if provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) {
-                    SettingsProviderAccountAuthView(environment: environment, provider: provider, client: client)
+                    SettingsProviderAccountAuthView(environment: environment, provider: provider, client: client, onChange: { await model.load() })
                 }
                 if provider.driver == "claudeAgent" {
                     SettingsClaudeAccountControls(environment: environment, provider: provider, client: client, onChange: { await model.load() })
@@ -86,7 +86,9 @@ struct SettingsProviderAccountsPage: View {
                 }
             }
             .buttonStyle(.settingsRowAction)
+            .listRowBackground(selection.highlighted?.instanceID == provider.instanceID ? palette.rowSelected.color : palette.groupedCard.color)
             .accessibilityValue(selection.highlighted?.instanceID == provider.instanceID ? "Requested provider setup" : "")
+            .accessibilityAddTraits(selection.highlighted?.instanceID == provider.instanceID ? .isSelected : [])
         }
         SettingsAddClaudeAccount(environment: environment, client: client, onChange: { await model.load() })
         if selected.isEmpty && !applies {

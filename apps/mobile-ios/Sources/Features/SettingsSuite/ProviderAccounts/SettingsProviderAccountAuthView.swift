@@ -10,22 +10,23 @@ struct SettingsProviderAccountAuthView: View {
     let provider: SettingsProviderAccount
 
     @MainActor
-    init(environment: SettingsProviderEnvironment, provider: SettingsProviderAccount, client: any GoatCoreClientProtocol) {
+    init(environment: SettingsProviderEnvironment, provider: SettingsProviderAccount, client: any GoatCoreClientProtocol,
+         onChange: @escaping @MainActor () async -> Void) {
         self.environment = environment; self.provider = provider
         _model = State(initialValue: SettingsProviderAccountViewModel(
             environmentID: environment.id, instanceID: provider.instanceID,
             auth: SettingsProviderAuthClient(client: client), canManage: { environment.canManageProviders },
-            canRemoveMethod: { environment.canRemoveAuthMethod }
+            canRemoveMethod: { environment.canRemoveAuthMethod }, onChange: onChange
         ))
     }
     private var signedIn: Bool { model.signedIn(status: provider.authStatus) }
-    private var signInURL: URL? {
-        let url: URL?
+    private var signInURL: String? {
+        let url: String?
         switch model.state?.interaction {
         case let .browser(_, value, _, _), let .deviceCode(_, value, _): url = value
         default: url = model.state?.authorizationURL
         }
-        return url.flatMap { SettingsProviderSignInURL.parse($0.absoluteString) }
+        return url
     }
     private var needsExternalSetup: Bool {
         !model.active && !signedIn && (provider.canAuthenticate == false ||
@@ -58,19 +59,23 @@ struct SettingsProviderAccountAuthView: View {
                 }
                 Button("Cancel") { model.cancelChoosingMethod() }
             }
-            if let url = signInURL {
+            if let rawURL = signInURL {
                 Button("Open sign-in page", systemImage: "globe") {
                     Task {
                         if case let .browser(_, _, consent, _) = model.state?.interaction, consent {
                             guard await model.respond(.browserAccept) else { return }
                         }
+                        guard let url = SettingsProviderSignInURL.parse(rawURL) else { model.reportError("Could not open the sign-in page."); return }
                         if !(await SettingsSystemLinks.open(url)) { model.reportError("Could not open the sign-in page.") }
                     }
                 }.disabled(disabled)
             }
-            if needsExternalSetup, let url = provider.documentationURL.flatMap({ SettingsProviderSignInURL.parse($0.absoluteString) }) {
+            if needsExternalSetup, let rawURL = provider.documentationURL {
                 Button("Open docs", systemImage: "globe") {
-                    Task { if !(await SettingsSystemLinks.open(url)) { model.reportError("Could not open the provider docs.") } }
+                    Task {
+                        guard let url = SettingsProviderSignInURL.parse(rawURL) else { model.reportError("Could not open the provider docs."); return }
+                        if !(await SettingsSystemLinks.open(url)) { model.reportError("Could not open the provider docs.") }
+                    }
                 }
             } else if model.active, model.state?.flowID != nil {
                 Button("Cancel sign-in", systemImage: "xmark") { Task { await model.cancelSignIn() } }.disabled(disabled)
@@ -95,9 +100,9 @@ struct SettingsProviderAccountAuthView: View {
         }
         .buttonStyle(.settingsRowAction)
         .onChange(of: environment) { _, updated in model.updatePermission(updated.canManageProviders, canRemove: updated.canRemoveAuthMethod) }
-        .onChange(of: provider.authStatus) { _, _ in model.syncProviderStatus() }
+        .onChange(of: provider.email) { _, _ in revealed = false }
         .task { await model.watch() }
-        .confirmationDialog("Sign out?", isPresented: $showsSignOutDialog, titleVisibility: .visible) {
+        .alert("Sign out?", isPresented: $showsSignOutDialog) {
             Button("Sign out", role: .destructive) { Task { await model.confirmSignOut() } }
             Button("Cancel", role: .cancel) { model.cancelSignOut() }
         } message: { Text("Running threads sharing this sign-in on \(environment.label) will stop. Thread history is kept.") }
@@ -106,22 +111,25 @@ struct SettingsProviderAccountAuthView: View {
         switch model.state?.interaction {
         case let .deviceCode(_, _, code): Text("Enter code \(code) on the sign-in page.").textSelection(.enabled)
         case let .terminal(_, output):
-            Text(output.replacingOccurrences(of: "\u{1B}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression))
-                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            ScrollView(.vertical) {
+                Text(output.replacingOccurrences(of: "\u{1B}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression))
+                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 256)
             if model.active {
-                SecureField("Terminal response", text: value("input", limit: 4_095))
+                SecureField("Terminal response", text: value("input", limit: 4_095)).providerUncorrectedInput()
                 Button("Send response", systemImage: "arrow.up") { Task { _ = await model.respond(.terminal("\(model.values["input"] ?? "")\r")) } }.disabled(disabled)
             }
         case let .credentials(_, fields):
             ForEach(fields) { field in
-                if field.secret { SecureField(field.label, text: value(field.name)) }
-                else { TextField(field.label, text: value(field.name)) }
+                if field.secret { SecureField(field.label, text: value(field.name)).providerUncorrectedInput() }
+                else { TextField(field.label, text: value(field.name)).providerUncorrectedInput() }
             }
             Button("Connect", systemImage: "person.crop.circle") { Task { _ = await model.respond(.credentials(model.values)) } }.disabled(disabled)
         default: EmptyView()
         }
         if signInURL != nil && acceptsCallback {
-            TextField("Final localhost URL", text: value("callback"))
+            TextField("Final localhost URL", text: value("callback")).providerUncorrectedInput()
             Button("Continue", systemImage: "arrow.right") { Task { await model.complete(callback: model.values["callback"] ?? "") } }
                 .disabled(disabled || (model.values["callback"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -132,5 +140,16 @@ struct SettingsProviderAccountAuthView: View {
     }
     private func value(_ name: String, limit: Int = 16_384) -> Binding<String> {
         Binding(get: { model.values[name] ?? "" }, set: { model.values[name] = String($0.prefix(limit)) })
+    }
+}
+
+/// RN provider sign-in inputs do not capitalize or autocorrect host-provided values.
+extension View {
+    @ViewBuilder func providerUncorrectedInput() -> some View {
+        #if os(iOS)
+        self.textInputAutocapitalization(.never).autocorrectionDisabled()
+        #else
+        self.autocorrectionDisabled()
+        #endif
     }
 }

@@ -12,7 +12,7 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public let email: String?
     public let canLogout: Bool?
     public let canAuthenticate: Bool?
-    public let documentationURL: URL?
+    public let documentationURL: String?
     public var modelRoute: String?
     public let routeState: String?
     public let routeHomeLabel: String?
@@ -21,7 +21,7 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public var id: String { instanceID }
     public init(instanceID: String, driver: String, displayName: String?, enabled: Bool, installed: Bool,
                 authStatus: String, authType: String?, email: String?, canLogout: Bool?, canAuthenticate: Bool?,
-                documentationURL: URL?, modelRoute: String?, routeState: String? = nil, routeHomeLabel: String? = nil,
+                documentationURL: String?, modelRoute: String?, routeState: String? = nil, routeHomeLabel: String? = nil,
                 routeReason: String? = nil, routeEndpoint: String? = nil) {
         self.instanceID = instanceID; self.driver = driver; self.displayName = displayName
         self.enabled = enabled; self.installed = installed; self.authStatus = authStatus; self.authType = authType
@@ -51,8 +51,8 @@ public struct SettingsProviderCredentialField: Identifiable, Equatable, Sendable
     }
 }
 public enum SettingsProviderAuthInteraction: Equatable, Sendable {
-    case browser(id: String, url: URL, requiresConsent: Bool, acceptsCallback: Bool)
-    case deviceCode(id: String, url: URL, userCode: String)
+    case browser(id: String, url: String, requiresConsent: Bool, acceptsCallback: Bool)
+    case deviceCode(id: String, url: String, userCode: String)
     case terminal(id: String, output: String)
     case credentials(id: String, fields: [SettingsProviderCredentialField])
     public var id: String {
@@ -64,11 +64,11 @@ public enum SettingsProviderAuthInteraction: Equatable, Sendable {
 public struct SettingsProviderAuthState: Equatable, Sendable {
     public let phase: String
     public let flowID: String?
-    public let authorizationURL: URL?
+    public let authorizationURL: String?
     public let message: String?
     public let methods: [SettingsProviderAuthMethod]?
     public let interaction: SettingsProviderAuthInteraction?
-    public init(phase: String, flowID: String?, authorizationURL: URL?, message: String?,
+    public init(phase: String, flowID: String?, authorizationURL: String?, message: String?,
                 methods: [SettingsProviderAuthMethod]?, interaction: SettingsProviderAuthInteraction?) {
         self.phase = phase; self.flowID = flowID; self.authorizationURL = authorizationURL
         self.message = message; self.methods = methods; self.interaction = interaction

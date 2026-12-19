@@ -101,7 +101,7 @@ struct SettingsProviderHomeControls: View {
                     Text("Codex on \(environment.label) will send model requests through OpenCodex Home and use its accounts and shared quota. If Home is unavailable, this instance stops working instead of switching accounts.")
                 }
             }
-            .confirmationDialog("Home authentication", isPresented: $authChoice, titleVisibility: .visible) {
+            .alert("Home authentication", isPresented: $authChoice) {
                 Button("None") { Task { await model.change(["opencodexAuth": .string("none")]) } }
                 if !managed { Button("OpenAI") { Task { await model.change(["opencodexAuth": .string("openai")]) } } }
                 Button("Cancel", role: .cancel) {}

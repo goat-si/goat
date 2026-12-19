@@ -16,8 +16,8 @@ struct SettingsClaudeAccountControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if model.opened != nil {
-                TextField("Account name", text: $model.name).disabled(model.pending)
-                TextField("Claude config folder", text: $model.directory).disabled(model.pending)
+                TextField("Account name", text: $model.name).autocorrectionDisabled().disabled(model.pending)
+                TextField("Claude config folder", text: $model.directory).providerUncorrectedInput().disabled(model.pending)
                 HStack {
                     Button("Cancel") { model.cancelEditing() }.disabled(model.pending)
                     Button("Save") { Task { await model.saveEdit() } }.disabled(!model.enabled)
@@ -36,7 +36,7 @@ struct SettingsClaudeAccountControls: View {
         }
         .buttonStyle(.settingsRowAction)
         .onChange(of: environment) { _, updated in model.updateEnvironment(updated) }
-        .confirmationDialog("Remove \(provider.displayName ?? "Claude account")?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
+        .alert("Remove \(provider.displayName ?? "Claude account")?", isPresented: $confirmsRemoval) {
             Button("Remove", role: .destructive) { Task { await model.confirmRemoval() } }
             Button("Cancel", role: .cancel) { model.cancelRemoval() }
         } message: { Text("The config folder and its sign-in stay on the environment.") }
@@ -59,8 +59,8 @@ struct SettingsAddClaudeAccount: View {
             if model.adding {
                 Text("Enter a Claude config folder on \(environment.label) that is already signed in.")
                     .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
-                TextField("Name, e.g. Work", text: $model.name).accessibilityLabel("Account name").disabled(model.pending)
-                TextField("Config folder, e.g. ~/.claude-work", text: $model.directory).accessibilityLabel("Claude config folder").disabled(model.pending)
+                TextField("Name, e.g. Work", text: $model.name).autocorrectionDisabled().accessibilityLabel("Account name").disabled(model.pending)
+                TextField("Config folder, e.g. ~/.claude-work", text: $model.directory).providerUncorrectedInput().accessibilityLabel("Claude config folder").disabled(model.pending)
                 if let error = model.errorMessage { Text(error).foregroundStyle(palette.danger.color) }
                 HStack {
                     Button("Cancel") { model.adding = false }.disabled(model.pending)
