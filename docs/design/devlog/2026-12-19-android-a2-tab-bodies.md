@@ -165,3 +165,10 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   634 tests each (0 failed, 1 existing opt-in Wave 12G render skipped), Debug assembly, and 9
   selected headless tests; all 18 rendered Bots images were inspected.
   NOT RUN: the final merged head's full suites, assembly, discipline check and captures.
+- 2026-12-19: after merging the pairing trunk, the full Gradle command passed Debug and Release
+  with 689 tests each (0 failures, 1 existing opt-in Wave 12G render skipped), plus Debug assembly.
+  The isolated headless task passed 11 selected tests, including the Bots, adaptive workspace,
+  demo walk and pairing captures. All 18 Bots captures were inspected. The visual pass found the
+  shared fleet sheet still used stock filter and field shapes, so its shared controls were replaced
+  with concentric search, pill and row components; the focused fleet and Bots captures passed.
+  NOT RUN: the final shared-control head's full suites, discipline check and final capture inspection.

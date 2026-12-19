@@ -52,7 +52,8 @@ fun FleetSwitcherSheet(
     fun close() { query = ""; filter = FleetFilter.ALL; onClose() }
     val list = buildFleetSwitcherListItems(machines, query, filter, pinnedIds, recentIds, allowAllOption, preserveOrder)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = ::close, sheetState = sheetState, containerColor = colors.screen) {
+    ModalBottomSheet(onDismissRequest = ::close, sheetState = sheetState, containerColor = colors.screen,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
     if (confirmHub && standby != null && currentHub != null) {
         val note = if (laptopPattern.containsMatchIn(standby.label)) "\n\n" + stringResource(R.string.fleet_hub_laptop) else ""
         AlertDialog(onDismissRequest = { confirmHub = false }, title = { Text(stringResource(R.string.fleet_hub_question, standby.label)) },
@@ -61,10 +62,11 @@ fun FleetSwitcherSheet(
             dismissButton = { TextButton(onClick = { confirmHub = false }) { Text(stringResource(R.string.fleet_cancel)) } })
     }
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.fleet_machines), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 Text("${counts.online}/${counts.total}", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                IconButton(onClick = ::close) { Icon(Icons.Outlined.Close, stringResource(R.string.fleet_close)) }
+                IconButton(onClick = ::close, modifier = Modifier.size(44.dp).clip(CircleShape).background(colors.groupedCard)) { Icon(Icons.Outlined.Close, stringResource(R.string.fleet_close), Modifier.size(16.dp), tint = colors.foreground) }
             }
             if (standby != null && currentHub != null) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(MaterialTheme.shapes.medium).background(colors.groupedCard).padding(12.dp)) {
@@ -73,14 +75,11 @@ fun FleetSwitcherSheet(
                     TextButton(onClick = { confirmHub = true }) { Text(stringResource(R.string.fleet_hub_set, standby.label)) }
                 }
             }
-            OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                placeholder = { Text(stringResource(R.string.fleet_search)) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { contentDescription = searchLabel },
-                trailingIcon = if (query.isNotEmpty()) { { IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, stringResource(R.string.fleet_clear)) } } } else null)
+            FleetSearchField(query, { query = it }, searchLabel, stringResource(R.string.fleet_clear))
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(Triple(FleetFilter.ALL, stringResource(R.string.fleet_all), counts.total), Triple(FleetFilter.NEEDS_YOU, stringResource(R.string.fleet_needs), counts.needsYou),
                     Triple(FleetFilter.ONLINE, stringResource(R.string.fleet_online), counts.online), Triple(FleetFilter.OFFLINE, stringResource(R.string.fleet_offline), counts.offline)).forEach { (value, label, count) ->
-                    FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text("$label $count") })
+                    FleetFilterPill(label = label, count = count, active = filter == value, onClick = { filter = value })
                 }
             }
             if (list.isEmpty()) {
@@ -95,30 +94,28 @@ fun FleetSwitcherSheet(
                             Text(when (item.name) { "pinned" -> stringResource(R.string.fleet_pinned); "recent" -> stringResource(R.string.fleet_recent); else -> stringResource(R.string.fleet_all_machines) }, style = MaterialTheme.typography.labelSmall, color = colors.foregroundMuted)
                             Text("${item.count}", style = MaterialTheme.typography.labelSmall, color = colors.foregroundMuted)
                         }
-                        is FleetListItem.AllMachines -> ListItem(headlineContent = { Text(stringResource(R.string.fleet_all_machines)) }, supportingContent = { Text(stringResource(R.string.fleet_online_count, item.counts.online, item.counts.total)) },
-                            leadingContent = { Box(Modifier.size(10.dp).clip(CircleShape).background(colors.statusOnline)) },
-                            colors = ListItemDefaults.colors(containerColor = if (selectedId == null) colors.secondarySurface else colors.screen),
-                            modifier = Modifier.clickable(role = Role.Button) { onSelect(null); close() }.semantics { selected = selectedId == null })
+                        is FleetListItem.AllMachines -> FleetMachineRow(
+                            label = stringResource(R.string.fleet_all_machines),
+                            meta = stringResource(R.string.fleet_online_count, item.counts.online, item.counts.total),
+                            dot = colors.statusOnline, isSelected = selectedId == null,
+                            onSelect = { onSelect(null); close() })
                         is FleetListItem.Machine -> {
                             val machine = item.machine
                             val status = when (machine.status) { FleetStatus.ONLINE -> stringResource(R.string.fleet_online); FleetStatus.CONNECTING -> stringResource(R.string.fleet_connecting); FleetStatus.SLEEPING -> stringResource(R.string.fleet_sleeping); FleetStatus.OFFLINE -> stringResource(R.string.fleet_offline); FleetStatus.SWITCHED_OFF -> stringResource(R.string.fleet_switched_off); FleetStatus.ERROR -> stringResource(R.string.fleet_error) }
                             val meta = when { machine.waitingCount > 0 -> stringResource(R.string.fleet_needs_count, machine.waitingCount); machine.runningCount > 0 -> stringResource(R.string.fleet_working_count, status, machine.runningCount); else -> status }
                             val dot = when { machine.waitingCount > 0 || machine.status == FleetStatus.CONNECTING -> colors.attention; machine.status == FleetStatus.ONLINE -> colors.statusOnline; machine.status == FleetStatus.ERROR -> colors.danger; else -> colors.foregroundMuted }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                ListItem(modifier = Modifier.weight(1f).clickable(role = Role.Button) { onSelect(machine.id); close() }.semantics(mergeDescendants = true) { contentDescription = "${machine.label}, $meta"; selected = selectedId == machine.id },
-                                    colors = ListItemDefaults.colors(containerColor = if (selectedId == machine.id) colors.secondarySurface else colors.screen),
-                                    leadingContent = { Box(Modifier.size(10.dp).clip(CircleShape).background(dot)) },
-                                    headlineContent = { Text(if (machines.size >= 2 && machine.id == hubId) "${machine.label}  ${stringResource(R.string.fleet_hub)}" else machine.label) }, supportingContent = { Text(meta) })
-                                if (onTogglePin != null) IconButton(onClick = { onTogglePin(machine.id) }, modifier = Modifier.semantics { selected = item.pinned }) {
-                                    Icon(Icons.Outlined.PushPin, if (item.pinned) stringResource(R.string.fleet_unpin, machine.label) else stringResource(R.string.fleet_pin, machine.label), tint = if (item.pinned) colors.foreground else colors.foregroundMuted)
-                                }
-                            }
+                            val label = if (machines.size >= 2 && machine.id == hubId) "${machine.label}  ${stringResource(R.string.fleet_hub)}" else machine.label
+                            FleetMachineRow(label, meta, dot, selectedId == machine.id,
+                                onSelect = { onSelect(machine.id); close() }, pinned = item.pinned,
+                                pinLabel = if (onTogglePin == null) null else if (item.pinned) stringResource(R.string.fleet_unpin, machine.label) else stringResource(R.string.fleet_pin, machine.label),
+                                onTogglePin = onTogglePin?.let { toggle -> { toggle(machine.id) } })
                         }
                     }
                 }
             }
             HorizontalDivider()
-            Button(onClick = { close(); onPair() }, modifier = Modifier.fillMaxWidth().padding(8.dp)) { Text(stringResource(R.string.fleet_pair)) }
+            Button(onClick = { close(); onPair() }, modifier = Modifier.fillMaxWidth().padding(8.dp), shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary)) { Text(stringResource(R.string.fleet_pair)) }
         }
     }
 }
