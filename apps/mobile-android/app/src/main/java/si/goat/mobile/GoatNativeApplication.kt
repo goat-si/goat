@@ -240,6 +240,7 @@ class GoatNativeApplication : Application() {
                 val client = LiveGoatCoreClient(
                     penChannel = channel,
                     bridge = bridgeFactory(),
+                    alertContext = this,
                     secretStore = secretStore,
                     ioDispatcher = ioDispatcher,
                 )
@@ -304,6 +305,7 @@ class GoatNativeApplication : Application() {
             val client = LiveGoatCoreClient(
                 penChannel = channel,
                 bridge = bridge,
+                alertContext = this,
                 secretStore = secretStore,
                 ioDispatcher = Dispatchers.IO,
                 preferencesStore = preferencesStore,

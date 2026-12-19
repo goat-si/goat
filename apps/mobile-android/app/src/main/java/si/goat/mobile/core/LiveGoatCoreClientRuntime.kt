@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 internal class LiveGoatCoreClientRuntime(
     private val penChannel: PenChannel,
+    private val onAlertFrame: (String, String) -> Unit = { _, _ -> },
     val bridge: NativeClientBridge,
     val workspaceFlow: MutableStateFlow<WorkspaceSnapshot>,
     val pairingFlow: MutableStateFlow<PairingState>,
@@ -101,6 +102,7 @@ internal class LiveGoatCoreClientRuntime(
     init {
         bridge.setInboundFrameListener { envId, socketId, rawJson ->
             if (isCurrentOrPendingSocket(envId, socketId)) {
+                onAlertFrame(envId, rawJson)
                 frames.handleInboundFrame(envId, socketId, rawJson)
             }
         }

@@ -34,6 +34,7 @@ class LiveGoatCoreClient(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val preferencesStore: AppPreferencesStore? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val alertContext: android.content.Context? = null,
 ) : GoatCoreClient, GoatLifecycleParticipant, GoatMemoryTrimParticipant {
 
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
@@ -67,8 +68,11 @@ class LiveGoatCoreClient(
 
     private lateinit var pairingController: LiveGoatCoreClientPairing
 
+    private val alertPoster = alertContext?.let { PhoneAlertPoster(it.applicationContext) }
+
     private val runtime = LiveGoatCoreClientRuntime(
         penChannel = penChannel,
+        onAlertFrame = { env, raw -> alertPoster?.onFrame(env, raw, _preferences.value.notificationPrivacy) },
         bridge = bridge,
         workspaceFlow = _workspace,
         pairingFlow = _pairingState,
