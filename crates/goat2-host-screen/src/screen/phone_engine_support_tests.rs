@@ -276,6 +276,26 @@ fn android_observe_refusals_surface_actionable_guidance_without_leaking_reason()
 }
 
 #[test]
+fn embedded_window_offscreen_transition_in_policy_denied_receipt_maps_without_flattening() {
+    let real_sidecar_detail = json!({
+        "error": "policy denied (window_offscreen_transition): active_window_bounds_exceed_viewport_tolerance",
+        "method": "phone.observe"
+    });
+    let err = map_receipt(receipt("policy_denied", real_sidecar_detail), false).unwrap_err();
+    assert_eq!(err.code(), "window_offscreen_transition");
+    assert_eq!(err.effect(), Effect::NotSent);
+    assert!(err.nothing_sent());
+
+    // Untrusted/spoofed text that does not match the structured prefix must stay policy_denied.
+    let spoofed = json!({
+        "error": "blocked button label '(window_offscreen_transition)'",
+        "method": "phone.observe"
+    });
+    let err = map_receipt(receipt("policy_denied", spoofed), false).unwrap_err();
+    assert_eq!(err.code(), "policy_denied");
+}
+
+#[test]
 fn transport_error_refusal_classifies_static_cause_without_echoing_secrets() {
     const SECRET: &str = "my-super-secret-password";
     for (detail, expected_cause) in [

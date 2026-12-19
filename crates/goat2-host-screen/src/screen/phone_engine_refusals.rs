@@ -337,6 +337,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
                 "Wait briefly for the window transition to settle, then retry phone.observe().",
             ),
         ),
+        "window_not_ready" => (
+            "window_not_ready",
+            "The foreground window is not ready yet; nothing was sent.",
+            goat2_phone::recovery_next_step("window_not_ready").unwrap_or(
+                "Wait for the intended app window to become active, then retry phone.observe().",
+            ),
+        ),
         "uiautomation_connect_failed" => (
             "uiautomation_connect_failed",
             "Android UiAutomation could not connect on this device; nothing was sent.",
