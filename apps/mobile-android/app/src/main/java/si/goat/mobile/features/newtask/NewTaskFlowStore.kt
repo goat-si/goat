@@ -206,7 +206,8 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
             current + (requestId to next)
         }
         val content = next.persistable()
-        if (content != previous.persistable() || requestId !in order) save(content)
+        val needsSave = content != previous.persistable() || synchronized(this) { requestId !in order }
+        if (needsSave) save(content)
         return next
     }
 
@@ -266,10 +267,12 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
     }
 
     /** Saved drafts with content, newest first: what lane A2's pending-drafts rows list (RN threadListV2 pending drafts). */
-    fun pendingDrafts(): List<NewTaskDraftState> =
-        drafts.value.values
+    fun pendingDrafts(): List<NewTaskDraftState> {
+        val snapshotOrder = synchronized(this) { HashMap(order) }
+        return drafts.value.values
             .filter { it.project != null && it.startResult !is NewTaskStartOutcome.Started && (it.text.isNotBlank() || it.attachments.isNotEmpty()) }
-            .sortedByDescending { order[it.requestId] ?: 0L }
+            .sortedByDescending { snapshotOrder[it.requestId] ?: 0L }
+    }
 
     companion object {
         /** Like the thread drafts' LRU bound (ThreadDraftStore maxEntries). */
