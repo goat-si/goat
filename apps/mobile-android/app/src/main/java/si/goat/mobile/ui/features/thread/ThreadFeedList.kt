@@ -49,6 +49,7 @@ data class ThreadFeedActions(
     val onRetryLoad: (() -> Unit)?,
     val onRetryPending: (outboxId: String) -> Unit,
     val onCancelPending: (outboxId: String) -> Unit,
+    val onEditPending: (outboxId: String) -> Unit,
     val onFork: ((messageId: String) -> Unit)?,
     val onOpenThread: ((threadId: String) -> Unit)?,
 )
@@ -179,6 +180,7 @@ private fun ThreadFeedRowView(
                 pending = true,
                 waitReason = row.waitReason,
                 onRetry = if (row.canRetry) ({ actions.onRetryPending(row.item.id) }) else null,
+                onEditPending = if (row.canEdit) ({ actions.onEditPending(row.item.id) }) else null,
             ),
             onCopy = { onCopy(row.key, it) },
             onOpenThreadLink = actions.onOpenThread,

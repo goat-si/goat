@@ -54,7 +54,9 @@ sealed interface ThreadFeedRow {
         val waitReason: String?,
         val canRetry: Boolean,
         val canCancel: Boolean,
-    ) : ThreadFeedRow
+    ) : ThreadFeedRow {
+        val canEdit: Boolean get() = canCancel && !item.isCreation
+    }
 }
 
 /** RN `thread-work-log.tsx:1832-1866`. */

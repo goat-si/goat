@@ -3,6 +3,7 @@ package si.goat.mobile.ui.features.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerSelection
@@ -407,6 +409,70 @@ class ThreadViewModel(
             if (cause != null) {
                 store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
             }
+        }
+    }
+
+    fun editPending(outboxId: String) {
+        if (!scope.isActive) return
+        val item = uiState.value.outbox.firstOrNull { it.id == outboxId } ?: return
+        if (item.status == si.goat.mobile.core.OutboxStatus.SENDING || item.isCreation) return
+        val reservation = store.tryReserveAction(threadId, outboxId) ?: return
+        val job = scope.launch {
+            var removed = false
+            var before: ThreadDraftEntry? = null
+            var tooManyAttachments = false
+            val merged = store.mutate(threadId) { current ->
+                before = current
+                val text = when {
+                    item.text.isEmpty() -> current.draftText
+                    current.draftText.isEmpty() -> item.text
+                    current.draftText == item.text || current.draftText.endsWith("\n\n${item.text}") ->
+                        current.draftText
+                    else -> "${current.draftText}\n\n${item.text}"
+                }
+                val attachments = (current.attachments + item.attachments).distinctBy { it.id }
+                if (attachments.size > 100) {
+                    tooManyAttachments = true
+                    current
+                } else {
+                    current.copy(draftText = text, attachments = attachments, draftRevision = current.draftRevision + 1)
+                }
+            }
+            if (tooManyAttachments) {
+                chrome.update {
+                    it.copy(feedbackMessage = "Remove attachments from the composer before editing this message.")
+                }
+                store.finishAction(threadId, reservation)
+                return@launch
+            }
+            try {
+                val result = withContext(NonCancellable) {
+                    coreClient.cancelOutboxItem(threadId, outboxId).also {
+                        removed = it == CoreActionResult.Accepted
+                    }
+                }
+                handleActionResult(result)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val category = error::class.simpleName ?: "ActionError"
+                chrome.update { it.copy(feedbackMessage = "Could not edit queued message ($category)") }
+            } finally {
+                if (!removed) {
+                    store.mutate(threadId) { current ->
+                        if (current.draftRevision == merged.draftRevision) {
+                            current.copy(
+                                draftText = before!!.draftText, attachments = before!!.attachments,
+                                draftRevision = current.draftRevision + 1,
+                            )
+                        } else current
+                    }
+                }
+                store.finishAction(threadId, reservation)
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
         }
     }
 

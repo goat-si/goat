@@ -232,6 +232,7 @@ fun ThreadDetailScreen(
                     onRetryLoad = viewModel::retryLoad,
                     onRetryPending = viewModel::retryOutbox,
                     onCancelPending = viewModel::cancelOutbox,
+                    onEditPending = viewModel::editPending,
                     onFork = onOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
                     onOpenThread = onOpenThread,
                 ),
