@@ -14,7 +14,14 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient {
+) : GoatCoreClient, GoatLibraryClient {
+
+    override val libraryProjects: StateFlow<List<LibraryProject>> = MutableStateFlow(listOf(
+        LibraryProject("host-mac-lan", "goat2", "goat2", "/work/goat2", 4),
+        LibraryProject("host-mac-lan", "notes", "notes", "/work/notes", 1),
+        LibraryProject("host-cc03-ts", "backend", "backend", "/work/backend", 3),
+    ))
+    override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>> = MutableStateFlow(emptyMap())
 
     private val sequence = AtomicInteger(100)
     private var loadedExtraPage = false
@@ -219,12 +226,8 @@ class PreviewGoatCoreClient(
                     it
                 }
             }
-            val archivedCount = updated.count { it.isArchived }
             current.copy(
                 threads = updated,
-                librarySections = current.librarySections.map { sec ->
-                    if (sec.id == LibrarySectionId.ARCHIVE) sec.copy(itemCount = archivedCount) else sec
-                },
             )
         }
         return CoreActionResult.Accepted
@@ -552,19 +555,7 @@ class PreviewGoatCoreClient(
             bots = PreviewFixtures.initialBots,
             threads = threads,
             inboxItems = inbox,
-            librarySections = listOf(
-                LibrarySectionSummary(LibrarySectionId.NOTES, "Notes", "Shared project notes and drafts", 4),
-                LibrarySectionSummary(LibrarySectionId.ARTIFACTS, "Artifacts", "Saved reports, diagrams, and previews", 7),
-                LibrarySectionSummary(LibrarySectionId.PULL_REQUESTS, "Pull Requests", "Open reviews and merge checks", 2),
-                LibrarySectionSummary(LibrarySectionId.MEDIA_STUDIO, "Media Studio", "Generated images and captures", 3),
-                LibrarySectionSummary(LibrarySectionId.USAGE, "Usage", "Provider quotas and token ledger", null),
-                LibrarySectionSummary(
-                    LibrarySectionId.ARCHIVE,
-                    "Archive",
-                    "Archived threads across environments",
-                    threads.count { it.isArchived },
-                ),
-            ),
+            librarySections = emptyList(),
             hosts = PreviewFixtures.initialHosts,
             threadPagination = ThreadPageCursor(nextCursor = "page-2", hasMore = true),
             cacheSummary = ClientCacheSummary(

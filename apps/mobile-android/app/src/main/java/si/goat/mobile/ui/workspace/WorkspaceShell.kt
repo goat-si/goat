@@ -57,8 +57,9 @@ import si.goat.mobile.ui.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.inbox.InboxViewModel
-import si.goat.mobile.ui.features.library.DEFAULT_NAVIGABLE_LIBRARY_SECTIONS
 import si.goat.mobile.ui.features.library.LibraryScreen
+import si.goat.mobile.ui.features.library.LibrarySearchState
+import si.goat.mobile.ui.features.library.LibraryTabHeaderTrailing
 import si.goat.mobile.ui.features.library.LibraryViewModel
 import si.goat.mobile.ui.features.pairing.PairingScreen
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
@@ -103,9 +104,6 @@ internal fun resolveWorkspaceHeaderActionKind(
     }
     WorkspaceTab.LIBRARY -> WorkspaceHeaderActionKind.NONE
 }
-
-internal fun isLibrarySectionNavigable(sectionId: LibrarySectionId): Boolean =
-    sectionId in DEFAULT_NAVIGABLE_LIBRARY_SECTIONS
 
 /**
  * Shell-scoped holder preserving tab ViewModels across tab switches, modal overlays, and adaptive
@@ -249,16 +247,6 @@ fun GoatWorkspaceApp(
             }
         }
 
-        val handleLibrarySection: (LibrarySectionId?) -> Unit = { section ->
-            when (section) {
-                LibrarySectionId.PULL_REQUESTS -> activeOverlay = ActiveOverlay.PULL_REQUESTS
-                LibrarySectionId.ARCHIVE -> {
-                    tabViewModels.threads.openArchivedView()
-                    selectedTab = WorkspaceTab.THREADS
-                }
-                else -> Unit
-            }
-        }
 
         if (effectiveOverlay == ActiveOverlay.PAIRING) {
             PairingScreen(
@@ -305,7 +293,8 @@ fun GoatWorkspaceApp(
         val showTopCutoverAlert = cutoverState is CutoverMigrationState.Incomplete ||
             cutoverState is CutoverMigrationState.Failed
 
-        val headerTrailingAction: (@Composable () -> Unit)? = buildHeaderTrailingAction(
+        val librarySearch = remember { LibrarySearchState() }
+        val headerTrailingAction: (@Composable () -> Unit)? = if (selectedTab == WorkspaceTab.LIBRARY) ({ LibraryTabHeaderTrailing(librarySearch) }) else buildHeaderTrailingAction(
             selectedTab = selectedTab,
             threadsGroupingMode = threadsState.groupingMode,
             hasUnreadInboxDone = inboxState.hasUnreadDone,
@@ -336,7 +325,7 @@ fun GoatWorkspaceApp(
                 onOpenPairing = { activeOverlay = ActiveOverlay.PAIRING },
                 onOpenThread = openThread,
                 onCreateNewThread = createNewThread,
-                onSelectLibrarySection = handleLibrarySection,
+                librarySearch = librarySearch,
             )
         } else {
             CompactBottomBarWorkspace(
@@ -357,7 +346,7 @@ fun GoatWorkspaceApp(
                 onOpenPairing = { activeOverlay = ActiveOverlay.PAIRING },
                 onOpenThread = openThread,
                 onCreateNewThread = createNewThread,
-                onSelectLibrarySection = handleLibrarySection,
+                librarySearch = librarySearch,
             )
         }
     }
@@ -425,7 +414,7 @@ private fun CompactBottomBarWorkspace(
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
     onCreateNewThread: () -> Unit,
-    onSelectLibrarySection: (LibrarySectionId?) -> Unit,
+    librarySearch: LibrarySearchState,
 ) {
     val colors = GoatTheme.colors
     Scaffold(
@@ -478,7 +467,7 @@ private fun CompactBottomBarWorkspace(
                 onTogglePreviewDemo = onTogglePreviewDemo,
                 onOpenPairing = onOpenPairing,
                 onOpenThread = onOpenThread,
-                onSelectLibrarySection = onSelectLibrarySection,
+                librarySearch = librarySearch,
             )
         }
     }
@@ -506,7 +495,7 @@ private fun AdaptiveRailWorkspace(
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
     onCreateNewThread: () -> Unit,
-    onSelectLibrarySection: (LibrarySectionId?) -> Unit,
+    librarySearch: LibrarySearchState,
 ) {
     val colors = GoatTheme.colors
     Row(
@@ -559,7 +548,7 @@ private fun AdaptiveRailWorkspace(
                     onTogglePreviewDemo = onTogglePreviewDemo,
                     onOpenPairing = onOpenPairing,
                     onOpenThread = onOpenThread,
-                    onSelectLibrarySection = onSelectLibrarySection,
+                    librarySearch = librarySearch,
                 )
             }
         }
@@ -635,7 +624,7 @@ private fun TabContentHost(
     onTogglePreviewDemo: (() -> Unit)?,
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
-    onSelectLibrarySection: (LibrarySectionId?) -> Unit,
+    librarySearch: LibrarySearchState,
 ) {
     when (selectedTab) {
         WorkspaceTab.BOTS -> BotsScreen(
@@ -662,14 +651,8 @@ private fun TabContentHost(
 
         WorkspaceTab.LIBRARY -> LibraryScreen(
             coreClient = coreClient,
-            cutoverStateFlow = cutoverStateFlow,
-            onRetryCutover = onRetryCutover,
+            search = librarySearch,
             onOpenPairing = onOpenPairing,
-            isPreviewDemoActive = isPreviewDemoActive,
-            onTogglePreviewDemo = onTogglePreviewDemo,
-            onSelectSectionCallback = onSelectLibrarySection,
-            navigableSections = DEFAULT_NAVIGABLE_LIBRARY_SECTIONS,
-            viewModel = tabViewModels.library,
         )
     }
 }

@@ -19,7 +19,6 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.InboxItemKind
-import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.ui.features.bots.botScheduleOutcomePresentation
 import si.goat.mobile.ui.features.bots.botStatusPresentation
@@ -40,7 +39,6 @@ import si.goat.mobile.ui.features.threads.resolveThreadsEmptyPresentation
 import si.goat.mobile.ui.theme.GoatTokens
 import si.goat.mobile.ui.workspace.WorkspaceHeaderActionKind
 import si.goat.mobile.ui.workspace.WorkspaceTab
-import si.goat.mobile.ui.workspace.isLibrarySectionNavigable
 import si.goat.mobile.ui.workspace.resolveWorkspaceHeaderActionKind
 import java.io.File
 
@@ -425,14 +423,6 @@ class Wave7CCoreTabsQualityTest {
     @Test
     fun p0_7_tabViewModelsAreHoistedAtShellScopeAndNoDeadLibraryChevrons() =
         runTest(UnconfinedTestDispatcher()) {
-            // Only Library sections with real destinations are navigable.
-            assertTrue(isLibrarySectionNavigable(LibrarySectionId.PULL_REQUESTS))
-            assertTrue(isLibrarySectionNavigable(LibrarySectionId.ARCHIVE))
-            assertFalse(isLibrarySectionNavigable(LibrarySectionId.NOTES))
-            assertFalse(isLibrarySectionNavigable(LibrarySectionId.ARTIFACTS))
-            assertFalse(isLibrarySectionNavigable(LibrarySectionId.MEDIA_STUDIO))
-            assertFalse(isLibrarySectionNavigable(LibrarySectionId.USAGE))
-
             // Hoisted ViewModels mutate state in place cleanly.
             val client = PreviewGoatCoreClient()
             val threadsVm = ThreadsViewModel(coreClient = client, scope = backgroundScope)
@@ -466,7 +456,6 @@ class Wave7CCoreTabsQualityTest {
             assertTrue(libraryVm.uiState.value.isPreviewDemoActive)
 
             val shell = source("ui/workspace/WorkspaceShell.kt")
-            val libraryComponents = source("ui/features/library/LibraryComponents.kt")
             assertTrue(
                 "P0-7: WorkspaceShell must hoist all 4 tab ViewModels above overlay/tab branches",
                 shell.contains("WorkspaceTabViewModels") &&
@@ -475,11 +464,9 @@ class Wave7CCoreTabsQualityTest {
                     shell.contains("InboxViewModel(") &&
                     shell.contains("LibraryViewModel("),
             )
-            assertTrue(
-                "P0-7: LibrarySectionCard must only show disclosure chevron when navigable",
-                libraryComponents.contains("navigable: Boolean") &&
-                    libraryComponents.contains("if (navigable)"),
-            )
+            val library = source("ui/features/library/LibraryScreen.kt")
+            assertTrue("RN Library has segmented navigation", library.contains("SingleChoiceSegmentedButtonRow"))
+            assertFalse("RN Library does not show fabricated summary cards", library.contains("Workspace library"))
         }
 
     // ---- P1: 12sp floor, PHIL-01..07, touch targets, TalkBack ----
@@ -498,8 +485,6 @@ class Wave7CCoreTabsQualityTest {
             "ui/features/inbox/InboxScreen.kt",
             "ui/features/inbox/InboxComponents.kt",
             "ui/features/library/LibraryScreen.kt",
-            "ui/features/library/LibraryComponents.kt",
-            "ui/features/library/LibrarySettingsCards.kt",
             "ui/features/pairing/PairingScreen.kt",
             "ui/features/pairing/PairingComponents.kt",
         )
@@ -557,7 +542,6 @@ class Wave7CCoreTabsQualityTest {
         val botsComponents = source("ui/features/bots/BotsComponents.kt")
         val threadsComponents = source("ui/features/threads/ThreadsComponents.kt")
         val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
-        val libraryComponents = source("ui/features/library/LibraryComponents.kt")
         val pairingComponents = source("ui/features/pairing/PairingComponents.kt")
 
         assertFalse("P1/PHIL-02: BotsComponents must not render 'Online' badge", botsComponents.contains("\"Online\""))
@@ -573,27 +557,14 @@ class Wave7CCoreTabsQualityTest {
             threadsComponents.contains("prOpen") || threadsComponents.contains("prMerged") || threadsComponents.contains("prClosed"),
         )
         assertFalse("P1/PHIL-03: InboxComponents must not use green statusOnline", inboxComponents.contains("statusOnline"))
-        assertFalse("P1/PHIL-03: LibraryComponents must not use green statusOnline", libraryComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: PairingComponents must not use green statusOnline", pairingComponents.contains("statusOnline"))
     }
 
     @Test
     fun p1_noNestedCardBordersOrTripleMarkedSelectionsAndAccessibilityIntact() {
-        val librarySettings = source("ui/features/library/LibrarySettingsCards.kt")
         val pairingComponents = source("ui/features/pairing/PairingComponents.kt")
-        val libraryComponents = source("ui/features/library/LibraryComponents.kt")
         val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
         val header = source("ui/workspace/WorkspaceTabHeader.kt")
-
-        // NotificationPrivacyCard: single outer card border, flat radio rows with Role.RadioButton.
-        val privacyBlock = functionBody(librarySettings, "internal fun NotificationPrivacyCard(")
-        assertEquals(1, Regex("""BorderStroke\(""").findAll(privacyBlock).count())
-        assertTrue("Privacy radio rows keep >= 48dp target", privacyBlock.contains("GoatTokens.MinTouchTarget"))
-        assertTrue("Privacy radio rows expose selectable semantics", privacyBlock.contains("Role.RadioButton"))
-
-        // ConnectedMachineRow: flat divider-separated row, no nested bordered Surface.
-        val machineRowBlock = functionBody(libraryComponents, "private fun ConnectedMachineRow(")
-        assertFalse("P1/PHIL-01: ConnectedMachineRow must not wrap each row in a nested Surface", machineRowBlock.contains("Surface("))
 
         // HostSwitcherRow: single mark (ink fill only — no border, no trailing Check icon).
         val switcherRowBlock = functionBody(pairingComponents, "private fun HostSwitcherRow(")

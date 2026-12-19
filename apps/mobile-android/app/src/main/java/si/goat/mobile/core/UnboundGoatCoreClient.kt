@@ -23,7 +23,7 @@ class UnboundGoatCoreClient(
             bots = emptyList(),
             threads = emptyList(),
             inboxItems = emptyList(),
-            librarySections = DEFAULT_LIBRARY_SECTIONS,
+            librarySections = emptyList(),
             hosts = emptyList(),
             cacheSummary = ClientCacheSummary(
                 volatileBytes = 0L,
@@ -290,43 +290,6 @@ class UnboundGoatCoreClient(
         const val DEFAULT_UNBOUND_REASON =
             "Rust client core (M1-INT) is not linked into this scaffold build yet."
 
-        val DEFAULT_LIBRARY_SECTIONS: List<LibrarySectionSummary> = listOf(
-            LibrarySectionSummary(
-                id = LibrarySectionId.NOTES,
-                title = "Notes",
-                subtitle = "Shared project notes and drafts",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.ARTIFACTS,
-                title = "Artifacts",
-                subtitle = "Saved reports, diagrams, and previews",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.PULL_REQUESTS,
-                title = "Pull Requests",
-                subtitle = "Open reviews and merge checks",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.MEDIA_STUDIO,
-                title = "Media Studio",
-                subtitle = "Generated images and captures",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.USAGE,
-                title = "Usage",
-                subtitle = "Provider quotas and token ledger",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.ARCHIVE,
-                title = "Archive",
-                subtitle = "Archived threads across environments",
-                itemCount = null,
-            ),
-        )
+
     }
 }
