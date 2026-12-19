@@ -74,7 +74,7 @@ extension PreviewGoatCoreClient {
     public func loadPullRequestDetailV2(target: GoatPullRequestTarget) async throws -> PullRequestDetailRecord {
         try checkForcedError()
         return try lock.withLock {
-            let key = prV2State.canonicalKey(for: target)
+            let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             if let existing = prV2State.detailsByKey[key] { return existing }
             throw GoatCoreError.rpcFailure(message: "Pull request #\(target.number) not found.")
         }
@@ -88,7 +88,7 @@ extension PreviewGoatCoreClient {
     public func loadPullRequestActivity(target: GoatPullRequestTarget) async throws -> PullRequestActivityRecord {
         try checkForcedError()
         return lock.withLock {
-            let key = prV2State.canonicalKey(for: target)
+            let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             return prV2State.activitiesByKey[key] ?? prV2State.activitiesByKey.values.first ?? PullRequestActivityRecord()
         }
     }
@@ -96,7 +96,7 @@ extension PreviewGoatCoreClient {
     public func loadPullRequestDiff(target: GoatPullRequestTarget, commit: String?, cursor: String?) async throws -> PullRequestDiffPage {
         try checkForcedError()
         return lock.withLock {
-            let key = prV2State.canonicalKey(for: target)
+            let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             let pages = prV2State.diffsByKey[key] ?? prV2State.diffsByKey.values.first ?? []
             if cursor == "page-2", pages.count > 1 { return pages[1] }
             return pages.first ?? PullRequestDiffPage(headSha: "0000000", files: [])
@@ -141,18 +141,24 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestStack(target: GoatPullRequestTarget) async throws -> PullRequestStackRecord? {
         try checkForcedError()
-        return lock.withLock { prV2State.stacksByKey[prV2State.canonicalKey(for: target)] }
+        return lock.withLock {
+            let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
+            return prV2State.stacksByKey[key]
+        }
     }
 
     public func loadPullRequestLinkedThreads(target: GoatPullRequestTarget) async throws -> [PullRequestLinkedThread] {
         try checkForcedError()
-        return lock.withLock { prV2State.linkedThreadsByKey[prV2State.canonicalKey(for: target)] ?? [] }
+        return lock.withLock {
+            let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
+            return prV2State.linkedThreadsByKey[key] ?? []
+        }
     }
 
     public func loadPullRequestReviewGuide(target: GoatPullRequestTarget) async throws -> PullRequestReviewGuideEnvelope {
         try checkForcedError()
         return lock.withLock {
-            let key = prV2State.canonicalKey(for: target)
+            let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             if let env = prV2State.guidesByKey[key] { return env }
             let sha = prV2State.detailsByKey[key]?.entry.headSha ?? "4f1c2a9"
             return PullRequestReviewGuideEnvelope(enabled: true, canWrite: true, currentHeadSha: sha, guide: nil, runState: .idle)

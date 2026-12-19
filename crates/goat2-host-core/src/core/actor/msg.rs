@@ -54,6 +54,7 @@ impl NewInput {
 
 /// Why an actor refused a request (defined in `goat2-host-api`).
 pub use crate::api::Refusal;
+use goat2_host_ports::core::chat_approval::ChatApprovalCommand as ChatApproval;
 
 pub type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 
@@ -149,6 +150,8 @@ pub enum Msg {
         id: String,
     },
     Input(NewInput, Reply<InputAck>),
+    /// A `freshSession` scheduled run (B-14): admitted on an idle thread with a fresh session.
+    FreshSessionInput(NewInput, Reply<InputAck>),
     /// Like [`Msg::Input`], enforcing `runtime_mode_ceiling` atomically against the target card's
     /// live `runtime_mode` under the card's write lock at admission time.
     InputWithCeiling(NewInput, goat2_contracts::RuntimeMode, Reply<InputAck>),
@@ -161,6 +164,8 @@ pub enum Msg {
     /// Host-only settlement after a person has decided a pending escalation.
     ResolveEscalation(Resolution, Reply<()>),
     TracedInput(NewInput, Reply<InputAck>, crate::send_trace::SendTrace),
+    /// A typed "yes"/"no" to the one approval card shown (W2-B12): no input, no turn.
+    ChatApproval(Box<ChatApproval>, Reply<goat2_contracts::RequestOutcome>),
     UiInput(
         NewInput,
         Reply<InputAck>,
@@ -448,10 +453,12 @@ impl std::fmt::Debug for Msg {
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..)
+            | Msg::FreshSessionInput(..)
             | Msg::InputWithCeiling(..)
             | Msg::ApprovedInput(..)
             | Msg::UiInput(..)
             | Msg::TracedInput(..) => "input",
+            Msg::ChatApproval(..) => "chat_approval",
             Msg::BotReceipt(_, _, inner) | Msg::Fenced(_, inner) => {
                 return std::fmt::Debug::fmt(inner.as_ref(), f);
             }

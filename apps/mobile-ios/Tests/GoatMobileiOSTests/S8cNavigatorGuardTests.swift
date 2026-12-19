@@ -12,11 +12,14 @@ final class S8cNavigatorGuardTests: XCTestCase {
         for name: GoatRouteName in [.thread, .newTaskBranch, .newTaskEnvironment, .newTaskThreadSettings, .settings] {
             registry.register(name) { _ in Text(name.rawValue) }
         }
-        return GoatNavigator(
+        let navigator = GoatNavigator(
             registry: registry,
             effects: GoatNavigatorEffects(dismissKeyboard: {}, selectionHaptic: {}),
             onUnregisteredRoute: { XCTFail("unregistered \($0.name.rawValue)") }
         )
+        // The test host registers no URL schemes; these links use the production cutover's.
+        navigator.linkSchemes = ["goat2"]
+        return navigator
     }
 
     private let draft = GoatRoute.thread(.draft(GoatThreadDraft(requestId: "r1", environmentId: "mac", projectId: "p1")))

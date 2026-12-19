@@ -68,7 +68,7 @@ public struct PullRequestOverviewContentView: View {
                         HStack(spacing: 10) {
                             PullRequestStatusGlyphView(state: layer.state, isDraft: layer.isDraft, size: 14)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("#\(layer.number) \(layer.title ?? layer.headBranch)").font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
+                                Text(PullRequestNumberFormatting.stackLayerTitle(number: layer.number, title: layer.title, headBranch: layer.headBranch)).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
                                 Text(layer.headBranch).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                             }
                             Spacer(minLength: 4)

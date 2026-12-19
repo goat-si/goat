@@ -1,0 +1,207 @@
+{
+  "$defs": {
+    "BotApiAttemptView": {
+      "description": "One row of a bot's API audit (refusals within 15 minutes of the same kind merge into one).",
+      "properties": {
+        "asOwner": {
+          "description": "The call ran as the owner.",
+          "type": "boolean"
+        },
+        "at": {
+          "description": "RFC 3339 time of the latest attempt this row counts.",
+          "type": "string"
+        },
+        "code": {
+          "description": "`ok`, `working`, `needs_approval` or the error code answered.",
+          "type": "string"
+        },
+        "count": {
+          "description": "Attempts merged into this row (1 or more).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "firstAt": {
+          "description": "RFC 3339 time of the first one.",
+          "type": "string"
+        },
+        "preview": {
+          "description": "The message's first characters, redacted (at most 200).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why it was refused (at most 500 characters).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "The HTTP status answered.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "thread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "firstAt",
+        "status",
+        "code",
+        "asOwner",
+        "count"
+      ],
+      "type": "object"
+    },
+    "BotApiKeyStatus": {
+      "description": "A bot's API key as Settings shows it. Never carries the key or its digest.",
+      "properties": {
+        "actsAsOwner": {
+          "description": "Whether API turns run as the owner (with the bot's own tools). Off after every enable and\nrotation.",
+          "type": "boolean"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "issuedAt": {
+          "description": "RFC 3339 time the current key was made.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keyGeneration": {
+          "description": "Counts every enable and rotation; never goes down, also across disable.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keyHint": {
+          "description": "The key's first characters (`gbak_` and four more), to tell keys apart.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keyId": {
+          "description": "The current key's id (a UUID); absent while disabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The API path for this bot, `/v1/bots/<botId>/messages`.",
+          "type": "string"
+        },
+        "permissionVersion": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "botId",
+        "enabled",
+        "keyGeneration",
+        "actsAsOwner",
+        "permissionVersion",
+        "path"
+      ],
+      "type": "object"
+    },
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The answer to a [BotApiOp].",
+  "oneOf": [
+    {
+      "properties": {
+        "kind": {
+          "const": "status",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/BotApiKeyStatus"
+        }
+      },
+      "required": [
+        "kind",
+        "status"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "After `enable` and `rotate_key`: the only time the key is ever sent.",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "key_issued",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/BotApiKeyStatus"
+        }
+      },
+      "required": [
+        "kind",
+        "status",
+        "key"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "attempts": {
+          "items": {
+            "$ref": "#/$defs/BotApiAttemptView"
+          },
+          "type": "array"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "kind": {
+          "const": "attempts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "botId",
+        "attempts"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "BotApiResult"
+}

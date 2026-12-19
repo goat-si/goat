@@ -46,6 +46,14 @@ extension ThreadDetailViewModel {
         }
     }
 
+    /// What Latest reads, from the feed's measured layout: at the end when the content fits, when the end is in view, or while
+    /// the feed follows the end (RN shows the button only when the reader is away from the end, `ThreadFeed.tsx:855-856`).
+    public func updateFeedEnd(contentFits: Bool, nearEnd: Bool, following: Bool) {
+        let pinned = contentFits || nearEnd || following
+        guard pinned != scrollState.isPinnedToBottom || pinned else { return }
+        updateScrollPinnedToBottom(pinned)
+    }
+
     public func updateScrollDragging(_ isDragging: Bool) {
         scrollState.isUserDragging = isDragging
     }

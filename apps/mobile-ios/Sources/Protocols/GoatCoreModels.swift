@@ -74,6 +74,10 @@ public struct MachineSummary: Identifiable, Sendable, Equatable, Hashable {
     public let activeThreadCount: Int
     public let hostAddress: String
     public let latencyMillis: Int?
+    /// Cached per-machine counts from Rust `shell_summary` for non-live machines (`R7-06`, RN `useFleetMachines.ts:317-366`).
+    /// Nil for live machines (whose counts come from live host frames) or when unavailable.
+    public let waitingCount: Int?
+    public let runningCount: Int?
 
     public init(
         id: String,
@@ -83,7 +87,9 @@ public struct MachineSummary: Identifiable, Sendable, Equatable, Hashable {
         activeThreadCount: Int,
         routeKind: ConnectionRouteKind? = nil,
         hostAddress: String = "",
-        latencyMillis: Int? = nil
+        latencyMillis: Int? = nil,
+        waitingCount: Int? = nil,
+        runningCount: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -93,6 +99,8 @@ public struct MachineSummary: Identifiable, Sendable, Equatable, Hashable {
         self.activeThreadCount = activeThreadCount
         self.hostAddress = hostAddress
         self.latencyMillis = latencyMillis
+        self.waitingCount = waitingCount
+        self.runningCount = runningCount
     }
 }
 
@@ -201,7 +209,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     /// When the thread last changed (`FfiThreadSummary.updated_at_ms`); the row formats it. Nil when unknown.
     public let updatedAt: Date?
     /// The thread's provider driver (RN `runtime.providerInstanceId ?? modelSelection.instanceId` resolved to its driver,
-    /// e.g. "codex"); nil when the client does not send it. `FfiThreadSummary` has no provider yet.
+    /// e.g. "codex"); nil when the client does not send it (e.g. `FfiThreadSummary` cache records do not carry it).
     public let providerID: String?
     /// The host status (`FfiThreadSummary.status`).
     public let status: ThreadListStatus
@@ -215,6 +223,18 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public private(set) var isPinned: Bool
     public private(set) var isArchived: Bool
     public let isOwnedAgent: Bool
+    /// True when the card is a bot's session thread (`kind == "bot"` / `botId != nil`).
+    public let botSession: Bool?
+    /// Host `botWorkKind` (`"coding"` / `"general"`), nil when absent.
+    public let botWorkKind: String?
+    /// Origin launcher kind or thread id from `launchedBy`, nil when started directly.
+    public let launchedBy: String?
+    /// Parent thread id from `parent.threadId` or `launchedBy.threadId`.
+    public let lineageParentThreadID: String?
+    /// Lineage relationship kind (`parent.relationship` / `launchedBy.kind`), nil when absent.
+    public let lineageRelationship: String?
+    /// Main thread id for a side chat (`sideChatOf`), nil when not a side chat.
+    public let sideChatOfThreadID: String?
 
     public var runState: ThreadRunState { status.runState }
 
@@ -257,7 +277,13 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         projectTitle: String? = nil,
         projectWorkspaceRoot: String? = nil,
         updatedAt: Date? = nil,
-        providerID: String? = nil
+        providerID: String? = nil,
+        botSession: Bool? = nil,
+        botWorkKind: String? = nil,
+        launchedBy: String? = nil,
+        lineageParentThreadID: String? = nil,
+        lineageRelationship: String? = nil,
+        sideChatOfThreadID: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -275,6 +301,12 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.isPinned = isPinned
         self.isArchived = isArchived
         self.isOwnedAgent = isOwnedAgent
+        self.botSession = botSession
+        self.botWorkKind = botWorkKind
+        self.launchedBy = launchedBy
+        self.lineageParentThreadID = lineageParentThreadID
+        self.lineageRelationship = lineageRelationship
+        self.sideChatOfThreadID = sideChatOfThreadID
     }
 }
 

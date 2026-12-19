@@ -9,7 +9,7 @@ use goat2_host_ports::thread_rules::ChildResult;
 pub(super) fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
     let thread_id = binding.thread_id.clone();
     let wakes_on_completion =
-        completion_wakes(binding.notify_on_completion, binding.report_delivery);
+        completion_delivered(binding.notify_on_completion, binding.report_delivery);
     // Subscribe synchronously BEFORE returning so we never miss a fast completion.
     let (mut rx, _) = host.watch_thread(&thread_id);
     let now_seq = host.inner.store.last_seq(&thread_id).unwrap_or(0);
@@ -242,29 +242,6 @@ pub(super) fn legacy_resume_seq(host: &Host, thread_id: &ThreadId) -> Option<u64
         };
         reportable.then_some(line.seq.saturating_sub(1))
     })
-}
-
-/// What the origin reads when a delegated task's workspace preparation failed on this machine: the
-/// reason (`folder_io_error` for a stalled volume, #4106), the error and whether Retry can help.
-pub(super) fn preparation_failure_summary(
-    error: &str,
-    can_retry: bool,
-    reason: Option<&goat2_contracts::PreparationFailureReason>,
-) -> String {
-    let failed = match reason {
-        Some(reason) => format!(
-            "Workspace preparation failed ({}): {error}",
-            reason.as_str()
-        ),
-        None => format!("Workspace preparation failed: {error}"),
-    };
-    if can_retry {
-        format!(
-            "{failed}\nNothing was sent to the agent. Retry on this machine prepares it again and runs the same task; its run end is reported then."
-        )
-    } else {
-        format!("{failed}\nNothing was sent to the agent, and this preparation cannot be retried.")
-    }
 }
 
 pub(super) async fn deliver_remote_wake(

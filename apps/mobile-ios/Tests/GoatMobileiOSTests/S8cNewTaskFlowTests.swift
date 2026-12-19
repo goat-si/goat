@@ -175,7 +175,7 @@ final class S8cNewTaskFlowTests: XCTestCase {
         var opened: [GoatRoute] = []
         flow.openRoute = { opened.append($0) }
         flow.receivePromptLink(link("prompt=hello"))
-        for _ in 0..<20 where opened.isEmpty { await Task.yield() }
+        guard await waitUntilPolled("draft route opened", { !opened.isEmpty }) else { return }
         guard case .thread(.draft(let draft))? = opened.last else { return XCTFail("expected a draft") }
         XCTAssertEqual(draft.projectId, newTaskNoProjectStartLocationID)
     }

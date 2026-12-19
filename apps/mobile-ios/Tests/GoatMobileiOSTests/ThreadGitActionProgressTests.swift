@@ -207,7 +207,7 @@ final class ThreadGitActionProgressTests: XCTestCase {
         client.resumeNextPull(.failure(TestGitError("Merge conflict")))
         await waitUntil { store.failure(for: self.threadA) != nil }
         let failure = try XCTUnwrap(store.failure(for: threadA))
-        XCTAssertEqual(failure.title, "Pull failed")
+        XCTAssertEqual(failure.title, ThreadGitActionFeedbackStore.defaultFailureTitle)
         XCTAssertEqual(store.progress(for: threadA), .failure(failure))
 
         // 3. CancellationError dismisses current running state without posting a failure.
@@ -261,6 +261,194 @@ final class ThreadGitActionProgressTests: XCTestCase {
         XCTAssertNil(store.failure(for: threadA))
     }
 
+    // MARK: - P11O-02: Manual Refresh Running + Connection Error, Outcome Description, Phase & Hook Progress
+
+    func testManualRefreshEntersRunningAndShowsConnectionErrorWithoutFailureBanner() async {
+        let driver = ManualTimerDriver()
+        let store = ThreadGitActionFeedbackStore(autoDismissScheduler: driver.schedule)
+        let client = ControlledGitProgressClient()
+        client.statusResult = .success(ThreadGitStatusSnapshot(isRepo: true, refName: "feat/x"))
+
+        let vm = GitOverviewViewModel(thread: threadA, client: client, feedbackStore: store)
+        await vm.load()
+        XCTAssertNotNil(vm.status)
+        XCTAssertNil(vm.connectionErrorMessage)
+
+        // Manual refresh enters .running("Refreshing source control status") while in flight.
+        client.suspendNextStatusLoad()
+        let refreshTask = Task { await vm.refresh() }
+        await waitUntil { store.isRunning(for: self.threadA) && client.hasPendingStatusLoad }
+        guard case .running(let label, _, _) = store.progress(for: threadA) else {
+            return XCTFail("Expected .running state during manual refresh")
+        }
+        XCTAssertEqual(label, "Refreshing source control status")
+
+        // On refresh error with existing status, record sheet-local connectionErrorMessage, NOT feedbackStore failure.
+        client.resumeNextStatusLoad(.failure(TestGitError("Host offline")))
+        await refreshTask.value
+        XCTAssertEqual(store.progress(for: threadA), .idle)
+        XCTAssertNil(store.failure(for: threadA))
+        XCTAssertEqual(vm.connectionErrorMessage, "Host offline")
+
+        // Subsequent successful refresh clears connectionErrorMessage and returns to .idle.
+        client.statusResult = .success(ThreadGitStatusSnapshot(isRepo: true, refName: "feat/x"))
+        await vm.refresh()
+        XCTAssertNil(vm.connectionErrorMessage)
+        XCTAssertEqual(store.progress(for: threadA), .idle)
+    }
+
+    func testStackedActionPropagatesOutcomeDescriptionAndStreamingPhaseHookEvents() async throws {
+        let driver = ManualTimerDriver()
+        let store = ThreadGitActionFeedbackStore(autoDismissScheduler: driver.schedule)
+        let client = ControlledGitProgressClient()
+        let nav = GoatNavigator(registry: GoatDestinationRegistry())
+        let actions = ThreadGitChromeBridge.actions(
+            for: threadA,
+            projectId: "proj-goat",
+            navigator: nav,
+            client: client,
+            feedbackStore: store
+        )
+
+        let runAction = try XCTUnwrap(actions.runGitAction)
+        runAction(.commitPushPR)
+        await waitUntil { store.isRunning(for: self.threadA) && client.hasPendingAction }
+
+        client.emitActionProgress(.phaseStarted(label: "Committing..."))
+        guard case .running(let p1Label, _, let p1Line) = store.progress(for: threadA) else {
+            return XCTFail("Expected .running after phaseStarted")
+        }
+        XCTAssertEqual(p1Label, "Committing...")
+        XCTAssertNil(p1Line)
+
+        client.emitActionProgress(.hookStarted(hookName: "pre-commit"))
+        guard case .running(let h1Label, _, let h1Line) = store.progress(for: threadA) else {
+            return XCTFail("Expected .running after hookStarted")
+        }
+        XCTAssertEqual(h1Label, "Running pre-commit...")
+        XCTAssertNil(h1Line)
+
+        client.emitActionProgress(.hookOutput(text: "swiftlint passed"))
+        guard case .running(let h2Label, _, let h2Line) = store.progress(for: threadA) else {
+            return XCTFail("Expected .running after hookOutput")
+        }
+        XCTAssertEqual(h2Label, "Running pre-commit...")
+        XCTAssertEqual(h2Line, "swiftlint passed")
+
+        client.emitActionProgress(.hookFinished)
+        guard case .running(let p2Label, _, let p2Line) = store.progress(for: threadA) else {
+            return XCTFail("Expected .running after hookFinished")
+        }
+        XCTAssertEqual(p2Label, "Committing...")
+        XCTAssertNil(p2Line)
+
+        client.resumeNextAction(
+            .success(
+                ThreadGitActionOutcome(
+                    summary: "Created PR #99",
+                    description: "Pushed feat/x to origin",
+                    updatedStatus: ThreadGitStatusSnapshot(isRepo: true, refName: "feat/x"),
+                    prURL: "https://github.com/goat-si/goat/pull/99"
+                )
+            )
+        )
+        await waitUntil {
+            if case .success = store.progress(for: self.threadA) { return true }
+            return false
+        }
+        XCTAssertEqual(
+            store.progress(for: threadA),
+            .success(
+                title: "Created PR #99",
+                description: "Pushed feat/x to origin",
+                prUrl: "https://github.com/goat-si/goat/pull/99"
+            )
+        )
+    }
+
+    // MARK: - P11O-03: Uniform "Git action failed" Title Across All Git & Review Failures
+
+    func testAllGitAndReviewFailuresUseUniformGitActionFailedTitle() async throws {
+        let store = ThreadGitActionFeedbackStore()
+        let preview = PreviewGoatCoreClient()
+        preview.configurePreviewGitStatus(
+            ThreadGitStatusSnapshot(
+                isRepo: true,
+                refName: "feat/x",
+                hasPrimaryRemote: true,
+                hasUpstream: true,
+                hasWorkingTreeChanges: true,
+                workingTreeFiles: [ThreadGitWorkingTreeFile(path: "A.swift", insertions: 1, deletions: 0)],
+                behindCount: 1,
+                capabilities: ThreadGitCapabilities(canWriteSourceControl: true, gitPullSupported: true)
+            ),
+            for: threadA.threadId
+        )
+
+        let overview = GitOverviewViewModel(thread: threadA, client: preview, feedbackStore: store)
+        await overview.load()
+        let commit = GitCommitViewModel(thread: threadA, client: preview, feedbackStore: store)
+        await commit.load()
+        let branches = GitBranchesViewModel(thread: threadA, client: preview, feedbackStore: store)
+        await branches.load()
+        let targetBranch = try XCTUnwrap(branches.branches.first(where: { !branches.isBranchDisabled($0) }))
+
+        preview.forcedError = .rpcFailure(message: "pull-err")
+        _ = await overview.pullLatest()
+        XCTAssertEqual(store.failure(for: threadA), .init(title: "Git action failed", description: "pull-err"))
+        store.dismiss(for: threadA)
+
+        preview.forcedError = .rpcFailure(message: "push-err")
+        _ = await overview.runAction(ThreadGitActionRequest(action: .push))
+        XCTAssertEqual(store.failure(for: threadA), .init(title: "Git action failed", description: "push-err"))
+        store.dismiss(for: threadA)
+
+        preview.forcedError = .rpcFailure(message: "commit-err")
+        _ = await commit.submitCommit(featureBranch: false)
+        XCTAssertEqual(store.failure(for: threadA), .init(title: "Git action failed", description: "commit-err"))
+        store.dismiss(for: threadA)
+
+        preview.forcedError = .rpcFailure(message: "branch-err")
+        _ = await branches.checkoutBranch(targetBranch)
+        XCTAssertEqual(store.failure(for: threadA), .init(title: "Git action failed", description: "branch-err"))
+        store.dismiss(for: threadA)
+
+        let review = ThreadReviewViewModel(
+            thread: threadA,
+            client: preview,
+            preferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
+            reviewSelection: ThreadReviewSelection(),
+            selectionStore: ThreadReviewSelectionStore(),
+            commentStore: ThreadReviewCommentSelectionStore(),
+            feedbackStore: store
+        )
+        preview.forcedError = nil
+        await review.load()
+        preview.forcedError = .rpcFailure(message: "review-commit-err")
+        await review.runQuickGitAction(navigator: nil)
+        XCTAssertEqual(store.failure(for: threadA), .init(title: "Git action failed", description: "review-commit-err"))
+        store.dismiss(for: threadA)
+
+        // Clean behind branch exercises Review's .runPull quick action.
+        preview.forcedError = nil
+        preview.configurePreviewGitStatus(
+            ThreadGitStatusSnapshot(
+                isRepo: true,
+                refName: "feat/x",
+                hasPrimaryRemote: true,
+                hasUpstream: true,
+                hasWorkingTreeChanges: false,
+                behindCount: 2,
+                capabilities: ThreadGitCapabilities(canWriteSourceControl: true, gitPullSupported: true)
+            ),
+            for: threadA.threadId
+        )
+        await review.refresh()
+        preview.forcedError = .rpcFailure(message: "review-pull-err")
+        await review.runQuickGitAction(navigator: nil)
+        XCTAssertEqual(store.failure(for: threadA), .init(title: "Git action failed", description: "review-pull-err"))
+    }
+
     private func waitUntil(
         maxTicks: Int = 200,
         file: StaticString = #filePath,
@@ -279,100 +467,4 @@ private struct TestGitError: LocalizedError, Sendable {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
-}
-
-private final class ControlledGitProgressClient: GoatCoreClientProtocol, @unchecked Sendable {
-    private let lock = NSLock()
-    private var actionContinuation: CheckedContinuation<ThreadGitActionOutcome, any Error>?
-    private var pullContinuation: CheckedContinuation<ThreadGitActionOutcome, any Error>?
-    private var _statusResult: Result<ThreadGitStatusSnapshot, any Error>?
-
-    var statusResult: Result<ThreadGitStatusSnapshot, any Error>? {
-        get { lock.withLock { _statusResult } }
-        set { lock.withLock { _statusResult = newValue } }
-    }
-
-    var hasPendingAction: Bool { lock.withLock { actionContinuation != nil } }
-    var hasPendingPull: Bool { lock.withLock { pullContinuation != nil } }
-
-    func loadThreadGitStatus(thread: GoatThreadRef) async throws -> ThreadGitStatusSnapshot {
-        guard let result = statusResult else { throw unused() }
-        return try result.get()
-    }
-
-    func runThreadGitAction(thread: GoatThreadRef, input: ThreadGitActionRequest) async throws -> ThreadGitActionOutcome {
-        try await withCheckedThrowingContinuation { continuation in
-            lock.withLock { actionContinuation = continuation }
-        }
-    }
-
-    func pullThreadGitBranch(thread: GoatThreadRef) async throws -> ThreadGitActionOutcome {
-        try await withCheckedThrowingContinuation { continuation in
-            lock.withLock { pullContinuation = continuation }
-        }
-    }
-
-    func resumeNextAction(_ result: Result<ThreadGitActionOutcome, any Error>) {
-        let cont = lock.withLock { () -> CheckedContinuation<ThreadGitActionOutcome, any Error>? in
-            defer { actionContinuation = nil }
-            return actionContinuation
-        }
-        cont?.resume(with: result)
-    }
-
-    func resumeNextPull(_ result: Result<ThreadGitActionOutcome, any Error>) {
-        let cont = lock.withLock { () -> CheckedContinuation<ThreadGitActionOutcome, any Error>? in
-            defer { pullContinuation = nil }
-            return pullContinuation
-        }
-        cont?.resume(with: result)
-    }
-
-    private func unused() -> GoatCoreError { .coreBindingNotAttached(operation: "unused") }
-    func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot { throw unused() }
-    func selectMachine(id: String) async throws -> WorkspaceSnapshot { throw unused() }
-    func reconnectMachine(id: String) async throws -> MachineSummary { throw unused() }
-    func removeMachine(id: String) async throws -> WorkspaceSnapshot { throw unused() }
-    func pairMachine(input: PairingMethodInput) async throws -> MachineSummary { throw unused() }
-    func launchBotPrompt(botID: String, prompt: String, modelID: String?) async throws -> ThreadSummary { throw unused() }
-    func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult { throw unused() }
-    func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary { throw unused() }
-    func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary { throw unused() }
-    func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws { throw unused() }
-    func answerDecision(decisionID: String, answer: String) async throws { throw unused() }
-    func snoozeInboxItem(itemID: String, durationLabel: String) async throws { throw unused() }
-    func unsnoozeInboxItem(itemID: String) async throws { throw unused() }
-    func markInboxItemRead(itemID: String) async throws { throw unused() }
-    func markAllInboxRead() async throws { throw unused() }
-    func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot { throw unused() }
-    func sendMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?) async throws -> ThreadMessageItem { throw unused() }
-    func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { throw unused() }
-    func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration { throw unused() }
-    func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry { throw unused() }
-    func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem { throw unused() }
-    func cancelOutboxMessage(entryID: String) async throws { throw unused() }
-    func loadLibrarySettings(identity: GoatAppIdentity) async throws -> LibrarySettingsSnapshot { throw unused() }
-    func updateNotificationPrivacy(_ mode: NotificationPrivacyMode) async throws -> NotificationPrivacyMode { throw unused() }
-    func updateAppearancePreference(_ preference: AppearancePreference) async throws -> AppearancePreference { throw unused() }
-    func clearVolatileCache() async throws -> StorageCacheBreakdown { throw unused() }
-    func loadDiffSnapshot(threadID: String?, scope: DiffScope) async throws -> DiffSnapshot { throw unused() }
-    func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail { throw unused() }
-    func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool { throw unused() }
-    func loadDiffReviewComments(threadID: String?, path: String) async throws -> [PrReviewCommentItem] { throw unused() }
-    func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot { throw unused() }
-    func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot { throw unused() }
-    func loadFilePreview(threadID: String?, path: String, startLine: Int, endLine: Int) async throws -> FilePreviewResult { throw unused() }
-    func searchFiles(threadID: String?, query: String, limit: Int) async throws -> [FileSearchMatchItem] { throw unused() }
-    func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot { throw unused() }
-    func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot { throw unused() }
-    func selectTerminalSession(sessionID: String) async throws -> TerminalSnapshot { throw unused() }
-    func createTerminalSession(threadID: String?, cwd: String?, title: String?) async throws -> TerminalSessionItem { throw unused() }
-    func sendTerminalInput(sessionID: String, input: String) async throws -> TerminalSessionItem { throw unused() }
-    func clearTerminalScrollback(sessionID: String) async throws -> TerminalSessionItem { throw unused() }
-    func reconnectTerminalSession(sessionID: String) async throws -> TerminalSessionItem { throw unused() }
-    func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot { throw unused() }
-    func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot { throw unused() }
-    func loadPullRequestDetail(prID: String) async throws -> PrDetailItem { throw unused() }
-    func setPullRequestWatched(prID: String, watched: Bool) async throws -> PrSummaryItem { throw unused() }
-    func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem { throw unused() }
 }

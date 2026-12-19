@@ -107,7 +107,7 @@ final class S8bReviewFixTests: XCTestCase {
         vm.draftText = "x"
         XCTAssertNil(vm.draftPersistenceError)
         scheduler.fireAll()
-        for _ in 0..<20 where vm.draftPersistenceError == nil { await Task.yield() }
+        await waitUntilPolled("draft persistence error") { vm.draftPersistenceError != nil }
         XCTAssertNotNil(vm.draftPersistenceError)
     }
 

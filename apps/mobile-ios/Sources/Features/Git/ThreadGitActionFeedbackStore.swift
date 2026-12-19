@@ -37,14 +37,17 @@ public final class ThreadGitActionFeedbackStore {
     public typealias AutoDismissScheduler =
         @MainActor (Duration, @escaping @MainActor () -> Void) -> @MainActor () -> Void
 
+    public static let defaultFailureTitle = "Git action failed"
     public static let defaultSuccessAutoDismissDuration: Duration = .seconds(5)
     public static let shared = ThreadGitActionFeedbackStore()
 
     private var failuresByThread: [GoatThreadRef: ThreadGitActionFailureMessage] = [:]
     private var progressByThread: [GoatThreadRef: ThreadGitActionProgress] = [:]
+    private var statusRevisionByThread: [GoatThreadRef: UInt64] = [:]
 
     @ObservationIgnored private var nextTokenCounter: UInt64 = 0
     @ObservationIgnored private var generationByThread: [GoatThreadRef: UInt64] = [:]
+    @ObservationIgnored private var activePhaseByThread: [GoatThreadRef: (label: String, startedAt: Date)] = [:]
     @ObservationIgnored private var cancelAutoDismissByThread: [GoatThreadRef: @MainActor () -> Void] = [:]
     @ObservationIgnored private let successAutoDismissDuration: Duration
     @ObservationIgnored private let autoDismissScheduler: AutoDismissScheduler
@@ -78,6 +81,18 @@ public final class ThreadGitActionFeedbackStore {
         failuresByThread[thread]
     }
 
+    /// Monotonic counter incremented whenever a Git mutation succeeds for `thread`, so observers like
+    /// `ThreadDetailView` can reload `ThreadChromeViewModel` and keep the header Git menu fresh.
+    public func statusRevision(for thread: GoatThreadRef) -> UInt64 {
+        statusRevisionByThread[thread] ?? 0
+    }
+
+    /// Marks `thread`'s Git status as changed (called automatically by `recordSuccess`, and by branch/worktree mutations).
+    public func recordStatusChange(for thread: GoatThreadRef) {
+        let next = (statusRevisionByThread[thread] ?? 0) &+ 1
+        statusRevisionByThread[thread] = next == 0 ? 1 : next
+    }
+
     // MARK: - State Transitions
 
     /// Starts a running action for `thread`, clearing any prior failure or pending success auto-dismiss,
@@ -90,14 +105,51 @@ public final class ThreadGitActionFeedbackStore {
         for thread: GoatThreadRef
     ) -> UInt64 {
         cancelAutoDismiss(for: thread)
+        activePhaseByThread.removeValue(forKey: thread)
         failuresByThread.removeValue(forKey: thread)
         let token = nextGeneration(for: thread)
+        activePhaseByThread[thread] = (label: label, startedAt: startedAt)
         progressByThread[thread] = .running(
             label: label,
             startedAt: startedAt,
             lastOutputLine: lastOutputLine
         )
         return token
+    }
+
+    /// Applies a streaming phase or hook event from an in-flight stacked Git action
+    /// (RN `packages/client-runtime/src/state/vcsAction.ts:344-394`, P11O-02).
+    public func applyProgressEvent(
+        _ event: ThreadGitActionProgressEvent,
+        at now: Date = Date(),
+        for thread: GoatThreadRef,
+        actionToken: UInt64? = nil
+    ) {
+        guard isCurrentToken(actionToken, for: thread) else { return }
+        guard case .running(let currentLabel, let currentStartedAt, _) = progressByThread[thread] else { return }
+        switch event {
+        case .phaseStarted(let label):
+            activePhaseByThread[thread] = (label: label, startedAt: now)
+            progressByThread[thread] = .running(label: label, startedAt: now, lastOutputLine: nil)
+        case .hookStarted(let hookName):
+            if activePhaseByThread[thread] == nil {
+                activePhaseByThread[thread] = (label: currentLabel, startedAt: currentStartedAt)
+            }
+            progressByThread[thread] = .running(
+                label: "Running \(hookName)...",
+                startedAt: now,
+                lastOutputLine: nil
+            )
+        case .hookOutput(let text):
+            updateRunningOutput(text, for: thread, actionToken: actionToken)
+        case .hookFinished:
+            let phase = activePhaseByThread[thread] ?? (label: currentLabel, startedAt: currentStartedAt)
+            progressByThread[thread] = .running(
+                label: phase.label,
+                startedAt: phase.startedAt,
+                lastOutputLine: nil
+            )
+        }
     }
 
     public func updateRunningOutput(
@@ -124,8 +176,10 @@ public final class ThreadGitActionFeedbackStore {
     ) {
         guard isCurrentToken(actionToken, for: thread) else { return }
         cancelAutoDismiss(for: thread)
+        activePhaseByThread.removeValue(forKey: thread)
         failuresByThread.removeValue(forKey: thread)
         let successGeneration = nextGeneration(for: thread)
+        recordStatusChange(for: thread)
         progressByThread[thread] = .success(title: title, description: description, prUrl: prUrl)
 
         guard successAutoDismissDuration > .zero else { return }
@@ -148,6 +202,7 @@ public final class ThreadGitActionFeedbackStore {
     ) {
         guard isCurrentToken(actionToken, for: thread) else { return }
         cancelAutoDismiss(for: thread)
+        activePhaseByThread.removeValue(forKey: thread)
         _ = nextGeneration(for: thread)
         let message = ThreadGitActionFailureMessage(title: title, description: description)
         failuresByThread[thread] = message
@@ -156,6 +211,7 @@ public final class ThreadGitActionFeedbackStore {
 
     public func dismiss(for thread: GoatThreadRef) {
         cancelAutoDismiss(for: thread)
+        activePhaseByThread.removeValue(forKey: thread)
         _ = nextGeneration(for: thread)
         failuresByThread.removeValue(forKey: thread)
         progressByThread.removeValue(forKey: thread)
@@ -172,8 +228,10 @@ public final class ThreadGitActionFeedbackStore {
             cancel()
         }
         cancelAutoDismissByThread.removeAll()
+        activePhaseByThread.removeAll()
         failuresByThread.removeAll()
         progressByThread.removeAll()
+        statusRevisionByThread.removeAll()
         generationByThread.removeAll()
     }
 

@@ -26,6 +26,10 @@ mod rank;
 #[cfg(test)]
 pub(crate) mod tests;
 mod transfer;
+pub(crate) mod voters;
+
+pub(crate) use voters::set_voters;
+use voters::{finish_voters, promote, replace_voter};
 
 use formation::Assignment;
 use rank::{Rank, winner};
@@ -51,6 +55,9 @@ pub(crate) struct Coordinator {
     /// Tests: this machine refuses every Hub copy it receives (a failing replica store).
     #[cfg(test)]
     refuse_copies: std::sync::atomic::AtomicBool,
+    /// Tests: optional FleetSnapshot override for deterministic availability & voter tests.
+    #[cfg(test)]
+    test_fleet: std::sync::Mutex<Option<goat2_contracts::FleetSnapshot>>,
 }
 
 pub(crate) fn enabled(host: &Host) -> bool {
@@ -255,6 +262,11 @@ enum Request {
         target: String,
         takeover: bool,
     },
+    SetVoters {
+        cluster: String,
+        voter_node_ids: Vec<String>,
+        confirm_shrink: bool,
+    },
     Connector {
         cluster: String,
         data: Value,
@@ -367,6 +379,23 @@ async fn dispatch(host: &Host, mesh: &Mesh, peer: &str, request: Value) -> Resul
             switch_local(host, &target, takeover).await?;
             Ok(Value::Null)
         }
+        Request::SetVoters {
+            cluster,
+            voter_node_ids,
+            confirm_shrink,
+        } => {
+            member(&n, peer, &cluster)?;
+            leader(&n)?;
+            let reply = voters::set_voters_reply(
+                host,
+                crate::control_plane::SetVotersRequest {
+                    voter_node_ids,
+                    confirm_shrink,
+                },
+            )
+            .await;
+            json(reply)
+        }
         other => {
             leader(&n)?;
             let _lock = host
@@ -418,115 +447,6 @@ async fn transfer_rpc(
             },
         )
         .await
-}
-
-async fn finish_voters(
-    host: &Host,
-    n: &ControlNode,
-    requests: BTreeMap<String, String>,
-) -> Result<()> {
-    let mesh = Mesh::current(host)?;
-    let mut receipts = BTreeMap::new();
-    for (device, challenge) in requests {
-        let reply = if device == mesh.me {
-            n.auto_ack_voters(&mesh.me, &challenge)
-                .await
-                .map_err(|e| e.to_string())?
-        } else {
-            mesh.ask(
-                host,
-                &device,
-                Request::Joint {
-                    cluster: n.lineage().id.clone(),
-                    challenge,
-                },
-            )
-            .await?
-        };
-        receipts.insert(device, reply);
-    }
-    let current = Mesh::current(host)?;
-    if receipts
-        .keys()
-        .any(|id| id != &mesh.me && current.peers.get(id) != mesh.peers.get(id))
-    {
-        return Err("Hub voter binding changed".into());
-    }
-    n.auto_finish_voters(receipts)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-async fn replace_voter(host: &Host, target: &str) -> Result<()> {
-    let n = node(host)?;
-    leader(&n)?;
-    let hub = state(host).await?;
-    if hub.transfer.as_ref().is_none_or(|t| t.target != target) {
-        return Err("no pending promotion".into());
-    }
-    let mut voters = host.control_plane().voter_node_ids();
-    let id = *hub.reservations.get(target).ok_or("unknown target voter")?;
-    if voters.contains(&id) {
-        return Ok(());
-    }
-    let old = hub
-        .reservations
-        .get(&hub.owner)
-        .filter(|id| voters.contains(id))
-        .copied()
-        .or_else(|| voters.last().copied())
-        .ok_or("no existing voter")?;
-    voters.remove(&old);
-    voters.insert(id);
-    if let Some(requests) = n
-        .auto_begin_voters(voters)
-        .await
-        .map_err(|e| e.to_string())?
-    {
-        finish_voters(host, &n, requests).await?;
-    }
-    Ok(())
-}
-
-async fn promote(host: &Host, n: &ControlNode, hub: &HubState) -> Result<()> {
-    let Some(status) = n.status().await else {
-        return Ok(());
-    };
-    let mut voters: BTreeSet<_> = status
-        .members
-        .iter()
-        .filter(|m| m.voter)
-        .map(|m| m.node_id)
-        .collect();
-    if !matches!(voters.len(), 1 | 3) {
-        return Ok(());
-    }
-    let eligible: Vec<_> = status
-        .members
-        .iter()
-        .filter(|m| {
-            !m.voter
-                && m.caught_up == Some(true)
-                && hub.reservations.get(&m.machine) == Some(&m.node_id)
-                && n.try_read(|s| {
-                    s.entry_format_of(m.node_id) >= 4 && !s.pool_is_worker(&m.machine)
-                }) == Some(true)
-        })
-        .map(|m| m.node_id)
-        .take(2)
-        .collect();
-    if eligible.len() != 2 {
-        return Ok(());
-    }
-    voters.extend(eligible);
-    if let Some(requests) = n
-        .auto_begin_voters(voters)
-        .await
-        .map_err(|e| e.to_string())?
-    {
-        finish_voters(host, n, requests).await?;
-    }
-    Ok(())
 }
 
 async fn init(host: &Host) -> Result<()> {
@@ -861,6 +781,9 @@ async fn switch_local(host: &Host, target: &str, takeover: bool) -> Result<()> {
     let snapshot = host.fleet().ok_or("Fleet unavailable")??;
     crate::control_plane::hub_ops::check_machine_eligibility(&snapshot, target)
         .map_err(|e| e.message)?;
+    if node(host)?.auto_has_pending_voters().await {
+        return Err("Wait for the pending voter change to finish before switching Hub.".into());
+    }
     let hub = state(host).await?;
     if crate::control_plane::hub_ops::is_machine_online(&snapshot, &hub.owner) == takeover {
         return Err("Hub availability changed. Refresh before switching.".into());

@@ -25,28 +25,38 @@ public protocol GoatBotFullServicing: Sendable {
 // MARK: - Preview service
 
 /// In-memory service over GoatBotFullFixtures for previews and the design renders. One stream continuation per chat,
-/// finished when its consumer goes away.
+/// finished when its consumer goes away. Over the Preview workspace client it lists the demo's main chat first, then
+/// the workspace roster's own members with their ids and machines, so a roster tap (which names the member's machine)
+/// opens that member.
 public actor PreviewGoatBotFullService: GoatBotFullServicing {
     private var chats: [String: GoatBotChatSnapshot] = [:]
     private var homes: [String: GoatBotHomeSnapshot] = [:]
     private var continuations: [String: (id: Int, continuation: AsyncThrowingStream<GoatBotStreamEvent, any Error>.Continuation)] = [:]
     private var nextStreamID = 0
     private var nextChatNumber = 1
+    private let workspaceClient: (any GoatCoreClientProtocol)?
+    /// The roster members listed from the workspace, by id.
+    private var rosterMembers: [String: GoatBotFullBot] = [:]
 
-    public init() {}
+    public init(workspaceClient: (any GoatCoreClientProtocol)? = nil) {
+        self.workspaceClient = workspaceClient
+    }
 
     private static func key(_ botID: String, _ chatID: String) -> String { "\(botID)/\(chatID)" }
 
     private func snapshot(_ botID: String, _ chatID: String) -> GoatBotChatSnapshot {
         if let stored = chats[Self.key(botID, chatID)] { return stored }
-        let fresh = GoatBotFullFixtures.chat(botID: botID, chatID: chatID)
+        let fresh = rosterMembers[botID].map { Self.memberChat($0, chatID: chatID) }
+            ?? GoatBotFullFixtures.chat(botID: botID, chatID: chatID)
         chats[Self.key(botID, chatID)] = fresh
         return fresh
     }
 
     private func home(_ botID: String) -> GoatBotHomeSnapshot {
         if let stored = homes[botID] { return stored }
-        let fresh = GoatBotFullFixtures.home(botID: botID)
+        let fresh = rosterMembers[botID].map {
+            GoatBotHomeSnapshot(botID: botID, machineLabel: $0.machineName, routines: [], channels: .ready([]))
+        } ?? GoatBotFullFixtures.home(botID: botID)
         homes[botID] = fresh
         return fresh
     }
@@ -55,7 +65,38 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
         continuations[Self.key(botID, chatID)]?.continuation.yield(event)
     }
 
-    public func listBots() async throws -> [GoatBotFullBot] { GoatBotFullFixtures.bots }
+    public func listBots() async throws -> [GoatBotFullBot] {
+        guard let workspaceClient else { return GoatBotFullFixtures.bots }
+        let snapshot = try await workspaceClient.loadWorkspaceSnapshot()
+        let members = BotRosterEntry.entries(from: snapshot.bots)
+            .filter { $0.kind == .member }
+            .compactMap { entry in snapshot.bots.first { $0.id == entry.id } }
+            .map { bot in
+                let machine = snapshot.machines.first { $0.id == bot.machineID }
+                return GoatBotFullBot(
+                    id: bot.id,
+                    name: bot.name,
+                    machineName: machine?.name ?? bot.machineID,
+                    machineID: bot.machineID,
+                    isConnected: machine.map { $0.status != .offline } ?? false,
+                    chats: [GoatBotChat(id: "chat-\(bot.id)", title: bot.name)]
+                )
+            }
+        rosterMembers = Dictionary(members.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return Array(GoatBotFullFixtures.bots.prefix(1)) + members
+    }
+
+    private static func memberChat(_ bot: GoatBotFullBot, chatID: String) -> GoatBotChatSnapshot {
+        let at = GoatBotFullFixtures.referenceDate
+        return GoatBotChatSnapshot(
+            botID: bot.id,
+            chatID: chatID,
+            rows: [
+                GoatBotChatRow(id: "\(chatID)-u", kind: .user, text: "Status?", createdAt: at.addingTimeInterval(-600)),
+                GoatBotChatRow(id: "\(chatID)-b", kind: .bot, text: "\(bot.name) is idle.", createdAt: at.addingTimeInterval(-540)),
+            ]
+        )
+    }
 
     public func loadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot {
         snapshot(botID, chatID)

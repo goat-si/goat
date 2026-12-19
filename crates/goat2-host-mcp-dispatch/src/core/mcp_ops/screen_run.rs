@@ -157,6 +157,7 @@ impl McpSurface {
         let limits =
             serde_json::to_value(args.limits.unwrap_or_default()).expect("screen limits serialize");
         crate::bot::capabilities::install_vault_policy(self);
+        crate::chrome_authorizer::install(&self.0);
         self.install_screen_surface_policy();
         if let Some(secrets) = self.secret_requests() {
             self.screen_state()
@@ -285,14 +286,17 @@ impl McpSurface {
             std::mem::take(&mut *held_images.lock().unwrap()),
             cell_actions.lock().unwrap().secret_fill,
         );
-        let held_count = held.len();
-        let images = crate::screen::cell_images::attached_images(
+        let image_report = crate::screen::cell_images::select_attached_images(
             &status,
             frame.get("value"),
             frame.get("emittedImageRefs"),
             held,
             fill,
         );
+        let dropped_note = image_report.dropped_note();
+        let dropped_count = image_report.dropped_count;
+        let dropped_image_refs = image_report.dropped_image_refs;
+        let images = image_report.images;
         let thumbnails = keep_screen_thumbnails(
             self.files_state().assets(),
             &caller.thread_id,
@@ -595,10 +599,12 @@ impl McpSurface {
                 .collect();
             value["imageMetadata"] = json!(meta);
         }
-        if status == goat2_contracts::ScreenRunStatus::Completed && held_count > images.len() {
-            value["screenshotHint"] = json!(
-                "One or more captured screenshots were omitted because the cell named other screenshots, or only its latest was attached. Pass each one to screen.emitImage(shot), or return the screenshot or observation object (or its `imageRef`) directly to receive visible image blocks — e.g. `const shot = await app.screenshot(); return { shot };` or `const obs = await phone.observe({ screenshot: true }); return { obs };` (`tab.observe({ screenshot: true })` works the same way)."
-            );
+        if dropped_count > 0 {
+            value["screenshotsDropped"] = json!(dropped_count);
+            value["droppedImageRefs"] = json!(dropped_image_refs);
+            if let Some(note) = dropped_note {
+                value["screenshotHint"] = json!(note);
+            }
         }
         if let Some(host_errors) = frame
             .get("hostErrors")

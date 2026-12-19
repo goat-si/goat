@@ -146,9 +146,30 @@ pub(super) async fn execute_4(
     frame: Command,
     arrived: tokio::time::Instant,
     local_person: bool,
+    phone_person: bool,
 ) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        // Lane W2-B12: a typed "yes"/"no" answers the one approval card the person sees.
+        Command::SendChatApproval {
+            thread_id,
+            text,
+            chat_approval_binding: binding,
+            ..
+        } => {
+            let request_id = Some(binding.request_id.clone());
+            let cmd = goat2_host_ports::core::chat_approval::command(
+                text,
+                binding,
+                local_person,
+                phone_person,
+            );
+            ask(host, &thread_id, |tx| Msg::ChatApproval(Box::new(cmd), tx)).await?;
+            Ok(CommandValue {
+                request_id,
+                ..thread_value(&thread_id)
+            })
+        }
         Command::ResolveRequest {
             thread_id,
             request_id,

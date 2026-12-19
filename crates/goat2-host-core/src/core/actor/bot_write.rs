@@ -82,6 +82,7 @@ impl Writes {
             && (matches!(
                 msg,
                 Msg::Input(..)
+                    | Msg::FreshSessionInput(..)
                     | Msg::UiInput(..)
                     | Msg::TracedInput(..)
                     | Msg::InputWithCeiling(..)

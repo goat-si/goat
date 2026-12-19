@@ -37,12 +37,10 @@ import XCTest
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         var preview: QLPreviewController?
-        for _ in 0..<40 {
+        await waitUntilPolled("PDF preview presented") {
             controller.view.layoutIfNeeded()
             preview = descendant(controller, QLPreviewController.self)
-            if preview != nil { break }
-            // discipline-allow: test-fixed-sleep Bounded polling for the SwiftUI presentation.
-            try await Task.sleep(for: .milliseconds(50))
+            return preview != nil
         }
         let quickLook = try XCTUnwrap(preview, "Full-screen PDF did not present QLPreviewController")
         let source = try XCTUnwrap(quickLook.dataSource)
@@ -53,10 +51,7 @@ import XCTest
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         window.isHidden = true
         window.rootViewController = nil
-        for _ in 0..<40 where FileManager.default.fileExists(atPath: file.path) {
-            // discipline-allow: test-fixed-sleep Bounded polling for SwiftUI disappearance cleanup.
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        await waitUntilPolled("PDF preview file removed") { !FileManager.default.fileExists(atPath: file.path) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "Preview file survived dismissal")
     }
 

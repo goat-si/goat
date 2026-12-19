@@ -161,11 +161,18 @@ public final class GitCommitViewModel {
         )
 
         do {
-            let outcome = try await client.runThreadGitAction(thread: thread, input: request)
+            let outcome = try await client.runThreadGitAction(
+                thread: thread,
+                input: request,
+                onProgress: { [feedbackStore, thread] event in
+                    feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
+                }
+            )
             status = outcome.updatedStatus
             let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
             feedbackStore.recordSuccess(
                 title: title.isEmpty ? "Committed changes" : title,
+                description: outcome.description,
                 prUrl: outcome.prURL,
                 for: thread,
                 actionToken: token
@@ -176,7 +183,7 @@ public final class GitCommitViewModel {
             return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Commit failed",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
                 for: thread,
                 actionToken: token

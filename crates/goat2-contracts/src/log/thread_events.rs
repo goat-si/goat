@@ -371,4 +371,14 @@ pub struct ThreadChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub kind: Option<ThreadKind>,
+    /// B-08: fence the thread ([crate::bot_api::ExecutionFence]). Host-written only; the fold
+    /// raises a card's fence and never lowers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub execution_fence: Option<crate::bot_api::ExecutionFence>,
+    /// B-08: the external bot API stamp of the thread ([crate::bot_api::BotApiOriginStamp]).
+    /// Host-written only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_api_origin: Option<crate::bot_api::BotApiOriginStamp>,
 }

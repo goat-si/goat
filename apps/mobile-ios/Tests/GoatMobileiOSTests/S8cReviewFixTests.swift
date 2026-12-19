@@ -170,7 +170,7 @@ final class S8cReviewFixTests: XCTestCase {
         await flow.loadContext()
         let before = client.newTaskContextLoadCount
         await workspace.refresh()
-        for _ in 0..<200 where client.newTaskContextLoadCount == before { await Task.yield() }
+        await waitUntilPolled("context reload") { client.newTaskContextLoadCount != before }
         XCTAssertGreaterThan(client.newTaskContextLoadCount, before)
         XCTAssertNotNil(navigator.removalGuard, "the branch checkout guard is installed")
         XCTAssertEqual(navigator.removalGuard?(.newTaskBranch), false, "no checkout runs")

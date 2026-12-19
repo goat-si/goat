@@ -90,7 +90,7 @@ impl crate::control_plane::RaftDialer for Route {
 #[derive(Debug)]
 pub(super) struct TestMesh {
     pub(super) me: String,
-    peers: std::sync::Weak<BTreeMap<String, Host>>,
+    pub(super) peers: std::sync::Weak<BTreeMap<String, Host>>,
 }
 
 impl TestMesh {

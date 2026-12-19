@@ -457,6 +457,27 @@ impl Goat2PhoneAdapter {
                         return refusal;
                     }
                 }
+                PhoneCommand::PressKey { key }
+                    if is_unsupported_legacy_sim_key_chord(key)
+                        && self.resolve_device_platform(&device_id).await
+                            == Platform::IosSimulator =>
+                {
+                    let (caps, _) = self.sidecar_capabilities_with_peer().await;
+                    if !caps.key_chords {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("unsupported_key_chord".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({
+                                "method": method,
+                                "key": key,
+                                "reason": "modifier key chords are unsupported by this iOS Simulator sidecar; use phone.type(target, text) or phone.clipboard(...) instead",
+                            }),
+                        };
+                    }
+                }
                 _ => {}
             }
             let act_fg = if matches!(command, PhoneCommand::OpenApp { .. }) {
@@ -553,5 +574,70 @@ impl Goat2PhoneAdapter {
             self.record_observed_snapshot(&device_id, guard, observe_started_gen);
         }
         receipt
+    }
+}
+
+/// Returns `true` when `key` is a modifier chord (e.g. `cmd+v`, `ctrl+c`, `cmd+shift+z`) that
+/// legacy `agent-iphone` (<= v0.1.0-alpha.18) on iOS Simulator does not map to a HID keystroke and
+/// would otherwise paste as literal text (#6589). `cmd+a` is excluded because legacy Simulator
+/// already handles it natively.
+pub(super) fn is_unsupported_legacy_sim_key_chord(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    if lower == "cmd+a" || !lower.contains('+') {
+        return false;
+    }
+    let parts: Vec<&str> = lower.split('+').map(str::trim).collect();
+    if parts.len() < 2 || parts.last().is_none_or(|k| k.is_empty()) {
+        return false;
+    }
+    parts[..parts.len() - 1].iter().all(|m| {
+        matches!(
+            *m,
+            "cmd"
+                | "command"
+                | "meta"
+                | "super"
+                | "ctrl"
+                | "control"
+                | "alt"
+                | "opt"
+                | "option"
+                | "shift"
+        )
+    })
+}
+
+#[cfg(test)]
+mod key_chord_tests {
+    use super::is_unsupported_legacy_sim_key_chord;
+
+    #[test]
+    fn classifies_legacy_ios_simulator_modifier_chords() {
+        for chord in [
+            "cmd+v",
+            "CMD+V",
+            "command+v",
+            "cmd+c",
+            "cmd+x",
+            "cmd+z",
+            "cmd+shift+z",
+            "ctrl+a",
+            "opt+backspace",
+            "alt+tab",
+            "shift+enter",
+        ] {
+            assert!(
+                is_unsupported_legacy_sim_key_chord(chord),
+                "expected legacy chord refusal for {chord:?}"
+            );
+        }
+        for allowed in [
+            "cmd+a", "CMD+A", "enter", "return", "escape", "a", "+", "cmd+", "foo+bar",
+        ] {
+            assert!(
+                !is_unsupported_legacy_sim_key_chord(allowed),
+                "expected non-chord or natively-supported key for {allowed:?}"
+            );
+        }
     }
 }

@@ -64,10 +64,14 @@ public struct AddEnvironmentView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        if viewModel.penPairingActive && presentation == .card {
+        // Mid-attempt the card's Back and the sheet's Close (the sheet cannot be swiped away then) ask
+        // "Cancel pairing?", as RN's leave guard does for every pairing route.
+        if let control = Self.leaveControl(presentation: presentation, penPairingActive: viewModel.penPairingActive) {
             ToolbarItem(placement: .cancellationAction) {
-                Button { showsLeaveConfirm = true } label: { Image(systemName: "chevron.backward") }
-                    .accessibilityLabel("Back")
+                Button { showsLeaveConfirm = true } label: {
+                    Image(systemName: control == .back ? "chevron.backward" : "xmark")
+                }
+                .accessibilityLabel(control == .back ? "Back" : "Close")
             }
         }
         if viewModel.showsHeaderSubmit {

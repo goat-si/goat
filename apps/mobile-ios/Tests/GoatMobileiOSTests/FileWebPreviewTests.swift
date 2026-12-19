@@ -85,8 +85,7 @@ final class FileWebPreviewTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertNotEqual(webView.url?.path, "/api/admin/private")
         _ = try await webView.evaluateJavaScript("location.href = 'https://outside.example/guide'")
-        // discipline-allow: test-fixed-sleep Bounded polling for an asynchronous WebKit delegate callback.
-        for _ in 0..<50 where opened == nil { try await Task.sleep(for: .milliseconds(50)) }
+        await waitUntilPolled("external navigation opened") { opened != nil }
         XCTAssertEqual(opened?.host, "outside.example")
         XCTAssertNotEqual(webView.url?.host, "outside.example")
     }

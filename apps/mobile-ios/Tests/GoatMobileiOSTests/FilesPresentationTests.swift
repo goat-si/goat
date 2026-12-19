@@ -308,7 +308,7 @@ final class FilesPresentationTests: XCTestCase {
         let image = FileScreenViewModel(scope: FilesScope(environmentId: "mac", threadId: "t1"), client: client, path: "assets/goat-icon.png", line: nil)
         XCTAssertEqual(image.environmentLabel, "Environment")
         await image.retryConnection()
-        for _ in 0..<100 where client.reconnectedMachineIDs.isEmpty { await Task.yield() }
+        await waitUntilPolled("machine reconnected") { !client.reconnectedMachineIDs.isEmpty }
         XCTAssertEqual(client.reconnectedMachineIDs, ["mac"])
         XCTAssertEqual(image.previewRevision, 1, "the preview retries with a fresh URL")
     }
@@ -335,8 +335,8 @@ final class FilesPresentationTests: XCTestCase {
         let html = FileScreenViewModel(scope: .thread("t1"), client: client, path: "fixtures/example.html", line: nil)
         html.mode = .source
         let loading = Task { await html.load() }
-        for _ in 0..<500 where !client.hasHeldAssetURL { await Task.yield() }
-        for _ in 0..<500 { if case .content = html.state { break }; await Task.yield() }
+        await waitUntilPolled("asset URL held") { client.hasHeldAssetURL }
+        await waitUntilPolled("HTML content loaded") { if case .content = html.state { return true }; return false }
         guard case .content = html.state else { client.releaseAssetURL(); await loading.value; return XCTFail("text waits for the URL") }
         XCTAssertFalse(html.actions.contains(.openSafari), "Open in Safari waits for its URL")
         client.releaseAssetURL()

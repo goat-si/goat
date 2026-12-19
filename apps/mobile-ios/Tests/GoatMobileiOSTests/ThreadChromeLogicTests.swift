@@ -363,15 +363,15 @@ final class ThreadChromeLogicTests: XCTestCase {
     // MARK: - Subtitle
 
     func testSubtitlePriority() {
-        XCTAssertEqual(ThreadHeaderLogic.subtitle(snapshot: loaded(), projectName: "goat2", machineName: "Studio"), "goat2 · Studio")
+        XCTAssertEqual(ThreadHeaderLogic.subtitle(snapshot: loaded(), projectLabel: "goat2", machineName: "Studio"), "goat2 · Studio")
         XCTAssertEqual(
-            ThreadHeaderLogic.subtitle(snapshot: loaded { $0.remoteManagementReason = "Remote" }, projectName: "p", machineName: "m"),
+            ThreadHeaderLogic.subtitle(snapshot: loaded { $0.remoteManagementReason = "Remote" }, projectLabel: "p", machineName: "m"),
             "Remote"
         )
         XCTAssertEqual(
-            ThreadHeaderLogic.subtitle(snapshot: loaded { $0.syncLabel = "Reconnecting" ; $0.remoteManagementReason = "Remote" }, projectName: "p", machineName: "m"),
+            ThreadHeaderLogic.subtitle(snapshot: loaded { $0.syncLabel = "Reconnecting" ; $0.remoteManagementReason = "Remote" }, projectLabel: "p", machineName: "m"),
             "Reconnecting"
         )
-        XCTAssertNil(ThreadHeaderLogic.subtitle(snapshot: loaded(), projectName: "", machineName: ""))
+        XCTAssertNil(ThreadHeaderLogic.subtitle(snapshot: loaded(), projectLabel: "", machineName: ""))
     }
 }

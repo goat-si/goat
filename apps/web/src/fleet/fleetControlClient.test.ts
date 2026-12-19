@@ -12,6 +12,7 @@ import {
   mutateFleetDrainState,
   mutateFleetHome,
   mutateFleetVisibility,
+  mutateFleetVoters,
   resolveHostHttpConfig,
   stepDownFleetHome,
   useFleetControlSync,
@@ -520,6 +521,37 @@ describe("mutateFleetHome & stepDownFleetHome", () => {
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({ targetNodeId: "dev-3" }),
+      }),
+    );
+
+    const votersFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse({
+        status: "ok",
+        value: {
+          voterNodeIds: ["mac-mini"],
+          learnerNodeIds: ["mbp", "aws-dev"],
+          previousVoterNodeIds: ["aws-dev", "mac-mini", "mbp"],
+          changed: true,
+        },
+      }),
+    );
+    const votersRes = await mutateFleetVoters(
+      { baseUrl: "http://127.0.0.1:8787", token: "tok" },
+      ["mac-mini"],
+      { confirmShrink: true },
+      votersFetch,
+    );
+    expect(votersRes).toEqual({
+      voterNodeIds: ["mac-mini"],
+      learnerNodeIds: ["mbp", "aws-dev"],
+      previousVoterNodeIds: ["aws-dev", "mac-mini", "mbp"],
+      changed: true,
+    });
+    expect(votersFetch).toHaveBeenCalledWith(
+      "http://127.0.0.1:8787/api/fleet/voters",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ voterNodeIds: ["mac-mini"], confirmShrink: true }),
       }),
     );
   });

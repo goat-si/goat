@@ -127,7 +127,8 @@ public struct ThreadsTabView: View {
             showsTerminalsChip: viewModel.showsTerminalsChip(terminalRouteAvailable: terminalRoute),
             terminalsSelected: viewModel.showsTerminalsRoster(terminalRouteAvailable: terminalRoute),
             projects: projectOptions,
-            selectedProject: viewModel.selectedProjectName,
+            // RN marks the chip selected only for a listed project (`ThreadListFilters.tsx:320-322,405`).
+            selectedProject: viewModel.scopedProjectKey(in: projectOptions),
             selectedProjectLabel: viewModel.selectedProjectLabel(in: projectOptions),
             showsReset: viewModel.showsResetFilters,
             onMachines: destinations.openMachines,
@@ -227,7 +228,9 @@ public struct ThreadsTabView: View {
                 canMarkAllRead: false,
                 canClearRead: viewModel.canClearRead(threads: threads),
                 onMarkAllRead: {},
-                onClearRead: { viewModel.clearReadThreads(threads: threads) }
+                onClearRead: {
+                    Task { await viewModel.clearReadThreads(threads: threads, client: workspace.client, refresh: refreshAll) }
+                }
             )
         case .threadsDivider:
             ThreadListSectionLabel(label: "Threads")
@@ -258,6 +261,8 @@ public struct ThreadsTabView: View {
             pullRequest: ThreadRowPullRequest.resolve(for: row.thread, links: viewModel.linkedPullRequests[row.thread.id] ?? [],
                                                       canOpen: destinations.canOpenRoute),
             onOpenPullRequest: destinations.openRoute,
+            showsMachineLabel: machines.count > 1,
+            canDismissWoke: context.canDismissWoke,
             onOpen: { open(row.thread) },
             onAction: { action in
                 Task {

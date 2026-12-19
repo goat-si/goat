@@ -25,6 +25,8 @@ public struct ThreadFeedScrollView: View {
     @State private var userScrolling = false
     /// The screen's jumps to the newest row already acted on (`ThreadScrollAnchorState.latestJumps`).
     @State private var handledJumps = 0
+    /// The feed's last measured layout, so Latest follows it when following changes without a scroll.
+    @State private var lastMetrics: ThreadFeedScrollMetrics?
 
     public init(
         viewModel: ThreadDetailViewModel,
@@ -108,15 +110,16 @@ public struct ThreadFeedScrollView: View {
             // RN's feed never dismisses the keyboard on scroll (`keyboardDismissMode="none"`, `ThreadFeed.tsx:844-845`, U3-32).
             .scrollDismissesKeyboard(.never)
             .onScrollGeometryChange(for: ThreadFeedScrollMetrics.self) { geometry in
-                let bottomOffset = geometry.contentOffset.y + geometry.containerSize.height
-                return ThreadFeedScrollMetrics(
-                    nearBottom: bottomOffset >= max(0, geometry.contentSize.height - 48),
+                ThreadFeedScrollMetrics.measure(
+                    offsetY: geometry.contentOffset.y, containerHeight: geometry.containerSize.height,
                     contentHeight: geometry.contentSize.height,
-                    viewportHeight: geometry.containerSize.height
+                    insetTop: geometry.contentInsets.top, insetBottom: geometry.contentInsets.bottom
                 )
             } action: { old, new in
-                endFollow.geometryChanged(nearBottom: new.nearBottom, userScrolling: userScrolling)
-                viewModel.updateScrollPinnedToBottom(endFollow.isPinned(nearBottom: new.nearBottom))
+                lastMetrics = new
+                // A feed that fits is at its end.
+                endFollow.geometryChanged(nearBottom: new.nearBottom || new.contentFits, userScrolling: userScrolling)
+                syncFeedEnd()
                 guard new.contentHeight != old.contentHeight || new.viewportHeight != old.viewportHeight else { return }
                 // Rows arrived or grew (a second load step, a streamed reply, measured heights): stay at the end while following.
                 if endFollow.shouldScrollToEnd(nearBottom: new.nearBottom, disclosing: disclosureSettling), let lastRowID {
@@ -148,8 +151,9 @@ public struct ThreadFeedScrollView: View {
                 let jumped = jumps != handledJumps
                 handledJumps = jumps
                 let toEnd = endFollow.screenMoved(
-                    to: rowID, jumped: jumped, tailRowIDs: rows.suffix(3).map(\.id)
+                    to: rowID, jumped: jumped, tailRowIDs: rows.suffix(3).map(\.id), contentFits: lastMetrics?.contentFits ?? false
                 )
+                syncFeedEnd()
                 if toEnd, let lastRowID, rowID != lastRowID { proxy.scrollTo(lastRowID, anchor: .bottom) }
             }
             // A jump that wrote the same target as before changes no scroll target; act on the jump alone, after the target
@@ -160,12 +164,14 @@ public struct ThreadFeedScrollView: View {
                     guard jumps != handledJumps else { return }
                     handledJumps = jumps
                     endFollow.jumpedToEnd()
+                    syncFeedEnd()
                     if let lastRowID = feedState.rows(for: resolved).last?.id { proxy.scrollTo(lastRowID, anchor: .bottom) }
                 }
             }
             // Find in thread revealed a match: stay on it, even among the last rows (RN `ThreadFeed.tsx:430-433`).
             .onChange(of: viewModel.scrollState.findReveals) { _, _ in
                 endFollow.revealed()
+                syncFeedEnd()
             }
         }
         .onChange(of: resolved.source.latestRun, initial: true) { _, latest in
@@ -190,6 +196,7 @@ public struct ThreadFeedScrollView: View {
     private func disclose(_ change: () -> Void) {
         disclosureSettling = true
         endFollow.disclosed()
+        syncFeedEnd()
         change()
         settleTask?.cancel()
         settleTask = Task { @MainActor in
@@ -197,6 +204,15 @@ public struct ThreadFeedScrollView: View {
             guard !Task.isCancelled else { return }
             disclosureSettling = false
         }
+    }
+
+    /// Latest reads the measured distance from the end, the fit of the content and the follow state together.
+    private func syncFeedEnd() {
+        viewModel.updateFeedEnd(
+            contentFits: lastMetrics?.contentFits ?? false,
+            nearEnd: lastMetrics?.nearBottom ?? false,
+            following: endFollow.isFollowing
+        )
     }
 
     /// Reveals the landed feed once its rows hold still for a moment, and at the latest half a second after landing began
@@ -217,8 +233,22 @@ public struct ThreadFeedScrollView: View {
 /// whose changes mean rows arrived, grew or the keyboard moved.
 struct ThreadFeedScrollMetrics: Equatable {
     let nearBottom: Bool
+    /// The whole content shows between the insets: there is nothing below to go to.
+    let contentFits: Bool
     let contentHeight: CGFloat
     let viewportHeight: CGFloat
+
+    /// The distance from the end counts the bottom inset the feed scrolls under (the floating control band); within 48 pt is
+    /// at the end.
+    static func measure(offsetY: CGFloat, containerHeight: CGFloat, contentHeight: CGFloat, insetTop: CGFloat, insetBottom: CGFloat) -> Self {
+        let distance = contentHeight + insetBottom - (offsetY + containerHeight)
+        return ThreadFeedScrollMetrics(
+            nearBottom: distance <= 48,
+            contentFits: containerHeight > 0 && contentHeight + insetTop + insetBottom <= containerHeight + 0.5,
+            contentHeight: contentHeight,
+            viewportHeight: containerHeight
+        )
+    }
 }
 
 
