@@ -64,7 +64,9 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         await runtime.refresh(reference: reference)
         let afterResult = await client.toolCallCount()
         XCTAssertEqual(afterResult, 3)
-        await runtime.requestedTeardown()
+        await runtime.requestedTeardown(generation: runtime.generation - 1)
+        XCTAssertEqual(runtime.status, .ready, "an older document's request tears nothing down")
+        await runtime.requestedTeardown(generation: runtime.generation)
         XCTAssertEqual(runtime.status, .navigated)
     }
 }

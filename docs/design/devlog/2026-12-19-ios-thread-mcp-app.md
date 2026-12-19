@@ -245,3 +245,12 @@ Follow-up `e1e6b8e25af` binds tool, link, resource and download actions to the a
 Red first: `testToolCannotRunAfterDocumentChangesDuringConfirmation` failed because the old document still
 called the tool; after the fix it and the corresponding link test pass. The final warnings-as-errors build
 exited 0 and the filtered suites ran 79 tests with 0 failures. The NOT RUN items above still apply.
+
+## Review (Codex gpt-6.1-terra, xhigh, source only)
+
+- Round 1 on `33cbde3ca34`: FAIL. P1: a replaced web view's late callbacks reached the new document; fixed red-first (the runtime drops
+  every callback whose captured generation is not current, `ThreadMcpAppRuntimeTests`). P2: finished request tasks stayed retained;
+  fixed (each task clears itself, `testAFinishedRequestIsNotRetained`).
+- Round 2 on `243a6cb1012`: PASS, no P0 or P1. Its P2s are fixed before the PR opens: an app's teardown request and a crash restart act
+  only on the document that raised them; the retained-task test asserts all five answers arrived.
+- A simulator pass of the demo app (relay, navigation, confirmations in WebKit) is NOT RUN: this Mac's load average was about 90.

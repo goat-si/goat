@@ -286,6 +286,7 @@ final class ThreadMcpAppHostTests: XCTestCase {
             await Task.yield()
             spins += 1
         }
+        XCTAssertEqual(harness.sent.filter { (($0["id"] as? String) ?? "").hasPrefix("p") }.count, 5, "every request answered")
         await Task.yield()
         XCTAssertEqual(host.retainedRequestCount, 0)
     }

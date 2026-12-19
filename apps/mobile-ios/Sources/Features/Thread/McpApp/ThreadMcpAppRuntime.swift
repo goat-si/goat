@@ -11,7 +11,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
     @Published var coordinator: ThreadMcpAppWebCoordinator?
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
     private var host: ThreadMcpAppHost?
-    private var generation = 0
+    private(set) var generation = 0
     private var crashState = ThreadMcpAppViewState()
     private var receivedResult = false
     private var toolCallGeneration = 0
@@ -58,7 +58,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
                     guard let self, let value else { return }
                     let height = CGFloat(ThreadMcpAppViewState.height(value))
                     self.height = height; LiveHtmlWebViewPoolCoordinator.shared.recordHeight(height, for: self.slotID)
-                }, teardown: { [weak self] in Task { await self?.requestedTeardown() } })
+                }, teardown: { [weak self] in Task { await self?.requestedTeardown(generation: current) } })
             let host = ThreadMcpAppHost(options: options)
             self.host = host
             // Every callback belongs to this document; a replaced web view's late callbacks are dropped (RN guards the current
@@ -74,7 +74,12 @@ final class ThreadMcpAppRuntime: ObservableObject {
                 },
                 onTerminated: { [weak self] in
                     guard let self, self.generation == current else { return }
-                    if self.crashState.processTerminated() { Task { await self.start() } }
+                    if self.crashState.processTerminated() {
+                        Task { [weak self] in
+                            guard let self, self.generation == current else { return }
+                            await self.start()
+                        }
+                    }
                     else { self.stop(sendTeardown: false); self.status = .failed("The app stopped unexpectedly.") }
                 })
             status = .ready
@@ -171,8 +176,9 @@ final class ThreadMcpAppRuntime: ObservableObject {
     }
     func decline() { answer(false) }
     func reload() async { crashState = ThreadMcpAppViewState(); await start() }
-    func requestedTeardown() async {
-        guard let currentHost = host else { return }
+    /// The app asked to go away; only the document that asked is torn down.
+    func requestedTeardown(generation requested: Int) async {
+        guard generation == requested, let currentHost = host else { return }
         let current = generation
         await currentHost.teardown()
         guard generation == current else { return }
