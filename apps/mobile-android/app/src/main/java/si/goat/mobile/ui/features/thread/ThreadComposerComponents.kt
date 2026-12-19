@@ -190,8 +190,14 @@ internal fun ThreadComposerBar(
     // Lane A9 hook: null hides attach (the new-thread draft, until a real import exists from lanes A8 and A6).
     onOpenAttachPicker: (() -> Unit)?,
     onRemoveAttachment: (String) -> Unit,
+    // Lane A9 hook: the new-thread draft's own send guards (RN ThreadComposer canSend with draftMode.sendBlockedReason
+    // and canOperateThread, ThreadComposer.tsx:433-444, 1081-1091). False or a reason disables Send; the reason is
+    // the button's label.
+    sendAllowed: Boolean = true,
+    sendBlockedReason: String? = null,
 ) {
     val colors = GoatTheme.colors
+    val canSend = state.canSend && sendAllowed && sendBlockedReason == null
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -305,16 +311,16 @@ internal fun ThreadComposerBar(
 
             Surface(
                 onClick = onSend,
-                enabled = state.canSend,
+                enabled = canSend,
                 shape = RoundedCornerShape(GoatTokens.CardRadius),
-                color = if (state.canSend) colors.primary else colors.groupedCard,
+                color = if (canSend) colors.primary else colors.groupedCard,
                 modifier = Modifier.size(GoatTokens.MinTouchTarget),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = if (state.isOffline) "Queue message" else "Send message",
-                        tint = if (state.canSend) colors.onPrimary else colors.foregroundTertiary,
+                        contentDescription = sendBlockedReason ?: if (state.isOffline) "Queue message" else "Send message",
+                        tint = if (canSend) colors.onPrimary else colors.foregroundTertiary,
                         modifier = Modifier.size(20.dp),
                     )
                 }

@@ -188,7 +188,9 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
                 navigator.navigate(GoatRoute.NewTaskBranch)
             }
         }
-        newTaskSetupBlockReason(state.submitting, state.workspaceMode, state.effectiveBranch, project.isGitRepo)?.let { reason ->
+        // RN disables Send while a guard blocks the start and says why (review finding 8, pass 6 N7-201).
+        val sendGate = newTaskSendGate(state, project, catalog)
+        sendGate.reason?.let { reason ->
             Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp))
         }
         ThreadComposerBar(
@@ -212,6 +214,8 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
             // lanes A8 (photos) and A6 (files), so the control stays hidden until they exist.
             onOpenAttachPicker = null,
             onRemoveAttachment = { controller.removeAttachment(requestId, it) },
+            sendAllowed = sendGate.allowed,
+            sendBlockedReason = sendGate.reason,
         )
     }
 

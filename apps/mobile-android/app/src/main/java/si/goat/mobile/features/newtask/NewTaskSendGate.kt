@@ -1,0 +1,29 @@
+package si.goat.mobile.features.newtask
+
+import si.goat.mobile.core.NewTaskCatalog
+import si.goat.mobile.core.NewTaskConnectionPhase
+import si.goat.mobile.core.NewTaskProject
+
+/**
+ * What the draft composer's Send may do (RN ThreadComposer canSend, ThreadComposer.tsx:433-444, with the draft's
+ * sendBlockedReason, NewTaskDraftScreen.tsx:995-1004, 1262). [reason] is shown and labels the disabled button;
+ * [allowed] false without a reason is RN's silent disable (a machine this device may not operate, no model yet).
+ */
+data class NewTaskSendGate(val allowed: Boolean, val reason: String?)
+
+fun newTaskSendGate(state: NewTaskDraftState, project: NewTaskProject, catalog: NewTaskCatalog): NewTaskSendGate {
+    val reason = newTaskSetupBlockReason(state.submitting, state.workspaceMode, state.effectiveBranch, project.isGitRepo)
+    // A fleet machine's draft talks to the paired host that relays it: that host's connection and scopes apply.
+    val connection = catalog.connectionOf(catalog.environment(project.environmentId))
+    val connected = connection?.phase == NewTaskConnectionPhase.CONNECTED
+    // RN: (canOperateThread || not connected); an offline draft still queues.
+    val mayOperate = !connected || connection?.canOperate != false
+    // RN start needs a model: the selection, else the draft's default (resolveSelectableModelSelection).
+    val selection = state.selection ?: state.defaultSelection
+    // RN modelUnavailable: a connected machine that cannot run the selected model.
+    val modelUnavailable = connected && selection != null && selection.modelId in state.unavailableModelIds
+    return NewTaskSendGate(
+        allowed = reason == null && mayOperate && selection != null && !modelUnavailable,
+        reason = reason,
+    )
+}
