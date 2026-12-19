@@ -83,14 +83,34 @@ fn avoids_false_positives_on_git_shas_and_benign_numeric_json_metadata() {
 }
 
 fn build_valid_dex(payload: &[u8]) -> Vec<u8> {
-    let header_size: u32 = 0x70;
-    let file_size = header_size as usize + payload.len();
+    let header_size: usize = 0x70;
+    // Align map_list on 4 bytes right after payload, with 2 items (header + map_list).
+    let padded_payload_len = (payload.len() + 3) & !3;
+    let data_off = header_size;
+    let map_off = data_off + padded_payload_len;
+    let map_bytes = 4 + 2 * 12;
+    let data_size = padded_payload_len + map_bytes;
+    let file_size = header_size + data_size;
     let mut dex = vec![0u8; file_size];
     dex[0..8].copy_from_slice(b"dex\n035\0");
     dex[32..36].copy_from_slice(&(file_size as u32).to_le_bytes());
-    dex[36..40].copy_from_slice(&header_size.to_le_bytes());
+    dex[36..40].copy_from_slice(&(header_size as u32).to_le_bytes());
     dex[40..44].copy_from_slice(&0x1234_5678u32.to_le_bytes());
-    dex[header_size as usize..].copy_from_slice(payload);
+    dex[52..56].copy_from_slice(&(map_off as u32).to_le_bytes());
+    dex[104..108].copy_from_slice(&(data_size as u32).to_le_bytes());
+    dex[108..112].copy_from_slice(&(data_off as u32).to_le_bytes());
+    dex[data_off..data_off + payload.len()].copy_from_slice(payload);
+    // map_list: 2 entries — TYPE_HEADER_ITEM (0x0000) @ 0 and TYPE_MAP_LIST (0x1000) @ map_off.
+    dex[map_off..map_off + 4].copy_from_slice(&2u32.to_le_bytes());
+    dex[map_off + 4..map_off + 6].copy_from_slice(&0x0000u16.to_le_bytes());
+    dex[map_off + 8..map_off + 12].copy_from_slice(&1u32.to_le_bytes());
+    dex[map_off + 12..map_off + 16].copy_from_slice(&0u32.to_le_bytes());
+    dex[map_off + 16..map_off + 18].copy_from_slice(&0x1000u16.to_le_bytes());
+    dex[map_off + 20..map_off + 24].copy_from_slice(&1u32.to_le_bytes());
+    dex[map_off + 24..map_off + 28].copy_from_slice(&(map_off as u32).to_le_bytes());
+    // Mandatory DEX Adler-32 checksum over bytes[12..file_size].
+    let checksum = crate::outbound_upload_binary::adler32(&dex[12..file_size]);
+    dex[8..12].copy_from_slice(&checksum.to_le_bytes());
     dex
 }
 
@@ -431,11 +451,17 @@ fn allows_android_apk_signing_block_v2_gap_while_blocking_smuggled_gap_secret() 
     let cd_off =
         u32::from_le_bytes(base_zip[eocd_pos + 16..eocd_pos + 20].try_into().unwrap()) as usize;
 
-    let mut sig_body = b"Authorization:\0X509CertDigest\0token=\0sig".to_vec();
-    let size_of_block = (sig_body.len() + 24) as u64;
+    // Build a spec-valid APK Signature Scheme v2 pair (pair_id = 0x7109871a).
+    let sig_payload = b"Authorization:\0X509CertDigest\0token=\0sig";
+    let pair_len = (4 + sig_payload.len()) as u64;
+    let mut pair_bytes = Vec::new();
+    pair_bytes.extend_from_slice(&pair_len.to_le_bytes());
+    pair_bytes.extend_from_slice(&0x7109_871Au32.to_le_bytes());
+    pair_bytes.extend_from_slice(sig_payload);
+    let size_of_block = (pair_bytes.len() + 24) as u64;
     let mut sig_block = Vec::new();
     sig_block.extend_from_slice(&size_of_block.to_le_bytes());
-    sig_block.append(&mut sig_body);
+    sig_block.extend_from_slice(&pair_bytes);
     sig_block.extend_from_slice(&size_of_block.to_le_bytes());
     sig_block.extend_from_slice(b"APK Sig Block 42");
 
@@ -449,6 +475,37 @@ fn allows_android_apk_signing_block_v2_gap_while_blocking_smuggled_gap_secret() 
 
     check_outbound_upload_bytes(Some("signed.apk"), &signed_apk)
         .expect("APK with valid v2 signing block must pass");
+
+    // Fake APK Signing Block with unknown pair ID smuggling a text secret must be BLOCKED.
+    let fake_secret = "fake_sigblock_secret_4242";
+    let fake_payload = format!("API_SECRET={fake_secret}\n");
+    let fake_pair_len = (4 + fake_payload.len()) as u64;
+    let mut fake_pair = Vec::new();
+    fake_pair.extend_from_slice(&fake_pair_len.to_le_bytes());
+    fake_pair.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    fake_pair.extend_from_slice(fake_payload.as_bytes());
+    let fake_size = (fake_pair.len() + 24) as u64;
+    let mut fake_sig = Vec::new();
+    fake_sig.extend_from_slice(&fake_size.to_le_bytes());
+    fake_sig.extend_from_slice(&fake_pair);
+    fake_sig.extend_from_slice(&fake_size.to_le_bytes());
+    fake_sig.extend_from_slice(b"APK Sig Block 42");
+
+    let mut spoofed_apk = Vec::new();
+    spoofed_apk.extend_from_slice(&base_zip[..cd_off]);
+    spoofed_apk.extend_from_slice(&fake_sig);
+    spoofed_apk.extend_from_slice(&base_zip[cd_off..]);
+    let spoofed_eocd = eocd_pos + fake_sig.len();
+    let spoofed_cd_off = (cd_off + fake_sig.len()) as u32;
+    spoofed_apk[spoofed_eocd + 16..spoofed_eocd + 20]
+        .copy_from_slice(&spoofed_cd_off.to_le_bytes());
+    let err = check_outbound_upload_bytes(Some("spoofed-sig.apk"), &spoofed_apk)
+        .expect_err("fake APK Signing Block with unknown pair ID must be blocked");
+    assert_eq!(
+        err.kind,
+        OutboundUploadFindingKind::CredentialPatternDetected
+    );
+    assert!(!err.message.contains(fake_secret));
 
     let gap_secret = "hidden_gap_secret_123456";
     let gap = format!("API_SECRET={gap_secret}\n").into_bytes();
@@ -468,4 +525,209 @@ fn allows_android_apk_signing_block_v2_gap_while_blocking_smuggled_gap_secret() 
         OutboundUploadFindingKind::CredentialPatternDetected
     );
     assert!(!err.message.contains(gap_secret));
+}
+
+#[test]
+fn blocks_security_review_r1_archive_and_binary_bypass_vectors() {
+    let secret = "review_r1_secret_value_881122";
+
+    // P0-1: Directory entry with non-zero compressed payload fails closed.
+    let mut dir_zip = build_zip(&[(
+        "dir/",
+        format!("API_SECRET={secret}\n").as_bytes(),
+        zip::CompressionMethod::Stored,
+    )]);
+    // Force uncompressed_size=0 in both LFH (+22) and CD (+24) while leaving compressed_size > 0.
+    let dir_cd = dir_zip.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    dir_zip[22..26].copy_from_slice(&0u32.to_le_bytes());
+    dir_zip[dir_cd + 24..dir_cd + 28].copy_from_slice(&0u32.to_le_bytes());
+    let err = check_outbound_upload_bytes(Some("dir-payload.apk"), &dir_zip)
+        .expect_err("directory entry carrying payload bytes must fail closed");
+    assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+
+    // P0-2a: Secret hidden inside a ZIP member name.
+    let name_zip = build_zip(&[(
+        &format!("API_SECRET={secret}.txt"),
+        b"clean\n",
+        zip::CompressionMethod::Stored,
+    )]);
+    let err = check_outbound_upload_bytes(Some("name.apk"), &name_zip)
+        .expect_err("secret in ZIP member name must be blocked");
+    assert_eq!(
+        err.kind,
+        OutboundUploadFindingKind::CredentialPatternDetected
+    );
+    assert!(!err.message.contains(secret));
+
+    // P0-2b: Secret hidden inside a ZIP local extra field.
+    let mut extra_zip = build_zip(&[("ok.txt", b"clean\n", zip::CompressionMethod::Stored)]);
+    let extra_payload = format!("API_SECRET={secret}");
+    let mut extra_field = Vec::new();
+    extra_field.extend_from_slice(&0xBEEFu16.to_le_bytes());
+    extra_field.extend_from_slice(&(extra_payload.len() as u16).to_le_bytes());
+    extra_field.extend_from_slice(extra_payload.as_bytes());
+    let lfh_name_len = u16::from_le_bytes(extra_zip[26..28].try_into().unwrap()) as usize;
+    let lfh_extra_pos = 30 + lfh_name_len;
+    let old_extra_len = u16::from_le_bytes(extra_zip[28..30].try_into().unwrap());
+    extra_zip[28..30].copy_from_slice(&(old_extra_len + extra_field.len() as u16).to_le_bytes());
+    let extra_eocd = extra_zip
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .unwrap();
+    let old_extra_cd_off = u32::from_le_bytes(
+        extra_zip[extra_eocd + 16..extra_eocd + 20]
+            .try_into()
+            .unwrap(),
+    );
+    extra_zip[extra_eocd + 16..extra_eocd + 20]
+        .copy_from_slice(&(old_extra_cd_off + extra_field.len() as u32).to_le_bytes());
+    extra_zip.splice(lfh_extra_pos..lfh_extra_pos, extra_field);
+    let err = check_outbound_upload_bytes(Some("extra.apk"), &extra_zip)
+        .expect_err("secret in ZIP extra field must be blocked");
+    assert_eq!(
+        err.kind,
+        OutboundUploadFindingKind::CredentialPatternDetected
+    );
+    assert!(!err.message.contains(secret));
+
+    // P0-3: Deflated member trailing slack bytes carrying a secret past DEFLATE EOB.
+    let mut deflate_zip = build_zip(&[(
+        "ok.txt",
+        b"hello world hello world",
+        zip::CompressionMethod::Deflated,
+    )]);
+    let slack = format!("API_SECRET={secret}");
+    let cd_pos = deflate_zip
+        .windows(4)
+        .position(|w| w == b"PK\x01\x02")
+        .unwrap();
+    let eocd_pos = deflate_zip
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .unwrap();
+    let old_comp = u32::from_le_bytes(deflate_zip[18..22].try_into().unwrap());
+    let new_comp = old_comp + slack.len() as u32;
+    deflate_zip[18..22].copy_from_slice(&new_comp.to_le_bytes());
+    deflate_zip[cd_pos + 20..cd_pos + 24].copy_from_slice(&new_comp.to_le_bytes());
+    let old_cd_off = u32::from_le_bytes(
+        deflate_zip[eocd_pos + 16..eocd_pos + 20]
+            .try_into()
+            .unwrap(),
+    );
+    let new_cd_off = old_cd_off + slack.len() as u32;
+    deflate_zip[eocd_pos + 16..eocd_pos + 20].copy_from_slice(&new_cd_off.to_le_bytes());
+    let mut with_slack = Vec::new();
+    with_slack.extend_from_slice(&deflate_zip[..cd_pos]);
+    with_slack.extend_from_slice(slack.as_bytes());
+    with_slack.extend_from_slice(&deflate_zip[cd_pos..]);
+    let err = check_outbound_upload_bytes(Some("slack.apk"), &with_slack)
+        .expect_err("secret in deflated trailing slack bytes must be blocked");
+    assert_eq!(
+        err.kind,
+        OutboundUploadFindingKind::CredentialPatternDetected
+    );
+    assert!(!err.message.contains(secret));
+
+    // P0-4: Binary + deflated ZIP polyglot (valid ELF followed by deflated ZIP with secret).
+    let elf = build_valid_elf64(b"clean\0");
+    let secret_zip = build_zip(&[(
+        "assets/secret.txt",
+        format!("API_SECRET={secret}\n").as_bytes(),
+        zip::CompressionMethod::Deflated,
+    )]);
+    let mut polyglot = elf.clone();
+    polyglot.extend_from_slice(&secret_zip);
+    let err = check_outbound_upload_bytes(Some("polyglot.so"), &polyglot)
+        .expect_err("ELF+deflated-ZIP polyglot with secret must be blocked");
+    assert_eq!(
+        err.kind,
+        OutboundUploadFindingKind::CredentialPatternDetected
+    );
+    assert!(!err.message.contains(secret));
+
+    // P0-4b: Corrupt/truncated ZIP starting with PK\x03\x04 fails closed.
+    let mut corrupt_zip = secret_zip[..secret_zip.len() - 25].to_vec();
+    corrupt_zip.extend_from_slice(&[0u8; 64]);
+    let err = check_outbound_upload_bytes(Some("corrupt.apk"), &corrupt_zip)
+        .expect_err("corrupt ZIP starting with PK\\x03\\x04 must fail closed");
+    assert_eq!(err.pattern.as_deref(), Some("corrupt_archive"));
+
+    // P1-1: Fake PK\x06\x06 post-CD magic smuggling a secret must NOT downgrade.
+    let base = build_zip(&[("ok.txt", b"clean\n", zip::CompressionMethod::Stored)]);
+    let base_eocd = base.windows(4).rposition(|w| w == b"PK\x05\x06").unwrap();
+    let fake_z64 = format!("PK\x06\x06API_SECRET={secret}\n");
+    let mut post_cd_zip = Vec::new();
+    post_cd_zip.extend_from_slice(&base[..base_eocd]);
+    post_cd_zip.extend_from_slice(fake_z64.as_bytes());
+    post_cd_zip.extend_from_slice(&base[base_eocd..]);
+    let err = check_outbound_upload_bytes(Some("fake-z64.apk"), &post_cd_zip)
+        .expect_err("fake PK\\x06\\x06 post-CD gap secret must be blocked");
+    assert_eq!(
+        err.kind,
+        OutboundUploadFindingKind::CredentialPatternDetected
+    );
+    assert!(!err.message.contains(secret));
+
+    // P1-4a: ELF unreferenced interior gap between header and section must be AllText-scanned.
+    let ehdr_size: usize = 64;
+    let gap_bytes = format!("\nAPI_SECRET={secret}\n").into_bytes();
+    let payload_off = ehdr_size + gap_bytes.len();
+    let shoff = payload_off + 8;
+    let mut gapped_elf = vec![0u8; shoff + 64];
+    gapped_elf[0..4].copy_from_slice(b"\x7fELF");
+    gapped_elf[4] = 2;
+    gapped_elf[5] = 1;
+    gapped_elf[6] = 1;
+    gapped_elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+    gapped_elf[18..20].copy_from_slice(&183u16.to_le_bytes());
+    gapped_elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    gapped_elf[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+    gapped_elf[52..54].copy_from_slice(&(ehdr_size as u16).to_le_bytes());
+    gapped_elf[58..60].copy_from_slice(&64u16.to_le_bytes());
+    gapped_elf[60..62].copy_from_slice(&1u16.to_le_bytes());
+    gapped_elf[ehdr_size..payload_off].copy_from_slice(&gap_bytes);
+    gapped_elf[shoff + 4..shoff + 8].copy_from_slice(&1u32.to_le_bytes());
+    gapped_elf[shoff + 24..shoff + 32].copy_from_slice(&(payload_off as u64).to_le_bytes());
+    gapped_elf[shoff + 32..shoff + 40].copy_from_slice(&8u64.to_le_bytes());
+    let err = check_outbound_upload_bytes(Some("gapped.so"), &gapped_elf)
+        .expect_err("secret in unreferenced ELF interior gap must be blocked");
+    assert_eq!(
+        err.kind,
+        OutboundUploadFindingKind::CredentialPatternDetected
+    );
+    assert!(!err.message.contains(secret));
+
+    // P1-4b: Minimal forged DEX header without valid Adler-32/map_list must be AllText-scanned.
+    let fake_dex_body = format!("API_SECRET={secret}\n");
+    let fake_dex_len = 0x70 + fake_dex_body.len();
+    let mut forged_dex = vec![0u8; fake_dex_len];
+    forged_dex[0..8].copy_from_slice(b"dex\n035\0");
+    forged_dex[32..36].copy_from_slice(&(fake_dex_len as u32).to_le_bytes());
+    forged_dex[36..40].copy_from_slice(&0x70u32.to_le_bytes());
+    forged_dex[40..44].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+    forged_dex[0x70..].copy_from_slice(fake_dex_body.as_bytes());
+    let err = check_outbound_upload_bytes(Some("forged.dex"), &forged_dex)
+        .expect_err("forged DEX header without valid checksum/map_list must be blocked");
+    assert_eq!(
+        err.kind,
+        OutboundUploadFindingKind::CredentialPatternDetected
+    );
+    assert!(!err.message.contains(secret));
+
+    // P1-4c: Wasm custom section (id 0) carrying a secret must be AllText-scanned.
+    let custom_sec = format!("\x04noteAPI_SECRET={secret}\n");
+    let mut wasm = b"\0asm\x01\x00\x00\x00".to_vec();
+    wasm.push(1);
+    wasm.push(1);
+    wasm.push(0);
+    wasm.push(0);
+    wasm.push(custom_sec.len() as u8);
+    wasm.extend_from_slice(custom_sec.as_bytes());
+    let err = check_outbound_upload_bytes(Some("mod.wasm"), &wasm)
+        .expect_err("secret in Wasm custom section must be blocked");
+    assert_eq!(
+        err.kind,
+        OutboundUploadFindingKind::CredentialPatternDetected
+    );
+    assert!(!err.message.contains(secret));
 }

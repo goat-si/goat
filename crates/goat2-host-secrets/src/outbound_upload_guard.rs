@@ -29,6 +29,7 @@ use crate::outbound_upload_archive::{
     MAX_ARCHIVE_MEMBER_BYTES, inspect_payload_bytes, try_inspect_zip,
 };
 use crate::outbound_upload_binary::{has_compiled_binary_magic, has_zip_magic};
+use crate::outbound_upload_zip_meta::tail_has_eocd;
 
 /// Stable non-retryable error code emitted when an outbound upload is blocked for secret content.
 pub const ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED: &str = "outbound_upload_secret_blocked";
@@ -406,7 +407,8 @@ fn build_content_violation(
         OutboundUploadFindingKind::CredentialPatternDetected => "credential pattern",
         OutboundUploadFindingKind::SensitivePath => "protected path",
     };
-    let member_part = match archive_member {
+    let safe_member = archive_member.map(goat2_secret_redaction::redact_text);
+    let member_part = match &safe_member {
         Some(member) => format!(" in archive member `{member}`"),
         None => String::new(),
     };
@@ -419,7 +421,7 @@ fn build_content_violation(
         kind,
         pattern: Some(pattern.to_owned()),
         location: Some(Box::new(OutboundUploadLocation {
-            archive_member: archive_member.map(str::to_owned),
+            archive_member: safe_member,
             byte_offset: Some(byte_offset),
             line,
         })),
@@ -592,8 +594,9 @@ pub fn check_outbound_upload_file(path: &Path) -> Result<(), OutboundUploadViola
     };
     let head = &prefix[..prefix_len];
 
-    // 1. Valid ZIP containers (APK, JAR, AAB, IPA, ZIP) are inspected member-by-member.
-    if has_zip_magic(head) {
+    // 1. Valid ZIP containers (APK, JAR, AAB, IPA, ZIP) — including prepended-prefix or
+    //    binary+ZIP polyglots detected by tail EOCD — are inspected member-by-member.
+    if has_zip_magic(head) || tail_has_eocd(&mut file, file_len) {
         let mut total_decompressed = 0u64;
         if try_inspect_zip(&mut file, file_len, None, 0, &mut total_decompressed)? {
             return Ok(());

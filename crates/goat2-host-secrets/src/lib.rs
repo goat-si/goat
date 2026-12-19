@@ -26,6 +26,7 @@ pub mod one_password;
 mod outbound_upload_archive;
 mod outbound_upload_binary;
 pub mod outbound_upload_guard;
+mod outbound_upload_zip_meta;
 pub mod passkeys;
 /// Project secrets: validation, process-start resolution and the per-host check (P15-PR5).
 pub mod project_env;

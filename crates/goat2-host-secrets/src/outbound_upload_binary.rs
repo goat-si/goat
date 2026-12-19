@@ -3,21 +3,25 @@
 //! Security invariants:
 //! - Format classification is driven strictly by validated content structure, never by filename or
 //!   extension (so renaming a text secret to `.apk`, `.so`, or `.dex` never weakens scanning).
-//! - Every compiled binary validator computes the exact `parsed_end` covered by validated binary
-//!   structures; any unparsed trailing bytes (`parsed_end..len`) are scanned with full text rules
-//!   to defeat appended-data polyglots.
+//! - Every compiled binary validator returns exact sorted, merged `binary_ranges` covered by
+//!   validated binary structures; EVERY byte outside those ranges (both unreferenced interior gaps
+//!   and trailing overlay bytes) is scanned with full text rules to defeat interior-gap and
+//!   appended-data polyglots.
+//! - DEX validation verifies the Adler-32 checksum, header size, endian tag, section table bounds,
+//!   and `map_list` structure so minimal crafted headers cannot disguise text payloads.
+//! - Wasm validation only places standard binary sections (IDs `1..=12`) into `binary_ranges`,
+//!   leaving custom sections (`id == 0`) to full-text scanning.
 
-/// Validated byte range of a compiled binary format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CompiledBinarySpan {
-    /// End offset of the structurally validated binary; bytes in `parsed_end..bytes.len()` are
-    /// unparsed trailing data and must be scanned with full text rules.
-    pub(crate) parsed_end: usize,
+/// Validated byte ranges covered by a recognized compiled binary structure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompiledBinaryLayout {
+    /// Sorted, merged half-open byte intervals `[start, end)` covered by validated binary
+    /// structures. Bytes inside these ranges undergo `HighConfidenceOnly` scanning; every byte
+    /// outside these ranges (interior gaps or trailing bytes) undergoes `AllText` scanning.
+    pub(crate) binary_ranges: Vec<(usize, usize)>,
 }
 
 /// Quick prefix check indicating whether bytes start with a ZIP local header or empty-ZIP EOCD.
-/// Prepended-data polyglots (`secret + zip`) intentionally fail this check and undergo full-text
-/// scanning.
 pub(crate) fn has_zip_magic(prefix: &[u8]) -> bool {
     prefix.starts_with(b"PK\x03\x04") || prefix.starts_with(b"PK\x05\x06")
 }
@@ -47,7 +51,7 @@ pub(crate) fn has_compiled_binary_magic(prefix: &[u8]) -> bool {
 
 /// Structurally validates whether `bytes` begins with a recognized compiled binary format.
 /// Never consults filenames or extensions.
-pub(crate) fn detect_compiled_binary(bytes: &[u8]) -> Option<CompiledBinarySpan> {
+pub(crate) fn detect_compiled_binary(bytes: &[u8]) -> Option<CompiledBinaryLayout> {
     validate_dex(bytes)
         .or_else(|| validate_elf(bytes))
         .or_else(|| validate_macho(bytes))
@@ -83,7 +87,42 @@ pub(crate) fn read_u64(bytes: &[u8], off: usize, le: bool) -> Option<u64> {
     })
 }
 
-fn validate_dex(bytes: &[u8]) -> Option<CompiledBinarySpan> {
+fn merge_ranges(mut ranges: Vec<(usize, usize)>, limit: usize) -> Vec<(usize, usize)> {
+    ranges.retain(|&(s, e)| s < e && e <= limit);
+    if ranges.is_empty() {
+        return ranges;
+    }
+    ranges.sort_unstable_by_key(|&(s, _)| s);
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+            continue;
+        }
+        merged.push((start, end));
+    }
+    merged
+}
+
+/// Computes standard RFC 1950 Adler-32 checksum (used in Android DEX header bytes 8..12).
+pub(crate) fn adler32(bytes: &[u8]) -> u32 {
+    const MOD_ADLER: u32 = 65_521;
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for chunk in bytes.chunks(5552) {
+        for &byte in chunk {
+            a += u32::from(byte);
+            b += a;
+        }
+        a %= MOD_ADLER;
+        b %= MOD_ADLER;
+    }
+    (b << 16) | a
+}
+
+fn validate_dex(bytes: &[u8]) -> Option<CompiledBinaryLayout> {
     const DEX_HEADER_SIZE: usize = 0x70;
     if bytes.len() < DEX_HEADER_SIZE
         || !bytes.starts_with(b"dex\n")
@@ -106,18 +145,58 @@ fn validate_dex(bytes: &[u8]) -> Option<CompiledBinarySpan> {
     if file_size < DEX_HEADER_SIZE || file_size > bytes.len() {
         return None;
     }
-    // Validate table offsets referenced in the DEX header stay within `0x70..file_size`.
-    let map_off = read_u32(bytes, 52, le)? as usize;
-    if map_off != 0 && (map_off < DEX_HEADER_SIZE || map_off >= file_size) {
+    // Verify mandatory DEX Adler-32 checksum over bytes[12..file_size].
+    let expected_checksum = read_u32(bytes, 8, le)?;
+    if adler32(&bytes[12..file_size]) != expected_checksum {
         return None;
     }
+
+    let mut ranges = vec![(0, DEX_HEADER_SIZE)];
+
+    // Verify mandatory DEX map_list (offset, item count, header item, and map_list self-entry).
+    let map_off = read_u32(bytes, 52, le)? as usize;
+    if map_off < DEX_HEADER_SIZE || map_off.checked_add(4)? > file_size {
+        return None;
+    }
+    let map_size = read_u32(bytes, map_off, le)? as usize;
+    if !(2..=64).contains(&map_size) {
+        return None;
+    }
+    let map_end = map_off
+        .checked_add(4)?
+        .checked_add(map_size.checked_mul(12)?)?;
+    if map_end > file_size {
+        return None;
+    }
+    let mut saw_header_item = false;
+    let mut saw_map_list = false;
+    for i in 0..map_size {
+        let entry_off = map_off + 4 + i * 12;
+        let item_type = read_u16(bytes, entry_off, le)?;
+        let item_count = read_u32(bytes, entry_off + 4, le)?;
+        let item_offset = read_u32(bytes, entry_off + 8, le)? as usize;
+        if item_offset >= file_size {
+            return None;
+        }
+        if item_type == 0x0000 && item_count == 1 && item_offset == 0 {
+            saw_header_item = true;
+        }
+        if item_type == 0x1000 && item_count == 1 && item_offset == map_off {
+            saw_map_list = true;
+        }
+    }
+    if !saw_header_item || !saw_map_list {
+        return None;
+    }
+    ranges.push((map_off, map_end));
+
     for (count_off, table_off, entry_size) in [
-        (56, 60, 4usize),   // string_ids
-        (64, 68, 4usize),   // type_ids
-        (72, 76, 12usize),  // proto_ids
-        (80, 84, 8usize),   // field_ids
-        (88, 92, 8usize),   // method_ids
-        (96, 100, 32usize), // class_defs
+        (56, 60, 4usize),
+        (64, 68, 4usize),
+        (72, 76, 12usize),
+        (80, 84, 8usize),
+        (88, 92, 8usize),
+        (96, 100, 32usize),
     ] {
         let count = read_u32(bytes, count_off, le)? as usize;
         let off = read_u32(bytes, table_off, le)? as usize;
@@ -126,22 +205,35 @@ fn validate_dex(bytes: &[u8]) -> Option<CompiledBinarySpan> {
             if off < DEX_HEADER_SIZE || end > file_size {
                 return None;
             }
+            ranges.push((off, end));
         }
+    }
+    let link_size = read_u32(bytes, 44, le)? as usize;
+    let link_off = read_u32(bytes, 48, le)? as usize;
+    if link_size > 0 {
+        let end = link_off.checked_add(link_size)?;
+        if link_off < DEX_HEADER_SIZE || end > file_size {
+            return None;
+        }
+        ranges.push((link_off, end));
     }
     let data_size = read_u32(bytes, 104, le)? as usize;
     let data_off = read_u32(bytes, 108, le)? as usize;
-    if data_size > 0 {
-        let end = data_off.checked_add(data_size)?;
-        if data_off < DEX_HEADER_SIZE || end > file_size {
-            return None;
-        }
+    if data_size == 0 {
+        return None;
     }
-    Some(CompiledBinarySpan {
-        parsed_end: file_size,
+    let data_end = data_off.checked_add(data_size)?;
+    if data_off < DEX_HEADER_SIZE || data_end > file_size {
+        return None;
+    }
+    ranges.push((data_off, data_end));
+
+    Some(CompiledBinaryLayout {
+        binary_ranges: merge_ranges(ranges, file_size),
     })
 }
 
-fn validate_elf(bytes: &[u8]) -> Option<CompiledBinarySpan> {
+fn validate_elf(bytes: &[u8]) -> Option<CompiledBinaryLayout> {
     if bytes.len() < 52 || !bytes.starts_with(b"\x7fELF") {
         return None;
     }
@@ -152,6 +244,12 @@ fn validate_elf(bytes: &[u8]) -> Option<CompiledBinarySpan> {
         _ => return None,
     };
     if bytes[6] != 1 {
+        return None;
+    }
+    let e_type = read_u16(bytes, 16, le)?;
+    let e_machine = read_u16(bytes, 18, le)?;
+    let e_version = read_u32(bytes, 20, le)?;
+    if !(1..=4).contains(&e_type) || e_machine == 0 || e_version != 1 {
         return None;
     }
 
@@ -203,7 +301,7 @@ fn validate_elf(bytes: &[u8]) -> Option<CompiledBinarySpan> {
         return None;
     }
 
-    let mut max_end = expected_ehsize;
+    let mut ranges = vec![(0, expected_ehsize)];
     if e_phnum > 0 {
         if e_phentsize < min_phentsize {
             return None;
@@ -212,7 +310,7 @@ fn validate_elf(bytes: &[u8]) -> Option<CompiledBinarySpan> {
         if ph_end > bytes.len() {
             return None;
         }
-        max_end = max_end.max(ph_end);
+        ranges.push((e_phoff, ph_end));
         for i in 0..e_phnum {
             let base = e_phoff + i * e_phentsize;
             let (p_offset, p_filesz) = if class == 1 {
@@ -230,7 +328,9 @@ fn validate_elf(bytes: &[u8]) -> Option<CompiledBinarySpan> {
             if seg_end > bytes.len() {
                 return None;
             }
-            max_end = max_end.max(seg_end);
+            if p_filesz > 0 {
+                ranges.push((p_offset, seg_end));
+            }
         }
     }
 
@@ -242,12 +342,11 @@ fn validate_elf(bytes: &[u8]) -> Option<CompiledBinarySpan> {
         if sh_end > bytes.len() {
             return None;
         }
-        max_end = max_end.max(sh_end);
+        ranges.push((e_shoff, sh_end));
         for i in 0..e_shnum {
             let base = e_shoff + i * e_shentsize;
             let sh_type = read_u32(bytes, base + 4, le)?;
             if sh_type == 8 {
-                // SHT_NOBITS occupies no bytes in the file.
                 continue;
             }
             let (sh_offset, sh_size) = if class == 1 {
@@ -265,16 +364,18 @@ fn validate_elf(bytes: &[u8]) -> Option<CompiledBinarySpan> {
             if sec_end > bytes.len() {
                 return None;
             }
-            max_end = max_end.max(sec_end);
+            if sh_size > 0 {
+                ranges.push((sh_offset, sec_end));
+            }
         }
     }
 
-    Some(CompiledBinarySpan {
-        parsed_end: max_end,
+    Some(CompiledBinaryLayout {
+        binary_ranges: merge_ranges(ranges, bytes.len()),
     })
 }
 
-fn validate_macho(bytes: &[u8]) -> Option<CompiledBinarySpan> {
+fn validate_macho(bytes: &[u8]) -> Option<CompiledBinaryLayout> {
     if bytes.len() < 28 {
         return None;
     }
@@ -285,10 +386,8 @@ fn validate_macho(bytes: &[u8]) -> Option<CompiledBinarySpan> {
     validate_single_macho(bytes)
 }
 
-fn validate_fat_macho(bytes: &[u8], is_64: bool) -> Option<CompiledBinarySpan> {
+fn validate_fat_macho(bytes: &[u8], is_64: bool) -> Option<CompiledBinaryLayout> {
     let nfat_arch = read_u32(bytes, 4, false)? as usize;
-    // Distinguishes Mach-O universal binaries (small arch count) from Java .class files
-    // (where bytes[6..8] holds major_version >= 45).
     if !(1..=20).contains(&nfat_arch) {
         return None;
     }
@@ -297,7 +396,7 @@ fn validate_fat_macho(bytes: &[u8], is_64: bool) -> Option<CompiledBinarySpan> {
     if header_end > bytes.len() {
         return None;
     }
-    let mut max_end = header_end;
+    let mut ranges = vec![(0, header_end)];
     for i in 0..nfat_arch {
         let base = 8 + i * entry_size;
         let (off, size) = if is_64 {
@@ -315,18 +414,17 @@ fn validate_fat_macho(bytes: &[u8], is_64: bool) -> Option<CompiledBinarySpan> {
         if off < header_end || end > bytes.len() {
             return None;
         }
-        let slice_span = validate_single_macho(&bytes[off..end])?;
-        if slice_span.parsed_end != size {
-            return None;
+        let slice_layout = validate_single_macho(&bytes[off..end])?;
+        for (s, e) in slice_layout.binary_ranges {
+            ranges.push((off + s, off + e));
         }
-        max_end = max_end.max(end);
     }
-    Some(CompiledBinarySpan {
-        parsed_end: max_end,
+    Some(CompiledBinaryLayout {
+        binary_ranges: merge_ranges(ranges, bytes.len()),
     })
 }
 
-fn validate_single_macho(bytes: &[u8]) -> Option<CompiledBinarySpan> {
+fn validate_single_macho(bytes: &[u8]) -> Option<CompiledBinaryLayout> {
     if bytes.len() < 28 {
         return None;
     }
@@ -353,7 +451,7 @@ fn validate_single_macho(bytes: &[u8]) -> Option<CompiledBinarySpan> {
         return None;
     }
     let mut cursor = header_size;
-    let mut max_end = cmds_end;
+    let mut ranges = vec![(0, cmds_end)];
     for _ in 0..ncmds {
         if cursor.checked_add(8)? > cmds_end {
             return None;
@@ -365,44 +463,58 @@ fn validate_single_macho(bytes: &[u8]) -> Option<CompiledBinarySpan> {
         }
         match cmd {
             0x1 if cmdsize >= 40 => {
-                // LC_SEGMENT
                 let off = read_u32(bytes, cursor + 32, le)? as usize;
                 let sz = read_u32(bytes, cursor + 36, le)? as usize;
                 let end = off.checked_add(sz)?;
                 if end > bytes.len() {
                     return None;
                 }
-                max_end = max_end.max(end);
+                if sz > 0 {
+                    ranges.push((off, end));
+                }
             }
             0x19 if cmdsize >= 56 => {
-                // LC_SEGMENT_64
                 let off = usize::try_from(read_u64(bytes, cursor + 40, le)?).ok()?;
                 let sz = usize::try_from(read_u64(bytes, cursor + 48, le)?).ok()?;
                 let end = off.checked_add(sz)?;
                 if end > bytes.len() {
                     return None;
                 }
-                max_end = max_end.max(end);
+                if sz > 0 {
+                    ranges.push((off, end));
+                }
             }
             0x2 if cmdsize >= 24 => {
-                // LC_SYMTAB
+                let symoff = read_u32(bytes, cursor + 8, le)? as usize;
+                let nsyms = read_u32(bytes, cursor + 12, le)? as usize;
+                let sym_entry_size = if is_64 { 16usize } else { 12usize };
+                if nsyms > 0 {
+                    let sym_end = symoff.checked_add(nsyms.checked_mul(sym_entry_size)?)?;
+                    if sym_end > bytes.len() {
+                        return None;
+                    }
+                    ranges.push((symoff, sym_end));
+                }
                 let stroff = read_u32(bytes, cursor + 16, le)? as usize;
                 let strsize = read_u32(bytes, cursor + 20, le)? as usize;
                 let end = stroff.checked_add(strsize)?;
                 if end > bytes.len() {
                     return None;
                 }
-                max_end = max_end.max(end);
+                if strsize > 0 {
+                    ranges.push((stroff, end));
+                }
             }
             0x1D | 0x26 | 0x29 | 0x2B | 0x2E | 0x8000_0033 | 0x8000_0034 if cmdsize >= 16 => {
-                // linkedit_data_command (code signature, function starts, chained fixups, etc.)
                 let off = read_u32(bytes, cursor + 8, le)? as usize;
                 let sz = read_u32(bytes, cursor + 12, le)? as usize;
                 let end = off.checked_add(sz)?;
                 if end > bytes.len() {
                     return None;
                 }
-                max_end = max_end.max(end);
+                if sz > 0 {
+                    ranges.push((off, end));
+                }
             }
             _ => {}
         }
@@ -411,12 +523,12 @@ fn validate_single_macho(bytes: &[u8]) -> Option<CompiledBinarySpan> {
     if cursor != cmds_end {
         return None;
     }
-    Some(CompiledBinarySpan {
-        parsed_end: max_end,
+    Some(CompiledBinaryLayout {
+        binary_ranges: merge_ranges(ranges, bytes.len()),
     })
 }
 
-fn validate_pe(bytes: &[u8]) -> Option<CompiledBinarySpan> {
+fn validate_pe(bytes: &[u8]) -> Option<CompiledBinaryLayout> {
     if bytes.len() < 64 || !bytes.starts_with(b"MZ") {
         return None;
     }
@@ -438,7 +550,9 @@ fn validate_pe(bytes: &[u8]) -> Option<CompiledBinarySpan> {
     if sec_table_end > bytes.len() {
         return None;
     }
-    let mut max_end = sec_table_end;
+    // Keep only the fixed 64-byte DOS header and the PE/COFF/section headers in `binary_ranges`
+    // (leaving any oversized DOS stub gap between 64..e_lfanew to AllText scanning).
+    let mut ranges = vec![(0, 64), (e_lfanew, sec_table_end)];
     for i in 0..num_sections {
         let base = sec_table_start + i * 40;
         let raw_size = read_u32(bytes, base + 16, true)? as usize;
@@ -448,15 +562,14 @@ fn validate_pe(bytes: &[u8]) -> Option<CompiledBinarySpan> {
             if end > bytes.len() {
                 return None;
             }
-            max_end = max_end.max(end);
+            ranges.push((raw_ptr, end));
         }
     }
-    // Account for Authenticode certificate table (DataDirectory[4]) if present.
     if opt_size >= 2 {
         let opt_magic = read_u16(bytes, opt_start, true)?;
         let cert_dir_off = match opt_magic {
-            0x010B if opt_size >= 136 => Some(opt_start + 128), // PE32
-            0x020B if opt_size >= 152 => Some(opt_start + 144), // PE32+
+            0x010B if opt_size >= 136 => Some(opt_start + 128),
+            0x020B if opt_size >= 152 => Some(opt_start + 144),
             _ => None,
         };
         if let Some(off) = cert_dir_off {
@@ -467,12 +580,12 @@ fn validate_pe(bytes: &[u8]) -> Option<CompiledBinarySpan> {
                 if end > bytes.len() {
                     return None;
                 }
-                max_end = max_end.max(end);
+                ranges.push((cert_file_off, end));
             }
         }
     }
-    Some(CompiledBinarySpan {
-        parsed_end: max_end,
+    Some(CompiledBinaryLayout {
+        binary_ranges: merge_ranges(ranges, bytes.len()),
     })
 }
 
@@ -491,12 +604,13 @@ fn read_leb128_u32(bytes: &[u8], cursor: &mut usize) -> Option<u32> {
     None
 }
 
-fn validate_wasm(bytes: &[u8]) -> Option<CompiledBinarySpan> {
+fn validate_wasm(bytes: &[u8]) -> Option<CompiledBinaryLayout> {
     if bytes.len() < 8 || !bytes.starts_with(b"\0asm\x01\x00\x00\x00") {
         return None;
     }
     let mut cursor = 8usize;
-    let mut sections = 0usize;
+    let mut standard_sections = 0usize;
+    let mut ranges = vec![(0, 8)];
     while cursor < bytes.len() {
         let id = bytes[cursor];
         if id > 12 {
@@ -512,16 +626,33 @@ fn validate_wasm(bytes: &[u8]) -> Option<CompiledBinarySpan> {
         if end > bytes.len() {
             break;
         }
+        // Only standard binary Wasm sections (1..=12) qualify for HighConfidenceOnly; custom
+        // sections (id == 0) remain outside `binary_ranges` so they undergo AllText scanning.
+        if id != 0 {
+            ranges.push((cursor, end));
+            standard_sections += 1;
+        }
         cursor = end;
-        sections += 1;
     }
-    if sections == 0 {
+    if standard_sections == 0 {
         return None;
     }
-    Some(CompiledBinarySpan { parsed_end: cursor })
+    Some(CompiledBinaryLayout {
+        binary_ranges: merge_ranges(ranges, bytes.len()),
+    })
 }
 
-fn validate_android_res(bytes: &[u8]) -> Option<CompiledBinarySpan> {
+fn is_known_android_res_child_chunk(root_type: u16, child_type: u16) -> bool {
+    match root_type {
+        // RES_XML_TYPE children: string pool, resource map, XML namespace/element/cdata events.
+        0x0003 => matches!(child_type, 0x0001 | 0x0100..=0x0104 | 0x0180),
+        // RES_TABLE_TYPE children: string pool, package, type, type spec, library, overlayable.
+        0x0002 => matches!(child_type, 0x0001 | 0x0200..=0x0206),
+        _ => false,
+    }
+}
+
+fn validate_android_res(bytes: &[u8]) -> Option<CompiledBinaryLayout> {
     if bytes.len() < 12 {
         return None;
     }
@@ -529,9 +660,8 @@ fn validate_android_res(bytes: &[u8]) -> Option<CompiledBinarySpan> {
     let header_size = read_u16(bytes, 2, true)? as usize;
     let chunk_size = read_u32(bytes, 4, true)? as usize;
     let valid_root = match chunk_type {
-        0x0003 => header_size == 0x0008, // RES_XML_TYPE (AndroidManifest.xml / compiled res XML)
+        0x0003 => header_size == 0x0008,
         0x0002 => {
-            // RES_TABLE_TYPE (resources.arsc)
             let package_count = read_u32(bytes, 8, true)?;
             header_size == 0x000C && (1..=64).contains(&package_count)
         }
@@ -546,9 +676,14 @@ fn validate_android_res(bytes: &[u8]) -> Option<CompiledBinarySpan> {
         if cursor.checked_add(8)? > chunk_size {
             return None;
         }
+        let child_type = read_u16(bytes, cursor, true)?;
         let child_hdr = read_u16(bytes, cursor + 2, true)? as usize;
         let child_size = read_u32(bytes, cursor + 4, true)? as usize;
-        if child_hdr < 8 || child_size < child_hdr || cursor.checked_add(child_size)? > chunk_size {
+        if !is_known_android_res_child_chunk(chunk_type, child_type)
+            || child_hdr < 8
+            || child_size < child_hdr
+            || cursor.checked_add(child_size)? > chunk_size
+        {
             return None;
         }
         cursor += child_size;
@@ -557,7 +692,7 @@ fn validate_android_res(bytes: &[u8]) -> Option<CompiledBinarySpan> {
     if inner_chunks == 0 || cursor != chunk_size {
         return None;
     }
-    Some(CompiledBinarySpan {
-        parsed_end: chunk_size,
+    Some(CompiledBinaryLayout {
+        binary_ranges: vec![(0, chunk_size)],
     })
 }
