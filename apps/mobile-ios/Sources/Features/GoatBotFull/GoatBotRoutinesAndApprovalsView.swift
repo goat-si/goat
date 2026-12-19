@@ -35,12 +35,15 @@ public struct GoatBotRoutinesAndApprovalsView: View {
         // RN Dialog.confirm, destructive (MobileBotRoutines.tsx:285-295).
         .confirmationDialog(
             viewModel.routineEdit.pendingDelete?.title ?? "",
-            isPresented: Binding(get: { viewModel.routineEdit.pendingDelete != nil }, set: { _ in }),
+            isPresented: Binding(
+                get: { viewModel.deleteConfirmationPresented },
+                set: { viewModel.deleteConfirmationPresented = $0 }
+            ),
             titleVisibility: .visible
         ) {
             if let confirmation = viewModel.routineEdit.pendingDelete {
                 Button(confirmation.confirmText, role: .destructive) {
-                    Task { await viewModel.confirmDeleteRoutine() }
+                    Task { await viewModel.confirmDeleteRoutine(confirmation) }
                 }
                 Button(confirmation.cancelText, role: .cancel) {
                     viewModel.cancelDeleteRoutine()

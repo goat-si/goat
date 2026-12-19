@@ -47,20 +47,23 @@ extension GoatBotFullViewModel {
 
     public func cancelDeleteRoutine() { routineEdit.pendingDelete = nil }
 
-    /// The Delete routine dialog's presentation.
+    /// The Delete routine dialog's presentation. Closing it any way (Cancel, a tap outside, Escape) drops the pending
+    /// delete, as RN's Dialog.confirm does (MobileBotRoutines.tsx:287-294).
     public var deleteConfirmationPresented: Bool {
         get { routineEdit.pendingDelete != nil }
-        set { _ = newValue }
+        set { if !newValue { cancelDeleteRoutine() } }
     }
 
-    /// The dialog's Delete action, for the routine it confirms.
-    public func confirmDeleteRoutine(_ confirmation: GoatBotRoutineDeleteConfirmation) async {
-        await confirmDeleteRoutine()
-    }
-
-    /// RN deleteRoutine: the row is busy while the request runs, and a refusal shows under the row.
+    /// The pending delete, confirmed.
     public func confirmDeleteRoutine() async {
-        guard let confirmation = routineEdit.pendingDelete, let bot else { return }
+        guard let confirmation = routineEdit.pendingDelete else { return }
+        await confirmDeleteRoutine(confirmation)
+    }
+
+    /// RN deleteRoutine for the routine the dialog confirmed. The dialog can close before its action runs, so the action
+    /// carries the routine. The row is busy while the request runs, and a refusal shows under the row.
+    public func confirmDeleteRoutine(_ confirmation: GoatBotRoutineDeleteConfirmation) async {
+        guard let bot else { return }
         routineEdit.pendingDelete = nil
         let routineID = confirmation.routineID
         guard let routine = routines.first(where: { $0.id == routineID }), !isRoutineCrudDisabled(routine) else { return }
