@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.Assert.assertTrue
 import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.goatbotfull.goatBotArtifactRoute
 import si.goat.mobile.features.settingssuite.SettingsEnvironment
 import si.goat.mobile.features.settingssuite.SettingsHub
 import si.goat.mobile.features.settingssuite.SettingsHubRow
@@ -85,5 +86,19 @@ class Wave12F3Pass7Test {
         assertEquals(listOf(SettingsHubSection.INTERFACE), visible.map { it.first })
         // A search that matches only an unregistered page leaves nothing, so the list says No results.
         assertTrue(visibleHubSections(automationsOnlyInbox.take(1), actions).isEmpty())
+    }
+
+    @Test
+    fun n8206ArtifactRowsOpenTheViewerWithTheBotsMachineAndTheArtifact() {
+        val route = goatBotArtifactRoute(environmentId = "env-studio", machineLabel = "Studio Mac", artifactId = "art_1", version = 2)
+            as GoatRoute.ArtifactViewer
+        assertEquals(
+            mapOf("environmentId" to "env-studio", "machineLabel" to "Studio Mac", "artifactId" to "art_1", "version" to "2"),
+            route.params.values,
+        )
+        val unversioned = goatBotArtifactRoute("env-studio", "Studio Mac", "art_1", null) as GoatRoute.ArtifactViewer
+        assertEquals(null, unversioned.params["version"])
+        // RN does nothing without the bot's machine (GoatBotNativeFeed.tsx:690-691).
+        assertEquals(null, goatBotArtifactRoute(null, "Studio Mac", "art_1", 2))
     }
 }

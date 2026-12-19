@@ -6,12 +6,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.settingssuite.findComponentActivity
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.LocalGoatNavigator
 
 /**
@@ -22,17 +24,38 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
     register(GoatRouteName.GoatBot) { route ->
         val bot = route as GoatRoute.GoatBot
         val navigator = LocalGoatNavigator.current
+        val viewModel = rememberGoatBotViewModel(coreClient, bot.botId, bot.rosterEnvironmentId)
+        val snapshot = viewModel.uiState.collectAsStateWithLifecycle().value.snapshot
+        val environmentId = snapshot?.environmentId
         GoatBotChatScreen(
-            viewModel = rememberGoatBotViewModel(coreClient, bot.botId, bot.rosterEnvironmentId),
+            viewModel = viewModel,
             onBack = { navigator.goBack() },
-            // Artifact rows open RN ArtifactViewer (Stack.tsx:667); they are inert until that screen registers.
-            onOpenArtifact = if (navigator.canOpen(GoatRouteName.ArtifactViewer)) {
-                { _, _ -> navigator.push(GoatRoute.ArtifactViewer()) }
+            // Artifact rows open RN ArtifactViewer (Stack.tsx:667) on the bot's machine; they stay inert until that
+            // screen registers or while the machine is unknown (RN returns early, GoatBotNativeFeed.tsx:690-691).
+            onOpenArtifact = if (navigator.canOpen(GoatRouteName.ArtifactViewer) && environmentId != null) {
+                { artifactId, version ->
+                    goatBotArtifactRoute(environmentId, snapshot.machineName, artifactId, version)?.let(navigator::push)
+                }
             } else {
                 null
             },
         )
     }
+}
+
+/**
+ * RN `navigate("ArtifactViewer", { environmentId, machineLabel, artifactId, version? })` (GoatBotNativeFeed.tsx:690-698);
+ * null without the bot's machine, where RN does nothing.
+ */
+fun goatBotArtifactRoute(environmentId: String?, machineLabel: String, artifactId: String, version: Int?): GoatRoute? {
+    if (environmentId == null) return null
+    val values = buildMap {
+        put("environmentId", environmentId)
+        put("machineLabel", machineLabel)
+        put("artifactId", artifactId)
+        version?.let { put("version", it.toString()) }
+    }
+    return GoatRoute.ArtifactViewer(GoatRouteParams(values))
 }
 
 /** The chat view model of one bot of the running core client, kept while the activity lives. */

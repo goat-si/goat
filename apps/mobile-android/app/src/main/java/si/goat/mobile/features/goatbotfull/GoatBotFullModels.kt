@@ -326,6 +326,8 @@ data class GoatBotFullSnapshot(
     val availability: GoatBotAvailability = if (isOnline) GoatBotAvailability.READY else GoatBotAvailability.OFFLINE,
     val refusedBy: String? = null,
     val isTaskView: Boolean = false,
+    /** The machine the bot runs on; artifact rows open ArtifactViewer on it (RN GoatBotNativeFeed.tsx:690-698). */
+    val environmentId: String? = null,
 )
 
 /** Bot connection and chat readiness state matching RN `GoatBotEmptyChat.tsx:26,51-85`. */

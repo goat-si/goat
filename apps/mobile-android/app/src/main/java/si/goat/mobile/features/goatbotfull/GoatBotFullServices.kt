@@ -119,6 +119,7 @@ object GoatBotFullFixtures {
     fun snapshot(nowMillis: Long = 0L): GoatBotFullSnapshot = GoatBotFullSnapshot(
         botName = BOT_NAME,
         machineName = MACHINE_NAME,
+        environmentId = "env-studio",
         isOnline = true,
         entries = listOf(
             GoatBotEntry.Bot(
