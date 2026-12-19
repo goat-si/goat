@@ -50,7 +50,7 @@ struct ThreadMcpAppHostOptions {
 @MainActor
 final class ThreadMcpAppHost {
     static let protocolVersion = "2026-01-26"
-    static let maxMessageBytes = 256 * 1024
+    nonisolated static let maxMessageBytes = 256 * 1024
     static let maxPendingRequests = 16
 
     let options: ThreadMcpAppHostOptions
@@ -92,6 +92,15 @@ final class ThreadMcpAppHost {
 
     func fail(_ id: Any, _ code: Int, _ message: String) {
         post(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
+    }
+
+    /// A request the relay refused before it left the page (RN `host.ts:413-422`).
+    enum Rejection: Equatable { case tooLarge, notJSON }
+    func reject(_ id: Any, _ rejection: Rejection) {
+        switch rejection {
+        case .tooLarge: fail(id, -32600, "Message too large.")
+        case .notJSON: fail(id, -32602, "Params must be JSON.")
+        }
     }
 
     /// Runs one request, at most 16 at a time; a thrown refusal's message, or "Request failed.", answers the app.

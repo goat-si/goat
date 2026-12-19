@@ -12,8 +12,8 @@ final class ThreadMcpAppDocumentTests: XCTestCase {
     }
 
     func testRelayRejectsForgedStaleAndMissingSourceButForwardsResponse() {
-        let valid: [String: Any] = ["secret": "s", "generation": 3, "source": true, "message": ["jsonrpc": "2.0", "id": 1, "result": [:]]]
-        XCTAssertNotNil(ThreadMcpAppDocument.accept(valid, secret: "s", generation: 3))
+        let valid: [String: Any] = ["secret": "s", "generation": 3, "source": true, "json": #"{"jsonrpc":"2.0","id":1,"result":{}}"#]
+        XCTAssertEqual(ThreadMcpAppDocument.accept(valid, secret: "s", generation: 3), Data(#"{"jsonrpc":"2.0","id":1,"result":{}}"#.utf8))
         XCTAssertNil(ThreadMcpAppDocument.accept(valid, secret: "forged", generation: 3))
         XCTAssertNil(ThreadMcpAppDocument.accept(valid, secret: "s", generation: 4))
         var missing = valid

@@ -29,7 +29,14 @@ struct ThreadMcpAppView: View {
                 case .loading:
                     ThreadMcpAppPlaceholder(message: "Loading app…", reload: nil)
                 case .ready:
-                    if let coordinator = runtime.coordinator { ThreadMcpAppWebView(coordinator: coordinator) }
+                    if let coordinator = runtime.coordinator {
+                        // One view per document; the container also swaps in place if SwiftUI keeps this view.
+                        ThreadMcpAppWebView(coordinator: coordinator)
+                            .id(ObjectIdentifier(coordinator))
+                            .overlay {
+                                if !runtime.loaded { ProgressView().allowsHitTesting(false) }
+                            }
+                    }
                 case .navigated:
                     ThreadMcpAppPlaceholder(message: "This app navigated away.", reload: { Task { await runtime.reload() } })
                 case .failed(let message):
@@ -50,7 +57,7 @@ struct ThreadMcpAppView: View {
         .onChange(of: feed) { _, _ in Task { await runtime.refresh(reference: reference) } }
         .onChange(of: feedGeneration) { _, _ in Task { await runtime.refresh(reference: reference) } }
         .onDisappear { runtime.stop() }
-        .sheet(item: $runtime.confirmation, onDismiss: { runtime.decline() }) { confirmation in
+        .sheet(item: $runtime.confirmation, onDismiss: { runtime.sheetDismissed() }) { confirmation in
             ThreadMcpAppConfirmationView(confirmation: confirmation, answer: runtime.answer)
         }
     }
@@ -71,10 +78,10 @@ struct ThreadMcpAppPlaceholder: View {
 }
 
 struct ThreadMcpAppConfirmationView: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.goatPalette) private var palette
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     let confirmation: ThreadMcpAppConfirmation
+    /// Records the choice and closes the sheet; the app hears it when the sheet has gone.
     let answer: (Bool) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -85,9 +92,9 @@ struct ThreadMcpAppConfirmationView: View {
                 ScrollView { detail }
             }
             HStack {
-                Button("Cancel") { answer(false); dismiss() }
+                Button("Cancel") { answer(false) }
                 Spacer()
-                Button(confirmation.action) { answer(true); dismiss() }
+                Button(confirmation.action) { answer(true) }
                     .buttonStyle(.borderedProminent).tint(palette.primary.color)
             }
         }

@@ -274,6 +274,20 @@ final class ThreadMcpAppHostTests: XCTestCase {
     }
 
     /// Independent review P1-5 on #6703: an app that floods `request-teardown` gets one teardown, not one task per message.
+    /// The relay refuses an oversized or non-JSON request before it reaches native code; the host answers its id
+    /// (RN `host.ts:413-422`: -32602 for non-JSON params, -32600 over 256 KiB).
+    func testARelayRejectionAnswersTheRequest() {
+        let harness = Harness()
+        let host = makeHost(harness)
+        host.reject("big", .tooLarge)
+        host.reject(7, .notJSON)
+        XCTAssertEqual((response(harness, id: "big")?["error"] as? [String: Any])?["code"] as? Int, -32600)
+        XCTAssertEqual((response(harness, id: "big")?["error"] as? [String: Any])?["message"] as? String, "Message too large.")
+        let notJSON = harness.sent.first { ($0["id"] as? Int) == 7 }?["error"] as? [String: Any]
+        XCTAssertEqual(notJSON?["code"] as? Int, -32602)
+        XCTAssertEqual(notJSON?["message"] as? String, "Params must be JSON.")
+    }
+
     func testATeardownRequestFloodAsksTheScreenOnce() {
         let harness = Harness()
         let host = makeHost(harness)

@@ -6,10 +6,14 @@ import SwiftUI
 final class ThreadMcpAppRuntime: ObservableObject {
     enum Status: Equatable { case loading, ready, navigated, failed(String) }
     @Published var status: Status = .loading
+    /// The app's frame has loaded; until then the mounted web view shows the loading state (RN `loaded`, `McpAppWebView.tsx:755`).
+    @Published private(set) var loaded = false
     @Published var height: CGFloat
     @Published var confirmation: ThreadMcpAppConfirmation?
     @Published var coordinator: ThreadMcpAppWebCoordinator?
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
+    /// The button the person pressed; the app hears it once the sheet has finished going away.
+    private var confirmChoice: Bool?
     private var host: ThreadMcpAppHost?
     private(set) var generation = 0
     private var crashState = ThreadMcpAppViewState()
@@ -21,19 +25,27 @@ final class ThreadMcpAppRuntime: ObservableObject {
     private let slotID: String
     private var reference: GoatMcpAppReference
     private let openURL: @MainActor (URL) async -> Bool
+    private let share: @MainActor (Data, String) async throws -> Bool
+    private let loadTimeout: Duration
     private var context: [String: Any] = [:]
 
     init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, environmentID: String?,
-         reference: GoatMcpAppReference, slotID: String, openURL: @escaping @MainActor (URL) async -> Bool) {
+         reference: GoatMcpAppReference, slotID: String, openURL: @escaping @MainActor (URL) async -> Bool,
+         share: (@MainActor (Data, String) async throws -> Bool)? = nil, loadTimeout: Duration = .seconds(20)) {
         self.client = client; self.viewModel = viewModel; self.environmentID = environmentID
         self.reference = reference; self.slotID = slotID; self.openURL = openURL
+        self.share = share ?? { bytes, name in
+            let file = try ThreadMediaShare.generatedFile(data: bytes, name: name)
+            return await ThreadMediaSharePresenter.shareResult(file)
+        }
+        self.loadTimeout = loadTimeout
         self.height = LiveHtmlWebViewPoolCoordinator.shared.cachedHeight(for: slotID) ?? 320
     }
 
     func start() async {
         generation += 1
         let current = generation
-        host?.dispose(); host = nil; coordinator = nil; status = .loading; receivedResult = false
+        host?.dispose(); host = nil; coordinator = nil; status = .loading; loaded = false; receivedResult = false
         decline()
         do {
             let asset = try await client.mcpAppAssetURL(threadID: reference.sourceThreadID, environmentID: environmentID, attachmentID: reference.attachmentID)
@@ -49,10 +61,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
                 send: { [weak viewModel] text in
                     guard let viewModel else { throw ThreadMcpAppHostRefusal(message: "The conversation changed. Try again.") }
                     try await viewModel.queueMcpAppMessage(text)
-                }, open: openURL, share: { bytes, name in
-                    let file = try ThreadMediaShare.generatedFile(data: bytes, name: name)
-                    return await ThreadMediaSharePresenter.shareResult(file)
-                })
+                }, open: openURL, share: share)
             let options = bridge.options(sandbox: sandbox(), post: { [weak self] in self?.coordinator?.post($0) },
                 context: { [weak self] in self?.context ?? [:] }, sizeChanged: { [weak self] _, value in
                     guard let self, let value else { return }
@@ -81,8 +90,21 @@ final class ThreadMcpAppRuntime: ObservableObject {
                         }
                     }
                     else { self.stop(sendTeardown: false); self.status = .failed("The app stopped unexpectedly.") }
+                },
+                onLoaded: { [weak self] in
+                    guard let self, self.generation == current else { return }
+                    self.loaded = true
+                },
+                onFailed: { [weak self] in
+                    guard let self, self.generation == current else { return }
+                    self.failLoad()
+                },
+                onRejected: { [weak self] id, rejection in
+                    guard let self, self.generation == current else { return }
+                    self.host?.reject(id, rejection)
                 })
             status = .ready
+            watchLoad(generation: current)
             await refreshToolCall()
             if let info = try? await client.mcpAppRequest(target, .toolInfo(name: reference.tool)),
                let obj = try? JSONSerialization.jsonObject(with: info) as? [String: Any], let tool = obj["tool"], current == generation {
@@ -92,6 +114,23 @@ final class ThreadMcpAppRuntime: ObservableObject {
         } catch {
             guard current == generation else { return }
             status = .failed(error.localizedDescription)
+        }
+    }
+
+    /// RN shows "Unable to load the <server> app" for a WebView or HTTP error (`McpAppWebView.tsx:756-757,765-768`); native adds Reload.
+    private func failLoad() {
+        stop(sendTeardown: false)
+        status = .failed("Unable to load the \(reference.server) app.")
+    }
+
+    /// WebKit reports no failure for a subframe that cannot connect, so an app that has not started (`ui/initialize`) by the
+    /// timeout counts as a failed load.
+    private func watchLoad(generation current: Int) {
+        let timeout = loadTimeout
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, self.generation == current, self.status == .ready, self.host?.initialized != true else { return }
+            self.failLoad()
         }
     }
 
@@ -164,17 +203,28 @@ final class ThreadMcpAppRuntime: ObservableObject {
         return result
     }
 
-    private func ask(_ request: ThreadMcpAppConfirmation) async -> Bool {
+    func ask(_ request: ThreadMcpAppConfirmation) async -> Bool {
         guard confirmContinuation == nil else { return false }
         return await withCheckedContinuation { continuation in
-            confirmContinuation = continuation; confirmation = request
+            confirmContinuation = continuation; confirmChoice = nil; confirmation = request
         }
     }
+    /// A button in the sheet: records the choice and dismisses the sheet. The app hears the answer from `sheetDismissed()`,
+    /// so what it does next (the share sheet for a download) never presents over the closing sheet (independent review P1-2).
     func answer(_ accepted: Bool) {
-        let continuation = confirmContinuation; confirmContinuation = nil; confirmation = nil
+        guard confirmContinuation != nil else { return }
+        confirmChoice = accepted
+        confirmation = nil
+    }
+    /// The sheet's `onDismiss`: it has gone, by a button or a swipe (a swipe declines).
+    func sheetDismissed() { finishConfirmation(confirmChoice ?? false) }
+    /// The document went away; nothing is on screen to wait for.
+    func decline() { finishConfirmation(false) }
+    private func finishConfirmation(_ accepted: Bool) {
+        let continuation = confirmContinuation
+        confirmContinuation = nil; confirmChoice = nil; confirmation = nil
         continuation?.resume(returning: accepted)
     }
-    func decline() { answer(false) }
     func reload() async { crashState = ThreadMcpAppViewState(); await start() }
     /// The app asked to go away; only the document that asked is torn down.
     func requestedTeardown(generation requested: Int) async {

@@ -155,7 +155,9 @@ enum ThreadMediaSharePresenter {
     private static func topController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
+        // A sheet that is going away cannot present; UIKit would drop the share sheet and its completion would never run
+        // (#6703 independent review P1-2).
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
         return top
     }
     #endif
