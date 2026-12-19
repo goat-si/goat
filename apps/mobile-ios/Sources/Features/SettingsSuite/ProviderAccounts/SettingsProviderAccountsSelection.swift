@@ -35,4 +35,36 @@ enum SettingsProviderAccountsSelection {
         }
         return "The agent asked you to set up a provider on this environment."
     }
+    /// Provider names from packages/contracts/src/model.ts:214-225.
+    static func label(driver: String?, instanceID: String?) -> String? {
+        let names = ["antigravity": "Antigravity", "codex": "Codex", "claudeAgent": "Claude", "cursor": "Cursor",
+                     "grok": "Grok", "fx": "fx", "muse": "Muse Code", "acpRegistry": "ACP Registry", "pi": "Pi", "opencode": "OpenCode"]
+        guard let driver, !driver.isEmpty else { return instanceID }
+        return names[driver] ?? driver
+    }
+
+    /// packages/client-runtime/src/state/providerInstanceDisplay.ts:12-35, origin/goat2.
+    static func displayName(driver: String, instanceID: String, displayName: String?, modelRoute: String?) -> String {
+        func humanize(_ value: String) -> String {
+            let separated = value.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
+                .replacingOccurrences(of: "[_-]+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return separated.split(whereSeparator: \.isWhitespace).map { word in
+                guard let first = word.first else { return "" }
+                return String(first).uppercased() + String(word.dropFirst())
+            }.joined(separator: " ")
+        }
+        let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicit = trimmed.flatMap { $0.isEmpty ? nil : $0 }
+        let known = ["antigravity", "codex", "claudeAgent", "cursor", "grok", "fx", "muse", "acpRegistry", "pi", "opencode"]
+        let kind = known.contains(driver) ? (label(driver: driver, instanceID: nil) ?? humanize(driver)) : humanize(driver)
+        let value: String
+        if let explicit, explicit != kind { value = explicit }
+        else if instanceID != driver {
+            let humanized = humanize(instanceID)
+            value = humanized.isEmpty ? (explicit ?? kind) : humanized
+        } else { value = explicit ?? kind }
+        if driver == "codex", modelRoute == "opencodex", !value.hasSuffix("OpenCodex Home") { return value + " · OpenCodex Home" }
+        return value
+    }
 }

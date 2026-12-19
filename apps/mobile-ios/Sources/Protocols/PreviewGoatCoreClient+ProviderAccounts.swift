@@ -44,7 +44,19 @@ extension PreviewGoatCoreClient {
         }
     }
     public func respondProviderAuth(environmentID: String, instanceID: String, flowID: String, interactionID: String, response: SettingsProviderAuthResponse) async throws -> SettingsProviderAuthState {
-        try await completeProviderAuth(environmentID: environmentID, instanceID: instanceID, flowID: flowID, callbackURL: "")
+        try checkForcedError()
+        try providerAccounts.lock.withLock {
+            try providerAccounts.check(environmentID, instanceID)
+            let current = providerAccounts.state(instanceID)
+            guard current.flowID == flowID, current.interaction?.id == interactionID else {
+                throw GoatCoreError.rpcFailure(message: "Preview sign-in expired")
+            }
+            switch (current.interaction, response) {
+            case (.some(.credentials(_, _)), .credentials(_)), (.some(.terminal(_, _)), .terminal(_)), (.some(.browser(_, _, _, _)), .browserAccept): break
+            default: throw GoatCoreError.rpcFailure(message: "Unexpected preview sign-in response")
+            }
+        }
+        return try await completeProviderAuth(environmentID: environmentID, instanceID: instanceID, flowID: flowID, callbackURL: "")
     }
     public func completeProviderAuth(environmentID: String, instanceID: String, flowID: String, callbackURL: String) async throws -> SettingsProviderAuthState {
         try checkForcedError()
@@ -104,6 +116,12 @@ extension PreviewGoatCoreClient {
             case let .upsert(id, instance, expected):
                 guard let old = providerAccounts.environment.providerInstances[id], expected == nil || expected == old else { throw GoatCoreError.rpcFailure(message: "Settings changed on another device.") }
                 providerAccounts.environment.providerInstances[id] = instance
+                if let index = providerAccounts.environment.providers.firstIndex(where: { $0.instanceID == id }), case let .object(fields) = instance {
+                    providerAccounts.environment.providers[index].displayName = if case let .string(value)? = fields["displayName"] { value } else { nil }
+                    if case let .object(config)? = fields["config"], case let .string(route)? = config["modelRoute"] {
+                        providerAccounts.environment.providers[index].modelRoute = route
+                    } else { providerAccounts.environment.providers[index].modelRoute = nil }
+                }
             case let .remove(id):
                 guard providerAccounts.environment.providerInstances[id] != nil else { throw GoatCoreError.rpcFailure(message: "Preview account not found") }
                 providerAccounts.environment.providerInstances.removeValue(forKey: id)

@@ -4,7 +4,7 @@ import Foundation
 public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public let instanceID: String
     public let driver: String
-    public let displayName: String?
+    public var displayName: String?
     public let enabled: Bool
     public let installed: Bool
     public var authStatus: String
@@ -13,15 +13,22 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public let canLogout: Bool?
     public let canAuthenticate: Bool?
     public let documentationURL: URL?
-    public let modelRoute: String?
+    public var modelRoute: String?
+    public let routeState: String?
+    public let routeHomeLabel: String?
+    public let routeReason: String?
+    public let routeEndpoint: String?
     public var id: String { instanceID }
     public init(instanceID: String, driver: String, displayName: String?, enabled: Bool, installed: Bool,
                 authStatus: String, authType: String?, email: String?, canLogout: Bool?, canAuthenticate: Bool?,
-                documentationURL: URL?, modelRoute: String?) {
+                documentationURL: URL?, modelRoute: String?, routeState: String? = nil, routeHomeLabel: String? = nil,
+                routeReason: String? = nil, routeEndpoint: String? = nil) {
         self.instanceID = instanceID; self.driver = driver; self.displayName = displayName
         self.enabled = enabled; self.installed = installed; self.authStatus = authStatus; self.authType = authType
         self.email = email; self.canLogout = canLogout; self.canAuthenticate = canAuthenticate
         self.documentationURL = documentationURL; self.modelRoute = modelRoute
+        self.routeState = routeState; self.routeHomeLabel = routeHomeLabel
+        self.routeReason = routeReason; self.routeEndpoint = routeEndpoint
     }
 }
 

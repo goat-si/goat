@@ -3,36 +3,118 @@ import Observation
 
 @MainActor
 protocol SettingsProviderAuthServing {
+    func watch(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error>
+    func start(environmentID: String, instanceID: String, methodID: String?) async throws -> SettingsProviderAuthState
+    func respond(environmentID: String, instanceID: String, flowID: String, interactionID: String, response: SettingsProviderAuthResponse) async throws -> SettingsProviderAuthState
+    func complete(environmentID: String, instanceID: String, flowID: String, callbackURL: String) async throws -> SettingsProviderAuthState
+    func cancel(environmentID: String, instanceID: String, flowID: String) async throws -> SettingsProviderAuthState
     func logout(environmentID: String, instanceID: String) async throws
+    func removeMethod(environmentID: String, instanceID: String, methodID: String) async throws -> SettingsProviderAuthState
 }
 
-/// Sign-out confirmation (apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:492-515).
+/// A test can implement just the operations it observes; missing operations fail honestly.
+extension SettingsProviderAuthServing {
+    func watch(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error> { throw GoatCoreError.coreBindingNotAttached(operation: "subscribeProviderAuth") }
+    func start(environmentID: String, instanceID: String, methodID: String?) async throws -> SettingsProviderAuthState { throw GoatCoreError.coreBindingNotAttached(operation: "startProviderAuth") }
+    func respond(environmentID: String, instanceID: String, flowID: String, interactionID: String, response: SettingsProviderAuthResponse) async throws -> SettingsProviderAuthState { throw GoatCoreError.coreBindingNotAttached(operation: "respondProviderAuth") }
+    func complete(environmentID: String, instanceID: String, flowID: String, callbackURL: String) async throws -> SettingsProviderAuthState { throw GoatCoreError.coreBindingNotAttached(operation: "completeProviderAuth") }
+    func cancel(environmentID: String, instanceID: String, flowID: String) async throws -> SettingsProviderAuthState { throw GoatCoreError.coreBindingNotAttached(operation: "cancelProviderAuth") }
+    func removeMethod(environmentID: String, instanceID: String, methodID: String) async throws -> SettingsProviderAuthState { throw GoatCoreError.coreBindingNotAttached(operation: "removeProviderAuthMethod") }
+}
+
+/// Sign-in and sign-out interaction (apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:225-533, origin/goat2).
 @Observable
 @MainActor
 final class SettingsProviderAccountViewModel {
     let environmentID: String
     let instanceID: String
     private(set) var signOutConfirmationPresented = false
+    private(set) var choosingMethod = false
     private(set) var errorMessage: String?
+    private(set) var authError: String?
     private(set) var pending = false
+    private(set) var state: SettingsProviderAuthState?
+    private(set) var signedInOverride: Bool?
+    private var permissionOverride: Bool?
+    private var removePermissionOverride: Bool?
+    var values: [String: String] = [:]
     @ObservationIgnored private let auth: any SettingsProviderAuthServing
     @ObservationIgnored private let canManage: @MainActor () -> Bool
+    @ObservationIgnored private let canRemoveMethod: @MainActor () -> Bool
     init(environmentID: String, instanceID: String, auth: any SettingsProviderAuthServing,
-         canManage: @escaping @MainActor () -> Bool) {
-        self.environmentID = environmentID; self.instanceID = instanceID; self.auth = auth; self.canManage = canManage
+         canManage: @escaping @MainActor () -> Bool, canRemoveMethod: @escaping @MainActor () -> Bool = { false }) {
+        self.environmentID = environmentID; self.instanceID = instanceID; self.auth = auth; self.canManage = canManage; self.canRemoveMethod = canRemoveMethod
+    }
+    func syncProviderStatus() { signedInOverride = nil }
+    func updatePermission(_ allowed: Bool, canRemove: Bool) { permissionOverride = allowed; removePermissionOverride = canRemove }
+    private var permitted: Bool { canManage() && (permissionOverride ?? true) }
+    var active: Bool { SettingsProviderAuthPresentation.isActive(state?.phase) }
+    func signedIn(status: String) -> Bool {
+        signedInOverride ?? SettingsProviderAuthPresentation.isSignedIn(status: status, phase: state?.phase)
+    }
+    func watch() async {
+        do {
+            let stream = try await auth.watch(environmentID: environmentID, instanceID: instanceID)
+            for try await next in stream { update(next) }
+        } catch {
+            guard !Task.isCancelled else { return }
+            authError = SettingsHostErrorText.message(error)
+        }
+    }
+    private func update(_ next: SettingsProviderAuthState) {
+        if state?.flowID != next.flowID || state?.interaction?.id != next.interaction?.id { values = [:] }
+        authError = nil
+        state = next
+        if next.phase == "succeeded" { signedInOverride = true }
+    }
+    private func run(_ operation: () async throws -> SettingsProviderAuthState) async -> Bool {
+        guard !pending, permitted else { return false }
+        pending = true; errorMessage = nil
+        defer { pending = false }
+        do { update(try await operation()); return true }
+        catch { errorMessage = SettingsHostErrorText.message(error); return false }
+    }
+    func chooseSignIn() async {
+        guard !pending, canManage(), state != nil else { return }
+        if (state?.methods?.count ?? 0) > 1 { choosingMethod = true; return }
+        await start(methodID: nil)
+    }
+    func cancelChoosingMethod() { choosingMethod = false }
+    func reportError(_ message: String) { errorMessage = message }
+    func start(methodID: String?) async {
+        choosingMethod = false
+        _ = await run { try await auth.start(environmentID: environmentID, instanceID: instanceID, methodID: methodID) }
+    }
+    func respond(_ response: SettingsProviderAuthResponse) async -> Bool {
+        guard let flowID = state?.flowID, let interactionID = state?.interaction?.id else { return false }
+        let succeeded = await run { try await auth.respond(environmentID: environmentID, instanceID: instanceID,
+                                                           flowID: flowID, interactionID: interactionID, response: response) }
+        if succeeded { values = [:] }
+        return succeeded
+    }
+    func complete(callback: String) async {
+        guard let flowID = state?.flowID, !callback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let succeeded = await run { try await auth.complete(environmentID: environmentID, instanceID: instanceID, flowID: flowID, callbackURL: callback) }
+        if succeeded { values = [:] }
+    }
+    func cancelSignIn() async {
+        guard let flowID = state?.flowID else { return }
+        _ = await run { try await auth.cancel(environmentID: environmentID, instanceID: instanceID, flowID: flowID) }
+    }
+    func removeMethod(_ methodID: String) async {
+        guard !active, canRemoveMethod(), removePermissionOverride != false, state?.methods?.contains(where: { $0.id == methodID && $0.canRemove }) == true else { return }
+        _ = await run { try await auth.removeMethod(environmentID: environmentID, instanceID: instanceID, methodID: methodID) }
     }
     func requestSignOut() {
-        guard !pending, canManage() else { return }
+        guard !pending, permitted else { return }
         signOutConfirmationPresented = true
     }
     func cancelSignOut() { signOutConfirmationPresented = false }
     func confirmSignOut() async {
-        guard signOutConfirmationPresented, !pending, canManage() else { return }
-        signOutConfirmationPresented = false
-        pending = true
-        errorMessage = nil
+        guard signOutConfirmationPresented, !pending, permitted else { return }
+        signOutConfirmationPresented = false; pending = true; errorMessage = nil
         defer { pending = false }
-        do { try await auth.logout(environmentID: environmentID, instanceID: instanceID) }
+        do { try await auth.logout(environmentID: environmentID, instanceID: instanceID); signedInOverride = false }
         catch { errorMessage = SettingsHostErrorText.message(error) }
     }
 }
