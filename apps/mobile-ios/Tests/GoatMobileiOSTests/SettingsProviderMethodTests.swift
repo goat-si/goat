@@ -42,4 +42,16 @@ struct SettingsProviderMethodTests {
         await model.watch(); await model.cancelSignIn()
         #expect(client.cancelled == ["flow"])
     }
+    @Test func permissionGrantTakesEffectWithoutRecreatingThePage() async {
+        let state = SettingsProviderAuthState(phase: "idle", flowID: nil, authorizationURL: nil, message: nil,
+            methods: [.init(id: "ok", name: "Incomplete", canRemove: true)], interaction: nil)
+        let client = ProviderMethodSpy(state)
+        let model = SettingsProviderAccountViewModel(environmentID: "e", instanceID: "p", auth: client,
+                                                     canManage: { true }, canRemoveMethod: { false })
+        await model.watch()
+        model.updatePermission(true, canRemove: true)
+        await model.removeMethod("ok")
+        #expect(client.removed == ["ok"])
+    }
+
 }

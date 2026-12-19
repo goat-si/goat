@@ -64,4 +64,12 @@ struct SettingsProviderInteractionTests {
         #expect(SettingsProviderSignInURL.parse(" https://example.test/") == nil)
     }
 
+    @Test func signInStatePreservesTheOriginalURLForValidation() {
+        let raw = "https://example.test/\npath"
+        let state = SettingsProviderAuthState(phase: "waiting", flowID: "flow", authorizationURL: raw,
+                                              message: nil, methods: [], interaction: nil)
+        #expect(state.authorizationURL == raw)
+        #expect(state.authorizationURL.flatMap(SettingsProviderSignInURL.parse) == nil)
+    }
+
 }
