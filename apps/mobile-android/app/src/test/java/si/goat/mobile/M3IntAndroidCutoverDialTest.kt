@@ -435,6 +435,53 @@ class M3IntAndroidCutoverDialTest {
         assertFalse(client.hasPendingReconnectTimer("env-studio"))
     }
 
+    @Test
+    fun savedActiveMachineIsRestoredAndDialedFirstAndSwitchesAreSaved() = runTest {
+        val store = MapSecretStore()
+        CutoverPairedMachineStore(store).savePairedMachines(
+            listOf(record("env-alpha", "Alpha Mac", 'a', null), record("env-beta", "Beta Mac", 'b', null)),
+        )
+        CutoverPairedMachineStore(store).saveActiveMachineId("env-beta")
+        store.entries[SHARED_KEY] = SHARED
+        val bridge = FakeNativeClientBridge()
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_766_112_510_000L },
+        )
+        runCurrent()
+
+        assertEquals("The saved machine (RN hub after cutover) is dialed first", "env-beta", bridge.openedManagedSockets.first().first)
+        assertEquals("Beta Mac", client.workspace.value.activeEnvironmentName)
+        assertTrue(client.workspace.value.hosts.single { it.id == "env-beta" }.isActive)
+
+        client.switchActiveHost("env-alpha")
+        assertEquals("A switch is saved", "env-alpha", CutoverPairedMachineStore(store).loadActiveMachineId())
+    }
+
+    @Test
+    fun aSavedActiveIdThatMatchesNoMachineFallsBackToTheFirst() = runTest {
+        val store = MapSecretStore()
+        CutoverPairedMachineStore(store).savePairedMachines(
+            listOf(record("env-alpha", "Alpha Mac", 'a', null), record("env-beta", "Beta Mac", 'b', null)),
+        )
+        CutoverPairedMachineStore(store).saveActiveMachineId("env-gone")
+        store.entries[SHARED_KEY] = SHARED
+        val bridge = FakeNativeClientBridge()
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_766_112_510_000L },
+        )
+        runCurrent()
+        assertEquals("env-alpha", bridge.openedManagedSockets.first().first)
+        assertEquals("Alpha Mac", client.workspace.value.activeEnvironmentName)
+    }
+
     private fun buildPenQrV2Link(seed: Int): String {
         val out = ByteArrayOutputStream()
         out.write(2)
