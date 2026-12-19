@@ -13,7 +13,7 @@ public struct GoatBotFullNavigation {
     /// R16-15: closes Home and pushes Settings › Scheduled tasks over the chat, so Back returns to the bot
     /// (GoatBotScreen.tsx:709-720,1042-1049).
     public var openScheduledTasks: @MainActor () -> Void
-    /// Whether Settings › Scheduled tasks can open; a routine's Edit shows only then.
+    /// Whether Settings › Scheduled tasks can open. A routine's Edit shows only then.
     public var scheduledTasksAvailable: @MainActor () -> Bool
 
     public init(

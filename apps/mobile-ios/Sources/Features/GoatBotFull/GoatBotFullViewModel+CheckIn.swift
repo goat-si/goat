@@ -24,7 +24,7 @@ extension GoatBotFullViewModel {
         return routines.contains { $0.id == id }
     }
 
-    /// RN MobileBotCheckInForm: "Check in on me" while the bot has no check-in; nothing while it has one and the form
+    /// RN MobileBotCheckInForm shows "Check in on me" while the bot has no check-in, and nothing while it has one and the form
     /// is closed (MobileBotCheckInForm.tsx:59-71).
     public var showsCheckInButton: Bool { showsCheckInForm && !routineEdit.checkIn.open && !checkInExists }
 

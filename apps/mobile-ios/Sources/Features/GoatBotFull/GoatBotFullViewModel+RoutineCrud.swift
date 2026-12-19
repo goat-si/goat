@@ -47,7 +47,7 @@ extension GoatBotFullViewModel {
 
     public func cancelDeleteRoutine() { routineEdit.pendingDelete = nil }
 
-    /// RN deleteRoutine: the row is busy while the request runs; a refusal shows under the row.
+    /// RN deleteRoutine: the row is busy while the request runs, and a refusal shows under the row.
     public func confirmDeleteRoutine() async {
         guard let confirmation = routineEdit.pendingDelete, let bot else { return }
         routineEdit.pendingDelete = nil

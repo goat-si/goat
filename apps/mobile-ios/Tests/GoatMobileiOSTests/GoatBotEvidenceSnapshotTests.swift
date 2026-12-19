@@ -107,7 +107,7 @@ final class GoatBotEvidenceSnapshotTests: XCTestCase {
             viewModel.navigation = GoatBotFullNavigation(scheduledTasksAvailable: { scheduledTasks })
             return (viewModel, service)
         }
-        // Today's app: Scheduled tasks is not registered yet, so Edit is hidden; the check-in form is open.
+        // Today's app: Scheduled tasks is not registered yet, so Edit is hidden. The check-in form is open.
         let (checkIn, _) = await home(GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: "bot-goat"), scheduledTasks: false)
         checkIn.openCheckIn()
         checkIn.toggleCheckInDay(6)

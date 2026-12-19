@@ -32,7 +32,7 @@ public enum GoatBotCheckIn {
     public static let title = "Check in"
     public static let prompt = "Look over my GOAT Bot tasks: anything failed, stuck, waiting on my answer, or finished since you last checked in. If something needs me, tell me in one short message. If nothing needs me, report no update."
     public static let defaultTime = "09:00"
-    /// Monday to Friday; 0 is Sunday.
+    /// Monday to Friday (0 is Sunday).
     public static let defaultWeekdays = [1, 2, 3, 4, 5]
     /// RN WEEK_ORDER (MobileBotCheckInForm.tsx:29): Monday first.
     public static let weekOrder = [1, 2, 3, 4, 5, 6, 0]

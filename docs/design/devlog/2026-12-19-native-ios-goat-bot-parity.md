@@ -149,3 +149,34 @@ Simulator `xcodebuild` with warnings as errors exit 0; `check-discipline` 0 find
 
 NOT RUN: the fit test measures with NSHostingController on macOS; the small-iPhone device step with the keyboard up
 goes to the gate relay.
+
+## Pass 16 GOAT Bot routine create, edit and delete (branch `goat2_nt_ios_s2_routines`)
+
+RN `e9e35007f2` (#6416, B-09) adds routine create, edit and delete to GOAT Bot Home. Rows R16-10, R16-11 and R16-15 of
+iOS parity pass 16, ported on trunk `199585f931`:
+- Routine access on the bot Home snapshot: the host's `mobileRoutineCrud`, settings:write, and the bot thread that keys
+  the check-in. It is read-only by default, so a client without the calls keeps today's rows. The service gains
+  `upsertCheckIn` and `deleteRoutine`. The shipping client forwards them to the bot calls and fails closed with
+  `coreBindingNotAttached`. The Preview service reports a capable host and stores both changes.
+- R16-10: "Check in on me" (RN `MobileBotCheckInForm.tsx:35-195`, `checkInPreset.ts:11-65`): shown on a capable host while
+  the phone can write, until the bot has its check-in. Time wheel, Mon to Sun chips, 09:00 Mon-Fri by default, the last
+  day stays, upsert keyed `goat-bot-check-in:{botThreadId}`, the save settles only if it is still the draft's own.
+- R16-11: Edit and Delete chips, disabled without settings:write, "Delete routine?" with the title, "Couldn't delete
+  this routine: {error}", and the permission, desktop and rotate-from-Edit copy (`MobileBotRoutines.tsx:60-101,269-295,357-399`).
+- R16-15: Edit closes Home and, once the sheet has gone, pushes Settings > Scheduled tasks on the chat's stack so Back
+  returns to the bot (`GoatBotScreen.tsx:705-720,1042-1049`). Gated on `navigator.canOpen(.settingsScheduledTasks)`, so
+  Edit stays hidden until #6739 registers the page. The rotate-from-Edit note follows Edit, so it never names a hidden
+  control.
+- Strings: `goat_bot_routine_delete_title`, `goat_bot_routine_delete_failed` and `goat_bot_routine_rotate_from_edit`
+  with RN's values in 9 locales, in the iOS and Android catalogs.
+
+Red: `GoatBotRoutineCrudTests` ran 12 tests with 32 assertion failures on the red commit, where the view model kept
+today's read-only behavior behind the new names. Each fix commit lowered it (20, 4, 0).
+
+Missing client calls (live-client lane, R16-09 and R16-16): `host_status.mobileRoutineCrud` per machine, the owner
+settings:write grant, `scheduledTasks.upsert` (`create_scheduled_task` / `update_scheduled_task`) and
+`scheduledTasks.delete` (`delete_scheduled_task`), through `GoatBotClientCalls.goatBotUpsertCheckIn` and
+`goatBotDeleteRoutine`. RN call sites: `MobileBotCheckInForm.tsx:81-95`, `MobileBotRoutines.tsx:273-278`.
+
+Not ported: RN shows the check-in form on older non-GOAT 2 hosts (`entry.checkInForm`). The native app only pairs GOAT 2
+hosts, so that branch has no native case.

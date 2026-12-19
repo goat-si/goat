@@ -33,7 +33,7 @@ final class GoatBotRoutineCrudTests: XCTestCase {
     // MARK: - R16-10 Check in on me
 
     /// RN MobileBotRoutines.tsx:104-117: on a host with routine create, edit and delete, the form shows only while this
-    /// phone can write; an older host keeps today's rows and the desktop note.
+    /// phone can write. An older host keeps today's rows and the desktop note.
     func testCheckInShowsOnlyOnACapableHostWithWrite() async {
         let (writable, _) = await loaded(Self.writable)
         XCTAssertTrue(writable.showsCheckInButton)
@@ -56,7 +56,7 @@ final class GoatBotRoutineCrudTests: XCTestCase {
                        "GOAT Bot already checks in on you. Save to change when.")
     }
 
-    /// Defaults 09:00 Monday to Friday; the last day cannot be removed; Save sends one upsert keyed by the bot's thread
+    /// Defaults to 09:00 Monday to Friday, the last day cannot be removed, and Save sends one upsert keyed by the bot's thread
     /// with the weekdays in order, closes the form and reads the list again.
     func testCheckInDefaultsGuardAndSave() async {
         let (viewModel, service) = await loaded(Self.writable)
@@ -115,7 +115,7 @@ final class GoatBotRoutineCrudTests: XCTestCase {
 
     // MARK: - R16-11 Edit and Delete
 
-    /// RN MobileBotRoutines.tsx:364-379, 90-96: Edit and Delete show on a capable host; without settings:write they stay
+    /// RN MobileBotRoutines.tsx:364-379, 90-96: Edit and Delete show on a capable host. Without settings:write they stay
     /// disabled and the permission note replaces the desktop note.
     func testChipsAndFootnoteFollowWritePermission() async throws {
         let (writable, _) = await loaded(Self.writable)
@@ -137,7 +137,7 @@ final class GoatBotRoutineCrudTests: XCTestCase {
         XCTAssertFalse(older.showsRoutineEdit)
     }
 
-    /// RN Delete asks "Delete routine?" with the title, then deletes; the row leaves the list.
+    /// RN Delete asks "Delete routine?" with the title, then deletes, and the row leaves the list.
     func testDeleteAsksThenRemovesTheRoutine() async {
         let (viewModel, service) = await loaded(Self.writable)
         viewModel.requestDeleteRoutine("rt-ci")
@@ -193,7 +193,7 @@ final class GoatBotRoutineCrudTests: XCTestCase {
         XCTAssertEqual(opens, 1)
     }
 
-    /// The Preview hosts report routine create, edit and delete; the shipping client without the calls stays read-only.
+    /// The Preview hosts report routine create, edit and delete. The shipping client without the calls stays read-only.
     func testPreviewIsCapableAndTheShippingClientIsReadOnly() async throws {
         let preview = try await PreviewGoatBotFullService().loadHome(botID: "bot-goat")
         XCTAssertEqual(preview.routineAccess, GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: "bot-goat"))
