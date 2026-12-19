@@ -19,6 +19,7 @@ import si.goat.mobile.ui.features.library.LibraryScreen
 import si.goat.mobile.ui.features.library.LibrarySearchState
 import si.goat.mobile.ui.features.library.LibrarySegment
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CompletableDeferred
 import si.goat.mobile.ui.theme.GoatNativeTheme
 
 /** RN features/library/HostMemoryBrowser.tsx:270-687. */
@@ -53,6 +54,7 @@ class MemoryContactSheetTest {
         missingSeamShowsUnavailableAndBrowseFilesActs()
         listErrorCanBeRetried()
         libraryBrowseFilesSwitchesSegment()
+        loadingAndOfflineStates()
     }
     private fun retriesReadsAndDoesNotCallDisabledCapabilities() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -141,6 +143,33 @@ class MemoryContactSheetTest {
             org.junit.Assert.assertEquals(LibrarySegment.FILES, search.segment)
             ui.assertShows("goat2")
         } finally { controller.pause().stop().destroy() }
+    }
+
+    private fun loadingAndOfflineStates() {
+        val result = CompletableDeferred<List<MemoryFile>>()
+        val client = object : GoatMemoryClient {
+            var calls = 0
+            override suspend fun memoryStatus(environmentId: String): MemoryStatus? = null
+            override suspend fun memoryListFiles(environmentId: String): List<MemoryFile> { calls++; return result.await() }
+            override suspend fun memoryReadFile(environmentId: String, path: String) = MemoryDocument(path, "", 0)
+            override suspend fun listBotNotes(environmentId: String) = BotNotes(emptyList())
+        }
+        val loading = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            loading.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
+                MemoryBrowser(client, "machine", "Machine", true, true, false, "", {}, {})
+            } } }
+            val ui = ComposeWindowDriver(); ui.assertShows("Loading host memory...")
+            result.complete(emptyList()); ui.assertShows("No memory files yet")
+        } finally { loading.pause().stop().destroy() }
+        val offline = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            offline.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
+                MemoryBrowser(client, "machine", "Machine", false, true, false, "", {}, {})
+            } } }
+            val ui = ComposeWindowDriver(); ui.settle(); ui.assertShows("Connect to Machine to browse memory")
+            org.junit.Assert.assertEquals(1, client.calls)
+        } finally { offline.pause().stop().destroy() }
     }
 
     private fun capture(ui: ComposeWindowDriver, name: String, dark: Boolean) {

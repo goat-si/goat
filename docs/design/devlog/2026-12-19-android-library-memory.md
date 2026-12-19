@@ -11,3 +11,5 @@ NOT RUN: emulator verification (lane instruction); live host calls (the native a
 Follow-up: folder and reader Back controls stay pinned above the scroll body, matching `HostMemoryBrowser.tsx:408-419, 516-536`. The full locked Debug/Release/assembly gate was rerun successfully after this change, and all ten headless images were inspected again.
 
 The final Memory contact-sheet test also mounts the Library screen with a disabled host capability and checks that Browse files selects the Files segment. The full locked gate exited 0 again; Release and assembly were up to date because only the Debug test changed.
+
+The Memory render test now also observes a pending list request and an offline machine without a host call. Its first run hung while settling frames for the animated progress indicator; inspecting the pending state without draining animation frames fixed the harness. The focused test and the complete locked gate then exited 0 (260 Debug tests, 257 Release tests, no failures or skips; Release and assembly up to date).
