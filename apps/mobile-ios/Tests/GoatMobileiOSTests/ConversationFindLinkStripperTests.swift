@@ -49,7 +49,7 @@ final class ConversationFindLinkStripperTests: XCTestCase {
 
     /// One long line of each trigger reads each code unit a bounded number of times (counted reads, no clock).
     func testALongLineOfUnmatchedOpenersIsReadInOnePass() {
-        for length in [20_000] {
+        for length in [20_000, 200_000] {
             let triggers = [
                 ("[", String(repeating: "[", count: length)),
                 ("![", String(repeating: "![", count: length / 2)),
