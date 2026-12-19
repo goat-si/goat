@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RN apps/mobile/src/features/fleet/FleetSwitcherSheet.tsx and MachinePill.tsx. -->
+    <string name="fleet_pair">Emparejar equipo</string>
+    <string name="fleet_all_machines">Todos los equipos</string>
+    <string name="fleet_pill_a11y">%1$s, %2$s de %3$s en línea</string>
+    <string name="fleet_machines">Equipos</string>
+    <string name="fleet_close">Cerrar</string>
+    <string name="fleet_search">Buscar equipos</string>
+    <string name="fleet_clear">Borrar búsqueda</string>
+    <string name="fleet_all">Todo</string>
+    <string name="fleet_needs">Requiere tu atención</string>
+    <string name="fleet_online">En línea</string>
+    <string name="fleet_offline">Sin conexión</string>
+    <string name="fleet_connecting">Conectando</string>
+    <string name="fleet_sleeping">En reposo</string>
+    <string name="fleet_switched_off">Apagado</string>
+    <string name="fleet_error">Error</string>
+    <string name="fleet_pinned">Fijados</string>
+    <string name="fleet_recent">Visitas recientes</string>
+    <string name="fleet_online_count">%1$s de %2$s en línea</string>
+    <string name="fleet_needs_count">Requiere atención · %1$s</string>
+    <string name="fleet_working_count">%1$s · %2$s en curso</string>
+    <string name="fleet_hub">Hub</string>
+    <string name="fleet_no_paired">Aún no hay equipos emparejados</string>
+    <string name="fleet_no_matching">No hay equipos coincidentes</string>
+    <string name="fleet_pair_explanation">Empareja tu escritorio con un código QR para controlar bots e hilos desde aquí.</string>
+    <string name="fleet_search_explanation">Prueba otro término de búsqueda o filtro de estado.</string>
+    <string name="fleet_unpin">Desfijar %1$s</string>
+    <string name="fleet_pin">Fijar %1$s</string>
+    <string name="fleet_hub_offline">El Hub (%1$s) está sin conexión</string>
+    <string name="fleet_hub_switch">Cambia a %1$s ahora o promuévelo como tu Hub principal.</string>
+    <string name="fleet_hub_set">Establecer %1$s como Hub</string>
+    <string name="fleet_hub_question">¿Establecer %1$s como Hub?</string>
+    <string name="fleet_hub_explanation">¿Establecer %1$s como Hub principal? %2$s seguirá guardado en este teléfono y se reconectará al volver.</string>
+    <string name="fleet_hub_laptop">Los portátiles se suspenden al cerrarse. El Hub funciona mejor en una máquina siempre encendida como un Mac Studio, Mac mini o servidor Linux.</string>
+    <string name="fleet_hub_confirm">Establecer como Hub</string>
+    <string name="fleet_cancel">Cancelar</string>
+</resources>

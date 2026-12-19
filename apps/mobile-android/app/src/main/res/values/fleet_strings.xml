@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RN apps/mobile/src/features/fleet/FleetSwitcherSheet.tsx and MachinePill.tsx. -->
+    <string name="fleet_pair">Pair machine</string>
+    <string name="fleet_all_machines">All machines</string>
+    <string name="fleet_pill_a11y">%1$s, %2$s of %3$s online</string>
+    <string name="fleet_machines">Machines</string>
+    <string name="fleet_close">Close</string>
+    <string name="fleet_search">Search machines</string>
+    <string name="fleet_clear">Clear search</string>
+    <string name="fleet_all">All</string>
+    <string name="fleet_needs">Needs you</string>
+    <string name="fleet_online">Online</string>
+    <string name="fleet_offline">Offline</string>
+    <string name="fleet_connecting">Connecting</string>
+    <string name="fleet_sleeping">Sleeping</string>
+    <string name="fleet_switched_off">Switched off</string>
+    <string name="fleet_error">Error</string>
+    <string name="fleet_pinned">Pinned</string>
+    <string name="fleet_recent">Recent</string>
+    <string name="fleet_online_count">%1$s of %2$s online</string>
+    <string name="fleet_needs_count">Needs you · %1$s</string>
+    <string name="fleet_working_count">%1$s · %2$s working</string>
+    <string name="fleet_hub">Hub</string>
+    <string name="fleet_no_paired">No machines paired yet</string>
+    <string name="fleet_no_matching">No matching machines</string>
+    <string name="fleet_pair_explanation">Pair your desktop with a QR code to control bots and threads from here.</string>
+    <string name="fleet_search_explanation">Try a different search term or health filter.</string>
+    <string name="fleet_unpin">Unpin %1$s</string>
+    <string name="fleet_pin">Pin %1$s</string>
+    <string name="fleet_hub_offline">Hub (%1$s) is offline</string>
+    <string name="fleet_hub_switch">Switch to %1$s now or promote it as your primary Hub.</string>
+    <string name="fleet_hub_set">Set %1$s as Hub</string>
+    <string name="fleet_hub_question">Set %1$s as Hub?</string>
+    <string name="fleet_hub_explanation">Make %1$s your primary Hub? %2$s stays saved on this phone and will reconnect automatically when it returns.</string>
+    <string name="fleet_hub_laptop">Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.</string>
+    <string name="fleet_hub_confirm">Set as Hub</string>
+    <string name="fleet_cancel">Cancel</string>
+</resources>

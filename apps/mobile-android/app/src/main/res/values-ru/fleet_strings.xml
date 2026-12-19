@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RN apps/mobile/src/features/fleet/FleetSwitcherSheet.tsx and MachinePill.tsx. -->
+    <string name="fleet_pair">Связать компьютер</string>
+    <string name="fleet_all_machines">Все компьютеры</string>
+    <string name="fleet_pill_a11y">%1$s, в сети %2$s из %3$s</string>
+    <string name="fleet_machines">Компьютеры</string>
+    <string name="fleet_close">Закрыть</string>
+    <string name="fleet_search">Поиск машин</string>
+    <string name="fleet_clear">Очистить поиск</string>
+    <string name="fleet_all">Все</string>
+    <string name="fleet_needs">Требуется ваше участие</string>
+    <string name="fleet_online">В сети</string>
+    <string name="fleet_offline">Оффлайн</string>
+    <string name="fleet_connecting">Подключение</string>
+    <string name="fleet_sleeping">Спящий режим</string>
+    <string name="fleet_switched_off">Выключена</string>
+    <string name="fleet_error">Ошибка</string>
+    <string name="fleet_pinned">Закреплённые</string>
+    <string name="fleet_recent">Недавние</string>
+    <string name="fleet_online_count">В сети: %1$s из %2$s</string>
+    <string name="fleet_needs_count">Требует внимания · %1$s</string>
+    <string name="fleet_working_count">%1$s · %2$s в работе</string>
+    <string name="fleet_hub">Хаб</string>
+    <string name="fleet_no_paired">Связанных компьютеров пока нет</string>
+    <string name="fleet_no_matching">Нет подходящих компьютеров</string>
+    <string name="fleet_pair_explanation">Свяжите компьютер с помощью QR-кода, чтобы управлять ботами и тредами отсюда.</string>
+    <string name="fleet_search_explanation">Попробуйте другой поисковый запрос или фильтр состояния.</string>
+    <string name="fleet_unpin">Открепить %1$s</string>
+    <string name="fleet_pin">Закрепить %1$s</string>
+    <string name="fleet_hub_offline">Хаб (%1$s) офлайн</string>
+    <string name="fleet_hub_switch">Переключитесь на %1$s сейчас или назначьте его основным хабом.</string>
+    <string name="fleet_hub_set">Назначить %1$s хабом</string>
+    <string name="fleet_hub_question">Назначить %1$s хабом?</string>
+    <string name="fleet_hub_explanation">Назначить %1$s основным хабом? %2$s останется сохранённым и переподключится автоматически.</string>
+    <string name="fleet_hub_laptop">Ноутбуки засыпают при закрытии крышки. Для хаба лучше подходит всегда включённая машина (Mac Studio, Mac mini или Linux-сервер).</string>
+    <string name="fleet_hub_confirm">Назначить хабом</string>
+    <string name="fleet_cancel">Отмена</string>
+</resources>

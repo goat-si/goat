@@ -14,7 +14,16 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient {
+) : GoatCoreClient, FleetHubClient {
+
+    private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
+    override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
+
+    override suspend fun setFleetHub(id: String): CoreActionResult {
+        if (_workspace.value.hosts.none { it.id == id }) return CoreActionResult.Rejected("Host not found.")
+        _fleetHubId.value = id
+        return CoreActionResult.Accepted
+    }
 
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 
