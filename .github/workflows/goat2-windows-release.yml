@@ -190,6 +190,7 @@ jobs:
     env:
       SHA: ${{ needs.prepare.outputs.sha }}
       TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
       CHANNEL: ${{ needs.prepare.outputs.channel }}
       PLATFORM: ${{ matrix.platform }}
       MATRIX_KEY: ${{ matrix.key }}
@@ -359,16 +360,27 @@ jobs:
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
           # --timings writes target/cargo-timings/cargo-timing.html (step "Upload the build timings").
+          read -r -a xwin_args <<< "${XWIN_ARGS:-}"
+          # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
+          cc_env=()
+          [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
           if [ "$PLATFORM" = "linux" ]; then
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked --timings \
               --target "${RUST_TARGET}.2.28" "${packages[@]}"
           else
-            read -r -a xwin_args <<< "${XWIN_ARGS:-}"
-            # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
-            cc_env=()
-            [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
             env "${cc_env[@]}" GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build "${xwin_args[@]}" --release --locked \
               --timings --target "$RUST_TARGET" "${packages[@]}"
+          fi
+          # The Rust Pen 2 node (Phase 4a-2) goes with the part that carries goat2 (aux, or all), stamped with the release
+          # version, in a cargo invocation of its own so the host binaries keep their feature resolution.
+          if [ "$XBUILD_PART" != host ]; then
+            if [ "$PLATFORM" = "linux" ]; then
+              bash scripts/release/build-pen-rust.sh --builder zigbuild --target "$RUST_TARGET" --version "$VERSION" \
+                --out "target/$RUST_TARGET/release/goat2-pen-rust"
+            else
+              env "${cc_env[@]}" bash scripts/release/build-pen-rust.sh --builder xwin --target "$RUST_TARGET" --version "$VERSION" \
+                --out "target/$RUST_TARGET/release/goat2-pen-rust.exe" -- "${xwin_args[@]}"
+            fi
           fi
 
       # Per-crate compile and link times of this build (cargo --timings), kept a week to compare runs.
@@ -382,8 +394,9 @@ jobs:
           if-no-files-found: ignore
 
       # The packaged set is GOAT2_CLI_BINARIES (scripts/release/release-types.ts): goat2-host and goat2 come from the
-      # goat2-host package. Each job checks the binaries of its part; the desktop leg checks after unpacking that its
-      # parts hold all four, and verifies arch and the forbidden-import list again after packaging.
+      # goat2-host package; goat2-pen-rust (GOAT2_PEN_RUST_BINARY) goes with aux or all. Each job checks the binaries of
+      # its part; the desktop leg checks after unpacking that its parts hold all five, and verifies arch and the
+      # forbidden-import list again after packaging.
       - name: Check and bundle the host binaries
         run: |
           set -euo pipefail
@@ -391,9 +404,9 @@ jobs:
           suffix=""
           [ "$PLATFORM" != "windows" ] || suffix=".exe"
           case "${XBUILD_PART:-}" in
-            all) bins=(goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell) ;;
+            all) bins=(goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
             host) bins=(goat2-host) ;;
-            aux) bins=(goat2 goat2-acp-mcp-bridge goat2-screen-cell) ;;
+            aux) bins=(goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
           names=()
@@ -649,6 +662,17 @@ jobs:
           [ "$PLATFORM" != "windows" ] || pen_out="${pen_out}.exe"
           bash scripts/release/build-pen.sh --goos "$PLATFORM" --goarch "$goarch" --version "$VERSION" --out "$pen_out"
 
+      # The Rust Pen 2 node (Phase 4a-2, scripts/release/build-pen-rust.sh), stamped with the release version, beside
+      # goat2-pen; host_xbuild builds it for a prebuilt leg.
+      - name: Build Rust Pen 2 node (goat2-pen-rust)
+        if: env.HOST_PREBUILT != 'true'
+        run: |
+          set -euo pipefail
+          pen_out="target/${RUST_TARGET}/release/goat2-pen-rust"
+          builder=cargo
+          if [ "$PLATFORM" = "linux" ]; then builder=zigbuild; else pen_out="${pen_out}.exe"; fi
+          bash scripts/release/build-pen-rust.sh --builder "$builder" --target "$RUST_TARGET" --version "$VERSION" --out "$pen_out"
+
       - name: Build web, desktop, and stage helpers
         run: |
           set -euo pipefail
@@ -758,10 +782,10 @@ jobs:
             tar -xf "$part_dir/host-bin.tar" -C "$bin_dir"
             (cd "$bin_dir" && sha256sum -c "$part_dir/SHA256SUMS")
           done
-          # Together the parts hold the packaged set (GOAT2_CLI_BINARIES, scripts/release/release-types.ts).
+          # Together the parts hold the packaged set (GOAT2_CLI_BINARIES and goat2-pen-rust, scripts/release/release-types.ts).
           suffix=""
           [ "$PLATFORM" != "windows" ] || suffix=".exe"
-          for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
+          for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust; do
             [ -f "$bin_dir/$b$suffix" ] || { echo "::error::no cross-built $b$suffix for $MATRIX_KEY"; exit 1; }
           done
 
@@ -1071,6 +1095,15 @@ jobs:
             "$install_dir/resources/bin/goat2.exe" --help >/dev/null
             "$install_dir/resources/bin/goat2.exe" --version
             "$install_dir/resources/bin/hc.exe" --version
+            # Both Pen 2 nodes of the installed app run and carry this release's version (Phase 4a-2).
+            for pen in goat2-pen goat2-pen-rust; do
+              pen_ver="$("$install_dir/resources/bin/$pen.exe" version | tr -d '\r')"
+              if [ "$pen_ver" != "pen $VERSION" ]; then
+                echo "::error::installed $pen.exe version printed '$pen_ver', expected 'pen $VERSION'"
+                exit 1
+              fi
+              echo "installed $pen.exe: $pen_ver"
+            done
 
             case "$CHANNEL" in
               nightly|stable) ;;

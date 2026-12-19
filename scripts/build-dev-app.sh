@@ -884,6 +884,22 @@ if [[ "$CHANNEL" != "dev" ]]; then
   fi
   [[ -f "$PEN_BIN" && ! -L "$PEN_BIN" ]] || { echo "goat2-pen is missing at $PEN_BIN: not building $APP_NAME" >&2; exit 1; }
 fi
+# Pen 2, Rust (Phase 4a-2): Nightly and Stable also ship goat2-pen-rust beside goat2-pen. goat2-host runs it only when
+# GOAT_PEN_IMPL=rust or the Labs switch selects Rust; Go stays the default. The release workflow builds it with
+# scripts/release/build-pen-rust.sh and passes its path in GOAT2_PEN_RUST_BIN; otherwise this build makes it the same way,
+# stamped with the app version (an unstamped build says `pen dev` and is refused below). Dev bundles neither.
+PEN_RUST_BIN=""
+if [[ "$CHANNEL" != "dev" ]]; then
+  if [[ -n "${GOAT2_PEN_RUST_BIN:-}" ]]; then
+    PEN_RUST_BIN="$GOAT2_PEN_RUST_BIN"
+  else
+    echo "==> goat2-pen-rust $APP_VERSION (scripts/release/build-pen-rust.sh, darwin arm64)"
+    PEN_RUST_BIN="$REPO/target/release/goat2-pen-rust"
+    rm -f "$PEN_RUST_BIN"
+    bash scripts/release/build-pen-rust.sh --target host --version "$APP_VERSION" --out "$PEN_RUST_BIN"
+  fi
+  [[ -f "$PEN_RUST_BIN" && ! -L "$PEN_RUST_BIN" ]] || { echo "goat2-pen-rust is missing at $PEN_RUST_BIN: not building $APP_NAME" >&2; exit 1; }
+fi
 # No .dSYM bundles (AGENTS.md disk hygiene): the workspace profiles set debug = false, so none should exist;
 # remove any a tool left next to the release executables anyway.
 find "$REPO/target/release" -maxdepth 2 -name '*.dSYM' -type d -prune -exec rm -rf {} + 2>/dev/null || true
@@ -1088,6 +1104,10 @@ if [[ -n "$PEN_BIN" ]]; then
   # runtime and a timestamp, and the app's seal (then notarization) covers it.
   install -m 755 "$PEN_BIN" "$RES/bin/goat2-pen"
 fi
+if [[ -n "$PEN_RUST_BIN" ]]; then
+  # Signed, sealed and notarized with the app like goat2-pen (sign-macos-ad-hoc.ts signs every Contents/Resources/bin file).
+  install -m 755 "$PEN_RUST_BIN" "$RES/bin/goat2-pen-rust"
+fi
 xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" \
   -framework Foundation -framework AppKit -framework AuthenticationServices -framework Security \
   apps/desktop/native/passkey-helper/*.swift -o "$OUT/goat2-passkey-helper"
@@ -1233,19 +1253,20 @@ if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$CLI_TEAM" != "$APP_TEAM" ]
   echo "goat2 TeamIdentifier '$CLI_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
   exit 1
 fi
-if [[ -n "$PEN_BIN" ]]; then
-  codesign --verify --strict "$RES/bin/goat2-pen"
-  PEN_SIG="$(codesign -dvvv "$RES/bin/goat2-pen" 2>&1)"
+# Both Pen 2 nodes: signed by the app's team, with hardened runtime on Nightly and Stable.
+for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust}; do
+  codesign --verify --strict "$RES/bin/$PEN_NAME"
+  PEN_SIG="$(codesign -dvvv "$RES/bin/$PEN_NAME" 2>&1)"
   PEN_TEAM="$(printf '%s\n' "$PEN_SIG" | sed -n 's/^TeamIdentifier=//p')"
   if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$PEN_TEAM" != "$APP_TEAM" ]]; then
-    echo "goat2-pen TeamIdentifier '$PEN_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
+    echo "$PEN_NAME TeamIdentifier '$PEN_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
     exit 1
   fi
   if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]] && ! grep -qE '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$PEN_SIG"; then
-    echo "goat2-pen is not signed with hardened runtime: not installing $APP_NAME" >&2
+    echo "$PEN_NAME is not signed with hardened runtime: not installing $APP_NAME" >&2
     exit 1
   fi
-fi
+done
 
 echo "==> verifying Electron fuses, ASAR integrity, and 4-plist minimal entitlements"
 VERIFY_FUSES_ARGS=(--app "$APP")
@@ -1309,12 +1330,12 @@ BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 HC_CHECK="$(env -i "$RES/bin/hc" --version 2>&1 || true)"
 [[ "$HC_CHECK" == "hc $HC_VERSION" ]] \
   || { echo "the bundled hc reports '$HC_CHECK', expected 'hc $HC_VERSION': not installing $APP_NAME" >&2; exit 1; }
-# The signed bundle's Pen 2 node must run and carry this app's version (build-pen.sh stamps it).
-if [[ -n "$PEN_BIN" ]]; then
-  PEN_CHECK="$(env -i "$RES/bin/goat2-pen" version 2>&1 || true)"
+# The signed bundle's Pen 2 nodes must run and carry this app's version (build-pen.sh and build-pen-rust.sh stamp it).
+for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust}; do
+  PEN_CHECK="$(env -i "$RES/bin/$PEN_NAME" version 2>&1 || true)"
   [[ "$PEN_CHECK" == "pen $APP_VERSION" ]] \
-    || { echo "the bundled goat2-pen reports '$PEN_CHECK', expected 'pen $APP_VERSION': not installing $APP_NAME" >&2; exit 1; }
-fi
+    || { echo "the bundled $PEN_NAME reports '$PEN_CHECK', expected 'pen $APP_VERSION': not installing $APP_NAME" >&2; exit 1; }
+done
 # The computer use helper must be the cached build, untouched by the app signing (same bundle id,
 # same code directory hash), intact (strict, deep), and carry the pinned driver.
 cu_helper_check "$APP" || exit 1

@@ -1528,6 +1528,8 @@ jobs:
     env:
       SHA: ${{ github.sha }}
       TAG: goat2-warm-xbuild-cache
+      # build-pen-rust.sh stamps goat2-pen-rust with it (the Build step is host_xbuild's own).
+      VERSION: 0.0.0-warm-xbuild-cache
       CHANNEL: nightly
       PLATFORM: ${{ matrix.platform }}
       MATRIX_KEY: ${{ matrix.key }}
@@ -1671,16 +1673,27 @@ jobs:
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
           # --timings writes target/cargo-timings/cargo-timing.html (step "Upload the build timings").
+          read -r -a xwin_args <<< "${XWIN_ARGS:-}"
+          # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
+          cc_env=()
+          [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
           if [ "$PLATFORM" = "linux" ]; then
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked --timings \
               --target "${RUST_TARGET}.2.28" "${packages[@]}"
           else
-            read -r -a xwin_args <<< "${XWIN_ARGS:-}"
-            # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
-            cc_env=()
-            [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
             env "${cc_env[@]}" GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build "${xwin_args[@]}" --release --locked \
               --timings --target "$RUST_TARGET" "${packages[@]}"
+          fi
+          # The Rust Pen 2 node (Phase 4a-2) goes with the part that carries goat2 (aux, or all), stamped with the release
+          # version, in a cargo invocation of its own so the host binaries keep their feature resolution.
+          if [ "$XBUILD_PART" != host ]; then
+            if [ "$PLATFORM" = "linux" ]; then
+              bash scripts/release/build-pen-rust.sh --builder zigbuild --target "$RUST_TARGET" --version "$VERSION" \
+                --out "target/$RUST_TARGET/release/goat2-pen-rust"
+            else
+              env "${cc_env[@]}" bash scripts/release/build-pen-rust.sh --builder xwin --target "$RUST_TARGET" --version "$VERSION" \
+                --out "target/$RUST_TARGET/release/goat2-pen-rust.exe" -- "${xwin_args[@]}"
+            fi
           fi
 
   # Maintainer-controlled small opt-in PR slices (labels: ci:rust-test, ci:rust-full, ci:web, ci:mobile, ci:pen, ci:full).

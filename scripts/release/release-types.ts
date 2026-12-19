@@ -20,6 +20,15 @@ export const GOAT2_CLI_BINARIES = [
   "goat2-screen-cell",
 ] as const;
 export const GOAT2_PEN_BINARY = "goat2-pen";
+/**
+ * The Rust Pen 2 node (Phase 4a-2, docs/design/devlog/2026-12-19-pen-rust-phase4a-2-packaging.md): built by
+ * scripts/release/build-pen-rust.sh with the release version stamped, shipped beside goat2-pen in every bundle. goat2-host
+ * runs it only when GOAT_PEN_IMPL=rust or the Labs switch selects Rust (crates/goat2-mesh/src/pen/impl_select.rs); Go
+ * goat2-pen stays the default.
+ */
+export const GOAT2_PEN_RUST_BINARY = "goat2-pen-rust";
+/** Both Pen 2 nodes a release bundle ships beside goat2-host: Go goat2-pen (the default) and Rust goat2-pen-rust. */
+export const GOAT2_PEN_BINARIES = [GOAT2_PEN_BINARY, GOAT2_PEN_RUST_BINARY] as const;
 
 // Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, the Pen 2 node (goat2-pen, release channel,
 // built from pen/ by scripts/release/build-pen.sh), helpers, pinned Node, hc, ORT (Linux/Win), and release public key.
@@ -66,6 +75,10 @@ export const GOAT2_ORT_NUGET_PIN: PinnedDownload = {
 
 /** The Pen 2 node beside goat2-host in a server archive (goat2-host finds it there before PATH). */
 export function serverPenRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY; }
+/** The Rust Pen 2 node beside goat2-host in a server archive and a desktop bundle's bin folder. */
+export function serverPenRustRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_RUST_BINARY}.exe` : GOAT2_PEN_RUST_BINARY; }
+/** Both Pen 2 nodes ([GOAT2_PEN_BINARIES]) as file names for `platform`, Go first. */
+export function serverPenRelPaths(platform: ReleasePlatform): readonly string[] { return [serverPenRelPath(platform), serverPenRustRelPath(platform)]; }
 
 /** Every path (relative to the archive root folder) a server archive must hold. Packager, verifier, Rust updater and installers share this exact list. */
 export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x64" | "arm64", cuaOptions?: CuaDriverBundleOptions): readonly string[] {
@@ -89,6 +102,16 @@ export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x
   entries.push(...serverCuaDriverEntries(platform, cuaOptions));
   entries.push(...speechEngineEntries(platform, arch));
   return entries;
+}
+
+/**
+ * What a server archive built by this release must hold: [requiredServerArchiveEntries] plus the Rust Pen 2 node. The
+ * packagers and the release verifier check this list. The installers and the host updater keep checking
+ * [requiredServerArchiveEntries] only, so an archive from before goat2-pen-rust shipped still installs and rolls back;
+ * they copy the whole archive folder, so goat2-pen-rust lands beside goat2-host all the same.
+ */
+export function releaseServerArchiveEntries(platform: ReleasePlatform, arch: "x64" | "arm64", cuaOptions?: CuaDriverBundleOptions): readonly string[] {
+  return [...requiredServerArchiveEntries(platform, arch, cuaOptions), serverPenRustRelPath(platform)];
 }
 
 export type ReleaseChannel = "nightly" | "stable";

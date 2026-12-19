@@ -119,8 +119,9 @@ async function verifyAppBundle(
     const binFiles = (await readdir(resBinDir, { withFileTypes: true })).filter((e) => e.isFile() && !e.isSymbolicLink());
     const binNames = new Set(binFiles.map((e) => e.name));
     if (binFiles.length === 0) ctx.problems.push(`${label}: Contents/Resources/bin contains no binaries`);
-    // Every file here is codesign-verified and Mach-O arm64 checked below, goat2-pen (the Pen 2 node) included.
-    for (const reqBin of [...rt.GOAT2_CLI_BINARIES, "hc", rt.GOAT2_PEN_BINARY]) {
+    // Every file here is codesign-verified and Mach-O arm64 checked below, the Pen 2 nodes (goat2-pen, goat2-pen-rust)
+    // included.
+    for (const reqBin of [...rt.GOAT2_CLI_BINARIES, "hc", ...rt.GOAT2_PEN_BINARIES]) {
       if (!binNames.has(reqBin)) ctx.problems.push(`${label}: missing required binary Contents/Resources/bin/${reqBin}`);
     }
     for (const entry of binFiles) {
@@ -368,7 +369,7 @@ export async function verifyMacArtifacts(
         } else {
           const rootDir = join(tempExtract, cliStem);
           const beforeBins = problems.length;
-          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, rt.serverPenRelPath("darwin"), "hc", "node/bin/node"]) {
+          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), "hc", "node/bin/node"]) {
             const binPath = join(rootDir, binaryName);
             if (await checkRegularFile(binPath, cliName, binaryName, problems)) {
               await verifyTeamCodeSign(ctx, binPath, false, `${cliName}: ${binaryName}`);
@@ -385,7 +386,7 @@ export async function verifyMacArtifacts(
           const cliSigFailed = problems.length > beforeBins;
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform: "darwin", arch: "arm64", version, channel: options.channel,
-            sha, binaries: [...rt.GOAT2_CLI_BINARIES, rt.serverPenRelPath("darwin")], runSmoke: !cliSigFailed,
+            sha, binaries: [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin")], runSmoke: !cliSigFailed,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
             ...(cliSigFailed ? { skipSmokeReason: "skipped CLI smoke execution due to failed signature/arch check" } : {}),
             runner, problems, checks,
@@ -459,7 +460,7 @@ export async function verifyPlatformArtifacts(
   const expectedNames = options.hostOnly === true ? [cliName] : [desktopName, cliName];
   const authenticodeScopes = options.authenticode?.scopes ?? [];
   if (authenticodeScopes.length > 0 && platform !== "windows") throw new Error("Authenticode checks apply to Windows artifacts only");
-  const firstPartyExes = [...expectedBins, rt.serverPenRelPath(platform)];
+  const firstPartyExes = [...expectedBins, ...rt.serverPenRelPaths(platform)];
   const { inputs, present } = await collectExpectedArtifacts(dir, expectedNames, problems, checks);
 
   if (present.has(desktopName)) {
@@ -507,6 +508,7 @@ export async function verifyPlatformArtifacts(
               if (hcVer.exitCode !== 0) problems.push(`${desktopName}: resources/bin/hc --version failed (exit ${hcVer.exitCode})`);
               else checks.push(`${desktopName}: resources/bin/hc --version`);
               if (tree.penOk) await checkBundledPenVersion({ runner, penPath: join(resBin, rt.GOAT2_PEN_BINARY), version, label: desktopName, problems, checks });
+              if (tree.penRustOk) await checkBundledPenVersion({ runner, penPath: join(resBin, rt.GOAT2_PEN_RUST_BINARY), binary: rt.GOAT2_PEN_RUST_BINARY, version, label: desktopName, problems, checks });
               if (desktopCuaOk) {
                 const cuaVer = await runner(join(resBin, "cua-driver"), ["--version"]);
                 if (cuaVer.exitCode !== 0) problems.push(`${desktopName}: resources/bin/cua-driver --version failed (exit ${cuaVer.exitCode})`);
@@ -589,7 +591,7 @@ export async function verifyPlatformArtifacts(
           });
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform, arch, version, channel: options.channel,
-            sha, binaries: [...expectedBins, rt.serverPenRelPath(platform)], runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
+            sha, binaries: [...expectedBins, ...rt.serverPenRelPaths(platform)], runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
           });
           await checkServerPieces({
