@@ -25,10 +25,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -78,19 +80,26 @@ fun RichMarkdownDocument(
         parseRichBlocks(markdown, streaming = streaming, genUiBudget = genUiBudget)
     }
     val images = remember(blocks) { collectMarkdownImages(blocks) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        blocks.forEach { block ->
-            RichBlockView(
-                block = block,
-                streaming = streaming,
-                visualScopeId = visualScopeId,
-                gallery = images,
-                mathRenderingEnabled = mathRenderingEnabled,
-                onUseArtifactTemplate = onUseArtifactTemplate,
-            )
+    // Every block that draws Markdown text reads the document's math setting (RN passes it to the renderer,
+    // EnrichedMarkdownText.tsx:314-317), not only the display-math block (N13-101).
+    CompositionLocalProvider(LocalDocumentMathRendering provides mathRenderingEnabled) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            blocks.forEach { block ->
+                RichBlockView(
+                    block = block,
+                    streaming = streaming,
+                    visualScopeId = visualScopeId,
+                    gallery = images,
+                    mathRenderingEnabled = mathRenderingEnabled,
+                    onUseArtifactTemplate = onUseArtifactTemplate,
+                )
+            }
         }
     }
 }
+
+/** The enclosing [RichMarkdownDocument]'s math setting; null outside one, where [MarkdownText] reads the scope. */
+private val LocalDocumentMathRendering = staticCompositionLocalOf<Boolean?> { null }
 
 private fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageRef> = buildList {
     for (block in blocks) {
@@ -238,7 +247,7 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
     val navigator = LocalGoatNavigator.current
     val scope = LocalRichContentScope.current
     val allowFileLinks = canOpenMarkdownFileLinks(navigator, scope)
-    val mathEnabled = scope?.mathRenderingEnabled ?: true
+    val mathEnabled = LocalDocumentMathRendering.current ?: scope?.mathRenderingEnabled ?: true
     var unavailableThread by remember { mutableStateOf<ThreadLinkTarget?>(null) }
     val annotated = remember(text, colors, allowFileLinks, navigator, scope, mathEnabled) {
         val parsed = inlineMarkdown(
