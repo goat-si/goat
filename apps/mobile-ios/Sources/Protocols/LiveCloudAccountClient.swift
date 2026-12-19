@@ -217,7 +217,12 @@ actor LiveCloudAccountClient: CloudAccountClient {
             pending = CloudPendingApproval(requestId: result.requestId, nodeId: nodeId, machineName: member.name,
                 code: result.code, expiresAtMs: Int64(expiry.timeIntervalSince1970 * 1000), startedAtMs: Self.now)
             return snapshot()
-        } catch { throw MobileLoginError.refused }
+        } catch {
+            // The transport intentionally does not expose a structured assertion-expired code.
+            // Reauthenticate on the next explicit Connect instead of replaying a refused assertion.
+            self.assertion = nil
+            throw MobileLoginError.refused
+        }
     }
 
     func completeApprovedMachineConnection(nodeId: String) async throws -> CloudAccountSnapshot? {

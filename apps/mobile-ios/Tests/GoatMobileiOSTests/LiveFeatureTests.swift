@@ -101,4 +101,34 @@ final class LiveFeatureTests: XCTestCase {
         do { try await service.revokeMeshDevice(machineID: "B", deviceID: id); XCTFail("stale device") } catch {}
         XCTAssertFalse(bridge.recordedPenHttpRequests.contains { $0.path.hasSuffix("/revoke") })
     }
+
+    func testHostSelectedForCreationDeletionAndSigningSecretRotation() async throws {
+        let (live, bridge) = try await client()
+        let client: any GoatCoreClientProtocol = live
+        bridge.rpcResponder = { method, _ in
+            switch method {
+            case "create_scheduled_task":
+                return (true, #"{"scheduledTask":{"scheduledTaskId":"t","title":"Job","projectId":"p","enabled":true,"schedule":{"type":"fixed_time","timeOfDay":"10:00"}}}"#, nil)
+            case "delete_scheduled_task":
+                return (true, #"{"scheduledTaskDeleted":true}"#, nil)
+            case "rotate_scheduled_task_webhook_token":
+                return (true, #"{"scheduledTaskWebhookRotation":{"task":{"scheduledTaskId":"t"},"secretAlreadyRevealed":true}}"#, nil)
+            default: return (false, nil, "unexpected method")
+            }
+        }
+        let input = MobileRoutineEdit(id: nil, project: "p", thread: "bot", title: "Job", prompt: "Check",
+            schedule: .fixedTime(timeOfDay: "10:00", weekdays: nil), enabled: true, notification: nil)
+        let created = try await client.upsertScheduledTask(environmentID: "B", input: input, baseline: nil)
+        XCTAssertEqual(created.id, "t")
+        let shown = try await client.rotateScheduledTaskWebhookSecret(environmentID: "B", taskID: created.id)
+        XCTAssertNil(shown)
+        try await client.deleteScheduledTask(environmentID: "B", taskID: created.id)
+        let sent = bridge.recordedRPCs.filter { $0.method.contains("scheduled_task") }
+        XCTAssertEqual(sent.map(\.method), ["create_scheduled_task", "rotate_scheduled_task_webhook_token", "delete_scheduled_task"])
+        XCTAssertEqual(sent.map(\.environmentID), ["B", "B", "B"])
+        let fields = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(sent[0].paramsJSON))
+        XCTAssertEqual(fields["boundThreadId"] as? String, "bot")
+        XCTAssertNil(fields["gateScript"])
+        XCTAssertNil(fields["freshSession"])
+    }
 }
