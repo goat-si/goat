@@ -95,6 +95,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
     val state = draft?.let { drafts[it.requestId] ?: store.get(it.requestId) }
     var query by rememberSaveable { mutableStateOf("") }
     var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
+    val pickerSession = rememberSaveable { java.util.UUID.randomUUID().toString() }
     val worktree = state?.workspaceMode == NewTaskWorkspaceMode.WORKTREE
     // RN usePaginatedBranches: the host searches the typed query (debounced) and pages; the list shows that search.
     val searchQuery = branchSearchQuery(query)
@@ -118,11 +119,11 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
         when (val checkout = state?.branchCheckout) {
             is BranchCheckout.Done -> {
                 controller.consumeCheckout(requestId)
-                if (navigator.topRoute is GoatRoute.NewTaskBranch) navigator.goBack()
+                if (checkout.sessionToken == pickerSession && navigator.topRoute is GoatRoute.NewTaskBranch) navigator.goBack()
             }
             is BranchCheckout.Failed -> {
                 controller.consumeCheckout(requestId)
-                alert = NewTaskAlert("Could not switch branch", checkout.message)
+                if (checkout.sessionToken == pickerSession) alert = NewTaskAlert("Could not switch branch", checkout.message)
             }
             else -> Unit
         }
@@ -192,7 +193,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                                         "${pick.machineLabel} stays on its branch",
                                         "Start in a new worktree from this branch, or switch branches on ${pick.machineLabel} first.",
                                     )
-                                    BranchPick.Select, BranchPick.Checkout -> controller.checkoutBranch(draft.requestId, project, branch)
+                                    BranchPick.Select, BranchPick.Checkout -> controller.checkoutBranch(draft.requestId, project, branch, pickerSession)
                                     BranchPick.NotAllowed, null -> Unit
                                 }
                             },

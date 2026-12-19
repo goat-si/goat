@@ -39,9 +39,11 @@ data class PendingPromptNotice(
 
 /** A branch checkout of the Branch picker: running, done (the branch now selected) or refused. */
 sealed interface BranchCheckout {
-    data class Running(val branch: String) : BranchCheckout
-    data class Done(val branch: String) : BranchCheckout
-    data class Failed(val message: String) : BranchCheckout
+    val sessionToken: String? get() = null
+
+    data class Running(val branch: String, override val sessionToken: String? = null) : BranchCheckout
+    data class Done(val branch: String, override val sessionToken: String? = null) : BranchCheckout
+    data class Failed(val message: String, override val sessionToken: String? = null) : BranchCheckout
 }
 
 /** Opening a fleet machine for the draft (RN switchingToEnvironmentId and fleet.open): running, ready or refused. */

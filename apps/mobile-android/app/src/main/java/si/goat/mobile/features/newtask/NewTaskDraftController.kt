@@ -224,13 +224,19 @@ class NewTaskDraftController(
      * (RN guards removal and saves the result, NewTaskContextPickerScreens.tsx:419-463). The outcome lands in
      * [NewTaskDraftState.branchCheckout]; a second request while one runs is ignored.
      */
-    fun checkoutBranch(requestId: String, project: NewTaskProject, branch: NewTaskBranch) {
+    fun checkoutBranch(requestId: String, project: NewTaskProject, branch: NewTaskBranch, sessionToken: String? = null) {
         if (isCheckingOut(requestId)) return
-        store.update(requestId) { it.copy(branchCheckout = BranchCheckout.Running(branch.name)) }
+        store.update(requestId) { it.copy(branchCheckout = BranchCheckout.Running(branch.name, sessionToken)) }
         store.track(checkoutKey(requestId), scope.launch {
             val error = selectBranch(requestId, project, branch)
             store.update(requestId) {
-                it.copy(branchCheckout = if (error == null) BranchCheckout.Done(it.selectedBranch ?: branch.name) else BranchCheckout.Failed(error))
+                it.copy(
+                    branchCheckout = if (error == null) {
+                        BranchCheckout.Done(it.selectedBranch ?: branch.name, sessionToken)
+                    } else {
+                        BranchCheckout.Failed(error, sessionToken)
+                    },
+                )
             }
         })
     }
