@@ -144,7 +144,10 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
         try lock.withLock {
             guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
                   input.memoryId == "00000000-0000-4000-8000-000000000002", input.scope == scope,
-                  input.assertionKind == "fact", input.baseBoundary == nil, !input.payload.text.isEmpty else {
+                  input.assertionKind == "fact", input.baseBoundary == nil,
+                  !input.payload.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  input.payload.evidence == [.init(origin: "user", messageIds: [])],
+                  input.payload.derivedFromMemoryRevisions.isEmpty else {
                 throw GoatCoreError.rpcFailure(message: "Unsupported Preview memory edit")
             }
             if let previous = completed[input.operationId] {

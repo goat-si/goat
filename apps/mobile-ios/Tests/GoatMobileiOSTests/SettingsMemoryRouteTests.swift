@@ -66,6 +66,7 @@ struct SettingsMemoryRouteTests {
         _ = try await client.removeMemoryFile(environmentID: "one", path: original.path, baseRevision: original.revision)
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
+        // discipline-allow: test-fixed-sleep Bounded polling of an in-process stream; no child process is started.
         while model.snapshot?.files.isEmpty != true && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.snapshot?.files.isEmpty == true)
         model.stop()

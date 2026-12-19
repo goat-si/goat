@@ -21,6 +21,7 @@ struct SettingsMemoryLegacyChangesTests {
                 guard let first = try await iterator.next(), let second = try await iterator.next() else { return [] }
                 return [first, second]
             }
+            // discipline-allow: test-fixed-sleep Bounds an in-process stream wait; no child process is started.
             group.addTask { try await Task.sleep(for: .seconds(15)); return [] }
             let value = try await group.next() ?? []
             group.cancelAll()
