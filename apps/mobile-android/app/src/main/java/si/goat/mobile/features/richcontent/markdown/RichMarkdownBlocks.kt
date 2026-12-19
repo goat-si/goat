@@ -55,8 +55,6 @@ sealed interface RichBlock {
     }
 }
 
-private const val MAX_DETAILS_NESTING_DEPTH = 16
-
 private val FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
 private val HEADING = Regex("""^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$""")
 private val BULLET = Regex("""^ {0,3}([-*+])[ \t]+(.*)$""")

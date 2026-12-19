@@ -6,6 +6,7 @@ import si.goat.mobile.features.richcontent.livehtml.LiveVisualBlockSegment
 import si.goat.mobile.features.richcontent.livehtml.splitLiveVisualBlocks
 import si.goat.mobile.features.richcontent.livehtml.utf8ByteCountUpTo
 import si.goat.mobile.features.richcontent.markdown.MarkdownDetailsSegment
+import si.goat.mobile.features.richcontent.markdown.MAX_DETAILS_NESTING_DEPTH
 import si.goat.mobile.features.richcontent.markdown.isClosingFence
 import si.goat.mobile.features.richcontent.markdown.splitMarkdownDetails
 
@@ -108,23 +109,29 @@ private fun planInternal(
 ): GenUiBudget {
     if (markdown.isEmpty()) return initialBudget
     var remaining = initialBudget
-    for (segment in splitMarkdownDetails(markdown)) {
+    // Same folds as parseRichBlocks: split while depth < MAX_DETAILS_NESTING_DEPTH, deeper text is plain Markdown.
+    val segments = if (depth < MAX_DETAILS_NESTING_DEPTH) {
+        splitMarkdownDetails(markdown)
+    } else {
+        listOf(MarkdownDetailsSegment.Markdown(markdown, 0))
+    }
+    for (segment in segments) {
         when (segment) {
             is MarkdownDetailsSegment.Details -> {
                 val foldBudget = remaining
-                remaining = if (depth >= MAX_GENUI_FOLD_DEPTH) {
-                    NO_GENUI_BUDGET
-                } else {
-                    val bodyOffset = baseOffset + detailsBodyStartOffset(markdown, segment.sourceOffset)
-                    planInternal(
-                        markdown = segment.body,
-                        baseOffset = bodyOffset,
-                        streaming = streaming,
-                        initialBudget = foldBudget,
-                        depth = depth + 1,
-                        offsets = offsets,
-                    )
-                }
+                // The fold renders with the budget it is handed at any depth (RN AssistantMarkdownBlocks.tsx:165-180);
+                // past MAX_GENUI_FOLD_DEPTH only the count stops: everything after it gets nothing
+                // (assistantMarkdownGenUi.ts:40-47).
+                val bodyOffset = baseOffset + detailsBodyStartOffset(markdown, segment.sourceOffset)
+                val afterFold = planInternal(
+                    markdown = segment.body,
+                    baseOffset = bodyOffset,
+                    streaming = streaming,
+                    initialBudget = foldBudget,
+                    depth = depth + 1,
+                    offsets = offsets,
+                )
+                remaining = if (depth >= MAX_GENUI_FOLD_DEPTH) NO_GENUI_BUDGET else afterFold
             }
             is MarkdownDetailsSegment.Markdown -> {
                 val segBase = baseOffset + segment.sourceOffset

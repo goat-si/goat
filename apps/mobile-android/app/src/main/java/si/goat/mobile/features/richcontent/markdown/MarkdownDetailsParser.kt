@@ -28,6 +28,12 @@ private val ANY_HTML_TAG = Regex("""<[^>]*>""")
 private val HTML_ENTITY = Regex("""&(?:#(\d+)|#x([0-9a-f]+)|amp|apos|gt|lt|nbsp|quot);""", RegexOption.IGNORE_CASE)
 private val DETAILS_FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
 
+/**
+ * Nested folds split at most this deep; deeper text is read as plain Markdown. Shared by the block parser and the
+ * GenUI budget plan so both see the same folds.
+ */
+internal const val MAX_DETAILS_NESTING_DEPTH = 16
+
 /** CommonMark closing fence: 0-3 spaces, at least [minLength] of [fenceChar], then only spaces or tabs. */
 internal fun isClosingFence(line: String, fenceChar: Char, minLength: Int): Boolean {
     var index = 0

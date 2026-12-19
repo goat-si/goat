@@ -121,7 +121,8 @@ fun RichFenceBlock(
 
 /**
  * The thread feed's entry point (lane A3 hook): a fenced block from the feed's own Markdown parser, given
- * its info string (`MarkdownBlock.CodeBlock.language`) and code. Pass [budgetedGenUi] from a per-message
+ * its info string (`MarkdownBlock.CodeBlock.language`), code and whether its closing fence arrived ([closed];
+ * a closed fence in a streaming message is final, RN liveVisualBlocks.ts:229-235). Pass [budgetedGenUi] from a per-message
  * `budgetedGenUiFenceOffsets(markdown, streaming)` lookup (`sourceOffset in budgetedOffsets`) so GenUI
  * fences obey the 8-card / 256 KiB message budget. Use [RichFenceBlock] directly when the parser knows
  * whether the fence closed.
@@ -135,17 +136,28 @@ fun RichFeedFence(
     sourceOffset: Int = 0,
     mathRenderingEnabled: Boolean = LocalRichContentScope.current?.mathRenderingEnabled ?: true,
     budgetedGenUi: Boolean = false,
+    closed: Boolean = !streaming,
 ) {
     RichFenceBlock(
-        fence = RichBlock.Fence(
-            info = info.orEmpty(),
-            code = code,
-            closed = !streaming,
-            sourceOffset = sourceOffset,
-            budgetedGenUi = budgetedGenUi,
-        ),
+        fence = richFeedFenceBlock(info, code, streaming, closed, sourceOffset, budgetedGenUi),
         streaming = streaming,
         modifier = modifier,
         mathRenderingEnabled = mathRenderingEnabled,
     )
 }
+
+/** The block [RichFeedFence] draws: closed when its closing fence arrived or the message stopped streaming. */
+internal fun richFeedFenceBlock(
+    info: String?,
+    code: String,
+    streaming: Boolean,
+    closed: Boolean,
+    sourceOffset: Int,
+    budgetedGenUi: Boolean,
+): RichBlock.Fence = RichBlock.Fence(
+    info = info.orEmpty(),
+    code = code,
+    closed = closed || !streaming,
+    sourceOffset = sourceOffset,
+    budgetedGenUi = budgetedGenUi,
+)
