@@ -332,7 +332,8 @@ final class ManualFocusClock: ThreadFocusClock {
 
     func advance(by seconds: TimeInterval) {
         let target = now.addingTimeInterval(seconds)
-        while let next = timers.filter({ $0.fireAt <= target }).min(by: { $0.fireAt < $1.fireAt }) {
+        // Only `Date.<`: the macOS 27.2 / iOS 27 runtime lacks `Date.<=` and `Date.>=` (TrunkDateComparisonTests).
+        while let next = timers.filter({ !(target < $0.fireAt) }).min(by: { $0.fireAt < $1.fireAt }) {
             timers.removeAll { $0.id == next.id }
             now = next.fireAt
             next.action()
