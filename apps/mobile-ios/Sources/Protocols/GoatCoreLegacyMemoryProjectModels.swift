@@ -45,6 +45,21 @@ public struct GoatCoreLegacyMemoryProjectBinding: Codable, Equatable, Sendable {
         self.memorySpaceId = memorySpaceId; self.project = project; self.projectKey = projectKey
         self.repositoryKey = repositoryKey; self.version = version
     }
+    private enum CodingKeys: String, CodingKey { case memorySpaceId, project, projectKey, repositoryKey, version }
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        memorySpaceId = try container.decode(String.self, forKey: .memorySpaceId)
+        project = try container.decode(GoatCoreLegacyMemoryProjectRef.self, forKey: .project)
+        projectKey = try container.decode(GoatCoreLegacyMemoryProjectKey?.self, forKey: .projectKey)
+        repositoryKey = try container.decode(GoatCoreLegacyMemoryProjectKey?.self, forKey: .repositoryKey)
+        version = try container.decode(Int.self, forKey: .version)
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(memorySpaceId, forKey: .memorySpaceId); try container.encode(project, forKey: .project)
+        try container.encode(projectKey, forKey: .projectKey); try container.encode(repositoryKey, forKey: .repositoryKey)
+        try container.encode(version, forKey: .version)
+    }
 }
 
 public struct GoatCoreLegacyMemoryProjectBindingGetInput: Codable, Equatable, Sendable {
