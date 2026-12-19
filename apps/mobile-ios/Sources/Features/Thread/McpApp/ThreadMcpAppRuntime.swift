@@ -25,17 +25,17 @@ final class ThreadMcpAppRuntime: ObservableObject {
     private let slotID: String
     private var reference: GoatMcpAppReference
     private let openURL: @MainActor (URL) async -> Bool
-    private let share: @MainActor (Data, String) async throws -> Bool
+    private let share: @MainActor (Data, String, String?) async throws -> Bool
     private let loadTimeout: Duration
     private var context: [String: Any] = [:]
 
     init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, environmentID: String?,
          reference: GoatMcpAppReference, slotID: String, openURL: @escaping @MainActor (URL) async -> Bool,
-         share: (@MainActor (Data, String) async throws -> Bool)? = nil, loadTimeout: Duration = .seconds(20)) {
+         share: (@MainActor (Data, String, String?) async throws -> Bool)? = nil, loadTimeout: Duration = .seconds(20)) {
         self.client = client; self.viewModel = viewModel; self.environmentID = environmentID
         self.reference = reference; self.slotID = slotID; self.openURL = openURL
-        self.share = share ?? { bytes, name in
-            let file = try ThreadMediaShare.generatedFile(data: bytes, name: name)
+        self.share = share ?? { bytes, name, mimeType in
+            let file = try ThreadMediaShare.generatedFile(data: bytes, name: name, mimeType: mimeType)
             return try await ThreadMediaSharePresenter.shareOutcome(file).downloadShared()
         }
         self.loadTimeout = loadTimeout
