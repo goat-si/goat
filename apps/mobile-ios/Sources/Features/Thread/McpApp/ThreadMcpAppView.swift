@@ -26,7 +26,7 @@ struct ThreadMcpAppView: View {
         GeometryReader { geometry in
             Group {
                 if !pool.isActive(slotID: slotID) {
-                    ThreadMcpAppPlaceholder(message: "App paused.", reload: { pool.acquire(slotID: slotID) })
+                    ThreadMcpAppPausedCard(server: reference.server) { pool.acquire(slotID: slotID, holder: poolHolder) }
                 } else { switch runtime.status {
                 case .loading:
                     Color.clear
@@ -35,16 +35,17 @@ struct ThreadMcpAppView: View {
                         // One view per document; the container also swaps in place if SwiftUI keeps this view.
                         ThreadMcpAppWebView(coordinator: coordinator)
                             .id(ObjectIdentifier(coordinator))
+                            .accessibilityLabel("\(reference.server) app")
                             .overlay {
                                 if !runtime.loaded { ProgressView().allowsHitTesting(false) }
                             }
                     }
                 case .closed:
-                    ThreadMcpAppClosedCard(server: reference.server) { Task { await runtime.reload() } }
+                    ThreadMcpAppClosedCard(server: reference.server) { reload() }
                 case .navigated:
-                    ThreadMcpAppPlaceholder(message: "The \(reference.server) app left its page and was stopped", reload: { Task { await runtime.reload() } })
+                    ThreadMcpAppPlaceholder(message: "The \(reference.server) app left its page and was stopped", reload: { reload() })
                 case .failed(let message):
-                    ThreadMcpAppPlaceholder(message: message, reload: { Task { await runtime.reload() } })
+                    ThreadMcpAppPlaceholder(message: message, reload: { reload() })
                 } }
             }
             .onAppear { runtime.updateContext(palette: palette, dark: scheme == .dark, width: geometry.size.width) }
@@ -53,7 +54,10 @@ struct ThreadMcpAppView: View {
             .onChange(of: scheme) { _, scheme in runtime.updateContext(palette: palette, dark: scheme == .dark, width: geometry.size.width) }
         }
         .frame(height: runtime.height)
-        .onAppear { pool.acquire(slotID: slotID, holder: poolHolder) }
+        .onAppear {
+            pool.acquire(slotID: slotID, holder: poolHolder)
+            pool.reportVisibility(slotID: slotID, holder: poolHolder, isVisible: true)
+        }
         .task(id: pool.isActive(slotID: slotID)) {
             if pool.isActive(slotID: slotID) { await runtime.start() } else { runtime.stop() }
         }
@@ -62,11 +66,36 @@ struct ThreadMcpAppView: View {
         .onChange(of: feedGeneration) { _, _ in Task { await runtime.refresh(reference: reference) } }
         .onDisappear {
             runtime.stop()
+            pool.reportVisibility(slotID: slotID, holder: poolHolder, isVisible: false)
             pool.release(slotID: slotID, holder: poolHolder)
         }
         .sheet(item: $runtime.confirmation, onDismiss: { runtime.sheetDismissed() }) { confirmation in
             ThreadMcpAppConfirmationView(confirmation: confirmation, answer: runtime.answer)
         }
+    }
+
+    private func reload() {
+        pool.acquire(slotID: slotID, holder: poolHolder)
+        Task { await runtime.reload() }
+    }
+}
+
+struct ThreadMcpAppPausedCard: View {
+    @Environment(\.goatPalette) private var palette
+    let server: String
+    let restore: () -> Void
+    var body: some View {
+        Button(action: restore) {
+            VStack(spacing: 8) {
+                Text(server).font(.subheadline.weight(.medium)).foregroundStyle(palette.foreground.color)
+                Text("Tap or scroll to restore app").font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border.color))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Restore \(server) app")
     }
 }
 
