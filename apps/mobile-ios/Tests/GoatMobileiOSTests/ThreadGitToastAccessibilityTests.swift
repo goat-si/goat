@@ -79,8 +79,53 @@ final class ThreadGitToastAccessibilityTests: XCTestCase {
         #endif
     }
 
+    /// P17D-02: RN focuses the find field when the bar opens (`ConversationFindBar.tsx:161` autoFocus, and
+    /// `:120-123` again on every open). Both ways the bar appears: opened before the screen is shown, and opened over a
+    /// screen already on display (Thread actions > Find in thread).
+    func testTheFindFieldTakesFocusWhenTheBarOpens() async throws {
+        #if canImport(UIKit)
+        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { _ in })
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
+        await workspace.refresh()
+        let model = workspace.detailViewModel(for: ref.threadId, machineID: ref.environmentId)
+        let chrome = ThreadChromeViewModel(threadID: ref.threadId, client: model.client)
+        let screen = ThreadDetailView(viewModel: model, destinations: workspace.threadChromeDestinations(for: ref), chrome: chrome)
+        let host = try host(NavigationStack { screen })
+        settle(2.0)
+        XCTAssertNil(focusedTextField(in: host.view), "Nothing should hold focus before Find opens")
+
+        chrome.openFind(messages: [])
+        settle(1.0)
+        XCTAssertEqual(focusedTextField(in: host.view)?.placeholder, "Find in thread", "Opening Find must focus its field")
+
+        chrome.closeFind()
+        settle(0.6)
+        let reopened = ThreadChromeViewModel(threadID: ref.threadId, client: model.client)
+        reopened.openFind(messages: [])
+        let openScreen = ThreadDetailView(viewModel: model, destinations: workspace.threadChromeDestinations(for: ref), chrome: reopened)
+        let openHost = try self.host(NavigationStack { openScreen })
+        settle(2.0)
+        XCTAssertEqual(focusedTextField(in: openHost.view)?.placeholder, "Find in thread", "A bar shown already open must focus its field")
+        #else
+        throw XCTSkip("Needs UIKit (iOS Simulator)")
+        #endif
+    }
+
     #if canImport(UIKit)
     private var windows: [UIWindow] = []
+
+    private func settle(_ seconds: TimeInterval) {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
+    }
+
+    private func focusedTextField(in view: UIView?) -> UITextField? {
+        guard let view else { return nil }
+        if let field = view as? UITextField, field.isFirstResponder { return field }
+        for child in view.subviews {
+            if let found = focusedTextField(in: child) { return found }
+        }
+        return nil
+    }
 
     /// SwiftUI builds its accessibility tree only while an assistive technology is on.
     private static let enableAccessibility: Void = {
