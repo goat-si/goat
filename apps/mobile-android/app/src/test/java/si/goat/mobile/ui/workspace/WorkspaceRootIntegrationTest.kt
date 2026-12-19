@@ -74,15 +74,26 @@ class WorkspaceRootIntegrationTest {
         }
     }
 
+    @org.robolectric.annotation.Implements(android.app.Activity::class)
+    class TaskActivityShadow : org.robolectric.shadows.ShadowActivity() {
+        var backgrounded = false
+
+        @org.robolectric.annotation.Implementation
+        override fun moveTaskToBack(nonRoot: Boolean): Boolean {
+            backgrounded = nonRoot
+            return true
+        }
+    }
+
     @Test
-    @Config(sdk = [30])
+    @Config(sdk = [30], shadows = [TaskActivityShadow::class])
     fun legacyRootBackBackgroundsTheTask() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
             activity.onBackPressedDispatcher.onBackPressed()
             assertFalse(activity.isFinishing)
-            assertTrue(shadowOf(activity).isTaskMovedToBack)
+            assertTrue((shadowOf(activity) as TaskActivityShadow).backgrounded)
         } finally {
             controller.pause().stop().destroy()
         }
