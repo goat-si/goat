@@ -97,7 +97,7 @@ struct SettingsNotificationsAgentScopeTests {
         #expect(section.rows.map(\.title) == ["All agents", "Only my agents"])
         #expect(section.rows.map(\.subtitle) == ["Your threads, your bots and agents others share with you.", "Only your own threads and your own bots."])
         #expect(section.rows.map(\.kind) == [.choice(selected: true), .choice(selected: false)])
-        #expect(section.rows.allSatisfy(\.isDisabled), "a read-only computer disables both choices")
+        #expect(section.rows.allSatisfy { $0.isDisabled }, "a read-only computer disables both choices")
     }
 
     // R13-04: get, update with the fresh settings and the new scope, then read back.
