@@ -257,6 +257,24 @@ public enum NewTaskDestinations {
             projectTitle: { [weak flow] environmentId, projectId in
                 flow?.context?.projects.first { $0.environmentId == environmentId && $0.id == projectId }?.title
             },
+            project: { [weak flow] environmentId, projectId in
+                flow?.context?.project(environmentId: environmentId, projectId: projectId)
+                    ?? newTaskStartLocation(environmentId: environmentId, projectId: projectId)
+            },
+            environmentKind: { [weak flow, weak workspace] environmentId in
+                if let env = flow?.context?.environment(environmentId) {
+                    return env.kind
+                }
+                guard let name = workspace?.snapshot?.machines.first(where: { $0.id == environmentId })?.name else {
+                    return nil
+                }
+                switch MachineFormFactor.classify(name: name) {
+                case .laptop: return .laptop
+                case .desktop: return .desktop
+                case .server: return .server
+                case .unknown: return nil
+                }
+            },
             environmentGate: { [weak flow, weak workspace] environmentId in
                 if let env = flow?.context?.environment(environmentId) {
                     return (connected: env.isConnected, canOperate: env.canOperate)

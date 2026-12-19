@@ -227,6 +227,7 @@ public enum NewTaskPendingDrafts {
                 title: PreviewGoatCoreClient.unsentThreadTitle(text: record.text, attachmentCount: record.attachments.count),
                 branch: record.workspace.branch?.name,
                 updatedAt: record.updatedAt,
+                workspaceMode: record.workspace.mode,
                 state: state
             )
         }
@@ -247,15 +248,28 @@ public enum NewTaskPendingDrafts {
         isScratch: Bool,
         branches: [NewTaskBranchRef]
     ) -> String? {
-        _ = (mode, isGitRepository, isScratch, branches)
-        return nil
+        guard isGitRepository, !isScratch else { return nil }
+        switch mode {
+        case .worktree:
+            return branches.first(where: { $0.isDefault })?.name
+                ?? branches.first(where: { !$0.isRemote && $0.current })?.name
+        case .local:
+            return branches.first(where: { !$0.isRemote && $0.current })?.name
+                ?? branches.first(where: { !$0.isRemote && $0.isDefault })?.name
+        }
     }
 
     /// The branch displayed on an Unsent row: stored branch first, else fallback branch for drafts only
     /// (`use-pending-draft-branch.ts:25-33`).
     public static func resolvedBranch(for draft: NewTaskPendingDraft, fallbackBranch: String?) -> String? {
-        _ = fallbackBranch
-        return draft.branch
+        if let stored = draft.branch?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
+            return stored
+        }
+        guard !draft.isPendingCreation else { return nil }
+        if let fallback = fallbackBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !fallback.isEmpty {
+            return fallback
+        }
+        return nil
     }
 
     /// RN `composerDraftHasUserContent`.
@@ -412,8 +426,59 @@ public final class NewTaskPendingDraftList {
         NewTaskPendingDrafts.resolvedBranch(for: draft, fallbackBranch: fallbackBranchesByDraftID[draft.draftId])
     }
 
-    /// Loads refs for drafts with no stored branch so their default/current branch displays (RN `usePendingDraftBranch`).
-    public func loadMissingBranches() async {}
+    /// Loads refs for drafts with no stored branch so their default/current branch displays without writing back to
+    /// `NewTaskDraftStore` (RN `usePendingDraftBranch`, `use-pending-draft-branch.ts:10-34`).
+    public func loadMissingBranches() async {
+        guard let client else { return }
+        var cachedRefs: [String: [NewTaskBranchRef]] = [:]
+        var next = fallbackBranchesByDraftID
+        let activeIDs = Set(drafts.map(\.draftId))
+        next = next.filter { activeIDs.contains($0.key) }
+        for draft in drafts {
+            if draft.isPendingCreation || !(draft.branch ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                next.removeValue(forKey: draft.draftId)
+                continue
+            }
+            guard let project = projectLookup(draft.environmentId, draft.projectId),
+                  project.isGitRepository, !project.isScratch,
+                  !project.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                next.removeValue(forKey: draft.draftId)
+                continue
+            }
+            let refKind: NewTaskRefKind = draft.workspaceMode == .worktree ? .all : .local
+            let cacheKey = "\(project.environmentId)|\(project.workspaceRoot)|\(refKind.rawValue)"
+            let refs: [NewTaskBranchRef]
+            if let existing = cachedRefs[cacheKey] {
+                refs = existing
+            } else if let page = try? await client.loadNewTaskBranches(
+                environmentId: project.environmentId,
+                cwd: project.workspaceRoot,
+                query: "",
+                refKind: refKind,
+                cursor: nil,
+                refresh: false
+            ) {
+                cachedRefs[cacheKey] = page.refs
+                refs = page.refs
+            } else {
+                continue
+            }
+            if let branch = NewTaskPendingDrafts.resolveFallbackBranch(
+                mode: draft.workspaceMode,
+                isGitRepository: project.isGitRepository,
+                isScratch: project.isScratch,
+                branches: refs
+            ) {
+                next[draft.draftId] = branch
+            } else {
+                next.removeValue(forKey: draft.draftId)
+            }
+        }
+        if next != fallbackBranchesByDraftID {
+            fallbackBranchesByDraftID = next
+        }
+    }
 
     public func open(_ draft: NewTaskPendingDraft) {
         openRoute(NewTaskPendingDrafts.route(for: draft))

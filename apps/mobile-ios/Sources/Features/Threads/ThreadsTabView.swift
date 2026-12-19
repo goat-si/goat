@@ -130,6 +130,7 @@ public struct ThreadsTabView: View {
         }
         .task(id: pendingStatusRefreshKey) {
             await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
+            await workspace.pendingNewTaskDrafts?.loadMissingBranches()
         }
     }
 
@@ -217,16 +218,23 @@ public struct ThreadsTabView: View {
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
                             .listRowBackground(palette.screen.color)
-                        ForEach(pending) { draft in
+                        let nextItem = split.index < layout.items.count ? layout.items[split.index] : nil
+                        ForEach(Array(pending.enumerated()), id: \.element.id) { index, draft in
+                            let pendingList = workspace.pendingNewTaskDrafts
+                            let machineLabel = machines.count > 1 ? machines.first { $0.id == draft.environmentId }?.name : nil
                             ThreadPendingDraftRow(
                                 draft: draft,
-                                projectTitle: workspace.pendingNewTaskDrafts?.projectTitle(for: draft),
-                                machineLabel: machines.count > 1 ? machines.first { $0.id == draft.environmentId }?.name : nil,
-                                onOpen: { workspace.pendingNewTaskDrafts?.open(draft) },
+                                hasProject: pendingList?.hasProject(for: draft) ?? false,
+                                projectTitle: pendingList?.projectTitle(for: draft),
+                                fallbackBranch: pendingList?.resolvedBranch(for: draft),
+                                machineLabel: machineLabel,
+                                machineKind: pendingList?.environmentKind(for: draft),
+                                showTrailingDivider: Self.pendingTrailingDivider(at: index, count: pending.count, nextItem: nextItem),
+                                onOpen: { pendingList?.open(draft) },
                                 onDiscard: { draftToDiscard = draft },
                                 onRetryUpload: draft.canRetryUpload ? {
                                     Task {
-                                        if let error = await workspace.pendingNewTaskDrafts?.retryUpload(draft) {
+                                        if let error = await pendingList?.retryUpload(draft) {
                                             viewModel.alert = ThreadsAlert(title: "Upload failed", message: error)
                                         }
                                     }
@@ -294,7 +302,8 @@ public struct ThreadsTabView: View {
     /// RN `showTrailingDivider` (`threadListV2ListItems.ts:396-404`): divider between consecutive pending rows and
     /// before a following thread row, never before a section/shelf header or at the end of the list.
     static func pendingTrailingDivider(at index: Int, count: Int, nextItem: ThreadListItem?) -> Bool {
-        _ = (index, count, nextItem)
+        if index + 1 < count { return true }
+        if case .row? = nextItem { return true }
         return false
     }
 
