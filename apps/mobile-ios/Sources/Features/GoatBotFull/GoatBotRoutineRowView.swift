@@ -92,11 +92,14 @@ struct GoatBotRoutineRowView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let note = routine.webhookNote {
+            if let note = viewModel.webhookNote(for: routine) {
                 Text(note)
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if viewModel.showsRoutineCrudControls {
+                crudChips
             }
             if routine.showsRunNow {
                 GoatBotActionChip(
@@ -112,9 +115,27 @@ struct GoatBotRoutineRowView: View {
             if let error = viewModel.runErrors[routine.id] {
                 alert(error)
             }
+            if let error = viewModel.routineEdit.deleteErrors[routine.id] {
+                alert(error)
+            }
         }
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// RN Edit and Delete (MobileBotRoutines.tsx:364-379), disabled without settings:write. Edit shows only while
+    /// Settings › Scheduled tasks can open.
+    private var crudChips: some View {
+        HStack(spacing: 8) {
+            if viewModel.showsRoutineEdit {
+                GoatBotActionChip(label: GoatBotRoutineCrudCopy.edit, isDisabled: viewModel.isRoutineCrudDisabled(routine)) {
+                    viewModel.editRoutine(routine.id)
+                }
+            }
+            GoatBotActionChip(label: GoatBotRoutineCrudCopy.delete, isDisabled: viewModel.isRoutineCrudDisabled(routine)) {
+                viewModel.requestDeleteRoutine(routine.id)
+            }
+        }
     }
 
     private var runStrip: some View {

@@ -32,6 +32,23 @@ public struct GoatBotRoutinesAndApprovalsView: View {
         } message: {
             Text(viewModel.pendingRunConfirmation?.message ?? "")
         }
+        // RN Dialog.confirm, destructive (MobileBotRoutines.tsx:285-295).
+        .confirmationDialog(
+            viewModel.routineEdit.pendingDelete?.title ?? "",
+            isPresented: Binding(get: { viewModel.routineEdit.pendingDelete != nil }, set: { _ in }),
+            titleVisibility: .visible
+        ) {
+            if let confirmation = viewModel.routineEdit.pendingDelete {
+                Button(confirmation.confirmText, role: .destructive) {
+                    Task { await viewModel.confirmDeleteRoutine() }
+                }
+                Button(confirmation.cancelText, role: .cancel) {
+                    viewModel.cancelDeleteRoutine()
+                }
+            }
+        } message: {
+            Text(viewModel.routineEdit.pendingDelete?.message ?? "")
+        }
         .task {
             if viewModel.homePhase == .idle {
                 viewModel.reloadHome()
@@ -70,11 +87,6 @@ struct GoatBotRoutinesContent: View {
     }
 
     private var botName: String { viewModel.bot?.name ?? "" }
-
-    /// Footnote only after a connected read, matching the RN listed flag.
-    private var routinesListed: Bool {
-        viewModel.bot?.isConnected == true && viewModel.homePhase == .loaded
-    }
 
     private var needsYou: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -136,8 +148,8 @@ struct GoatBotRoutinesContent: View {
                 }
                 .buttonStyle(.plain)
             }
-            if routinesListed {
-                Text(GoatBotRoutineCopy.footnote)
+            if let footnote = viewModel.routinesFootnote {
+                Text(footnote)
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
