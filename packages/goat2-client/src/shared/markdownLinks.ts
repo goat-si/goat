@@ -11,6 +11,7 @@ import {
   resolvePathLinkTarget,
   splitFilePathPosition,
 } from "./fileLinks.ts";
+import { trimEndChars } from "./linearText.ts";
 
 const RELATIVE_PATH_PREFIX_PATTERN = /^(~\/|\.{1,2}\/)/;
 
@@ -222,11 +223,8 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
     if (withoutPosition.endsWith("/")) return null;
     const firstSegment = withoutPosition.split("/")[0] ?? withoutPosition;
     if (looksLikeHostname(firstSegment, hasPosition)) return null;
-    const basename =
-      withoutPosition
-        .replace(/[/\\]+$/, "")
-        .split(/[\\/]/)
-        .at(-1) ?? "";
+    // One backward pass replaces the unanchored trailing-separator regex.
+    const basename = trimEndChars(withoutPosition, "/\\").split(/[\\/]/).at(-1) ?? "";
     if (VERSION_SUFFIX_PATTERN.test(basename)) return null;
     if (!FILE_EXTENSION_PATTERN.test(basename)) {
       if (!hasPosition) return null;
@@ -274,7 +272,7 @@ export function isMarkdownFileLinkLabel(label: string, href: string): boolean {
   const destination = parseMarkdownFileLink(href);
   if (!destination) return false;
   const normalize = (path: string) =>
-    path.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    trimEndChars(path.replaceAll("\\", "/").replace(/^\.\//, ""), "/");
   const trimmed = label.trim();
   const isWindowsDestination = isWindowsAbsolutePath(destination.path);
   const destinationPath = isWindowsDestination
