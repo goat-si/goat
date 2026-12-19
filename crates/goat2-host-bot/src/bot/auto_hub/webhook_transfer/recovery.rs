@@ -173,8 +173,13 @@ fn rollback(
     gateway
         .discard_activated_webhook_import(&journal.transfer_id, &journal.webhook_id)
         .map_err(|_| TransferError::Gateway)?;
-    rollback_imported_webhook_task(data_dir, &journal.webhook_id, journal.task_created_at_ms)
-        .map_err(|_| TransferError::ScheduledTasks)?;
+    rollback_imported_webhook_task(
+        data_dir,
+        &journal.webhook_id,
+        journal.task_created_at_ms,
+        &journal.transfer_id,
+    )
+    .map_err(|_| TransferError::ScheduledTasks)?;
     journal.state = TransferJournalState::RolledBack;
     journal.save(data_dir)?;
     Ok(())

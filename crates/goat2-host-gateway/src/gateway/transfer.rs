@@ -265,8 +265,11 @@ impl GatewayStore {
                 "webhook already live on this node",
             ));
         }
-        if fence_of(&tx, webhook_id)?.is_some() {
-            return Err(GatewayStoreError::TransferFenced);
+        match fence_of(&tx, webhook_id)? {
+            // This transfer's own import fence (taken before the task import) is expected here.
+            Some((t, role)) if t == transfer_id && role == "target" => {}
+            Some(_) => return Err(GatewayStoreError::TransferFenced),
+            None => {}
         }
         clear_staged(&tx, transfer_id, Some(webhook_id))?;
         sql(tx.execute(
@@ -590,6 +593,51 @@ impl GatewayStore {
         Ok(())
     }
 
+    /// Target side, first step of staging (before the task import): fence a webhook id that is not live here for
+    /// import under `transfer_id` (idempotent for the same transfer). From then on the routine sync leaves it to
+    /// the transfer, enqueue (owner tests and replays included) refuses with a retryable 503 and the consumer skips
+    /// it, until promotion drops the fence or a rollback discards the import.
+    pub fn fence_webhook_for_import(
+        &self,
+        webhook_id: &str,
+        transfer_id: &str,
+    ) -> Result<(), GatewayStoreError> {
+        let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        match fence_of(&tx, webhook_id)? {
+            Some((t, role)) if t == transfer_id && role == "target" => {}
+            // A webhook retired here by an earlier transfer may come back: its tombstone (no endpoint, no rows)
+            // becomes this transfer's import fence.
+            Some((_, role)) if role == "retired" => {
+                sql(tx.execute(
+                    "UPDATE webhook_transfer_fences SET transfer_id = ?2, role = 'target', created_at_ms = ?3                      WHERE webhook_id = ?1",
+                    params![webhook_id, transfer_id, ms_i64(wall_ms())?],
+                ))?;
+            }
+            Some(_) => return Err(GatewayStoreError::TransferFenced),
+            None => {
+                let live: bool = sql(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM webhook_endpoints WHERE webhook_id = ?1)",
+                    params![webhook_id],
+                    |r| r.get(0),
+                ))?;
+                if live {
+                    return Err(GatewayStoreError::CorruptData(
+                        "webhook already live on this node",
+                    ));
+                }
+                sql(tx.execute(
+                    "INSERT INTO webhook_transfer_fences (webhook_id, transfer_id, role, created_at_ms) VALUES (?1, ?2, 'target', ?3)",
+                    params![webhook_id, transfer_id, ms_i64(wall_ms())?],
+                ))?;
+            }
+        }
+        sql(tx.commit())?;
+        drop(conn);
+        tighten_sqlite_files_best_effort(&self.path);
+        Ok(())
+    }
+
     /// Source side, step 1: fence a live webhook for export under `transfer_id` (idempotent for the same
     /// transfer). From now on enqueue refuses with a retryable `503` and the outbox consumer skips its rows.
     pub fn fence_webhook_for_export(
@@ -654,7 +702,8 @@ impl GatewayStore {
         ))
     }
 
-    /// The transfer fence on a webhook, as `(transfer_id, role)` with role `source` or `target`.
+    /// The transfer fence on a webhook, as `(transfer_id, role)` with role `source`, `target` or `retired` (the
+    /// tombstone a retirement leaves, so nothing registers the webhook here again unless a later import takes it).
     pub fn webhook_transfer_fence(
         &self,
         webhook_id: &str,
@@ -676,6 +725,8 @@ impl GatewayStore {
         let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Immediate))?;
         match fence_of(&tx, webhook_id)? {
             Some((t, role)) if t == transfer_id && role == "source" => {}
+            // Already retired by this transfer.
+            Some((t, role)) if t == transfer_id && role == "retired" => return Ok(()),
             None => {
                 let live: bool = sql(tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM webhook_endpoints WHERE webhook_id = ?1)",
@@ -710,8 +761,11 @@ impl GatewayStore {
             "DELETE FROM webhook_endpoints WHERE webhook_id = ?1",
             params![webhook_id],
         ))?;
+        // The fence stays as a `retired` tombstone: a gateway that still caches the endpoint in memory (until the
+        // next restart) gets a retryable 503 from every enqueue instead of storing a delivery nobody will run, and
+        // the id is never registered here again.
         sql(tx.execute(
-            "DELETE FROM webhook_transfer_fences WHERE webhook_id = ?1",
+            "UPDATE webhook_transfer_fences SET role = 'retired' WHERE webhook_id = ?1",
             params![webhook_id],
         ))?;
         sql(tx.commit())?;

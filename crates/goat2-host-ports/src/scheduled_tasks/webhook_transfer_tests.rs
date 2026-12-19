@@ -85,15 +85,16 @@ fn snapshot_round_trip_import_activation_and_source_retire() {
     assert_eq!(decoded, snapshot);
 
     let _target = store(&target_dir);
-    import_webhook_task(&target_dir, &decoded).unwrap();
-    import_webhook_task(&target_dir, &decoded).expect("identical import is idempotent");
+    import_webhook_task(&target_dir, &decoded, "transfer-1").unwrap();
+    import_webhook_task(&target_dir, &decoded, "transfer-1")
+        .expect("identical import is idempotent");
     let imported = snapshot_webhook_task(&target_dir, "hook").unwrap().unwrap();
     assert!(!imported.task.enabled);
     assert_eq!(imported.task.next_run_at_ms, None);
     assert_eq!(imported.admissions, snapshot.admissions);
     assert_eq!(imported.deliveries, snapshot.deliveries);
-    activate_imported_webhook_task(&target_dir, "hook").unwrap();
-    activate_imported_webhook_task(&target_dir, "hook").unwrap();
+    activate_imported_webhook_task(&target_dir, "hook", "transfer-1").unwrap();
+    activate_imported_webhook_task(&target_dir, "hook", "transfer-1").unwrap();
     assert!(
         snapshot_webhook_task(&target_dir, "hook")
             .unwrap()
@@ -102,7 +103,7 @@ fn snapshot_round_trip_import_activation_and_source_retire() {
             .enabled
     );
 
-    retire_transferred_webhook_task(&source_dir, "hook", 100).unwrap();
+    retire_transferred_webhook_task(&source_dir, "hook", 100, "transfer-1").unwrap();
     assert!(
         snapshot_webhook_task(&source_dir, "hook")
             .unwrap()
@@ -128,7 +129,7 @@ fn import_refuses_collision_and_gate_scripts_without_writing() {
         capture_armed_at_ms: None,
     };
     assert!(matches!(
-        import_webhook_task(&dir, &snapshot),
+        import_webhook_task(&dir, &snapshot, "transfer-1"),
         Err(ScheduleError::Conflict(_))
     ));
     assert_eq!(
@@ -149,7 +150,7 @@ fn import_refuses_collision_and_gate_scripts_without_writing() {
         capture_armed_at_ms: None,
     };
     assert!(matches!(
-        import_webhook_task(&dir, &snapshot),
+        import_webhook_task(&dir, &snapshot, "transfer-1"),
         Err(ScheduleError::PermissionDenied(_))
     ));
     assert!(snapshot_webhook_task(&dir, "gated").unwrap().is_none());
@@ -166,11 +167,11 @@ fn rollback_deletes_only_the_imported_generation() {
         deliveries: vec![],
         capture_armed_at_ms: None,
     };
-    import_webhook_task(&dir, &snapshot).unwrap();
-    rollback_imported_webhook_task(&dir, "hook", 999).unwrap();
+    import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
+    rollback_imported_webhook_task(&dir, "hook", 999, "transfer-1").unwrap();
     assert!(snapshot_webhook_task(&dir, "hook").unwrap().is_some());
-    rollback_imported_webhook_task(&dir, "hook", 100).unwrap();
-    rollback_imported_webhook_task(&dir, "hook", 100).unwrap();
+    rollback_imported_webhook_task(&dir, "hook", 100, "transfer-1").unwrap();
+    rollback_imported_webhook_task(&dir, "hook", 100, "transfer-1").unwrap();
     assert!(snapshot_webhook_task(&dir, "hook").unwrap().is_none());
 }
 
@@ -212,8 +213,9 @@ fn capture_mode_and_stored_requests_survive_the_transfer() {
     assert_eq!(decoded, snapshot);
 
     let target = store(&target_dir);
-    import_webhook_task(&target_dir, &decoded).unwrap();
-    import_webhook_task(&target_dir, &decoded).expect("identical import is idempotent");
+    import_webhook_task(&target_dir, &decoded, "transfer-1").unwrap();
+    import_webhook_task(&target_dir, &decoded, "transfer-1")
+        .expect("identical import is idempotent");
     assert_eq!(target.capture_armed_at("hook").unwrap(), armed_at);
     let imported = snapshot_webhook_task(&target_dir, "hook").unwrap().unwrap();
     assert!(imported.task.schedule.capture_armed());
@@ -227,11 +229,117 @@ fn capture_mode_and_stored_requests_survive_the_transfer() {
         Some(log)
     );
 
-    rollback_imported_webhook_task(&target_dir, "hook", 100).unwrap();
+    rollback_imported_webhook_task(&target_dir, "hook", 100, "transfer-1").unwrap();
     assert_eq!(target.capture_armed_at("hook").unwrap(), None);
     assert!(
         snapshot_webhook_task(&target_dir, "hook")
             .unwrap()
             .is_none()
     );
+}
+
+/// While a transfer holds a webhook task, every owner write is refused before it commits (update, token rotation,
+/// delete, delete by thread, as a whole) and other tasks are untouched; the lock goes with activation, rollback,
+/// retirement or release.
+#[test]
+fn a_transfer_lock_refuses_owner_writes_until_it_is_released() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("source");
+    let mut tasks = store(&dir);
+    let mut other = task("other", 100);
+    other.webhook_token = Some("other-token".into());
+    tasks.insert_task(&task("hook", 100)).unwrap();
+    tasks.insert_task(&other).unwrap();
+    lock_webhook_task_for_export(&dir, "hook", "transfer-1").unwrap();
+    lock_webhook_task_for_export(&dir, "hook", "transfer-1")
+        .expect("idempotent for the same transfer");
+    assert!(matches!(
+        lock_webhook_task_for_export(&dir, "hook", "transfer-2"),
+        Err(ScheduleError::Conflict(_))
+    ));
+    assert!(matches!(
+        lock_webhook_task_for_export(&dir, "missing", "transfer-1"),
+        Err(ScheduleError::NotFound(_))
+    ));
+
+    let mut renamed = task("hook", 100);
+    renamed.title = "Renamed".into();
+    assert!(matches!(
+        tasks.update_task(&renamed),
+        Err(ScheduleError::Conflict(_))
+    ));
+    assert!(matches!(
+        tasks.set_webhook_token("hook", "rotated", 5),
+        Err(ScheduleError::Conflict(_))
+    ));
+    assert!(matches!(
+        tasks.delete_task("hook"),
+        Err(ScheduleError::Conflict(_))
+    ));
+    assert!(matches!(
+        tasks.delete_tasks_by_bound_thread("thr_source"),
+        Err(ScheduleError::Conflict(_))
+    ));
+    assert!(
+        tasks.get_task("other").unwrap().is_some(),
+        "a refused bulk delete deletes nothing"
+    );
+    other.title = "Still editable".into();
+    tasks.update_task(&other).unwrap();
+    assert!(matches!(
+        tasks.update_task(&task("missing", 1)),
+        Err(ScheduleError::NotFound(_))
+    ));
+    assert!(!tasks.delete_task("missing").unwrap());
+    assert_eq!(
+        tasks.get_task("hook").unwrap().unwrap().title,
+        "Portable hook"
+    );
+
+    assert!(release_webhook_task_lock(&dir, "hook", "transfer-1").unwrap());
+    assert_eq!(webhook_task_transfer_lock(&dir, "hook").unwrap(), None);
+    tasks.update_task(&renamed).unwrap();
+    assert!(tasks.set_webhook_token("hook", "rotated", 5).unwrap());
+
+    lock_webhook_task_for_export(&dir, "hook", "transfer-3").unwrap();
+    retire_transferred_webhook_task(&dir, "hook", 100, "transfer-3").unwrap();
+    assert_eq!(webhook_task_transfer_lock(&dir, "hook").unwrap(), None);
+}
+
+/// The target's import is held by its transfer (no owner enable before activation); activation hands it over in
+/// the same transaction, and a replay after the owner changed it leaves it as the owner set it.
+#[test]
+fn an_import_is_held_until_activation_hands_it_to_the_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("target");
+    let mut tasks = store(&dir);
+    let snapshot = WebhookTaskSnapshot {
+        task: task("hook", 100),
+        admissions: vec![],
+        deliveries: vec![],
+        capture_armed_at_ms: None,
+    };
+    import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
+    assert_eq!(
+        webhook_task_transfer_lock(&dir, "hook").unwrap(),
+        Some(("transfer-1".to_owned(), "target".to_owned()))
+    );
+    let mut enabled = tasks.get_task("hook").unwrap().unwrap();
+    enabled.enabled = true;
+    assert!(matches!(
+        tasks.update_task(&enabled),
+        Err(ScheduleError::Conflict(_))
+    ));
+    assert!(matches!(
+        activate_imported_webhook_task(&dir, "hook", "transfer-2"),
+        Err(ScheduleError::Conflict(_))
+    ));
+    activate_imported_webhook_task(&dir, "hook", "transfer-1").unwrap();
+    assert_eq!(webhook_task_transfer_lock(&dir, "hook").unwrap(), None);
+    let mut paused = tasks.get_task("hook").unwrap().unwrap();
+    assert!(paused.enabled);
+    paused.enabled = false;
+    tasks.update_task(&paused).unwrap();
+    activate_imported_webhook_task(&dir, "hook", "transfer-1").unwrap();
+    assert!(!tasks.get_task("hook").unwrap().unwrap().enabled);
 }

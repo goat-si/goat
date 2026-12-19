@@ -168,7 +168,11 @@ fn staged_transfer_is_quarantined_until_activation_and_keeps_72h_replay() {
     // The source retires its copy under its own fence only: endpoint, nonces and outbox rows go.
     assert!(a_store.retire_exported_webhook("wh-gh", "t-other").is_err());
     a_store.retire_exported_webhook("wh-gh", "t1").unwrap();
-    assert_eq!(a_store.webhook_transfer_fence("wh-gh").unwrap(), None);
+    // A tombstone stays, so nothing registers the webhook on the source again.
+    assert_eq!(
+        a_store.webhook_transfer_fence("wh-gh").unwrap(),
+        Some(("t1".to_owned(), "retired".to_owned()))
+    );
     assert!(a_store.load_webhook_endpoint("wh-gh").unwrap().is_none());
     assert!(a_store.pending_webhooks(64).unwrap().is_empty());
     assert!(
@@ -405,7 +409,8 @@ fn claims_serialize_with_the_export_fence() {
 }
 
 /// Under a transfer fence the endpoint generation is frozen: no re-registration, hold change or delete.
-/// Retirement is idempotent once the endpoint and fence are gone.
+/// Retirement is idempotent and leaves a tombstone: the id is not registered here again (only a later import of
+/// the webhook takes it back), and a cached gateway drops the endpoint.
 #[test]
 fn fenced_endpoint_can_not_be_replaced_and_retirement_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
@@ -442,11 +447,18 @@ fn fenced_endpoint_can_not_be_replaced_and_retirement_is_idempotent() {
     );
     store.retire_exported_webhook("wh-f", "t-f").unwrap();
     store.retire_exported_webhook("wh-f", "t-f").unwrap();
-    // A new generation registered afterwards is never retired by the old transfer.
-    gw.register_endpoint(WebhookEndpoint::github("wh-f", secret))
-        .unwrap();
-    assert!(store.retire_exported_webhook("wh-f", "t-f").is_err());
-    assert!(store.load_webhook_endpoint("wh-f").unwrap().is_some());
+    assert!(gw.get_scheme("wh-f").is_none());
+    assert_eq!(
+        gw.register_endpoint(WebhookEndpoint::github("wh-f", secret)),
+        Err(WebhookGatewayError::Storage("webhook_migrating"))
+    );
+    assert!(store.load_webhook_endpoint("wh-f").unwrap().is_none());
+    assert!(store.retire_exported_webhook("wh-f", "t-other").is_err());
+    store.fence_webhook_for_import("wh-f", "t-back").unwrap();
+    assert_eq!(
+        store.webhook_transfer_fence("wh-f").unwrap(),
+        Some(("t-back".to_owned(), "target".to_owned()))
+    );
 }
 
 /// #6402 probe 4: rows already in the outbox when the claim column is added came from a consumer without claims
@@ -548,4 +560,33 @@ fn transfer_keeps_every_auth_scheme() {
             scheme
         );
     }
+}
+
+/// A routine save without a new secret keeps the registered one, also for an endpoint this gateway never cached
+/// (activated by an Auto-Hub transfer or registered by another gateway over the store): the stored secret is used.
+#[test]
+fn a_secret_less_sync_uses_the_stored_secret_of_an_uncached_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Arc::new(AtomicU64::new(START_MS));
+    let store = Arc::new(GatewayStore::open(dir.path().join("g.sqlite")).unwrap());
+    let writer = WebhookIngressGateway::with_store(clock(&now), store.clone()).unwrap();
+    let cached_before = WebhookIngressGateway::with_store(clock(&now), store.clone()).unwrap();
+    let secret = WebhookSecret::new(b"stored-only".to_vec()).unwrap();
+    let endpoint = WebhookEndpoint::github("wh-s", secret.clone());
+    writer.register_endpoint(endpoint.clone()).unwrap();
+    let mut config = endpoint.config.clone();
+    config.held = true;
+    cached_before
+        .sync_endpoint(
+            crate::gateway::webhooks::WebhookEndpointSpec {
+                config,
+                scheme: endpoint.scheme,
+                timestamp_in_signed_payload: endpoint.timestamp_in_signed_payload,
+            },
+            None,
+        )
+        .unwrap();
+    let stored = store.load_webhook_endpoint("wh-s").unwrap().unwrap();
+    assert!(stored.config.held);
+    assert_eq!(stored.secret.as_bytes(), b"stored-only");
 }

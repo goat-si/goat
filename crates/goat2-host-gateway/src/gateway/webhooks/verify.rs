@@ -20,16 +20,11 @@ impl WebhookIngressGateway {
         req: &InboundWebhookRequest,
     ) -> Result<WebhookIngressDecision, WebhookGatewayError> {
         let _endpoint_guard = self.endpoint_guard(&req.webhook_id);
-        // An endpoint another gateway over the same store registered (or an Auto-Hub transfer activated) is
-        // loaded on first use instead of answering 404 until a restart.
-        let known = self
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .endpoints
-            .contains_key(&req.webhook_id);
-        if !known && self.store.is_some() {
-            self.sync_endpoint_from_store_locked(&req.webhook_id)?;
+        // The store is authoritative: an endpoint another gateway over the same store registered (or an Auto-Hub
+        // transfer activated) is loaded on first use, and one the store no longer has (retired by a transfer) is
+        // dropped from the cache and answers 404, instead of either waiting for a restart.
+        if self.store.is_some() {
+            self.refresh_endpoint_from_store_locked(&req.webhook_id)?;
         }
         let mut decision = self.verify_delivery_locked(req)?;
         // Scrub echoed `delivery_id` AFTER releasing `self.state` so `self.state` and

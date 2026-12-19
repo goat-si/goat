@@ -368,7 +368,8 @@ async fn syncs_endpoint_and_held_from_a_second_gateway() {
     other
         .register_endpoint(WebhookEndpoint::github("wh-sync", secret.clone()))
         .unwrap();
-    assert!(running.gateway.get_config("wh-sync").is_none());
+    // Lookups follow the shared store: the endpoint the other gateway registered resolves here at once.
+    assert!(running.gateway.get_config("wh-sync").is_some());
 
     let accepted = exchange(
         running.addr,

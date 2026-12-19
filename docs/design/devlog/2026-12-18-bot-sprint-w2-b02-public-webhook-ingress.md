@@ -227,6 +227,23 @@ One merge of `origin/goat2` `96ba69dc85` (the hub named `a1850f41f3` "or latest"
   `routine_sync_leaves_an_importing_webhook_to_the_transfer`.
 - `WebhookGatewayError::MissingSecret` (W1-A) maps to a retryable 503 at the edge, as the host ingress answers it.
 
+## Delta review of the integration merge and its fixes (2026-12-19)
+
+Astra 6.3 (high, default tier) reviewed the merge commit `eba1c80bb5` against both parents and returned
+CHANGES_REQUIRED with five P1 findings. The fixes are one follow-up commit on top of the merge (no rebase).
+
+| Finding on `eba1c80bb5` | Fix | Red on `eba1c80bb5` -> green |
+|---|---|---|
+| The task part of the bundle carried `webhook_token` (the URL token) in plaintext next to the sealed gateway secret | Export removes the token from the task and seals it to the target separately (`sealed_url_token`, associated data labelled `url-token`, so neither sealed part opens as the other), and `validate` refuses a bundle whose task carries a token, and staging opens it before writing anything and imports the task with it | `the_url_token_travels_only_sealed_and_is_restored_on_the_target` failed (token in the bundle JSON), and `a_sealed_url_token_and_the_sealed_secret_are_not_interchangeable` |
+| Boot runs the routine sync (`gateway::production`) before transfer recovery. A target crash after the task import and before gateway staging let it register an endpoint for the inert import, and a source crash between gateway retirement and task deletion let it register the retired endpoint again | The target takes its gateway fence (`fence_webhook_for_import`) before the task import, so the routine sync leaves the webhook to the transfer and recovery rolls it back, and retirement keeps the fence as a `retired` tombstone, so no registration succeeds until recovery deletes the task (a later import of the webhook replaces the tombstone) | `a_target_crash_between_task_import_and_gateway_staging_is_left_to_recovery` and `a_source_crash_between_gateway_retirement_and_task_deletion_recreates_nothing` failed (endpoint registered), and the crash is injected with a SQLite trigger |
+| Owner writes (update, token rotation, delete) committed during a transfer, before the endpoint sync noticed the fence | A transfer lock in `scheduled-tasks.sqlite` (`webhook_transfer_locks`). The source takes it before the gateway fence, the target's import inserts it in the import transaction, activation drops it in the enabling transaction, and abort, rollback and retirement drop it. `update_task`, `delete_task`, `delete_tasks_by_bound_thread` (as a whole) and `set_webhook_token` check it in the statement or transaction that writes, so SQLite orders every owner write against the transfer taking the lock, and refuse with `Conflict` | `owner_writes_and_requests_are_refused_while_a_transfer_owns_the_webhook` failed (update committed), and `a_transfer_lock_refuses_owner_writes_until_it_is_released`, `an_import_is_held_until_activation_hands_it_to_the_owner`, `an_aborted_export_releases_the_task_for_owner_writes` |
+| Owner test and replay requests (`GatewayRoutineSync::enqueue`) reached the target outbox while it was quarantined, because its fence was only taken at activation | The import fence taken before the task import covers this, because the transactional enqueue refuses every request for a fenced webhook with a retryable 503 | the same ownership and target-crash tests (an owner test during quarantine) |
+| Gateways kept cached endpoints. A retired endpoint kept verifying, and an endpoint activated by a transfer did not resolve through the cached scheme check of the URL-secret route | With a store, `verify_delivery`, `get_scheme` and `get_config` refresh the endpoint from the store first (a missing endpoint is dropped and answers 404, a stored one replaces the cached config and secret, an uncached one loads with its replay keys), and a secret-less `sync_endpoint` uses the stored secret | `cached_endpoints_follow_the_store_after_activation_and_retirement` failed (activated endpoint unresolved), and `a_secret_less_sync_uses_the_stored_secret_of_an_uncached_endpoint` failed with `MissingSecret` |
+
+Two existing gateway tests changed their expectations. After retirement the fence reads `("t1", "retired")` and
+re-registering the retired id is refused, and a second gateway over the same store now sees another gateway's
+endpoint at once (`get_config` follows the store).
+
 ## Open Gaps
 
 1. Stage 2 (after P3-D): serve `webhook_ingress` from the relay listener, implement `HubUplink` over the Pen framing

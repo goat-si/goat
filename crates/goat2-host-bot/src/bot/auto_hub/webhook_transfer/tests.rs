@@ -552,8 +552,13 @@ fn consumer_sees_no_staged_rows_until_promotion() {
         .unwrap();
     let bundle = world.export("transfer-race", true).unwrap();
 
-    // Stop after the task transaction first: even its pending admission is inert and no outbox row exists.
-    import_webhook_task(&world.target_dir, &bundle.task).unwrap();
+    // Stop after the task transaction first (taken under the transfer's import fence, as staging does): even its
+    // pending admission is inert and no outbox row exists.
+    world
+        .target_gateway
+        .fence_webhook_for_import("hook", "transfer-race")
+        .unwrap();
+    import_webhook_task(&world.target_dir, &bundle.task, "transfer-race").unwrap();
     let mut journal = TransferJournal::new(&bundle);
     journal.state = TransferJournalState::TasksImported;
     journal.save(&world.target_dir).unwrap();
@@ -814,8 +819,12 @@ fn pre_quarantine_journals_roll_back_without_asking_the_relay() {
     ] {
         let world = World::new();
         let bundle = world.export("transfer-early", true).unwrap();
+        world
+            .target_gateway
+            .fence_webhook_for_import("hook", "transfer-early")
+            .unwrap();
         if state == TransferJournalState::TasksImported {
-            import_webhook_task(&world.target_dir, &bundle.task).unwrap();
+            import_webhook_task(&world.target_dir, &bundle.task, "transfer-early").unwrap();
         }
         let mut journal = TransferJournal::new(&bundle);
         journal.state = state;
@@ -832,6 +841,13 @@ fn pre_quarantine_journals_roll_back_without_asking_the_relay() {
                 .unwrap()
                 .state,
             TransferJournalState::RolledBack
+        );
+        assert!(
+            world
+                .target_gateway
+                .webhook_transfer_fence("hook")
+                .unwrap()
+                .is_none()
         );
     }
 }
@@ -1554,3 +1570,6 @@ fn routine_sync_leaves_an_importing_webhook_to_the_transfer() {
     );
     assert_eq!(world.target_gateway.pending_webhooks(64).unwrap().len(), 1);
 }
+
+#[path = "ownership_tests.rs"]
+mod ownership;

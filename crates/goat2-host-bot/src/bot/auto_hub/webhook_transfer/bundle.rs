@@ -81,6 +81,10 @@ pub struct PortableWebhookBundle {
     pub scheme: WebhookSchemeTransfer,
     pub timestamp_in_signed_payload: bool,
     pub sealed_secret: SealedWebhookSecret,
+    /// The routine's URL token, sealed to the target like the secret. The task part never carries it
+    /// (`task.webhook_token` is always `None` in a bundle); the target restores it at import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_url_token: Option<SealedWebhookSecret>,
     pub replay_nonces: Vec<(String, u64)>,
     #[serde(with = "outbox_wire")]
     pub outbox: Vec<PendingWebhook>,
@@ -118,6 +122,11 @@ impl PortableWebhookBundle {
             || self.old_hub_node_id == self.target_hub_node_id
             || self.task.task.id != self.config.webhook_id
             || self.sealed_secret.recipient_node_id != self.target_hub_node_id
+            || self.task.task.webhook_token.is_some()
+            || self
+                .sealed_url_token
+                .as_ref()
+                .is_some_and(|sealed| sealed.recipient_node_id != self.target_hub_node_id)
             || self.task.task.gate_script.is_some()
             || !valid_id(&self.old_hub_node_id)
             || !valid_id(&self.target_hub_node_id)

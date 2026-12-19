@@ -14,12 +14,24 @@ use super::TransferError;
 const KDF_INFO: &[u8] = b"goat2-public-webhook-transfer/v1";
 const MAX_SECRET_BYTES: usize = 64 * 1024;
 
-fn associated_data(recipient_node_id: &str, transfer_id: &str) -> Vec<u8> {
+/// What a sealed value is, bound into its associated data so one sealed part can never be opened as another.
+#[derive(Clone, Copy)]
+enum Purpose {
+    /// The gateway signing secret (no label: the original v1 associated data).
+    GatewaySecret,
+    /// The routine's URL token, a credential of its own.
+    UrlToken,
+}
+
+fn associated_data(recipient_node_id: &str, transfer_id: &str, purpose: Purpose) -> Vec<u8> {
     let mut out = KDF_INFO.to_vec();
     out.extend_from_slice(b"\n");
     out.extend_from_slice(recipient_node_id.as_bytes());
     out.extend_from_slice(b"\n");
     out.extend_from_slice(transfer_id.as_bytes());
+    if let Purpose::UrlToken = purpose {
+        out.extend_from_slice(b"\nurl-token");
+    }
     out
 }
 
@@ -45,7 +57,55 @@ pub(super) fn seal_webhook_secret(
     recipient_node_id: &str,
     recipient_public: &[u8; 32],
 ) -> Result<SealedWebhookSecret, TransferError> {
-    if secret.as_bytes().is_empty() || secret.as_bytes().len() > MAX_SECRET_BYTES {
+    seal(
+        secret.as_bytes(),
+        transfer_id,
+        recipient_node_id,
+        recipient_public,
+        Purpose::GatewaySecret,
+    )
+}
+
+/// Seal a routine's URL token to the target peer, under associated data distinct from the gateway secret's.
+pub(super) fn seal_url_token(
+    token: &str,
+    transfer_id: &str,
+    recipient_node_id: &str,
+    recipient_public: &[u8; 32],
+) -> Result<SealedWebhookSecret, TransferError> {
+    seal(
+        token.as_bytes(),
+        transfer_id,
+        recipient_node_id,
+        recipient_public,
+        Purpose::UrlToken,
+    )
+}
+
+pub(super) fn open_url_token(
+    sealed: &SealedWebhookSecret,
+    transfer_id: &str,
+    own_node_id: &str,
+    own_private: &[u8; 32],
+) -> Result<String, TransferError> {
+    let bytes = open(
+        sealed,
+        transfer_id,
+        own_node_id,
+        own_private,
+        Purpose::UrlToken,
+    )?;
+    String::from_utf8(bytes).map_err(|_| TransferError::Crypto)
+}
+
+fn seal(
+    plaintext: &[u8],
+    transfer_id: &str,
+    recipient_node_id: &str,
+    recipient_public: &[u8; 32],
+    purpose: Purpose,
+) -> Result<SealedWebhookSecret, TransferError> {
+    if plaintext.is_empty() || plaintext.len() > MAX_SECRET_BYTES {
         return Err(TransferError::Crypto);
     }
     let mut ephemeral_private = [0u8; 32];
@@ -62,8 +122,8 @@ pub(super) fn seal_webhook_secret(
         .encrypt(
             &Nonce::from(nonce),
             Payload {
-                msg: secret.as_bytes(),
-                aad: &associated_data(recipient_node_id, transfer_id),
+                msg: plaintext,
+                aad: &associated_data(recipient_node_id, transfer_id, purpose),
             },
         )
         .map_err(|_| TransferError::Crypto)?;
@@ -82,6 +142,23 @@ pub(super) fn open_webhook_secret(
     own_node_id: &str,
     own_private: &[u8; 32],
 ) -> Result<WebhookSecret, TransferError> {
+    let plaintext = open(
+        sealed,
+        transfer_id,
+        own_node_id,
+        own_private,
+        Purpose::GatewaySecret,
+    )?;
+    WebhookSecret::new(plaintext).map_err(|_| TransferError::Crypto)
+}
+
+fn open(
+    sealed: &SealedWebhookSecret,
+    transfer_id: &str,
+    own_node_id: &str,
+    own_private: &[u8; 32],
+    purpose: Purpose,
+) -> Result<Vec<u8>, TransferError> {
     if sealed.recipient_node_id != own_node_id {
         return Err(TransferError::Crypto);
     }
@@ -104,10 +181,10 @@ pub(super) fn open_webhook_secret(
             &Nonce::from(nonce),
             Payload {
                 msg: &ciphertext,
-                aad: &associated_data(own_node_id, transfer_id),
+                aad: &associated_data(own_node_id, transfer_id, purpose),
             },
         )
         .map_err(|_| TransferError::Crypto)?;
     key.fill(0);
-    WebhookSecret::new(plaintext).map_err(|_| TransferError::Crypto)
+    Ok(plaintext)
 }
