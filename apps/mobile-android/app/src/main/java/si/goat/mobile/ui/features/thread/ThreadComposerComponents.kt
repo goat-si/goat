@@ -195,6 +195,9 @@ internal fun ThreadComposerBar(
     // the button's label.
     sendAllowed: Boolean = true,
     sendBlockedReason: String? = null,
+    // Lane A9 hook: the draft's own placeholder (RN draft "Ask anything", NewTaskDraftScreen.tsx:1187-1194); a draft
+    // has no @mention or /slash autocomplete yet, so it must not advertise them.
+    placeholder: String? = null,
 ) {
     val colors = GoatTheme.colors
     val canSend = state.canSend && sendAllowed && sendBlockedReason == null
@@ -269,7 +272,7 @@ internal fun ThreadComposerBar(
                 enabled = state.hasSnapshot,
                 placeholder = {
                     Text(
-                        when {
+                        placeholder ?: when {
                             !state.hasSnapshot -> "Connect a host to message"
                             state.isOffline -> "Queue message for reconnect..."
                             else -> "Message GOAT 2 (@mention, /slash)"

@@ -204,7 +204,9 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
                 attachments = state.attachments,
                 composerSelection = state.selection ?: ComposerSelection(),
                 availableModels = state.availableModels,
-                hasSnapshot = state.selection != null,
+                // A draft has no thread feed to wait for: it takes typing while its models load (RN keeps the editor
+                // live); Send waits for a model through the send gate.
+                hasSnapshot = true,
             ),
             onDraftChange = { controller.setText(requestId, it) },
             onSend = { controller.send(requestId, project) },
@@ -216,6 +218,7 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
             onRemoveAttachment = { controller.removeAttachment(requestId, it) },
             sendAllowed = sendGate.allowed,
             sendBlockedReason = sendGate.reason,
+            placeholder = "Ask anything",
         )
     }
 
