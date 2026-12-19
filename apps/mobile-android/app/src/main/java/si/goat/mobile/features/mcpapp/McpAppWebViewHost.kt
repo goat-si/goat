@@ -39,6 +39,9 @@ internal class McpAppWebViewController {
     private var pageReady = false
     private val pendingScripts = ArrayDeque<String>()
 
+    /** Views whose renderer died: released with destroy() alone, since a dead renderer takes no other calls. */
+    private val goneRendererViews = java.util.Collections.newSetFromMap(java.util.WeakHashMap<WebView, Boolean>())
+
     fun attach(view: WebView) {
         synchronized(lock) {
             webView = view
@@ -62,13 +65,15 @@ internal class McpAppWebViewController {
         }
     }
 
-    fun detach(view: WebView) {
+    /** The renderer of [view] died: stop routing scripts to it and remember to destroy it when it is released. */
+    fun detachGoneRenderer(view: WebView) {
         synchronized(lock) {
             if (webView === view) {
                 webView = null
                 pageReady = false
                 pendingScripts.clear()
             }
+            goneRendererViews.add(view)
         }
     }
 
@@ -84,19 +89,29 @@ internal class McpAppWebViewController {
     }
 
     fun releaseView(view: WebView) {
-        val shouldDestroy = synchronized(lock) {
-            if (webView === view) {
+        val release = synchronized(lock) {
+            if (goneRendererViews.remove(view)) {
+                ReleaseKind.GONE_RENDERER
+            } else if (webView === view) {
                 webView = null
                 pageReady = false
                 pendingScripts.clear()
-                true
+                ReleaseKind.LIVE
             } else {
-                false
+                null
             }
         }
-        if (shouldDestroy) {
-            destroyWebView(view)
+        when (release) {
+            ReleaseKind.LIVE -> destroyWebView(view)
+            ReleaseKind.GONE_RENDERER -> onMainThread { runCatching { view.destroy() } }
+            null -> Unit
         }
+    }
+
+    private enum class ReleaseKind { LIVE, GONE_RENDERER }
+
+    private fun onMainThread(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post { block() }
     }
 
     private fun destroyWebView(view: WebView) {
@@ -295,7 +310,7 @@ internal fun McpAppWebViewHost(
                     ): Boolean {
                         relay.deactivate()
                         if (view != null) {
-                            controller.detach(view)
+                            controller.detachGoneRenderer(view)
                         }
                         latestOnRenderProcessGone.value()
                         return true
