@@ -47,15 +47,15 @@ public struct PullRequestOverviewContentView: View {
         return VStack(alignment: .leading, spacing: 0) {
             Button { isStackExpanded.toggle() } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "square.stack.3d.up").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.icon.color)
+                    Image(systemName: "square.stack.3d.up").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.icon.color).accessibilityHidden(true)
                     Text("Stack").font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
                     Spacer(minLength: 4)
                     Text("\(pos) of \(total)").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
-                    Image(systemName: isStackExpanded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
+                    Image(systemName: isStackExpanded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
                 }
                 .padding(GoatTokens.Layout.cardPadding).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).accessibilityLabel(PullRequestNumberFormatting.stackHeaderAccessibilityLabel(position: pos, total: total, isFresh: viewModel.isStackLoaded && viewModel.stackLoadError == nil && stack.isFresh))
 
             if isStackExpanded {
                 hairline
@@ -77,13 +77,13 @@ public struct PullRequestOverviewContentView: View {
                                     .padding(.horizontal, 8).padding(.vertical, 3).background(palette.groupedCard.color).clipShape(Capsule())
                             } else {
                                 Text(PullRequestNumberFormatting.stackLayerStatusLabel(state: layer.state, isDraft: layer.isDraft)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
-                                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
+                                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
                             }
                         }
                         .padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.vertical, 10)
                         .background(layer.isCurrent ? palette.rowSelected.color : Color.clear).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).disabled(layer.isCurrent)
+                    .buttonStyle(.plain).disabled(layer.isCurrent).accessibilityLabel(PullRequestNumberFormatting.stackLayerAccessibilityLabel(title: layer.title, headBranch: layer.headBranch, number: layer.number, position: index + 1, total: stack.layers.count, state: layer.state, isDraft: layer.isDraft, isCurrent: layer.isCurrent))
                 }
                 hairline
                 Text("Base: \(stack.baseBranch). Open a layer to review it or merge the stack through that layer.")
