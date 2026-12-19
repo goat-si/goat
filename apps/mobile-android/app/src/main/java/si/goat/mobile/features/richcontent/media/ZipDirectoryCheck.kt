@@ -296,7 +296,10 @@ fun checkZipDirectory(
 
         // Validate the local file header referenced by this central directory record.
         val lfhOffset = extra.localHeaderOffset
-        if (lfhOffset < 0L || lfhOffset + LFH_HEADER_SIZE > eocd.directoryOffset) {
+        // Subtract instead of adding: a ZIP64 offset near Long.MAX_VALUE would overflow lfhOffset + size.
+        if (lfhOffset < 0L || eocd.directoryOffset < LFH_HEADER_SIZE ||
+            lfhOffset > eocd.directoryOffset - LFH_HEADER_SIZE
+        ) {
             return ZipDirectoryCheckResult.Corrupt(R.string.files_zip_corrupt_default_reason)
         }
         val lfhBase = lfhOffset.toInt()

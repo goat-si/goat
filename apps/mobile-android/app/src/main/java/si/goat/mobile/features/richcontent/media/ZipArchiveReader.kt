@@ -183,8 +183,9 @@ fun readBoundedZipArchive(
     ratioFloor: Long = ARCHIVE_RATIO_FLOOR,
     xmlEntryMaxBytes: Long = ARCHIVE_XML_ENTRY_MAX_BYTES,
 ): ZipReadResult {
-    val cdEntries = when (
-        val dirCheck = checkZipDirectory(
+    // Hostile bytes: a bounds slip the checks missed ends as a corrupt archive, never a crash.
+    val dirCheck = try {
+        checkZipDirectory(
             bytes = bytes,
             maxArchiveBytes = maxArchiveBytes,
             maxEntryBytes = maxEntryBytes,
@@ -194,7 +195,12 @@ fun readBoundedZipArchive(
             ratioFloor = ratioFloor,
             xmlEntryMaxBytes = xmlEntryMaxBytes,
         )
-    ) {
+    } catch (_: IndexOutOfBoundsException) {
+        return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason, null)
+    } catch (_: ArithmeticException) {
+        return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason, null)
+    }
+    val cdEntries = when (dirCheck) {
         is ZipDirectoryCheckResult.Valid -> dirCheck.entries
         ZipDirectoryCheckResult.TooLarge -> return ZipReadResult.TooLarge
         is ZipDirectoryCheckResult.Corrupt -> {
