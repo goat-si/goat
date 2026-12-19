@@ -85,15 +85,18 @@ enum ScheduledTaskPresentation {
                 formatted = formatter.string(from: date)
             } else { formatted = time }
             var output = "\(days) at \(formatted)"
-            if let timeZone, let zone = TimeZone(identifier: timeZone) {
+            // RN scheduleTimeZoneLabel (scheduledTaskTimeZone.ts:10-21): UTC names come first, then the zone name at
+            // the next run; an unreadable run date or zone gives no label.
+            if let timeZone, ["Etc/UTC", "UTC", "GMT"].contains(timeZone) {
+                output += " UTC"
+            } else if let timeZone, let zone = TimeZone(identifier: timeZone) {
                 let reference = task.nextRunAt.flatMap(parseDate)
                 if task.nextRunAt == nil || reference != nil {
                     let formatter = DateFormatter()
                     formatter.locale = Locale(identifier: "en_US")
                     formatter.timeZone = zone
                     formatter.dateFormat = task.nextRunAt == nil ? "v" : "z"
-                    let label = ["Etc/UTC", "UTC", "GMT"].contains(timeZone) ? "UTC" : formatter.string(from: reference ?? Date())
-                    output += " \(label)"
+                    output += " \(formatter.string(from: reference ?? Date()))"
                 }
             }
             return output
