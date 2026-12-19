@@ -58,7 +58,7 @@ import si.goat.mobile.features.pullrequests.ui.PullRequestEmptyState
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.workspace.WorkspaceWindowLayout
+import si.goat.mobile.ui.adaptive.LocalAdaptiveWorkspace
 
 /**
  * Route entry for `GoatRoute.PullRequests` (RN `Stack.tsx:713-717`,
@@ -194,7 +194,8 @@ fun PullRequestsScreen(
             .fillMaxSize()
             .background(if (sidebar) GoatTheme.colors.navSurface else GoatTheme.colors.screen),
     ) {
-        val inSplitView = sidebar || WorkspaceWindowLayout.fromWidth(maxWidth).showsSplitDetailPane
+        // The adaptive root's own split decision (RN layout.usesSplitView); the old width-only layout is gone.
+        val inSplitView = sidebar || LocalAdaptiveWorkspace.current?.usesSplitView == true
 
         val openPullRequest: (EnvironmentPullRequestListEntry) -> Unit = { item ->
             keyboard?.hide()
