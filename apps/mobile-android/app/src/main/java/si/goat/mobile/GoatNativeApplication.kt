@@ -285,6 +285,7 @@ class GoatNativeApplication : Application() {
             cutoverState = cutoverMigrationState,
             underlyingProvider = {
                 val client = LiveGoatCoreClient(
+                    missingKeyText = { getString(R.string.host_pair_again, it) },
                     penChannel = channel,
                     bridge = bridgeFactory(),
                     secretStore = secretStore,
@@ -340,15 +341,15 @@ class GoatNativeApplication : Application() {
                 shellStorePath = shellStorePath,
                 penChannel = channel,
             )
-            var secretStoreStatus = "encrypted"
+            val secretStoreStatus = "encrypted"
             val secretStore = try {
                 AndroidEncryptedSecretStore.open(this)
             } catch (storeErr: Throwable) {
-                secretStoreStatus = "unavailable:${storeErr::class.java.name}:${storeErr.message}"
-                GoatCoreLog.w("EncryptedSecretStore open failed; using in-memory identity fallback", storeErr)
-                null
+                if (storeErr is kotlinx.coroutines.CancellationException) throw storeErr
+                throw si.goat.mobile.core.HostStorageFailure()
             }
             val client = LiveGoatCoreClient(
+                missingKeyText = { getString(R.string.host_pair_again, it) },
                 penChannel = channel,
                 bridge = bridge,
                 secretStore = secretStore,
@@ -362,6 +363,10 @@ class GoatNativeApplication : Application() {
             lastCoreStartupStatus = status
             GoatCoreLog.i(status)
             client
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            created.completeExceptionally(cancelled)
+            liveClientInitFuture.compareAndSet(created, null)
+            throw cancelled
         } catch (error: Throwable) {
             val status = "Active core client: UnboundGoatCoreClient " +
                 "(penChannel=${channel.wireName}, reason=${error::class.java.name}: ${error.message})"

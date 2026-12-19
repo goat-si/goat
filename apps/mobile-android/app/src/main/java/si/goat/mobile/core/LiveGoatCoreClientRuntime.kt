@@ -192,8 +192,14 @@ internal class LiveGoatCoreClientRuntime(
         if (previousPending != null && previousPending != socketId) {
             bridge.closePenSocket(previousPending, 1000, "superseded_pending")
         }
-        val fallbackRelays = runCatching { bridge.compiledRelays() }
-            .getOrDefault(penChannel.compiledDefaultRelays())
+        val fallbackRelays = try {
+            bridge.compiledRelays()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            pendingSockets.remove(host.environmentId, socketId)
+            throw cancelled
+        } catch (_: Exception) {
+            penChannel.compiledDefaultRelays()
+        }
         // Only the active machine drives the header; dialing another paired machine must not relabel it.
         val active = activeEnvironmentId
         if (active == null || active == host.environmentId) {

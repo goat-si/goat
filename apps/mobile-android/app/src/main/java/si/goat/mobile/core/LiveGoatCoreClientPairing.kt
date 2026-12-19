@@ -70,8 +70,8 @@ internal class LiveGoatCoreClientPairing(
     private val migratedIdentities = MigratedPhoneIdentities(bridge, secretStore)
 
     fun loadPersistedHosts(): List<PersistedPairedHost> {
-        val raw = secretStore?.getString(KEY_PAIRED_HOSTS) ?: return emptyList()
-        val parsed = runCatching {
+        val raw = hostStorage { secretStore?.getString(KEY_PAIRED_HOSTS) } ?: return emptyList()
+        val parsed = hostStorage {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
@@ -108,7 +108,7 @@ internal class LiveGoatCoreClientPairing(
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        }
         synchronized(lock) {
             hostsByEnvId.clear()
             parsed.forEach { hostsByEnvId[it.environmentId] = it }
@@ -121,26 +121,29 @@ internal class LiveGoatCoreClientPairing(
 
     /** The machine the person last chose (the RN hub after cutover), saved as `goat.native.active-host-id.v1`. */
     fun loadSavedActiveHostId(): String? =
-        secretStore?.getString(CutoverPairedMachineStore.KEY_ACTIVE_HOST_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        hostStorage { secretStore?.getString(CutoverPairedMachineStore.KEY_ACTIVE_HOST_ID) }?.trim()?.takeIf { it.isNotEmpty() }
 
     fun saveActiveHostId(environmentId: String) {
-        secretStore?.putString(CutoverPairedMachineStore.KEY_ACTIVE_HOST_ID, environmentId)
+        secretStore?.saveHostValue(CutoverPairedMachineStore.KEY_ACTIVE_HOST_ID, environmentId)
     }
 
     fun allHosts(): List<PersistedPairedHost> =
         synchronized(lock) { hostsByEnvId.values.toList() }
 
     fun removeHost(environmentId: String): Boolean {
-        val removed = synchronized(lock) { hostsByEnvId.remove(environmentId) != null }
-        if (removed) persistHostsLocked()
-        return removed
+        return synchronized(lock) {
+            if (!hostsByEnvId.containsKey(environmentId)) return false
+            persistHostsLocked(hostsByEnvId.filterKeys { it != environmentId }.values)
+            hostsByEnvId.remove(environmentId)
+            true
+        }
     }
 
     fun getOrCreatePhoneIdentity(): PenPhoneIdentityRecord {
         cachedIdentity?.let { return it }
-        val existingKey = secretStore?.getString(KEY_PHONE_NOISE_KEY)?.trim().orEmpty()
+        val existingKey = hostStorage { secretStore?.getString(KEY_PHONE_NOISE_KEY) }?.trim().orEmpty()
         if (existingKey.isNotEmpty()) {
-            val loaded = bridge.identityFromNoiseKey(existingKey)
+            val loaded = hostStorage { bridge.identityFromNoiseKey(existingKey) }
             synchronized(lock) {
                 cachedIdentity?.let { return it }
                 cachedIdentity = loaded
@@ -150,13 +153,9 @@ internal class LiveGoatCoreClientPairing(
         val created = bridge.newPenIdentity()
         synchronized(lock) {
             cachedIdentity?.let { return it }
+            if (created.noiseKeyB64.isBlank()) throw HostStorageFailure()
+            secretStore?.saveHostValue(KEY_PHONE_NOISE_KEY, created.noiseKeyB64)
             cachedIdentity = created
-        }
-        if (created.noiseKeyB64.isNotEmpty()) {
-            val persisted = secretStore?.putString(KEY_PHONE_NOISE_KEY, created.noiseKeyB64) ?: false
-            if (!persisted) {
-                GoatCoreLog.w("Phone Pen identity generated in memory only (secretStore unavailable or write failed); cached for session")
-            }
         }
         return created
     }
@@ -321,7 +320,7 @@ internal class LiveGoatCoreClientPairing(
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
-            GoatCoreLog.e("Unable to load phone Pen identity", error)
+            GoatCoreLog.e("Unable to load phone Pen identity")
             val msg = "Unable to load phone Pen identity (${error::class.simpleName})."
             onPairingState(PairingState.Failed(msg))
             return PenPairingOutcome.Failed(msg)
@@ -433,10 +432,10 @@ internal class LiveGoatCoreClientPairing(
                         if (!isAttemptCurrent(generation)) {
                             false
                         } else {
+                            persistHostsLocked((hostsByEnvId + (environmentId to host)).values)
                             hostsByEnvId[environmentId] = host
                             pairedInviteByNode[qr.nodeId] = qr.inviteSecretB64
                             lastPairedEnvironmentId = environmentId
-                            persistHostsLocked()
                             true
                         }
                     }
@@ -497,11 +496,10 @@ internal class LiveGoatCoreClientPairing(
      */
     fun phoneIdentityFor(host: PersistedPairedHost): PenPhoneIdentityRecord {
         val ref = host.phoneKeyRef ?: return getOrCreatePhoneIdentity()
-        return migratedIdentities.resolve(host.label, ref)
+        return migratedIdentities.resolve(ref)
     }
 
-    private fun persistHostsLocked() {
-        val snapshot = synchronized(lock) { hostsByEnvId.values.toList() }
+    private fun persistHostsLocked(snapshot: Collection<PersistedPairedHost>) {
         val arr = JSONArray()
         for (host in snapshot) {
             arr.put(
@@ -517,7 +515,7 @@ internal class LiveGoatCoreClientPairing(
                 },
             )
         }
-        secretStore?.putString(KEY_PAIRED_HOSTS, arr.toString())
+        secretStore?.saveHostValue(KEY_PAIRED_HOSTS, arr.toString())
     }
 
     private fun sanitizeDeviceName(raw: String?): String {
