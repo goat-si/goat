@@ -187,7 +187,8 @@ internal fun ThreadComposerBar(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onOpenModelPicker: () -> Unit,
-    onOpenAttachPicker: () -> Unit,
+    /** The legacy attach button; null hides it. A8 passes [attachButton] instead (pass-7 N8-506). */
+    onOpenAttachPicker: (() -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
     attachButton: (@Composable () -> Unit)? = null,
     attachmentsStrip: (@Composable () -> Unit)? = null,
@@ -249,7 +250,7 @@ internal fun ThreadComposerBar(
         ) {
             if (attachButton != null) {
                 attachButton()
-            } else {
+            } else if (onOpenAttachPicker != null) {
                 IconButton(
                     onClick = onOpenAttachPicker,
                     enabled = state.hasSnapshot && !state.isSending,

@@ -343,7 +343,6 @@ fun ThreadDetailScreen(
             onSend = viewModel::sendMessage,
             onStop = viewModel::stopRun,
             onOpenModelPicker = viewModel::openModelPicker,
-            onOpenAttachPicker = viewModel::openAttachPicker,
             onRemoveAttachment = viewModel::removeAttachment,
             attachButton = {
                 ComposerAttachmentMenuButton(
