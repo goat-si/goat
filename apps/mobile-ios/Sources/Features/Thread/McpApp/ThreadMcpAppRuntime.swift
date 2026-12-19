@@ -50,6 +50,12 @@ final class ThreadMcpAppRuntime: ObservableObject {
         do {
             let asset = try await client.mcpAppAssetURL(threadID: reference.sourceThreadID, environmentID: environmentID, attachmentID: reference.attachmentID)
             guard current == generation else { return }
+            // Only the demo client may hand over an inline document; a live asset must be plain http(s) (independent review P2-1).
+            let allowsInlineDocument = client is PreviewGoatCoreClient
+            guard ThreadMcpAppDocument.acceptsAsset(asset.url, allowsInlineDocument: allowsInlineDocument) else {
+                failLoad()
+                return
+            }
             let secret = LiveHtmlSecurityPolicy.generateBridgeSecret()
             let target = GoatMcpAppTarget(threadID: reference.sourceThreadID, itemID: reference.itemID, environmentID: environmentID)
             let bridge = ThreadMcpAppBridge(client: client, target: target, server: reference.server, conversationID: viewModel.threadID,
@@ -62,9 +68,13 @@ final class ThreadMcpAppRuntime: ObservableObject {
                     guard let viewModel else { throw ThreadMcpAppHostRefusal(message: "The conversation changed. Try again.") }
                     try await viewModel.queueMcpAppMessage(text)
                 }, open: openURL, share: share)
-            let options = bridge.options(sandbox: sandbox(), post: { [weak self] in self?.coordinator?.post($0) },
+            // Posts and size changes belong to this document only (independent review P2-2).
+            let options = bridge.options(sandbox: sandbox(), post: { [weak self] data in
+                    guard let self, self.generation == current else { return }
+                    self.coordinator?.post(data)
+                },
                 context: { [weak self] in self?.context ?? [:] }, sizeChanged: { [weak self] _, value in
-                    guard let self, let value else { return }
+                    guard let self, self.generation == current, let value else { return }
                     let height = CGFloat(ThreadMcpAppViewState.height(value))
                     self.height = height; LiveHtmlWebViewPoolCoordinator.shared.recordHeight(height, for: self.slotID)
                 }, teardown: { [weak self] in Task { await self?.requestedTeardown(generation: current) } })
@@ -73,6 +83,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
             // Every callback belongs to this document; a replaced web view's late callbacks are dropped (RN guards the current
             // host, `McpAppWebView.tsx:533-540`).
             coordinator = ThreadMcpAppWebCoordinator(asset: asset.url, secret: secret, generation: current,
+                allowsInlineDocument: allowsInlineDocument,
                 onMessage: { [weak self] data, _ in
                     guard let self, self.generation == current else { return }
                     self.host?.receive(data)
@@ -155,8 +166,10 @@ final class ThreadMcpAppRuntime: ObservableObject {
             guard current == generation, requestGeneration == toolCallGeneration else { return }
             let arguments = call.arguments.flatMap { try? JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed) }
             let result = call.result.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            guard let host else { return }
+            // Counted only when a host took it; `start()` reads the call again for the host it makes (independent review P2-7).
             if result != nil { receivedResult = true }
-            host?.setToolCall(arguments: arguments, result: result)
+            host.setToolCall(arguments: arguments, result: result)
         } catch { /* Producing output may be unavailable while the app is already usable. */ }
     }
 
@@ -243,7 +256,8 @@ final class ThreadMcpAppRuntime: ObservableObject {
     func stop(sendTeardown: Bool = true) {
         generation += 1; decline()
         if sendTeardown { host?.teardownWithoutWaiting() } else { host?.dispose() }
-        host = nil; coordinator = nil
+        // Never `.ready` without a document: a stopped view shows the loading state until it starts again (independent review P2-3).
+        host = nil; coordinator = nil; loaded = false; status = .loading
     }
 }
 #endif

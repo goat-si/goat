@@ -10,6 +10,8 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     let asset: URL
     let secret: String
     let generation: Int
+    /// Only the demo client may load an inline `data:` document.
+    let allowsInlineDocument: Bool
     var onMessage: (Data, Bool) -> Void
     var onNavigated: () -> Void
     var onTerminated: () -> Void
@@ -18,24 +20,32 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     var onRejected: (Any, ThreadMcpAppHost.Rejection) -> Void
     private(set) var webView: WKWebView?
 
-    init(asset: URL, secret: String, generation: Int, onMessage: @escaping (Data, Bool) -> Void,
+    init(asset: URL, secret: String, generation: Int, allowsInlineDocument: Bool = false, onMessage: @escaping (Data, Bool) -> Void,
          onNavigated: @escaping () -> Void, onTerminated: @escaping () -> Void, onLoaded: @escaping () -> Void = {},
          onFailed: @escaping () -> Void = {}, onRejected: @escaping (Any, ThreadMcpAppHost.Rejection) -> Void = { _, _ in }) {
-        self.asset = asset; self.secret = secret; self.generation = generation
+        self.asset = asset; self.secret = secret; self.generation = generation; self.allowsInlineDocument = allowsInlineDocument
         self.onMessage = onMessage; self.onNavigated = onNavigated; self.onTerminated = onTerminated
         self.onLoaded = onLoaded; self.onFailed = onFailed; self.onRejected = onRejected
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard Self.acceptsSender(name: message.name, frameURL: message.frameInfo.request.url,
+                                 sameWebView: message.webView != nil && message.webView === webView) else { return }
         receive(body: message.body, isMainFrame: message.frameInfo.isMainFrame)
+    }
+
+    /// Only this relay's handler, from this document's own web view and its blank outer page (independent review P2-2).
+    static func acceptsSender(name: String, frameURL: URL?, sameWebView: Bool) -> Bool {
+        name == "mcpRelay" && sameWebView && frameURL?.absoluteString == "about:blank"
     }
 
     /// The isolated relay's envelope: only from the outer document, with this document's secret and generation.
     func receive(body: Any, isMainFrame: Bool) {
-        guard isMainFrame, let body = body as? [String: Any], body["secret"] as? String == secret,
-              body["generation"] as? Int == generation, body["source"] as? Bool == true else { return }
-        if body["navigated"] as? Bool == true { onNavigated(); return }
-        if body["loaded"] as? Bool == true { onLoaded(); return }
+        guard isMainFrame, let body = body as? [String: Any], ThreadMcpAppDocument.hasSecret(body["secret"], secret),
+              ThreadMcpAppDocument.isGeneration(body["generation"], generation),
+              ThreadMcpAppDocument.isTrue(body["source"]) else { return }
+        if ThreadMcpAppDocument.isTrue(body["navigated"]) { onNavigated(); return }
+        if ThreadMcpAppDocument.isTrue(body["loaded"]) { onLoaded(); return }
         if let rejected = body["rejected"] as? String {
             guard let id = ThreadMcpAppHost.requestID(body["id"]) else { return }
             switch rejected {
@@ -46,12 +56,13 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             return
         }
         guard let data = ThreadMcpAppDocument.accept(body, secret: secret, generation: generation) else { return }
-        onMessage(data, body["active"] as? Bool == true)
+        onMessage(data, ThreadMcpAppDocument.isTrue(body["active"]))
     }
 
     /// The outer blank document in the main frame, the exact minted asset in the app's frame; nothing else.
     func allowsNavigation(to url: URL, mainFrame: Bool, newWindow: Bool, download: Bool) -> Bool {
-        guard !newWindow, !download, ThreadMcpAppDocument.allowsNavigation(url, asset: asset) else { return false }
+        guard !newWindow, !download,
+              ThreadMcpAppDocument.allowsNavigation(url, asset: asset, allowsInlineDocument: allowsInlineDocument) else { return false }
         return !mainFrame || url.absoluteString == "about:blank"
     }
 
@@ -112,6 +123,11 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         config.websiteDataStore = .nonPersistent()
         // No pop-up windows from script (RN `javaScriptCanOpenWindowsAutomatically={false}`, McpAppWebView.tsx:750).
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        // Media plays inline and only after a tap (RN `allowsInlineMediaPlayback`, `mediaPlaybackRequiresUserAction`).
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        #if os(iOS)
+        config.allowsInlineMediaPlayback = true
+        #endif
         let controller = config.userContentController
         controller.add(WeakScriptMessageHandler(target: self), contentWorld: .defaultClient, name: "mcpRelay")
         controller.addUserScript(WKUserScript(source: ThreadMcpAppDocument.relay(secret: secret, generation: generation, asset: asset),
@@ -120,8 +136,14 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         // A long-press preview loads and opens the link outside the navigation policy, the CSP and the link confirmation
         // (independent review P0; react-native-webview keeps `allowsLinkPreview` false by default).
         view.allowsLinkPreview = false
+        #if canImport(UIKit)
+        // No white flash in Dark before the app paints (RN `backgroundColor: "transparent"`).
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        #endif
         view.navigationDelegate = self; view.uiDelegate = self; webView = view
-        view.loadHTMLString(ThreadMcpAppDocument.html(asset: asset), baseURL: nil)
+        view.loadHTMLString(ThreadMcpAppDocument.html(), baseURL: nil)
         return view
     }
 }
