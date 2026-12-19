@@ -10,7 +10,7 @@ extension PreviewGoatCoreClient {
     public func loadThreadChrome(threadID: String) async throws -> ThreadChromeSnapshot {
         try checkForcedError()
         let (projectId, liveStatus): (String?, ThreadGitStatusSnapshot?) = lock.withLock {
-            let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values)
+            let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values) + agentChildren.all
             let resolvedProjectID = allThreads.first(where: { $0.id == threadID })?.projectID
             let nonEmptyProjectID = resolvedProjectID.flatMap { $0.isEmpty ? nil : $0 }
             return (nonEmptyProjectID, reviewAndGit.statusByThread[threadID])
