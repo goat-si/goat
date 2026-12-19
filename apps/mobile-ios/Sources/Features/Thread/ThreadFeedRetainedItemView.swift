@@ -17,6 +17,8 @@ public extension EnvironmentValues {
 /// A render or an app draws only when its attachment URL resolves; the item still holds its place in the turn.
 struct ThreadFeedRetainedItemView: View {
     @Environment(\.threadFeedAttachmentURL) private var attachmentURL
+    @Environment(\.threadMcpAppContext) private var mcpContext
+    @Environment(\.openURL) private var openURL
     let item: ThreadFeedRetainedItem
 
     var body: some View {
@@ -34,11 +36,19 @@ struct ThreadFeedRetainedItemView: View {
                 )
                 .padding(.bottom, 4)
             }
-        case .mcpApp(let attachmentID, let title, _):
-            if let url = attachmentURL?(attachmentID) {
-                LiveHtmlWebView(sourceURL: url, mode: .mcpApp, title: title, slotID: item.id)
-                    .padding(.bottom, 4)
+        case .mcpApp(_, _, let reference):
+            #if canImport(WebKit)
+            if let reference, let context = mcpContext {
+                ThreadMcpAppView(client: context.client, viewModel: context.viewModel, machine: context.machine,
+                                 reference: reference, itemID: item.id, openURL: { url in
+                    await withCheckedContinuation { continuation in
+                        openURL(url) { continuation.resume(returning: $0) }
+                    }
+                })
+                .id("\(context.viewModel.loadTaskKey):\(reference.sourceThreadID):\(reference.itemID):\(reference.attachmentID)")
+                .padding(.bottom, 4)
             }
+            #endif
         }
     }
 }

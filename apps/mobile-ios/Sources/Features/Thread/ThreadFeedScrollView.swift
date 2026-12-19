@@ -181,6 +181,11 @@ public struct ThreadFeedScrollView: View {
         .environment(\.threadWorkspaceMediaLoader, ThreadFeedNavigation.workspaceMediaLoader(client: viewModel.client, threadID: viewModel.threadID))
         // Media and file-link menus resolve relative paths against the thread's root (#6617 review P2).
         .environment(\.threadWorkspaceRoot, detail.workspaceRoot)
+        .environment(\.threadMcpAppContext, (viewModel.client as? any GoatCoreMcpAppClient).map { client in
+            ThreadMcpAppFeedContext(client: client, viewModel: viewModel,
+                                    machine: viewModel.machineID.map { GoatMcpAppMachine(nodeID: $0, name: detail.summary.machineName) })
+        })
+        .environment(\.threadMcpAppFeed, detail.feed)
         // Use template puts RN's prompt in the draft (ThreadDetailScreen.tsx:1372-1381); focusing the composer needs a
         // composer-lane hook.
         .environment(\.threadUseArtifactTemplate, { [viewModel] template in
