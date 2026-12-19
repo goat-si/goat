@@ -389,4 +389,7 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="goat_bot_routine_delete_title">Routine löschen?</string>
+    <string name="goat_bot_routine_delete_failed">Diese Routine konnte nicht gelöscht werden: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Erneuere das Signaturgeheimnis unter „Bearbeiten“.</string>
 </resources>

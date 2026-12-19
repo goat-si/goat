@@ -104,6 +104,7 @@ extension GoatBotFullViewModel {
                 self.machineLabel = home.machineLabel
                 self.routines = goatBotSortedRoutines(home.routines)
                 self.channels = home.channels
+                self.routineEdit.access = home.routineAccess
                 self.homePhase = .loaded
             } catch {
                 guard captured == self.homeGeneration, !(error is CancellationError), !Task.isCancelled else { return }
