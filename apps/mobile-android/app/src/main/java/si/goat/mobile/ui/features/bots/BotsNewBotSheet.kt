@@ -62,6 +62,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
     var avatar by remember { mutableStateOf("squircle") }
     var color by remember(environmentId) { mutableStateOf<String?>(null) }
     var imageUrl by remember(environmentId) { mutableStateOf<String?>(null) }
+    var crop by remember(environmentId) { mutableStateOf("circle") }
     var modelId by remember(environmentId) { mutableStateOf<String?>(null) }
     var avatarTab by remember(environmentId) { mutableStateOf("face") }
     var profileBusy by remember(environmentId) { mutableStateOf(false) }
@@ -77,7 +78,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = onClose, enabled = !effectiveBusy) { Text(stringResource(R.string.bot_roster_cancel)) }
                 Text(stringResource(R.string.bot_roster_new), Modifier.padding(top = 12.dp).semantics { heading() }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = { if (!effectiveBusy && canSubmit) { if (name.isBlank()) nameChecked = true else if (onCreateProfile != null) onCreateProfile(BotCreationProfile(name.trim(), purpose, avatar, color, imageUrl, modelId)) else onCreate(name.trim(), purpose, avatar) } }, enabled = !effectiveBusy && canSubmit,
+                TextButton(onClick = { if (!effectiveBusy && canSubmit) { if (name.isBlank()) nameChecked = true else if (onCreateProfile != null) onCreateProfile(BotCreationProfile(name.trim(), purpose, avatar, color, imageUrl, modelId, if (imageUrl == null) null else crop)) else onCreate(name.trim(), purpose, avatar) } }, enabled = !effectiveBusy && canSubmit,
                     modifier = Modifier.semantics { if (!canSubmit && unavailableReason != null) stateDescription = unavailableReason }) { Text(if (busy) stringResource(R.string.bot_roster_creating) else stringResource(R.string.bot_roster_create)) }
             }
             if (!effectiveBusy && !canSubmit && unavailableReason != null) Text(unavailableReason, modifier = Modifier.clearAndSetSemantics { }, color = GoatTheme.colors.foregroundMuted)
@@ -98,7 +99,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
             Text(stringResource(R.string.bot_roster_avatar), Modifier.padding(top = 12.dp))
             val colors = GoatTheme.colors
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                BotRosterAvatar(BotRosterEntry("preview", name, avatar = avatar, avatarColor = color, avatarImageUrl = imageUrl), 80.dp, false, false, service, environmentId)
+                BotRosterAvatar(BotRosterEntry("preview", name, avatar = avatar, avatarColor = color, avatarImageUrl = imageUrl, avatarCrop = crop), 80.dp, false, false, service, environmentId)
             }
             if (service != null && environmentId != null) {
                 BotsAvatarTabs(service.botCreationCapabilities(environmentId), avatarTab, !effectiveBusy) { avatarTab = it }
@@ -120,8 +121,8 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
             }
             if (service != null && environmentId != null) {
                 key(environmentId) {
-                    BotsNewBotOptions(service, environmentId, busy, avatarTab, name, mainName, color, imageUrl, modelId,
-                        onColor = { color = it }, onImage = { imageUrl = it }, onModel = { modelId = it },
+                    BotsNewBotOptions(service, environmentId, busy, avatarTab, name, mainName, color, imageUrl, modelId, crop,
+                        onColor = { color = it }, onImage = { imageUrl = it }, onModel = { modelId = it }, onCrop = { crop = it },
                         onPending = { profileBusy = it })
                 }
             }

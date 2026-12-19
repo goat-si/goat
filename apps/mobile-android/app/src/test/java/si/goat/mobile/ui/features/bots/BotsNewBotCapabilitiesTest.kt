@@ -75,7 +75,7 @@ class BotsNewBotCapabilitiesTest {
         val environment = client.botRoster.value.environmentId!!
         val image = client.generateBotAvatar(environment, "A friendly robot")
         val model = client.botCreationModels(environment).first()
-        val profile = BotCreationProfile("Visual helper", "Help", "bean", "#B4644A", image, model.id)
+        val profile = BotCreationProfile("Visual helper", "Help", "bean", "#B4644A", image, model.id, "rounded")
         val result = client.createBotWithProfile(environment, profile, "preview-profile-test")
         assertTrue(result is CoreValueResult.Success)
         val created = (result as CoreValueResult.Success).value
@@ -83,6 +83,7 @@ class BotsNewBotCapabilitiesTest {
         val bot = client.botRoster.value.entries.first { it.name == "Visual helper" }
         assertEquals("#B4644A", bot.avatarColor)
         assertEquals(image, bot.avatarImageUrl)
+        assertEquals("rounded", bot.avatarCrop)
         assertNotNull(client.botAvatarImage(environment, image))
     }
 }

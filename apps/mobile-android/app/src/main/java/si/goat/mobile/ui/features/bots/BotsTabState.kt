@@ -130,12 +130,12 @@ internal class BotsTabState(
         val routeAtTap = navigationRevision
         val selectionAtTap = selectionRevision
         val sheetAtTap = sheetRevision
-        val payload = listOf(environment, profile.name, profile.purpose, profile.avatar, profile.color, profile.avatarImageUrl, profile.modelId)
+        val payload = listOf(environment, profile.name, profile.purpose, profile.avatar, profile.color, profile.avatarImageUrl, profile.modelId, profile.avatarCrop)
         val requestId = lastCreate?.takeIf { it.first == payload }?.second ?: java.util.UUID.randomUUID().toString()
         lastCreate = payload to requestId
         scope.launch {
             try {
-            val created = if (profile.color == null && profile.avatarImageUrl == null && profile.modelId == null)
+            val created = if (profile.color == null && profile.avatarImageUrl == null && profile.modelId == null && profile.avatarCrop == null)
                 service.createBot(environment, profile.name, profile.purpose, profile.avatar, requestId)
             else service.createBotWithProfile(environment, profile, requestId)
             when (val result = created) {

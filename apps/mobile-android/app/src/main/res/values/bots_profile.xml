@@ -11,4 +11,8 @@
     <string name="bot_profile_color_goat">Goat</string>
     <string name="bot_profile_color_dusk">Dusk</string>
     <string name="bot_profile_color_heather">Heather</string>
+    <string name="bot_profile_frame">Frame</string>
+    <string name="bot_profile_circle">Circle</string>
+    <string name="bot_profile_rounded">Rounded</string>
+    <string name="bot_profile_square">Square</string>
 </resources>

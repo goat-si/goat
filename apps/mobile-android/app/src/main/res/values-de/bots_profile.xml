@@ -32,4 +32,8 @@
     <string name="bot_profile_color_dusk">Dämmerung</string>
     <string name="bot_profile_color_heather">Heide</string>
     <string name="bot_profile_image_unavailable">Bild nicht verfügbar</string>
+    <string name="bot_profile_frame">Rahmen</string>
+    <string name="bot_profile_circle">Kreis</string>
+    <string name="bot_profile_rounded">Abgerundet</string>
+    <string name="bot_profile_square">Quadrat</string>
 </resources>

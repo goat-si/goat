@@ -32,4 +32,8 @@
     <string name="bot_profile_color_dusk">Crépuscule</string>
     <string name="bot_profile_color_heather">Bruyère</string>
     <string name="bot_profile_image_unavailable">Image non disponible</string>
+    <string name="bot_profile_frame">Cadre</string>
+    <string name="bot_profile_circle">Cercle</string>
+    <string name="bot_profile_rounded">Arrondi</string>
+    <string name="bot_profile_square">Carré</string>
 </resources>

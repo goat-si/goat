@@ -32,4 +32,8 @@
     <string name="bot_profile_color_dusk">황혼</string>
     <string name="bot_profile_color_heather">헤더</string>
     <string name="bot_profile_image_unavailable">이미지를 사용할 수 없어요</string>
+    <string name="bot_profile_frame">프레임</string>
+    <string name="bot_profile_circle">원형</string>
+    <string name="bot_profile_rounded">둥근 사각형</string>
+    <string name="bot_profile_square">사각형</string>
 </resources>

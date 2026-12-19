@@ -11,6 +11,7 @@ data class BotRosterEntry(
     val avatar: String = "",
     val avatarColor: String? = null,
     val avatarImageUrl: String? = null,
+    val avatarCrop: String? = null,
     val hasSession: Boolean = false,
     val sessionArchived: Boolean = false,
     val sessionDeleted: Boolean = false,
@@ -58,7 +59,7 @@ data class BotCreationCapabilities(
 data class BotCreationModel(val id: String, val label: String)
 data class BotCreationProfile(
     val name: String, val purpose: String, val avatar: String,
-    val color: String? = null, val avatarImageUrl: String? = null, val modelId: String? = null,
+    val color: String? = null, val avatarImageUrl: String? = null, val modelId: String? = null, val avatarCrop: String? = null,
 )
 
 interface GoatBotRosterClient {
@@ -68,7 +69,7 @@ interface GoatBotRosterClient {
     suspend fun uploadBotAvatar(environmentId: String, bytes: ByteArray, mimeType: String): String = throw UnsupportedOperationException("Avatar upload unavailable")
     suspend fun botAvatarImage(environmentId: String, url: String): ByteArray = throw UnsupportedOperationException("Avatar image unavailable")
     suspend fun createBotWithProfile(environmentId: String, profile: BotCreationProfile, requestId: String): CoreValueResult<BotCreationResult> {
-        if (profile.color != null || profile.avatarImageUrl != null || profile.modelId != null) throw UnsupportedOperationException("Bot profile options unavailable")
+        if (profile.color != null || profile.avatarImageUrl != null || profile.modelId != null || profile.avatarCrop != null) throw UnsupportedOperationException("Bot profile options unavailable")
         return createBot(environmentId, profile.name, profile.purpose, profile.avatar, requestId)
     }
 

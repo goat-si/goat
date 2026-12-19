@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -65,7 +66,7 @@ internal fun BotRosterAvatar(bot: BotRosterEntry, size: Dp, needsYou: Boolean, w
     if (photo != null) {
         Box(Modifier.size(size), contentAlignment = Alignment.Center) {
             Image(bitmap = requireNotNull(photo).asImageBitmap(), contentDescription = null,
-                modifier = Modifier.size(size).clip(CircleShape).testTag("bot-avatar-image"), contentScale = ContentScale.Crop)
+                modifier = Modifier.size(size).clip(when (bot.avatarCrop) { "square" -> RoundedCornerShape(maxOf(2.dp, size * .08f)); "rounded" -> RoundedCornerShape(maxOf(4.dp, size * .24f)); else -> CircleShape }).testTag("bot-avatar-image"), contentScale = ContentScale.Crop)
             if (needsYou) {
                 val dot = if (size.value >= 66) 12.dp else 10.dp
                 Box(Modifier.align(Alignment.TopEnd).offset(x = 2.dp, y = (-2).dp).size(dot).clip(CircleShape).background(GoatTheme.colors.screen), contentAlignment = Alignment.Center) {

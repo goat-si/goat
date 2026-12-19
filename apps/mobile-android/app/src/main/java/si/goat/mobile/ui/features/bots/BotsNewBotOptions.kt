@@ -45,7 +45,7 @@ internal fun BotsAvatarTabs(caps: BotCreationCapabilities, activeTab: String, en
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String, busy: Boolean, tab: String, name: String, mainName: String,
-    color: String?, image: String?, model: String?, onColor: (String?) -> Unit, onImage: (String?) -> Unit, onModel: (String?) -> Unit, onPending: (Boolean) -> Unit) {
+    color: String?, image: String?, model: String?, crop: String, onColor: (String?) -> Unit, onImage: (String?) -> Unit, onModel: (String?) -> Unit, onCrop: (String) -> Unit, onPending: (Boolean) -> Unit) {
     val caps = service.botCreationCapabilities(environment)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -87,7 +87,7 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
         GoatRosterTextInput(value = prompt, onValueChange = { prompt = it }, enabled = !busy && !pending,
             label = stringResource(R.string.bot_profile_describe), placeholder = stringResource(R.string.bot_profile_describe_hint))
         candidate?.let { preview ->
-            BotRosterAvatar(BotRosterEntry("candidate", "", avatarImageUrl = preview), 96.dp, false, false, service, environment)
+            BotRosterAvatar(BotRosterEntry("candidate", "", avatarImageUrl = preview, avatarCrop = crop), 96.dp, false, false, service, environment)
             Row {
                 TextButton(onClick = { onImage(preview); candidate = null }, enabled = !busy && !pending) { Text(stringResource(R.string.bot_profile_apply)) }
                 TextButton(onClick = { candidate = null }, enabled = !busy && !pending) { Text(stringResource(R.string.bot_profile_discard)) }
@@ -103,7 +103,16 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
             }
         }, enabled = !busy && !pending) { Text(stringResource(if (candidate == null) R.string.bot_profile_generate else R.string.bot_profile_regenerate)) }
     }
-    if (tab == "upload" && caps.uploadAvatar) TextButton(onClick = { picker.launch("image/*") }, enabled = !busy && !pending) { Text(stringResource(R.string.bot_profile_choose_image)) }
+    if (tab == "upload" && caps.uploadAvatar) {
+        TextButton(onClick = { picker.launch("image/*") }, enabled = !busy && !pending) { Text(stringResource(R.string.bot_profile_choose_image)) }
+        if (image != null) {
+            Text(stringResource(R.string.bot_profile_frame))
+            Row { listOf("circle" to R.string.bot_profile_circle, "rounded" to R.string.bot_profile_rounded, "square" to R.string.bot_profile_square).forEach { (value, label) ->
+                TextButton(onClick = { onCrop(value) }, enabled = !busy && !pending,
+                    modifier = Modifier.semantics { selected = crop == value }) { Text(stringResource(label)) }
+            } }
+        }
+    }
     error?.let { Text(it) }
     if (caps.models) {
         Text(stringResource(R.string.bot_profile_model))

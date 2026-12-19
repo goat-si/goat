@@ -57,11 +57,13 @@ class BotsNewBotOptionsTest {
             ui.click("Apply as bot face"); Snapshot.sendApplyNotifications(); frames()
             ui.click("Upload"); Snapshot.sendApplyNotifications(); frames()
             ui.assertShows("Choose image")
+            ui.click("Square"); Snapshot.sendApplyNotifications(); frames()
             ui.click("Create")
             val profile = captured()
             assertNotNull(profile)
             assertEquals("#B4644A", profile!!.color)
             assertEquals("preview-sonnet", profile.modelId)
+            assertEquals("square", profile.avatarCrop)
             assertTrue(profile.avatarImageUrl!!.startsWith("preview-avatar:"))
         }
     }

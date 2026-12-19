@@ -48,7 +48,7 @@ class PreviewGoatCoreClient private constructor(
                 threadStore.observeThread(result.value.sessionThreadId).value?.let { threadStore.putThread(it.threadId, it.copy(modelLabel = label)) }
             }
             fun update(roster: BotRosterSnapshot) = roster.copy(entries = roster.entries.map {
-                if (it.id == result.value.id) it.copy(avatarColor = profile.color, avatarImageUrl = profile.avatarImageUrl) else it
+                if (it.id == result.value.id) it.copy(avatarColor = profile.color, avatarImageUrl = profile.avatarImageUrl, avatarCrop = profile.avatarCrop) else it
             })
             if (_botRoster.value.environmentId == environmentId) _botRoster.update(::update)
             else previewRosters[environmentId]?.let { previewRosters[environmentId] = update(it) }

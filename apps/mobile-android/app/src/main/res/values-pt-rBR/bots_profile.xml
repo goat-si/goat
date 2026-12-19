@@ -32,4 +32,8 @@
     <string name="bot_profile_color_dusk">Crepúsculo</string>
     <string name="bot_profile_color_heather">Urze</string>
     <string name="bot_profile_image_unavailable">Imagem indisponível</string>
+    <string name="bot_profile_frame">Moldura</string>
+    <string name="bot_profile_circle">Círculo</string>
+    <string name="bot_profile_rounded">Arredondado</string>
+    <string name="bot_profile_square">Quadrado</string>
 </resources>

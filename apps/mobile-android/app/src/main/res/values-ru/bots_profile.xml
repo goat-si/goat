@@ -32,4 +32,8 @@
     <string name="bot_profile_color_dusk">Сумерки</string>
     <string name="bot_profile_color_heather">Вереск</string>
     <string name="bot_profile_image_unavailable">Изображение недоступно</string>
+    <string name="bot_profile_frame">Рамка</string>
+    <string name="bot_profile_circle">Круг</string>
+    <string name="bot_profile_rounded">Скруглённый</string>
+    <string name="bot_profile_square">Квадрат</string>
 </resources>
