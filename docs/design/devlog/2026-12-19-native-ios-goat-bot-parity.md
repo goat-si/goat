@@ -180,3 +180,9 @@ settings:write grant, `scheduledTasks.upsert` (`create_scheduled_task` / `update
 
 Not ported: RN shows the check-in form on older non-GOAT 2 hosts (`entry.checkInForm`). The native app only pairs GOAT 2
 hosts, so that branch has no native case.
+
+Review round 1 (codex gpt-6.1-terra xhigh) at 4f19d9d10f, FAIL:
+- P1, the shipping client has no routine calls: rebutted. The coordinator ruled that a client without the calls shows today's read-only rows, and the live client reports no `mobileRoutineCrud`, so none of this UI shows on it.
+- P1, Edit and the rotate-from-Edit note lead to Settings > Scheduled tasks, which is still read-only (#6739): raised with the coordinator. RN's page there has create, edit, delete and rotation (R16-12, R16-13, R16-14, Settings lane). Edit follows the coordinator's `canOpen` rule and shows only on a host that reports the flag, which today is the Preview demo.
+- P2, a list read started before a delete brought the row back: fixed. The view model remembers routines deleted since the read started and leaves them out of its result (`testAReloadStartedBeforeADeleteDoesNotRestoreTheRow`, red before the fix).
+- P2, the new form strings are English literals: the rest of the GOAT Bot screen is too. Only the three keys the coordinator named are in the catalogs.
