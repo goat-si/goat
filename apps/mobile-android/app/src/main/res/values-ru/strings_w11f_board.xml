@@ -51,4 +51,8 @@
     <string name="w11f_board_handoff_details">Подробности передачи</string>
     <string name="w11f_board_open_thread">Открыть ветку</string>
     <string name="w11f_board_back">Назад</string>
+    <string name="w11f_board_manage_live_work">Управление текущей работой</string>
+    <string name="w11f_board_stop">Стоп</string>
+    <string name="w11f_board_force_stop">Принудительно остановить</string>
+    <string name="w11f_board_dismiss">Скрыть</string>
 </resources>
