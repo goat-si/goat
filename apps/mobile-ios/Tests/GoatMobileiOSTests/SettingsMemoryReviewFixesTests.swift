@@ -128,4 +128,54 @@ struct SettingsMemoryReviewFixesTests {
         #expect(vm.selectedFile?.currentFacts == ["Notes fact"])
         #expect(loadCalls == ["USER.md", "USER.md", "NOTES.md"])
     }
+
+    /// P1-3: SettingsMemoryRouteScreen.tsx:345-368 publishes the first memory snapshot independently
+    /// of dream providers and the settings stream; a silent settings stream must still show the memory.
+    @Test func silentSettingsStreamStillPublishesFirstMemorySnapshot() async throws {
+        let client = ControlledMemoryTestClient()
+        client.silentSettingsStream = true
+        client.stallDreamProviders = true
+        let machine = SettingsMachineRecord(id: "goat2-env", label: "Studio", status: .online)
+        client.accessSnapshotOverride[machine.id] = GoatCoreLegacyMemoryAccessSnapshot(
+            authenticated: true, permissions: ["memory:read", "memory:write"], proxiedByHub: false, isGoat2Pen: true
+        )
+        let route = SettingsMemoryRouteViewModel(params: ["environmentId": machine.id], machines: [machine], client: client)
+        defer { route.stop() }
+
+        var loadFinished = false
+        let loadTask = Task { @MainActor in
+            await route.load()
+            loadFinished = true
+        }
+        let loadDeadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+        // discipline-allow: test-fixed-sleep Bounds in-process hang check on a silent settings stream; no child process.
+        while !loadFinished && ContinuousClock.now < loadDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let completed = loadFinished
+        loadTask.cancel()
+
+        #expect(completed, "load() must not block waiting for a silent settings stream or slow dream providers")
+        #expect(route.state == .connected)
+        #expect(route.showsTabs == true)
+        #expect(route.v2.snapshot != nil)
+        #expect(route.v2.snapshot?.files.first?.path == "USER.md")
+        #expect(route.v2.settingsAccess.unavailableReason == "Loading memory settings from Studio…")
+
+        // When settings later emit, Configure becomes writable without blocking the earlier snapshot.
+        client.emitSettings(GoatCoreMemorySettingsState(
+            state: "writable",
+            settings: GoatCoreMemorySettings(
+                memoryEnabled: true, episodicRetention: "30d", dreamEnabled: true,
+                dreamRequireL1Approval: false, dreamAuthorizedProviders: ["codex"]
+            )
+        ))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        // discipline-allow: test-fixed-sleep Bounded polling of an in-process stream; no child process is started.
+        while route.v2.settingsAccess.unavailableReason != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(route.v2.settingsAccess.unavailableReason == nil)
+        #expect(route.v2.retention == "30d")
+    }
 }
