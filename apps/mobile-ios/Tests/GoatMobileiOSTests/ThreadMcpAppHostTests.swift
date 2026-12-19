@@ -273,6 +273,15 @@ final class ThreadMcpAppHostTests: XCTestCase {
         XCTAssertEqual(harness.teardownRequests, 1)
     }
 
+    /// Independent review P1-5 on #6703: an app that floods `request-teardown` gets one teardown, not one task per message.
+    func testATeardownRequestFloodAsksTheScreenOnce() {
+        let harness = Harness()
+        let host = makeHost(harness)
+        initialize(host)
+        for _ in 0..<500 { send(host, ["jsonrpc": "2.0", "method": "ui/notifications/request-teardown"]) }
+        XCTAssertEqual(harness.teardownRequests, 1)
+    }
+
     /// C4 review P2: a finished request leaves nothing behind in the host (RN keeps no completed requests, host.ts:204-220).
     func testAFinishedRequestIsNotRetained() async {
         let harness = Harness()

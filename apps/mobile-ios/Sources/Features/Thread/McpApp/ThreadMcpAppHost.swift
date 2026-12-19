@@ -65,6 +65,8 @@ final class ThreadMcpAppHost {
     /// The teardown request in flight; every caller of `teardown()` waits for the same one.
     private var teardownID: String?
     private var teardownWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The app already asked to go away; later requests are ignored, so a flood of them costs nothing.
+    private var teardownRequested = false
     /// The answer tasks still running, by token; each removes itself when it answers.
     private var requestTasks: [Int: Task<Void, Never>] = [:]
     private var nextRequestToken = 0
@@ -185,6 +187,8 @@ final class ThreadMcpAppHost {
             let height = (params["height"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.doubleValue }
             if width != nil || height != nil { options.onSizeChanged(width, height) }
         case "ui/notifications/request-teardown":
+            guard !teardownRequested else { return }
+            teardownRequested = true
             options.onRequestTeardown()
         default:
             break
