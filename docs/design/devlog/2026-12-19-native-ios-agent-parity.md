@@ -85,3 +85,15 @@ for agents and background work (`LiveGoatCoreClient` from #6568 does not impleme
   by the Live Surfaces lane's design. (4) A background Stop interrupts the demo's working agents in the open list.
 
 NOT RUN: iPad; live host; the band move (waits on #6702).
+
+## Band reserve, menu lift and pass 16 (branch goat2_nt_ios_s6m_band)
+
+- P16N-03: a failed workflow member's error uses the failed tone, rose, on one line (RN `ThreadWorkflowGroup.tsx:270-274`).
+- P16N-02: the column keeps the band's coverage above a pending card (`pendingTopReserve`, #6702), so with the keyboard
+  up the band sits at the card's top edge below the header. An open find bar adds its own height, so it and the band
+  never overlap. An open '@' or '/' menu lifts the band by its height plus 8 pt (RN `composerPopoverLift`,
+  `ThreadDetailScreen.tsx:1180-1197`); the menus publish their height (`ComposerPopoverHeightKey`).
+- Find field: VoiceOver reaches the find bar's controls over the feed. Phone Use's `observe()` leaves the bar out when
+  feed rows lie behind it and lists it otherwise, as with the Git toast (backlog P2).
+
+NOT RUN: iPad; live host.
