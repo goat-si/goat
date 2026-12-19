@@ -50,7 +50,7 @@ import si.goat.mobile.core.HostConnectionSummary
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 import si.goat.mobile.ui.workspace.chrome.GoatChromeBackdrop
-import si.goat.mobile.ui.workspace.chrome.GoatFloatingSurface
+import si.goat.mobile.ui.components.GoatFloatingSurface
 
 /**
  * RN `AccountMenuPopover` (AccountMenuPopover.tsx:135-355) in the native iOS app's shape
@@ -85,7 +85,9 @@ fun AccountMenuPopover(
                 .fillMaxWidth()
                 .semantics { paneTitle = displayName },
         ) {
-            Column {
+            // RN's card is GlassSurface with fallbackClassName "bg-card": opaque card on Android, so the rows under
+            // the menu never show through (AccountMenuPopover.tsx:242-244, GlassSurface.tsx:135-136).
+            Column(Modifier.background(colors.card)) {
                 MenuHeader(displayName, status)
                 Hairline()
                 if (pickingMachine) {

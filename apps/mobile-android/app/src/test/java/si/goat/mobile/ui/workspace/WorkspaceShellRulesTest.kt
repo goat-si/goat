@@ -39,9 +39,8 @@ class WorkspaceShellRulesTest {
 
     @Test
     fun dockClearanceMatchesRn() {
-        assertEquals(16.dp, workspaceDockClearance(48.dp, showsComposer = true, imeVisible = true))
-        assertEquals(48.dp + 124.dp + 12.dp, workspaceDockClearance(48.dp, showsComposer = true, imeVisible = false))
-        assertEquals(12.dp + 74.dp + 12.dp, workspaceDockClearance(0.dp, showsComposer = false, imeVisible = false))
+        assertEquals(16.dp, workspaceDockClearance(180.dp, imeVisible = true))
+        assertEquals(180.dp + 12.dp, workspaceDockClearance(180.dp, imeVisible = false))
     }
 
     @Test

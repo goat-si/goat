@@ -58,6 +58,7 @@ import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.library.LibraryScreen
 import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceRoot
+import si.goat.mobile.ui.components.GoatFloatingDockLayout
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.features.threads.ThreadsScreen
 import si.goat.mobile.ui.theme.GoatTheme
@@ -258,13 +259,25 @@ private fun WorkspacePhoneHome(
     }
     val visited = remember { LinkedHashSet<WorkspaceTab>() }.apply { add(selectedTab) }
     val imeVisible = WindowInsets.isImeVisible
-    val navInset: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen)) {
+    // Lane A4's floating dock layout lists scroll under; it removes the dock while the keyboard is up
+    // (WorkspaceMuseDock.tsx:143) and reports what the dock covers.
+    GoatFloatingDockLayout(
+        modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen),
+        dock = {
+            WorkspaceMuseDock(
+                selectedTab = selectedTab.takeUnless { navigator.isSettingsOpen },
+                needsYouCount = snapshot.needsYouCount,
+                composer = composer,
+                onComposer = onComposer,
+                onSelectTab = { navigator.selectTab(it) },
+            )
+        },
+    ) { dockPadding ->
         // Each tab draws its header inside its retained pane, as RN's tab screens do (BotsTabScreen.tsx:757,
         // ThreadsTabHeader.tsx:40): a header's own Back handler (Threads search, ThreadsTabHeader.tsx:68-78) then
         // goes through that tab's dispatcher, ahead of the return to Bots, and its state is kept per tab.
         CompositionLocalProvider(
-            LocalWorkspaceDockClearance provides workspaceDockClearance(navInset, composer != null, imeVisible),
+            LocalWorkspaceDockClearance provides workspaceDockClearance(dockPadding.calculateBottomPadding(), imeVisible),
         ) {
             WorkspaceTabPanes(selected = selectedTab, visited = visited, backRouter = router) { tab ->
                 Column(Modifier.fillMaxSize()) {
@@ -272,17 +285,6 @@ private fun WorkspacePhoneHome(
                     Box(Modifier.weight(1f).fillMaxWidth()) { tabBody(tab) }
                 }
             }
-        }
-        // RN unmounts the dock while the keyboard is up (WorkspaceMuseDock.tsx:143).
-        if (!imeVisible) {
-            WorkspaceMuseDock(
-                selectedTab = selectedTab.takeUnless { navigator.isSettingsOpen },
-                needsYouCount = snapshot.needsYouCount,
-                composer = composer,
-                onComposer = onComposer,
-                onSelectTab = { navigator.selectTab(it) },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 }

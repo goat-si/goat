@@ -569,8 +569,12 @@ class Wave7CCoreTabsQualityTest {
 
         // Topbar icon buttons stay borderless with 48dp hit target and TalkBack contentDescription.
         assertFalse("DESIGN.md §3.4 NO 5: WorkspaceTabHeader icons stay borderless", header.contains(".border("))
-        assertTrue("WorkspaceTabHeader keeps 48dp touch targets", header.contains("GoatTokens.MinTouchTarget"))
-        assertTrue("WorkspaceTabHeader merges semantics with contentDescription", header.contains("mergeDescendants = true"))
+        // The header draws lane A4's shared header, avatar and circle buttons; their 48dp targets, button roles and
+        // spoken labels are checked on the rendered components (gallery ComponentSemanticsTest
+        // headerButtonsAreLabelledButtonsAndTheTitleIsAHeading).
+        assertTrue("WorkspaceTabHeader uses the shared tab header", header.contains("GoatTabHeader("))
+        assertTrue("WorkspaceTabHeader uses the shared account button", header.contains("GoatAccountAvatarButton("))
+        assertTrue("WorkspaceTabHeader icons use the shared circle button", header.contains("GoatHeaderCircleButton("))
     }
 
     private class ThrowingRefreshCoreClient(

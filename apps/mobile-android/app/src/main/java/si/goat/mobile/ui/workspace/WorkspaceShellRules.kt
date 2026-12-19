@@ -35,11 +35,12 @@ fun resolveDockComposer(
 }
 
 /**
- * Bottom clearance lists leave for the floating dock (workspace-tabs-state.ts:154-159,
- * WorkspaceRootScreen.android.tsx:183-209): 16 while the keyboard is up, else the dock's height.
+ * Bottom clearance lists leave for the floating dock (RN museDockBottomClearance, workspace-tabs-state.ts:154-159,
+ * and WorkspaceRootScreen.android.tsx:183-209): 16 while the keyboard is up, else what the dock covers (its
+ * height and the navigation bar under it, measured by the dock layout) plus RN's 12 gap above it.
  */
-fun workspaceDockClearance(navigationBarInset: Dp, showsComposer: Boolean, imeVisible: Boolean): Dp =
-    if (imeVisible) 16.dp else maxOf(navigationBarInset, 12.dp) + (if (showsComposer) 124.dp else 74.dp) + 12.dp
+fun workspaceDockClearance(dockCovers: Dp, imeVisible: Boolean): Dp =
+    if (imeVisible) 16.dp else dockCovers + 12.dp
 
 /**
  * RN `androidFallbackBackTab` (workspace-tabs-state.ts:201-208): Back on another tab returns to Bots; on Bots

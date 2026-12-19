@@ -29,6 +29,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
+import si.goat.mobile.ui.components.GoatSheetGrabber
+import si.goat.mobile.ui.theme.GoatRadius
+import si.goat.mobile.ui.theme.sheet
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -165,8 +168,9 @@ internal fun GoatDetentSheet(
                 .nestedScroll(remember(state) { sheetNestedScroll(state) })
                 .anchoredDraggable(state, Orientation.Vertical)
                 .semantics { paneTitle = title ?: "Bottom sheet" },
-            shape = RoundedCornerShape(topStart = presentation.cornerRadiusDp.dp, topEnd = presentation.cornerRadiusDp.dp),
-            color = colors.card,
+            // Lane A4's sheet look (iOS ComposerPickerState.swift:418): GoatRadius.Sheet corners, the sheet fill.
+            shape = RoundedCornerShape(topStart = GoatRadius.Sheet, topEnd = GoatRadius.Sheet),
+            color = colors.sheet,
         ) {
             Column(
                 Modifier.windowInsetsPadding(
@@ -174,7 +178,7 @@ internal fun GoatDetentSheet(
                 ),
             ) {
                 if (presentation.grabberVisible) {
-                    BottomSheetDefaults.DragHandle(modifier = Modifier.align(Alignment.CenterHorizontally))
+                    GoatSheetGrabber()
                 }
                 content()
             }

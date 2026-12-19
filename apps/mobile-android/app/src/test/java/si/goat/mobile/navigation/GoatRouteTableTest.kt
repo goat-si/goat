@@ -52,8 +52,6 @@ class GoatRouteTableTest {
         for (name in GoatRouteName.entries) {
             assertEquals(name.rnName, expected[name] ?: GoatRoutePresentation.Card(), name.presentation)
         }
-        assertTrue(GoatRouteName.entries.filter { it.presentation is GoatRoutePresentation.FormSheet }
-            .all { (it.presentation as GoatRoutePresentation.FormSheet).cornerRadiusDp == 28 })
     }
 
     @Test
