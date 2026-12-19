@@ -172,8 +172,9 @@ sealed interface ZipReadResult {
 }
 
 /**
- * Reads a ZIP byte array using [ZipInputStream] with strict hostile-input bounds matching
- * RN `boundedZip` (`packages/client-runtime/src/zip/boundedZip.ts`) and `zipArchiveSafety.ts`.
+ * Reads a ZIP byte array using [checkZipDirectory] + [ZipInputStream] with strict hostile-input
+ * bounds matching RN `boundedZip` (`packages/client-runtime/src/zip/boundedZip.ts`) and
+ * `zipDirectory.ts` / `zipArchiveSafety.ts`.
  */
 fun readBoundedZipArchive(
     bytes: ByteArray,
@@ -185,20 +186,33 @@ fun readBoundedZipArchive(
     ratioFloor: Long = ARCHIVE_RATIO_FLOOR,
     xmlEntryMaxBytes: Long = ARCHIVE_XML_ENTRY_MAX_BYTES,
 ): ZipReadResult {
-    if (bytes.size.toLong() > maxArchiveBytes) {
-        return ZipReadResult.TooLarge
-    }
-    if (!hasZipSignature(bytes)) {
-        return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
+    val cdEntries = when (
+        val dirCheck = checkZipDirectory(
+            bytes = bytes,
+            maxArchiveBytes = maxArchiveBytes,
+            maxEntryBytes = maxEntryBytes,
+            maxEntries = maxEntries,
+            maxTotalBytes = maxTotalBytes,
+            maxRatio = maxRatio,
+            ratioFloor = ratioFloor,
+            xmlEntryMaxBytes = xmlEntryMaxBytes,
+        )
+    ) {
+        is ZipDirectoryCheckResult.Valid -> dirCheck.entries
+        ZipDirectoryCheckResult.TooLarge -> return ZipReadResult.TooLarge
+        is ZipDirectoryCheckResult.Corrupt -> {
+            return ZipReadResult.Corrupt(dirCheck.reasonRes, dirCheck.rawReason)
+        }
     }
 
+    val cdByOffset = cdEntries.sortedBy { it.localHeaderOffset }
     val ratioCeiling = maxOf(ratioFloor, maxOf(1L, bytes.size.toLong()) * maxRatio)
-    val entries = mutableListOf<ZipEntryData>()
+    val entries = ArrayList<ZipEntryData>(cdByOffset.size)
     val seenAny = HashMap<String, Boolean>()
     val seenFiles = HashSet<String>()
     val seenDirs = HashSet<String>()
 
-    var entryCount = 0
+    var entryIndex = 0
     var totalExpanded = 0L
 
     return try {
@@ -206,20 +220,30 @@ fun readBoundedZipArchive(
             val buffer = ByteArray(ZIP_READ_BUFFER_BYTES)
             while (true) {
                 val zipEntry = zis.nextEntry ?: break
-                entryCount++
-                if (entryCount > maxEntries) {
+                if (entryIndex >= cdByOffset.size) {
+                    return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
+                }
+                val cdEntry = cdByOffset[entryIndex++]
+                if (entryIndex > maxEntries) {
                     return ZipReadResult.Corrupt(R.string.files_zip_error_too_many_entries)
                 }
 
-                val pathCheck = validateArchiveEntryPath(zipEntry.name.orEmpty())
+                val localRawName = zipEntry.name.orEmpty()
+                if (localRawName != cdEntry.headerRawName) {
+                    return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
+                }
+                val pathCheck = validateArchiveEntryPath(localRawName)
                 if (pathCheck is ArchivePathValidationResult.Invalid) {
                     return ZipReadResult.Corrupt(pathCheck.reasonRes)
                 }
                 val valid = pathCheck as ArchivePathValidationResult.Valid
                 val isDir = valid.isDirectory || zipEntry.isDirectory
+                if (isDir != cdEntry.isDirectory) {
+                    return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
+                }
 
                 val collisionErrorRes = checkPathCollision(
-                    normalized = valid.normalized,
+                    normalized = cdEntry.normalizedPath,
                     isDirectory = isDir,
                     seenAny = seenAny,
                     seenFiles = seenFiles,
@@ -230,35 +254,44 @@ fun readBoundedZipArchive(
                 }
 
                 val declaredSize = zipEntry.size
-                if (!isDir && declaredSize > maxEntryBytes) {
+                if (declaredSize > maxEntryBytes) {
                     return ZipReadResult.Corrupt(R.string.files_zip_error_ratio_limit)
                 }
+                if (isDir && declaredSize > 0L) {
+                    return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
+                }
 
-                val isXml = valid.normalized.lowercase(Locale.US).endsWith(".xml")
-                val entryOut = ByteArrayOutputStream()
+                val isXml = cdEntry.normalizedPath.lowercase(Locale.US).endsWith(".xml")
+                val entryOut = if (isDir) null else ByteArrayOutputStream()
                 var entryBytesRead = 0L
-                if (!isDir) {
-                    while (true) {
-                        val read = zis.read(buffer)
-                        if (read <= 0) break
-                        entryBytesRead += read
-                        totalExpanded += read
-                        if (totalExpanded > maxTotalBytes ||
-                            totalExpanded > ratioCeiling ||
-                            entryBytesRead > maxEntryBytes ||
-                            (isXml && entryBytesRead > xmlEntryMaxBytes)
-                        ) {
-                            return ZipReadResult.Corrupt(R.string.files_zip_error_ratio_limit)
-                        }
-                        entryOut.write(buffer, 0, read)
+                // Read every entry (directories included) through the counted bounded loop so
+                // ZipInputStream.closeEntry() never drains an unbounded payload.
+                while (true) {
+                    val read = zis.read(buffer)
+                    if (read <= 0) break
+                    entryBytesRead += read
+                    totalExpanded += read
+                    if (totalExpanded > maxTotalBytes ||
+                        totalExpanded > ratioCeiling ||
+                        entryBytesRead > maxEntryBytes ||
+                        (isXml && entryBytesRead > xmlEntryMaxBytes)
+                    ) {
+                        return ZipReadResult.Corrupt(R.string.files_zip_error_ratio_limit)
                     }
+                    if (isDir) {
+                        return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
+                    }
+                    entryOut!!.write(buffer, 0, read)
                 }
                 zis.closeEntry()
+                if (entryBytesRead != cdEntry.uncompressedSize) {
+                    return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
+                }
 
-                val name = valid.normalized.substringAfterLast('/')
-                val entryBytes = if (isDir) ByteArray(0) else entryOut.toByteArray()
+                val name = cdEntry.normalizedPath.substringAfterLast('/')
+                val entryBytes = if (isDir) ByteArray(0) else entryOut!!.toByteArray()
                 entries += ZipEntryData(
-                    path = valid.normalized,
+                    path = cdEntry.normalizedPath,
                     name = name,
                     isDirectory = isDir,
                     sizeBytes = entryBytes.size.toLong(),
@@ -266,6 +299,9 @@ fun readBoundedZipArchive(
                     bytes = entryBytes,
                 )
             }
+        }
+        if (entryIndex != cdByOffset.size) {
+            return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
         }
         val fileCount = entries.count { !it.isDirectory }
         ZipReadResult.Ready(ZipArchiveData(entries = entries, fileCount = fileCount))
@@ -279,16 +315,8 @@ fun readBoundedZipArchive(
     }
 }
 
-private fun hasZipSignature(bytes: ByteArray): Boolean {
-    if (bytes.size < 4) return false
-    if (bytes[0] != 0x50.toByte() || bytes[1] != 0x4B.toByte()) return false
-    val b2 = bytes[2].toInt() and 0xFF
-    val b3 = bytes[3].toInt() and 0xFF
-    return (b2 == 0x03 && b3 == 0x04) || (b2 == 0x05 && b3 == 0x06) || (b2 == 0x07 && b3 == 0x08)
-}
-
 @StringRes
-private fun checkPathCollision(
+internal fun checkPathCollision(
     normalized: String,
     isDirectory: Boolean,
     seenAny: MutableMap<String, Boolean>,
