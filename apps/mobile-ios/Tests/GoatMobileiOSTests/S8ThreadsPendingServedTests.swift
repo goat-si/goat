@@ -50,6 +50,25 @@ final class S8ThreadsPendingServedTests: XCTestCase {
         XCTAssertNil(list.pendingCreationsError, "a retry that succeeds clears it")
     }
 
+    /// P18B-04: the Unsent row's title follows the same RN rule (72 UTF-16 units), not a grapheme count.
+    func testAnUnsentRowsTitleCapsAtRNs72UTF16Units() async {
+        let client = PreviewGoatCoreClient()
+        client.setPendingNewThreadCreationsServed(false)
+        let store = NewTaskDraftStore(fileURL: directory.appendingPathComponent("drafts.json"), scheduler: { _, work in work() })
+        store.update("emoji") {
+            $0.environmentId = "mac-studio"
+            $0.projectId = "proj-goat"
+            $0.text = String(repeating: "\u{1F600}", count: 40)
+        }
+        let list = NewTaskPendingDraftList(
+            store: store, client: client, projectTitle: { _, _ in nil }, project: { _, _ in nil },
+            environmentGate: { _ in (true, true) }, open: { _ in }
+        )
+        await list.refreshSubmissionStates()
+        let title = try? XCTUnwrap(list.drafts.first { $0.draftId == "emoji" }?.title)
+        XCTAssertLessThanOrEqual(title?.utf16.count ?? .max, 72, "Unsent title \(String(describing: title))")
+    }
+
     func testTheUnsentTitleCapsAtRNs72UTF16Units() {
         let emoji = String(repeating: "\u{1F600}", count: 40)
         let title = ThreadUnsentTitle.derive(ThreadUnsentTitle.Prompt(text: emoji))

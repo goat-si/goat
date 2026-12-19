@@ -27,29 +27,28 @@ final class S8ThreadsEmptyHeaderTests: XCTestCase {
         )
     }
 
-    /// Priority + Unsent with no active thread rows must not draw an empty "Threads" section header above "Unsent".
-    func testPriorityAndUnsentWithoutActiveRowsDrawsNoEmptyThreadsHeader() {
+    /// Parity pass 18 P18B-02: with Priority, RN draws "Threads" above Unsent whenever pending or active rows follow
+    /// (threadListV2ListItems.ts:351-364); the Threads header is never dropped under Priority + Unsent.
+    func testPriorityAndUnsentWithoutActiveRowsDrawThreadsAboveUnsent() {
         let items: [ThreadListItem] = [
             .priorityHeader(count: 1),
             .row(row("p1", status: .working)),
             .shelfHeader(.settled, count: 2, expanded: false),
         ]
         let display = ThreadsListDisplayItems.build(items: items, pending: [draft("d1")])
-        XCTAssertFalse(
-            display.contains(.threadsDivider),
-            "Priority + Unsent with no active threads must not emit an empty Threads header: \(display.map(\.id))"
-        )
         XCTAssertEqual(display.map(\.id), [
             "priority-header",
             "row:p1",
+            "threads-divider",
             "unsent-header",
             "pending:draft-task:d1",
             "shelf:Settled",
         ])
     }
 
-    /// Priority + Unsent + Active places "Threads" directly above the active thread rows, never empty above "Unsent".
-    func testPriorityUnsentAndActivePlacesThreadsDirectlyAboveActiveRows() {
+    /// P18B-02: Priority + Unsent + Active draws "Threads" above Unsent, then the Unsent rows, then the active rows
+    /// (RN threadListV2ListItems.ts:361-364); the last Unsent row has a hairline before the first active row (:396-401).
+    func testPriorityUnsentAndActiveDrawThreadsAboveUnsent() {
         let items: [ThreadListItem] = [
             .priorityHeader(count: 1),
             .row(row("p1", status: .working)),
@@ -60,15 +59,15 @@ final class S8ThreadsEmptyHeaderTests: XCTestCase {
         XCTAssertEqual(display.map(\.id), [
             "priority-header",
             "row:p1",
+            "threads-divider",
             "unsent-header",
             "pending:draft-task:d1",
-            "threads-divider",
             "row:a1",
         ])
-        if case .pending(_, let showTrailingDivider) = display[3] {
-            XCTAssertFalse(showTrailingDivider, "no trailing hairline directly above the Threads section header")
+        if case .pending(_, let showTrailingDivider) = display[4] {
+            XCTAssertTrue(showTrailingDivider, "a hairline between the last Unsent row and the first active row")
         } else {
-            XCTFail("expected pending row before threads-divider")
+            XCTFail("expected the pending row before row:a1")
         }
     }
 
