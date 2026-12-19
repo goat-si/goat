@@ -120,8 +120,8 @@ Approval and question dispatch also rechecks the request kind. Two regressions
 for a request changing kind failed before that check; kind changes now prune
 the former question's drafts as well.
 
-NOT RUN: the repaired head's full three-flavor gate, contact-sheet gate,
-preview assemble and final changed-files discipline check.
+NOT RUN at that point: the repaired head's full three-flavor gate,
+contact-sheet gate, preview assemble and final changed-files discipline check.
 
 At `a449a772abf614d9c294cfb8cb7c7a2c0118e8b0`, the requested full Gradle
 command exited 1 in `contactSheetPreviewDebug`: 47 tests ran, 20 failed. One
@@ -145,3 +145,36 @@ The question capture originally clipped the submit control behind the dock;
 the walk now selects both drafts and scrolls it into view. A direct headless
 rerun passed, and the updated question and handoff images were inspected in
 both themes. Final-head capture inspection remains pending after the full gate.
+
+## Verified result
+
+At `7d14d4af922a2ff0caa1f5226941a04ac7a7fbde`, the locked command
+`:app:testDevDebugUnitTest :app:testPreviewDebugUnitTest :app:testProductionDebugUnitTest :app:contactSheetPreviewDebug :app:assemblePreviewDebug`
+exited 0. Each flavor ran 729 tests with 0 failures/errors and one existing
+opt-in `Wave12GHeadlessRenderTest` skip. The contact-sheet task ran 28 tests,
+0 failures/errors/skips; the Inbox interaction test executes 20 named cases in
+one JUnit method. Preview Debug assembly succeeded.
+
+`node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`
+exited 0 with 0 findings on that head. All changed Kotlin files are under 600
+lines. The refreshed `apps/mobile-android/app/build/outputs/a2-inbox/` renders
+were each inspected: `grouped-expanded`, `staged-approved`, `question-draft`,
+`focus`, `handoff`, `kind-filter`, `filtered-empty`, `empty` and `loading`, each
+in `-light.png` and `-dark.png`. The question capture shows both selected drafts
+and an unobscured Submit button. No PNG is tracked.
+
+The preview client owns the queue feed, approval and question actions; the
+unbound client does not implement that seam. Live binding is still missing for
+the feed and responses (`features/decisions/useDecisionInbox.ts:139-154,212-219,325-351,403-420`),
+durable decisions (`useDecisionInbox.ts:426-438`), handoffs
+(`features/threads/HumanHandoffCard.tsx:154-163`) and secret answers
+(`features/threads/SecretRequestCard.tsx:89-106`). These cards offer a registered
+Thread route where their action is unavailable. Focus falls back to the shared
+goat glyph because the queue seam does not carry the alternate bot profile.
+The Decisions route and entry belong to lane 12G's integration; the Inbox clock
+entry is gated on its registered Settings route.
+
+NOT RUN: live-host integration, device/emulator and Korean IME verification
+(the worker brief forbids an emulator on this machine), independent review
+(owned by the lead), CI/PR evidence upload (this worker does not push or open a
+PR), and the existing opt-in Wave 12G render noted above.
