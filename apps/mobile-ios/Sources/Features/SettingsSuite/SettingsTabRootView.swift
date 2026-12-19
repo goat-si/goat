@@ -22,6 +22,7 @@ public struct SettingsTabRootView: View {
         embedsNavigationStack: Bool = true,
         canOpenRoute: (@MainActor (SettingsRouteName) -> Bool)? = nil,
         fleetSheet: SettingsFleetSheetBuilder? = nil,
+        scopeStore: SettingsScopeStore = .app,
         onRoute: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
         self.isOpen = isOpen
@@ -32,7 +33,8 @@ public struct SettingsTabRootView: View {
             preferences: preferences,
             identity: identity,
             machines: { box.model?.machines.map(SettingsMachineRecord.init(hubMachine:)) ?? [] },
-            fleetSheet: fleetSheet
+            fleetSheet: fleetSheet,
+            scope: scopeStore
         ))
         let router = SettingsRouter(destinations: resolved, ownsStack: embedsNavigationStack, onRoute: onRoute)
         let model = SettingsHubViewModel(
@@ -42,6 +44,7 @@ public struct SettingsTabRootView: View {
             permissionReader: SettingsTabRootView.permissionReader,
             probeBotHome: { try await client.loadBotSettingsHome().supported },
             canOpen: canOpenRoute ?? { resolved.canOpen($0) },
+            scopeStore: scopeStore,
             onOpen: { router.open($0) }
         )
         box.model = model

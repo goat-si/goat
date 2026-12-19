@@ -168,7 +168,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settings: .hub
         case .settingsUsage, .settingsUsageAccount: .usage
         case .settingsDecisionInbox, .settingsEnvironmentNew: .external
-        case .settingsHubNodes, .settingsScheduledTasks, .settingsScheduledTaskModel, .settingsProviderAccounts,
+        case .settingsHubNodes, .settingsScheduledTaskModel, .settingsProviderAccounts,
              .settingsEnvironmentNewThreads, .settingsEnvironmentSourceControl, .settingsEnvironmentAgentBehavior,
              .settingsEnvironmentMaintenance:
             .unreachableOnGoat2
