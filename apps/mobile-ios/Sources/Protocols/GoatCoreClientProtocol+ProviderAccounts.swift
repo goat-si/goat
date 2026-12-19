@@ -2,6 +2,8 @@ import Foundation
 
 /// Unattached clients fail honestly (apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:225-243).
 public extension GoatCoreClientProtocol {
+    /// Static: a getter here must never create or resolve a client, because Settings routes register at launch,
+    /// before the keychain cutover (P17A-01). A client that serves these calls overrides it with a constant.
     var canLoadProviderAccounts: Bool { false }
     func loadProviderAccounts(environmentID: String) async throws -> SettingsProviderEnvironment {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadProviderAccounts")

@@ -89,8 +89,6 @@ final class DeferredLiveGoatCoreClient: GoatCoreClientProtocol, LiveReconnectLif
 
     var canLoadWorkspaceMedia: Bool { resolve().canLoadWorkspaceMedia }
 
-    var canLoadProviderAccounts: Bool { resolve().canLoadProviderAccounts }
-
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         try await resolve().loadThreadDetail(threadID: threadID, machineID: machineID)
     }
