@@ -99,6 +99,11 @@ struct ThreadPendingQuestionCard: View {
                     .onChange(of: focusedQuestionID) { _, focused in
                         revealFocusedAnswer(focused, in: reader)
                     }
+                    // A feed tap leaves this card's keyboard up (RN blurs only the composer) and must not leave the
+                    // focused answer under it: whatever moved the cards meanwhile, bring the field and Submit back.
+                    .onChange(of: feedTapRequests) { _, _ in
+                        revealFocusedAnswer(focusedQuestionID, in: reader)
+                    }
                     #if canImport(UIKit)
                     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
                         revealFocusedAnswer(focusedQuestionID, in: reader)
