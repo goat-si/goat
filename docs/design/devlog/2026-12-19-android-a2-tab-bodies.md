@@ -172,3 +172,24 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   shared fleet sheet still used stock filter and field shapes, so its shared controls were replaced
   with concentric search, pill and row components; the focused fleet and Bots captures passed.
   NOT RUN: the final shared-control head's full suites, discipline check and final capture inspection.
+- 2026-12-19: final code verification at `0f174d439e434df5da6e38da25d85542dea2b45d`:
+  `:app:testPreviewDebugUnitTest :app:testPreviewReleaseUnitTest :app:assemblePreviewDebug`
+  exited 0; Debug and Release each ran 689 tests, 0 failures, 1 existing opt-in Wave 12G render
+  skipped. The separate `:app:contactSheetPreviewDebug` run for Bots, Fleet, adaptive workspace,
+  demo walk and pairing ran 20 tests, 0 failures or skips. The 18 Light/Dark Bots PNGs under
+  `apps/mobile-android/app/build/outputs/a2-bots/` were each inspected. The headless renderer
+  applies the reported centered-window gravity because Robolectric reports the dialog origin as zero.
+  `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD` exited 0 with 0 findings.
+  The shared controls used are `MachinePill`, `FleetSwitcherSheet`, `FleetSearchField`,
+  `FleetFilterPill`, `FleetMachineRow`, `WorkspaceHeaderIconButton`, and the `GoatRoster*` and
+  `GoatFaceChoice` primitives. The compact shell and A1 rail use the Bots title and state hooks;
+  the adaptive test harness mounts the new screen API. The pairing hook uses A5's Add Environment route.
+  The GoatBot and Manage Machines callbacks remain intentionally unwired per the worker brief.
+  The live unbound client still lacks roster subscription/selection/retry/create, avatar actions,
+  and model configuration (`apps/mobile/src/features/workspace/BotsTabScreen.tsx:406,433-444`,
+  `apps/mobile/src/features/goat-bot/MobileBotCreationForm.tsx:60`,
+  `apps/mobile/src/features/workspace/BotsTabNewBotSheet.tsx:17-20`,
+  `apps/mobile/src/features/goat-bot/MobileNewBotModel.tsx:152`). Avatar-photo retrieval is not
+  exposed by this shape-oriented seam (`apps/mobile/src/features/goat-bot/MobileBotRosterNativeView.tsx:128-181`).
+  NOT RUN: emulator/device UI (forbidden by the worker brief), live-host behavior (unbound client),
+  independent review (reserved to the lead), and the opt-in Wave 12G headless render.
