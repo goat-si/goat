@@ -18,4 +18,13 @@ struct SettingsMemoryDestinationTests {
             "resolutionId": "8bcfa7f9-73e7-4e56-81e0-cae321181236"
         ]))
     }
+
+    @Test func scopedReferencesMustBelongToTheSelectedEnvironment() {
+        #expect(SettingsMemoryDestination.isValid(["environmentId": "machine-a", "projectKey": "project", "projectEnvironmentId": "machine-a", "threadId": "thread", "threadEnvironmentId": "machine-a"]))
+        #expect(!SettingsMemoryDestination.isValid(["environmentId": "machine-a", "projectKey": "project", "projectEnvironmentId": "machine-b"]))
+        #expect(!SettingsMemoryDestination.isValid(["environmentId": "machine-a", "threadId": "thread", "threadEnvironmentId": "machine-b"]))
+        #expect(!SettingsMemoryDestination.isValid(["projectKey": "project", "projectEnvironmentId": "machine-a"]))
+        #expect(!SettingsMemoryDestination.isValid(["environmentId": "machine-a", "projectKey": "project"]))
+        #expect(!SettingsMemoryDestination.isValid(["environmentId": "machine-a", "threadEnvironmentId": "machine-a"]))
+    }
 }

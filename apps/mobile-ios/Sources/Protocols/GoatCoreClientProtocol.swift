@@ -75,6 +75,10 @@ public protocol GoatCoreClientProtocol: Sendable {
     func loadPullRequestDetail(prID: String) async throws -> PrDetailItem
     func setPullRequestWatched(prID: String, watched: Bool) async throws -> PrSummaryItem
     func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem
+
+    // Host Memory library (Settings lane)
+    func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot
+    func readHostMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryFileDocument
 }
 
 public extension GoatCoreClientProtocol {

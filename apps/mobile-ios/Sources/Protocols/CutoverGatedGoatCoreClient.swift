@@ -287,4 +287,16 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await ensureCutoverAllowed(operation: "performing pull request action")
         return try await underlying.performPullRequestAction(prID: prID, action: action)
     }
+
+    // MARK: - Memory (Settings lane)
+
+    public func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot {
+        try await ensureCutoverAllowed(operation: "loading host memory")
+        return try await underlying.loadHostMemorySnapshot(environmentID: environmentID)
+    }
+
+    public func readHostMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryFileDocument {
+        try await ensureCutoverAllowed(operation: "reading host memory")
+        return try await underlying.readHostMemoryFile(environmentID: environmentID, path: path)
+    }
 }
