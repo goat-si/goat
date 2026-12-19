@@ -7,7 +7,6 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
-import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -76,9 +75,12 @@ internal fun resolveUsageFleetNavigationActions(
         null
     }
 
-    val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))
-    val onNewThread: (() -> Unit)? = if (navigator.canDraw(draftRoute)) {
-        { navigator.navigate(draftRoute) }
+    // N7-202: never construct an empty GoatThreadDraft() with null environmentId/projectId.
+    // Route through NewTaskProject(defaultMachine = true) (RN AdaptiveWorkspaceLayout.tsx:561-563)
+    // until A9's startNewTask helper lands on trunk.
+    val newTaskProjectRoute = GoatRoute.NewTaskProject(defaultMachine = true)
+    val onNewThread: (() -> Unit)? = if (navigator.canDraw(newTaskProjectRoute)) {
+        { navigator.navigate(newTaskProjectRoute) }
     } else {
         null
     }
