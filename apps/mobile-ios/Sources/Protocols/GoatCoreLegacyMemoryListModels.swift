@@ -20,6 +20,27 @@ public struct GoatCoreLegacyMemoryListInput: Codable, Equatable, Sendable {
     }
 }
 
+// packages/contracts/src/memory.ts:1596-1617; memoryRpc.ts:90-95 returns MemoryPage.
+public struct GoatCoreLegacyMemorySearchInput: Codable, Equatable, Sendable {
+    public let memorySpaceId: String
+    public let limit: Int
+    public let cursor: String?
+    public let scope: GoatCoreLegacyMemoryScope?
+    public let query: String
+    public let mode: String
+    public let includeMarks: Bool?
+    public let includeScopeVersion: Bool?
+    public let origin: GoatCoreLegacyMemoryThreadRef?
+
+    public init(memorySpaceId: String, limit: Int, cursor: String? = nil, scope: GoatCoreLegacyMemoryScope? = nil,
+                query: String, mode: String = "fts", includeMarks: Bool? = nil, includeScopeVersion: Bool? = nil,
+                origin: GoatCoreLegacyMemoryThreadRef? = nil) {
+        self.memorySpaceId = memorySpaceId; self.limit = limit; self.cursor = cursor; self.scope = scope
+        self.query = query; self.mode = mode; self.includeMarks = includeMarks
+        self.includeScopeVersion = includeScopeVersion; self.origin = origin
+    }
+}
+
 public struct GoatCoreLegacyMemoryIndexCoverage: Codable, Equatable, Sendable {
     public let status: String
     public let eligibleItems: Int

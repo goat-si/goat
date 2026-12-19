@@ -61,6 +61,28 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
         }
     }
 
+    func search(environmentID: String, input: GoatCoreLegacyMemorySearchInput) throws -> GoatCoreLegacyMemoryPage {
+        try lock.withLock {
+            let query = input.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (1...100).contains(input.limit), input.cursor == nil, input.origin == nil,
+                  !query.isEmpty, input.mode == "fts" || input.mode == "substring" else {
+                throw GoatCoreError.rpcFailure(message: "Unsupported Preview memory search request")
+            }
+            let request = GoatCoreLegacyMemoryReadInput(memorySpaceId: input.memorySpaceId,
+                memoryId: "00000000-0000-4000-8000-000000000002", includeMarks: input.includeMarks,
+                includeScopeVersion: input.includeScopeVersion)
+            let item = try readLocked(environmentID: environmentID, input: request)
+            let scopeMatches = input.scope == nil || input.scope == .user
+            let terms = query.split(whereSeparator: \.isWhitespace)
+            let textMatches = item.payload.map { body in
+                input.mode == "substring" ? body.text.localizedCaseInsensitiveContains(query)
+                    : terms.allSatisfy { body.text.localizedCaseInsensitiveContains(String($0)) }
+            } ?? false
+            return GoatCoreLegacyMemoryPage(items: scopeMatches && textMatches ? [item] : [],
+                projectionWatermark: projectionWatermark, nextCursor: nil)
+        }
+    }
+
     func forget(environmentID: String, input: GoatCoreLegacyMemoryForgetInput) throws -> GoatCoreLegacyMemoryMutationReceipt {
         try lock.withLock {
             guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
