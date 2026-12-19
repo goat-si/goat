@@ -221,6 +221,18 @@ public struct LiveHtmlWebView: View {
                 pool.release(slotID: slotKey, holder: poolHolder)
             }
         }
+        // P17C-11: report viewport visibility so a paused visual re-acquires after a 120 ms debounce when scrolled back
+        // on screen, and cancels if scrolled away again (RN `widgetWebViewLru.ts:13,156-175`).
+        .onScrollVisibilityChange(threshold: 0.01) { isVisible in
+            if !fullscreen {
+                pool.reportVisibility(slotID: slotKey, holder: poolHolder, isVisible: isVisible)
+            }
+        }
+        .onChange(of: isSlotActive) { _, active in
+            if !active {
+                isReady = false
+            }
+        }
         .onChange(of: slotKey) { oldSlot, newSlot in
             if !fullscreen {
                 isReady = false

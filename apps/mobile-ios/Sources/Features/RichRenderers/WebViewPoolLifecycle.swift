@@ -25,7 +25,7 @@ struct WebViewPoolLifecycle: ViewModifier {
     static func handleScenePhase(_ phase: ScenePhase, pool: LiveHtmlWebViewPoolCoordinator) {
         switch phase {
         case .background: pool.transition(to: .background)
-        case .active: pool.transition(to: .normal)
+        case .active: pool.beginForegroundRestore()
         default: break
         }
     }
