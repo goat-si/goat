@@ -12,7 +12,7 @@
 | Android `FLAG_SECURE` privacy curtain on the host (`phoneSecureScreenCurtain`, new) | always on | off; `true` opts in | `crates/goat2-phone/src/guards/toggles.rs` (`relax_flag_secure`, applied to every sidecar reply in `SidecarTransport`) |
 | Sensitive-app denylist (`blockSensitiveApps`) | contract said off, host and sidecar enforced it anyway | built-in Tier A list off in the host policy, the secondary-surface screen and the sidecar (`--allow-sensitive-apps`); `true` opts in | `DenylistPolicyGuard::gated_by`, `PhoneGuardToggles::serve_args`, `native_daemon_args.rs` |
 
-The two phone choices live in Settings > Devices (`device/config.json`, `DeviceSettingsRequest::Configure`, `POST /api/device/configure`). `DeviceService` hands every change to the shared `agent-iphone` daemon (at build) and to the phone engine (`server.rs`) through `follow_phone_guards`.
+The two phone choices live in Settings > Devices (`device/config.json`, `DeviceSettingsRequest::Configure`, `POST /api/device/configure`). `DeviceService` hands every change to the shared `agent-iphone` daemon (`follow_phone_guards`, at build) and to the phone engine (`attach_phone_guard_sink`, called from `crates/goat2-host-ports/src/phone_policy.rs`).
 
 ## What stays on
 
@@ -48,4 +48,4 @@ The sidecar's `--allow-sensitive-apps` flag is read when the daemon starts. Turn
 
 ## Line budgets
 
-Files over 600 lines that this change touches end up shorter than on the base. That meant moving `Goat2PhoneConfig` to `adapter/config.rs`, the UDS envelopes to `sidecar/envelope.rs`, `build_serve_args` to `native_daemon_args.rs`, `holder_text` to `server/start_support.rs` and the `types.rs` unit tests to `types_tests.rs`, plus small blank-line removals in tests. `goat2-host-core` production lines went down (the configure conversion moved to `DeviceConfigureInput::from_settings_request`).
+Files over 600 lines that this change touches end up shorter than on the base. That meant moving the UDS envelopes to `sidecar/envelope.rs`, `build_serve_args` to `native_daemon_args.rs` and the `types.rs` unit tests to `types_tests.rs`, plus small blank-line removals in tests. After the merge with `ab2291cd87`, `adapter.rs` is under 600 lines with `Goat2PhoneConfig` kept inline. `goat2-host-core` production lines went down (the configure conversion moved to `DeviceConfigureInput::from_settings_request`).

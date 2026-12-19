@@ -105,6 +105,27 @@ fn an_ungated_denylist_keeps_tier_a_on() {
 }
 
 #[test]
+fn owner_exclusions_apply_to_tier_a_only_whatever_the_toggle() {
+    let toggles = Arc::new(PhoneGuardToggles::default());
+    let mut owner = ProtectedAppsConfig::default();
+    owner.excluded.insert("viva.republica.toss".to_owned());
+    owner.excluded.insert("com.1password.android".to_owned());
+    let guard = DenylistPolicyGuard::with_owner_config(owner).gated_by(Arc::clone(&toggles));
+    for block in [false, true] {
+        toggles.set_block_sensitive_apps(block);
+        assert!(
+            !guard.is_denied("viva.republica.toss"),
+            "excluded, block={block}"
+        );
+        assert!(
+            guard.is_denied("com.1password.android"),
+            "Tier 0, block={block}"
+        );
+    }
+    assert!(guard.is_denied("com.eg.android.alipaygphone"));
+}
+
+#[test]
 fn flag_secure_only_android_frame_is_relaxed_by_default() {
     let toggles = PhoneGuardToggles::default();
     let mut result = json!({ "verdict": "confirmed", "detail": android_flag_secure() });
