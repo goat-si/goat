@@ -47,6 +47,7 @@ import {
   type SetHomeHandler,
   type StepDownHandler,
 } from "./machines/HubRoleControls.tsx";
+import type { SetVotersHandler } from "./machines/HubVoterControls.tsx";
 import { MachineAvailabilityBadge } from "./machines/MachineAvailabilityBadge.tsx";
 import {
   FleetTopologySummaryCard,
@@ -297,6 +298,7 @@ function Detail({
   readonly onOpenSubpage: (subpage: Exclude<MachinesSubpage, null>) => void;
   readonly onSetHome?: SetHomeHandler | undefined;
   readonly onStepDown?: StepDownHandler | undefined;
+  readonly onSetVoters?: SetVotersHandler | undefined;
 }) {
   const webT = useWebT();
   const client = useClient();
@@ -788,6 +790,7 @@ export interface MachinesSettingsMainProps {
   readonly onSubpageChange?: ((subpage: MachinesSubpage) => void) | undefined;
   readonly onSetHome?: SetHomeHandler | undefined;
   readonly onStepDown?: StepDownHandler | undefined;
+  readonly onSetVoters?: SetVotersHandler | undefined;
   readonly onOpenFleetControlCenter?: (() => void) | undefined;
   /** Narrow pages drill down (SettingsListDetail): back from a machine or subpage to the full-width list. */
   readonly onShowList?: (() => void) | undefined;
@@ -804,6 +807,7 @@ export function MachinesSettingsMain({
   onSubpageChange,
   onSetHome,
   onStepDown,
+  onSetVoters,
   onOpenFleetControlCenter,
   onShowList,
   listShown = false,
@@ -899,6 +903,7 @@ export function MachinesSettingsMain({
             onBack={() => setSubpage(null)}
             onSetHome={onSetHome}
             onStepDown={onStepDown}
+            onSetVoters={onSetVoters}
           />
         ) : activeSubpage === "relay" ? (
           <MachinesRelaySubpage snapshot={feed.snapshot} onBack={() => setSubpage(null)} />

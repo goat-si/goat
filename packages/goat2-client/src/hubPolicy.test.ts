@@ -3,6 +3,7 @@ import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import {
   canStepDownWebHub,
   classifyMachineFormFactor,
+  evaluateFleetVoterPlan,
   evaluateMobileHubCandidate,
   evaluateMobileOfflineHubRecovery,
   evaluateWebHubCandidate,
@@ -429,5 +430,99 @@ describe("hubPolicy", () => {
         failedOver: false,
       }).kind,
     ).toBe("none");
+  });
+
+  it("validates Raft voter demote, reverse promote, odd quorum, Home lock, and sleep-prone warnings (#6394)", () => {
+    const mini = makeMachine("mac-mini", "Mac mini");
+    const mbp = makeMachine("mbp", "MacBook Pro");
+    const ec2 = makeMachine("aws-dev", "aws-dev", { state: "offline" });
+    const lap2 = makeMachine("lap-2", "MacBook Air");
+    const snap3: FleetSnapshot = {
+      machines: [mini, mbp, ec2, lap2],
+      alerts: [],
+      controlPlane: {
+        state: "healthy",
+        homeNodeId: "mac-mini",
+        voterNodeIds: ["mac-mini", "mbp", "aws-dev"],
+        learnerNodeIds: ["lap-2"],
+      },
+      home: { nodeId: "mac-mini", voterCount: 3, voterNodeIds: ["mac-mini", "mbp", "aws-dev"], healthy: true },
+    };
+
+    expect(summarizeFleetHub(snap3, true).learnerNodeIds).toEqual(["lap-2"]);
+
+    // Even count rejected
+    expect(
+      evaluateFleetVoterPlan({
+        snapshot: snap3,
+        live: true,
+        desiredVoterIds: ["mac-mini", "mbp"],
+        hostControlsAvailable: true,
+      }).disabledReason,
+    ).toBe("invalid_voter_count");
+
+    // Demoting Home rejected
+    expect(
+      evaluateFleetVoterPlan({
+        snapshot: snap3,
+        live: true,
+        desiredVoterIds: ["mbp"],
+        hostControlsAvailable: true,
+      }).disabledReason,
+    ).toBe("home_must_vote");
+
+    // Shrinking 3 -> 1 to online Home succeeds even when aws-dev is offline
+    const shrink = evaluateFleetVoterPlan({
+      snapshot: snap3,
+      live: true,
+      desiredVoterIds: ["mac-mini"],
+      hostControlsAvailable: true,
+    });
+    expect(shrink.valid).toBe(true);
+    expect(shrink.isShrink).toBe(true);
+    expect(shrink.demotedNodeIds).toEqual(["mbp", "aws-dev"]);
+
+    // Unknown desired voter missing from snapshot.machines fails closed
+    expect(
+      evaluateFleetVoterPlan({
+        snapshot: snap3,
+        live: true,
+        desiredVoterIds: ["mac-mini", "mbp", "ghost-node"],
+        hostControlsAvailable: true,
+      }).disabledReason,
+    ).toBe("voter_offline");
+
+    // Promoting an offline machine rejected
+    expect(
+      evaluateFleetVoterPlan({
+        snapshot: snap3,
+        live: true,
+        desiredVoterIds: ["mac-mini", "aws-dev", "lap-2"],
+        hostControlsAvailable: true,
+      }).disabledReason,
+    ).toBe("voter_offline");
+
+    // Reverse promote 1 -> 3 flags sleep-prone voters cleanly
+    const snap1: FleetSnapshot = {
+      machines: [mini, mbp, lap2],
+      alerts: [],
+      controlPlane: {
+        state: "healthy",
+        homeNodeId: "mac-mini",
+        voterNodeIds: ["mac-mini"],
+        learnerNodeIds: ["mbp", "lap-2"],
+      },
+      home: { nodeId: "mac-mini", voterCount: 1, voterNodeIds: ["mac-mini"], healthy: true },
+    };
+    const promote = evaluateFleetVoterPlan({
+      snapshot: snap1,
+      live: true,
+      desiredVoterIds: ["mac-mini", "mbp", "lap-2"],
+      hostControlsAvailable: true,
+    });
+    expect(promote.valid).toBe(true);
+    expect(promote.isShrink).toBe(false);
+    expect(promote.promotedNodeIds).toEqual(["lap-2", "mbp"]);
+    expect(promote.sleepProneVoterIds).toEqual(["lap-2", "mbp"]);
   });
 });

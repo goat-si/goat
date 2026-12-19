@@ -410,7 +410,7 @@ final class S8cNewTaskDraftViewModelTests: XCTestCase {
     }
 
     private func waitUntil(maxYields: Int = 50, _ condition: @MainActor () -> Bool) async {
-        for _ in 0..<maxYields where !condition() { await Task.yield() }
+        await waitUntilPolled("draft condition", condition)
     }
 }
 

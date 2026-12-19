@@ -156,7 +156,7 @@ pub fn report_replay(
     }
     Some(SurfaceResult::ok(json!({
         "recorded": true,
-        "delivered": delivery == ReportDeliveryMode::Wake,
+        "delivered": delivery != ReportDeliveryMode::None,
         "deduplicated": true,
         "delivery": receipt.delivery,
         "correlationId": receipt.correlation_id,

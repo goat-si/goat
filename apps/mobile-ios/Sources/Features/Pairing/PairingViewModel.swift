@@ -111,9 +111,9 @@ public final class PairingViewModel: Identifiable {
         self.advancedExpanded = route.routeFor != nil
     }
 
-    /// The workspace shell's entry point: shipping services, fail-closed Pen pairing.
+    /// The workspace shell's entry point: shipping services wired onto the workspace client (fail-closed if unbound).
     public convenience init(client: any GoatCoreClientProtocol, identity: GoatAppIdentity, route: AddEnvironmentRoute = AddEnvironmentRoute()) {
-        self.init(client: GoatCorePairingClient(client), identity: identity, route: route, services: .system())
+        self.init(client: GoatCorePairingClient(client), identity: identity, route: route, services: .system(for: client))
     }
 
     // MARK: Derived state
@@ -177,6 +177,16 @@ public final class PairingViewModel: Identifiable {
         case .dev: return .dev
         case .release: return .release
         }
+    }
+
+    /// A pair link on this build's own URL scheme, moved onto the Pen channel scheme (`rewritingAppScheme`).
+    func withPenScheme(_ raw: String) -> String {
+        PairingInputClassifier.rewritingAppScheme(raw, appScheme: identity.urlScheme, currentChannel: currentChannel)
+    }
+
+    /// Every scanned, pasted or typed string is classified here, after the build's own scheme is moved onto the Pen one.
+    func classifyPairingInput(_ raw: String) -> ClassifiedPairingInput {
+        PairingInputClassifier.classify(withPenScheme(raw), currentChannel: currentChannel)
     }
 
     var replaceEnvironmentId: String? {
@@ -300,7 +310,7 @@ public final class PairingViewModel: Identifiable {
         case .notApprovalQR:
             break
         }
-        let classified = PairingInputClassifier.classify(raw, currentChannel: currentChannel)
+        let classified = classifyPairingInput(raw)
         switch classified {
         case .penLink(let payload, _, let mismatch):
             if let mismatch {
@@ -341,10 +351,11 @@ public final class PairingViewModel: Identifiable {
 
     public func hostChanged(_ value: String) {
         lastEditedManualField = .hub
-        if PairingInputClassifier.isPenPairingQrPayload(value) {
+        let pen = withPenScheme(value)
+        if PairingInputClassifier.isPenPairingQrPayload(pen) {
             hostInput = value.pairingTrimmed
             codeInput = ""
-            startPenPairing(.payload(value.pairingTrimmed))
+            startPenPairing(.payload(pen.pairingTrimmed))
             return
         }
         let parsed = PairingAddress.parse(value)
@@ -367,7 +378,7 @@ public final class PairingViewModel: Identifiable {
         lastEditedManualField = .pen
         penLinkInput = value
         penError = nil
-        if case .penLink(let payload, _, nil) = PairingInputClassifier.classify(value, currentChannel: currentChannel) {
+        if case .penLink(let payload, _, nil) = classifyPairingInput(value) {
             startPenPairing(.payload(payload))
         }
     }
@@ -388,7 +399,7 @@ public final class PairingViewModel: Identifiable {
 
     /// Address + Code (ConnectionsNewRouteScreen.tsx:774-795).
     public func submitHub() async {
-        let classified = PairingInputClassifier.classify(hostInput, currentChannel: currentChannel)
+        let classified = classifyPairingInput(hostInput)
         if case .penLink(let payload, _, _) = classified {
             startPenPairing(.payload(payload))
             return

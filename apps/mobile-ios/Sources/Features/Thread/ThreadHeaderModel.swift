@@ -391,11 +391,20 @@ public enum ThreadHeaderLogic {
 
     /// RN subtitle (iOS 26 glass header only): sync label, remote notice, side-chat line, then project · machine
     /// (`ThreadRouteScreen.tsx:616-623,1230-1232`).
-    public static func subtitle(snapshot: ThreadChromeSnapshot, projectName: String, machineName: String) -> String? {
+    /// RN `headerSubtitle` (`ThreadRouteScreen.tsx:616-623`): the project record's title and the machine. The project
+    /// label is the Threads lane's folder label, which is nil for an id or an unknown project (P10T1-06).
+    public static func subtitle(snapshot: ThreadChromeSnapshot, projectLabel: String?, machineName: String) -> String? {
         if let sync = snapshot.syncLabel { return sync }
         if let remote = snapshot.remoteManagementReason { return remote }
         if case .sideChat(_, _, let line?) = snapshot.sideChat { return line }
-        let line = [projectName, machineName].filter { !$0.isEmpty }.joined(separator: " · ")
+        let line = [projectLabel ?? "", machineName].filter { !$0.isEmpty }.joined(separator: " · ")
         return line.isEmpty ? nil : line
+    }
+
+    /// The project View PR opens in: the chrome's, else the loaded thread's (RN `useOpenPullRequest.ts:66-72`
+    /// reads `thread.projectId`; P10T1-02).
+    public static func pullRequestProjectID(snapshot: ThreadChromeSnapshot, threadProjectID: String) -> String? {
+        if let id = snapshot.projectId, !id.isEmpty { return id }
+        return threadProjectID.isEmpty ? nil : threadProjectID
     }
 }

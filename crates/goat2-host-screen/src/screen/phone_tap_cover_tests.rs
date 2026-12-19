@@ -292,3 +292,92 @@ async fn a_higher_layer_or_unexplained_cover_refusal_is_kept_and_sends_nothing()
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn ref_tap_on_ios_system_alert_button_recovers_from_5point_scrollbar_occlusion() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("cover-6586.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let live = Arc::new(Mutex::new(Vec::new()));
+    let live_in_task = Arc::clone(&live);
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .unwrap_or(0)
+                == 0
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let result = match req["method"].as_str().unwrap_or("") {
+                "observe" => receipt(
+                    CommandVerdict::Confirmed,
+                    ActionEffect::Done,
+                    None,
+                    json!({
+                        "method": "phone.observe",
+                        "deviceId": DEVICE,
+                        "snapshotId": SNAPSHOT,
+                        "platform": "ios_simulator",
+                        "orientation": "portrait",
+                        "foregroundBundle": "com.apple.springboard",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "elements": [
+                            element("@e1", "tab", "", [0.0, 0.0, 402.0, 874.0]),
+                            element("@e2", "table", "Allow “Maps” to use your location?", [41.0, 278.0, 320.0, 346.0]),
+                            element("@e8", "tab", "", [41.0, 432.0, 320.0, 192.0]),
+                            element("@e9", "button", "Allow Once", [57.0, 448.0, 288.0, 48.0]),
+                            element("@e10", "button", "Allow While Using App", [57.0, 504.0, 288.0, 48.0]),
+                            element("@e11", "button", "Don’t Allow", [57.0, 560.0, 288.0, 48.0]),
+                            element("@e12", "slider", "Vertical scroll bar, 1 page", [328.0, 432.0, 30.0, 192.0]),
+                            element("@e13", "slider", "Horizontal scroll bar, 1 page", [41.0, 591.0, 320.0, 30.0]),
+                        ],
+                    }),
+                ),
+                "act" if req["params"]["command"]["type"] == "tap" => receipt(
+                    CommandVerdict::Refused,
+                    ActionEffect::NotSent,
+                    Some("target_covered"),
+                    json!({
+                        "method": "phone.tap",
+                        "reason": "target is majority-occluded across 5-point sampling",
+                    }),
+                ),
+                "live_input" => {
+                    live_in_task
+                        .lock()
+                        .unwrap()
+                        .push(req["params"]["event"].clone());
+                    json!({ "effect": "done" })
+                }
+                _ => json!({}),
+            };
+            let mut out = json!({ "id": id, "ok": true, "result": result }).to_string();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let (engine, adapter) = engine_after_observe(&sock).await;
+    let reply = engine
+        .call(ctx(2), PhoneMethod::PhoneTap, json!({ "ref": "@e11" }))
+        .await
+        .expect(
+            "system alert button overlapped only by scroll bar indicators must be tappable by ref",
+        );
+    assert_eq!(reply.effect, Effect::Started);
+    assert_eq!(reply.value["refId"], "@e11");
+    assert_eq!(reply.value["x"], 201.0);
+    assert_eq!(reply.value["y"], 584.0);
+    let sent = live.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "touch begin + touch end: {sent:?}");
+    assert!(!adapter.is_tainted(DEVICE).await.unwrap());
+    server.abort();
+}

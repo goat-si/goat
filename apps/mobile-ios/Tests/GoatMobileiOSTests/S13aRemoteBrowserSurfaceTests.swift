@@ -18,10 +18,7 @@ extension S13aRemoteBrowserSurfaceTests {
             let service = PreviewRemoteBrowserService()
             let model = RemoteBrowserViewModel(service: service, threadId: "thread", surface: surface)
             await model.load()
-            for _ in 0..<10_000 {
-                if model.frame != nil { break }
-                await Task.yield()
-            }
+            await waitUntilPolled("browser frame") { model.frame != nil }
             XCTAssertNotNil(model.frame)
             XCTAssertEqual(model.showsTabMenu, surface == .browser)
             XCTAssertEqual(model.showsAddressBar, surface == .browser)
@@ -32,10 +29,7 @@ extension S13aRemoteBrowserSurfaceTests {
             XCTAssertTrue(granted)
             model.textDraft = "hello"
             model.sendText()
-            for _ in 0..<10_000 {
-                if !(await service.recordedInputs()).isEmpty { break }
-                await Task.yield()
-            }
+            await waitUntilPolled("browser input") { !(await service.recordedInputs()).isEmpty }
             let inputs = await service.recordedInputs()
             XCTAssertFalse(inputs.isEmpty)
             let released = await model.releaseControl()

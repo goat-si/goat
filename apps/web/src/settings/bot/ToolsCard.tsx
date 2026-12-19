@@ -6,16 +6,19 @@
 // update_bot.tools and answer ok. Narrowing stops the bot's running work and, as in GOAT 1 (channelBotTools.ts:16-22), a
 // bot with limits does not start work, so the card says both before the save.
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import { GOAT_SKILL_NAME_PREFIX } from "@goat2/contracts";
 import type {
   BotConnectorBindings,
   BotConnectorGrant,
   BotProfile,
   BotToolAllowlist,
+  BotToolDenyList,
   BotTools,
   ConnectorAccessLevel,
 } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
 import { useBotToolsSupported } from "../../host/botToolsCapability.ts";
+import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { Button, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import { ConnectorBrandChip } from "../connectors/ConnectorBrandChip.tsx";
@@ -30,9 +33,10 @@ type Kind = "mcpServers" | "skills";
 const KINDS: readonly Kind[] = ["mcpServers", "skills"];
 const ALL_TOOLS: BotTools = { mcpServers: "all", skills: "all" };
 
-/** One kind as the person edits it: the switch, the text typed under it and the host value it started from. Only an
- * edited kind has a draft: the other follows the host, so a save never sends back another client's older value. */
-interface KindDraft { readonly all: boolean; readonly text: string; readonly base: BotToolAllowlist }
+/** One kind as the person edits it: the switch, whether the names are kept out (B-14, skills only), the text typed
+ * under it and the host value it started from. Only an edited kind has a draft: the other follows the host, so a save
+ * never sends back another client's older value. */
+interface KindDraft { readonly all: boolean; readonly except: boolean; readonly text: string; readonly base: BotToolAllowlist }
 type Draft = Readonly<Partial<Record<Kind, KindDraft | undefined>>>;
 
 /** v1 ToolAllowlist onChange: one name per line, trimmed, empty lines dropped, each name once. */
@@ -40,11 +44,20 @@ export function toolNames(text: string): string[] {
   return [...new Set(text.split("\n").map((n) => n.trim()).filter(Boolean))];
 }
 
-const kindDraftOf = (list: BotToolAllowlist): KindDraft => ({ all: list === "all", text: list === "all" ? "" : list.join("\n"), base: list });
-const listOf = (d: KindDraft): BotToolAllowlist => (d.all ? "all" : toolNames(d.text));
+/** `{"except": [...]}`: every tool but the named ones (B-14). */
+const isExcept = (list: BotToolAllowlist): list is BotToolDenyList => typeof list === "object" && !Array.isArray(list);
+const namesOf = (list: BotToolAllowlist): readonly string[] => (list === "all" ? [] : isExcept(list) ? list.except : list);
+const kindDraftOf = (list: BotToolAllowlist): KindDraft =>
+  ({ all: list === "all", except: isExcept(list), text: namesOf(list).join("\n"), base: list });
+const listOf = (d: KindDraft): BotToolAllowlist => (d.all ? "all" : d.except ? { except: toolNames(d.text) } : toolNames(d.text));
 
+const sameNames = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((n) => b.includes(n));
 const sameList = (a: BotToolAllowlist, b: BotToolAllowlist) =>
-  a === "all" || b === "all" ? a === b : a.length === b.length && a.every((n) => b.includes(n));
+  a === "all" || b === "all" ? a === b : isExcept(a) === isExcept(b) && sameNames(namesOf(a), namesOf(b));
+/** Every tool allowed: `all`, or an except list naming none (the host's BotToolAllowlist::is_all). */
+const allowsAll = (list: BotToolAllowlist) => list === "all" || (isExcept(list) && list.except.length === 0);
+const allows = (list: BotToolAllowlist, name: string) =>
+  list === "all" ? true : isExcept(list) ? !list.except.includes(name) : list.includes(name);
 
 /** The kind's draft that still counts against the host's live value (the identity card's liveEdit rule): a real change
  * from where it started, or a change back while the host still shows that start. A change back after the host moved
@@ -52,24 +65,38 @@ const sameList = (a: BotToolAllowlist, b: BotToolAllowlist) =>
 const liveKind = (d: KindDraft | undefined, live: BotToolAllowlist): KindDraft | undefined =>
   !d ? undefined : !sameList(listOf(d), d.base) || sameList(d.base, live) ? d : undefined;
 export const sameTools = (a: BotTools, b: BotTools) => KINDS.every((k) => sameList(a[k], b[k]));
-export const limited = (t: BotTools) => KINDS.some((k) => t[k] !== "all");
+export const limited = (t: BotTools) => KINDS.some((k) => !allowsAll(t[k]));
 
-/** Whether `next` allows less than `saved` (the host's BotTools::narrowed): a kind goes from all to a list, or a list
- * loses a name. That is the change that stops the bot's running work. */
+/** The host's narrows_skills (B-14): a GOAT global skill is one skill under `name` and `goat:name`, so each name a list
+ * holds stands for the workspace skill of that name and the GOAT one; `after` narrows when it drops one `before` kept. */
+function skillsNarrow(before: BotToolAllowlist, after: BotToolAllowlist): boolean {
+  const keeps = (list: BotToolAllowlist, spellings: readonly string[]) =>
+    list === "all" ? true : isExcept(list) ? !spellings.some((s) => list.except.includes(s)) : spellings.some((s) => list.includes(s));
+  return [...namesOf(before), ...namesOf(after)].some((name) => {
+    const base = name.startsWith(GOAT_SKILL_NAME_PREFIX) ? name.slice(GOAT_SKILL_NAME_PREFIX.length) : name;
+    return [[base, GOAT_SKILL_NAME_PREFIX + base], [base]].some((s) => keeps(before, s) && !keeps(after, s));
+  });
+}
+
+/** Whether `next` allows less than `saved` (the host's BotTools::narrowed): a kind goes from all to a list, a list
+ * loses a name, an open list keeps out a new one, or an open list becomes a closed one. Skills compare both spellings of
+ * a GOAT skill as one. That is the change that stops the bot's running work. */
 export function narrows(saved: BotTools, next: BotTools): boolean {
   return KINDS.some((k) => {
     const before = saved[k], after = next[k];
-    if (after === "all") return false;
-    if (before === "all") return true;
-    return before.some((n) => !after.includes(n));
+    if (allowsAll(after)) return false;
+    if (before === "all" || allowsAll(before)) return true;
+    if (isExcept(before) && !isExcept(after)) return true;
+    if (k === "skills") return skillsNarrow(before, after);
+    if (!isExcept(before)) return before.some((n: string) => !allows(after, n));
+    return isExcept(after) && after.except.some((n) => !before.except.includes(n));
   });
 }
 
 export type ToolsProblem = "too_many" | "too_long";
 export function toolsProblem(t: BotTools): ToolsProblem | null {
   for (const k of KINDS) {
-    const list = t[k];
-    if (list === "all") continue;
+    const list = namesOf(t[k]);
     if (list.length > TOOL_NAMES_MAX) return "too_many";
     if (list.some((n) => Array.from(n).length > TOOL_NAME_CHARS_MAX)) return "too_long";
   }
@@ -123,6 +150,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
   const ids = useId();
   const client = useClient();
   const supported = useBotToolsSupported(client);
+  const denylist = useHostCapability(client, "botSkillsDenylist") === true;
   const cmd = useCardCommand(bot.botId + ":tools");
   const connectorsSnap = useConnectorsSnapshot(null, supported === true);
   const botConnectorScopesSupported = connectorsSnap.data?.botConnectorScopesSupported === true;
@@ -218,7 +246,12 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
   };
   const label = (kind: Kind) => kind === "mcpServers"
     ? { all: tr("settings.bot.tools.allowAllMcpServers"), list: tr("settings.bot.tools.allowedMcpServers") }
-    : { all: tr("settings.bot.tools.allowAllSkills"), list: tr("settings.bot.tools.allowedSkills") };
+    : {
+      all: tr("settings.bot.tools.allowAllSkills"),
+      list: shown.skills.except ? tr("settings.bot.tools.exceptSkills") : tr("settings.bot.tools.allowedSkills"),
+    };
+  // B-14: skills may also be every one but some; offered when the host keeps that shape (or it is already saved).
+  const skillModes = (kind: Kind) => kind === "skills" && (denylist || shown.skills.except);
 
   const accessLabel = (level: ConnectorAccessLevel) =>
     level === "off"
@@ -469,6 +502,37 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
             </div>
             {shown[kind].all ? null : (
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                {skillModes(kind) ? (
+                  <div role="radiogroup" aria-label={tr("settings.bot.tools.skillsMode")} data-tools-skill-mode=""
+                    style={{ display: "flex", gap: 6, paddingBottom: 4 }}>
+                    {([false, true] as const).map((except) => {
+                      const selected = shown.skills.except === except;
+                      return (
+                        <button key={String(except)} type="button" role="radio" aria-checked={selected}
+                          disabled={!editable || cmd.busy} onClick={() => edit("skills", { except })}
+                          style={{
+                            height: 24,
+                            padding: "0 10px",
+                            borderRadius: 999,
+                            fontSize: 12,
+                            fontWeight: selected ? 600 : 500,
+                            border: selected
+                              ? "1px solid transparent"
+                              : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
+                            backgroundColor: selected
+                              ? "var(--surface-row-selected, var(--goat2-surface-muted, #E0E4EB))"
+                              : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
+                            color: selected
+                              ? "var(--fg-primary, var(--goat2-ink, #15171B))"
+                              : "var(--fg-muted, var(--goat2-muted, #363E49))",
+                            cursor: !editable || cmd.busy ? "default" : "pointer",
+                          }}>
+                          {except ? tr("settings.bot.tools.skillsAllBut") : tr("settings.bot.tools.skillsOnly")}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
                 <FieldLabel htmlFor={ids + kind}>{l.list}</FieldLabel>
                 <textarea id={ids + kind} aria-label={l.list} rows={3} value={shown[kind].text} readOnly={!editable || cmd.busy}
                   placeholder={tr("settings.bot.tools.placeholder")}

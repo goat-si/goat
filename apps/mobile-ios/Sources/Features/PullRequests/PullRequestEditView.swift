@@ -132,7 +132,7 @@ public struct PullRequestEditView: View {
                 Text(headerTitle)
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
-                Text("#\(params.target.number) · \(params.target.repository)")
+                Text(PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
@@ -359,7 +359,7 @@ public struct PullRequestEditContentView: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(headerTitle).font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
-                    Text("#\(number) \u{00B7} \(repository)").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                    Text(PullRequestNumberFormatting.targetSubtitle(number: number, repository: repository)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 Text("Cancel").font(GoatTokens.Typography.pill).foregroundStyle(palette.foreground.color)

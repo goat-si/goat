@@ -62,12 +62,13 @@ struct ThreadFeedEndFollow: Equatable {
     /// row (Latest, a send, the load): follow the end (returns true: scroll there). Otherwise a row before the last few is a
     /// find match: stop following (RN suspends following for a find jump, `ThreadFeed.tsx:430-433`). A row among the last few
     /// is the scroll view reporting its own position while rows append, which changes nothing.
-    mutating func screenMoved(to rowID: String, jumped: Bool, tailRowIDs: [String]) -> Bool {
+    /// While the content fits there is nothing to reveal: the scroll view's own report of any row changes nothing.
+    mutating func screenMoved(to rowID: String, jumped: Bool, tailRowIDs: [String], contentFits: Bool = false) -> Bool {
         if jumped {
             isFollowing = true
             return true
         }
-        if !isSettling, !tailRowIDs.contains(rowID) { revealed() }
+        if !isSettling, !contentFits, !tailRowIDs.contains(rowID) { revealed() }
         return false
     }
 

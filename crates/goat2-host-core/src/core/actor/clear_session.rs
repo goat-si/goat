@@ -172,6 +172,45 @@ impl Actor {
         })
     }
 
+    /// [Msg::FreshSessionInput] (B-14): the same firing again answers its first input; a busy,
+    /// held or queued thread refuses it; else the session stops and the input is admitted with a
+    /// system `session.cleared` in the same append.
+    #[inline(never)]
+    pub(super) fn fresh_session_input(
+        &mut self,
+        input: NewInput,
+    ) -> BoxFuture<'_, Result<InputAck, Refusal>> {
+        Box::pin(async move {
+            if let Some(ack) = self.prior_wake(&input.client_request_id).await? {
+                return Ok(ack);
+            }
+            let (card, fold) = (self.host.inner.store)
+                .card_and_fold(&self.id)
+                .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+            if !matches!(self.phase, Phase::Idle)
+                || self.held
+                || card.active_run_id.is_some()
+                || !fold.queued_inputs.is_empty()
+            {
+                return Err(Refusal::new(
+                    Reason::ThreadRunning,
+                    "The scheduled task's thread is busy; a fresh-session run starts once it is idle",
+                ));
+            }
+            if let Some(err) = self.reset_preflight_blocker(&fold, "starting a fresh session") {
+                return Err(err);
+            }
+            self.check_tui_free().await?;
+            self.stop_for_reset("fresh session", true).await?;
+            self.clear_bot_brief(&card);
+            let cleared = LogEvent::SessionCleared(goat2_contracts::SessionCleared {
+                reason: goat2_contracts::SessionClearReason::UserClear,
+                cleared_by: Some(goat2_contracts::Actor::System),
+            });
+            self.accept_with(input, vec![cleared], false).await
+        })
+    }
+
     fn bot_ref_invalidated(&self, card: &ThreadCard, ref_id: &str) -> bool {
         let dir = &self.host.options().data_dir;
         resolve_owning_bot(&self.host, card).is_some_and(|b| {

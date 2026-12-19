@@ -282,6 +282,16 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::BotChannelResult")]
             pub bot_channel: Option<Box<crate::BotChannelResult>>,
+            /// Result of `bot_api` (B-08). Carries a plaintext key only after `enable` and
+            /// `rotate_key`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::bot_api::BotApiResult")]
+            pub bot_api: Option<Box<crate::bot_api::BotApiResult>>,
             /// Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome.
             #[serde(
                 default,

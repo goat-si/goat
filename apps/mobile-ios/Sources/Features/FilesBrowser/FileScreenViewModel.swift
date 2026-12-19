@@ -12,7 +12,7 @@ final class FileScreenViewModel {
     let context: GoatFilesContext?
     let client: any GoatCoreClientProtocol
     let path: String
-    let presentation: FilePresentation
+    private(set) var presentation: FilePresentation
     var mode: FilePresentation.Mode
     var state: State = .loading
     /// RN keeps word wrap in the appearance preferences (`appearance.codeWordBreak`, `ThreadFilesRouteScreen.tsx:779`),
@@ -82,8 +82,18 @@ final class FileScreenViewModel {
         self.preferences = preferences
         wordWrap = preferences.document.resolvedCodeWordBreak
         self.path = path
-        presentation = FilePresentation(path: path, line: line)
+        let presentation = FilePresentation(path: path, line: line)
+        self.presentation = presentation
         mode = presentation.mode
+    }
+
+    /// A new line for the open file: the screen scrolls to it, and a mode chosen for the old line resets to the new
+    /// line's default (RN `modeTarget` includes the line, `ThreadFilesRouteScreen.tsx:585-593`). The loaded file stays.
+    func showLine(_ line: Int?) {
+        let next = FilePresentation(path: path, line: line)
+        guard next.line != presentation.line else { return }
+        presentation = next
+        mode = next.mode
     }
 
     /// RN `ThreadFilesRouteScreen.tsx:751-824,851-859` selects actions from the current state.

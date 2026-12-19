@@ -25,6 +25,81 @@
       ],
       "type": "object"
     },
+    "BotApiOriginMode": {
+      "description": "Which authority an API thread was started with.",
+      "oneOf": [
+        {
+          "const": "confined",
+          "description": "[ExecutionFence::BotApiConfined].",
+          "type": "string"
+        },
+        {
+          "const": "owner",
+          "description": "The owner's `actsAsOwner` grant was on: the turn runs with the bot's own tools.",
+          "type": "string"
+        }
+      ]
+    },
+    "BotApiOriginStamp": {
+      "description": "Stamped on a thread an API call started ([crate::ThreadCard::bot_api_origin]). Every check\npoint compares it with the bot's current key: a rotated or disabled key, or (for\n[BotApiOriginMode::Owner]) an owner grant turned off or changed since, ends the API's access.",
+      "properties": {
+        "keyGeneration": {
+          "description": "The bot's key generation when the thread started.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keyId": {
+          "description": "The key that started the thread (a UUID).",
+          "type": "string"
+        },
+        "lastApiInputId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last input an API caller sent on this thread: only the run that answers it is returned."
+        },
+        "lastApiRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run that answered the last API message, once known."
+        },
+        "mode": {
+          "$ref": "#/$defs/BotApiOriginMode"
+        },
+        "ownerAccountId": {
+          "description": "The owner of this computer's bots that the grant came from.",
+          "type": "string"
+        },
+        "permissionVersion": {
+          "description": "The bot's API permission version when the thread started.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "keyId",
+        "keyGeneration",
+        "ownerAccountId",
+        "permissionVersion",
+        "mode"
+      ],
+      "type": "object"
+    },
     "BotId": {
       "description": "A bot. Each bot owns one `bot` thread.",
       "type": "string"
@@ -283,6 +358,23 @@
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
+    "ExecutionFence": {
+      "description": "How far a thread's runs may reach. Absent on a card means [ExecutionFence::None].\n\nThe fence is sticky: once a thread is fenced, no later change lowers it. A value written by a\nnewer build reads as [ExecutionFence::Unknown], which every check treats as fenced.",
+      "oneOf": [
+        {
+          "enum": [
+            "none",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "bot_api_confined",
+          "description": "A thread an external API caller started without the owner grant: forced approval-required,\nno personal capabilities, an engine session with zero tools, and an empty scratch folder.",
+          "type": "string"
+        }
+      ]
+    },
     "FenceReason": {
       "anyOf": [
         {
@@ -356,6 +448,10 @@
         "contextHandoffId"
       ],
       "type": "object"
+    },
+    "InputId": {
+      "description": "An input accepted into a thread's mailbox.",
+      "type": "string"
     },
     "IsoDateTime": {
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
@@ -1545,6 +1641,17 @@
       "description": "Wire-only. True when the latest finished run answered a non-terminal background progress\nwake (such as a PR watch update while the watch remains active) with no human steer (v1\n`latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds\ndesktop notifications' 5 s completion grace window. Omitted when false; stripped by store.",
       "type": "boolean"
     },
+    "botApiOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotApiOriginStamp"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "B-08: the external bot API call that started this thread, checked again at every API check\npoint ([crate::bot_api::BotApiOriginStamp]). Durable, written by the host only. Absent for\nevery other thread."
+    },
     "botId": {
       "anyOf": [
         {
@@ -1623,6 +1730,10 @@
     "epoch": {
       "$ref": "#/$defs/Epoch",
       "description": "Generation of this thread's `goat.jsonl`."
+    },
+    "executionFence": {
+      "$ref": "#/$defs/ExecutionFence",
+      "description": "B-08: how far this thread's runs may reach ([crate::bot_api::ExecutionFence]). Durable,\nwritten by the host with `thread.changed` when an external API call starts the thread, and\nsticky: the fold never lowers it. Absent = none."
     },
     "fenced": {
       "$ref": "#/$defs/ThreadFence",

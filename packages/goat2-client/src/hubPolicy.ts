@@ -96,6 +96,7 @@ export interface FleetHubOverview {
   readonly hubOnline: boolean;
   readonly hubActiveThreads: number;
   readonly voterNodeIds: ReadonlyArray<string>;
+  readonly learnerNodeIds: ReadonlyArray<string>;
 }
 
 function machineIsSwitchedOff(machine: FleetMachine): boolean {
@@ -138,6 +139,7 @@ export function summarizeFleetHub(
 
   // An empty list is authoritative. Neither Home nor switch eligibility grants a vote.
   const voterNodeIds = cp?.voterNodeIds ?? home?.voterNodeIds ?? [];
+  const learnerNodeIds = cp?.learnerNodeIds ?? [];
 
   const singleMachineQuiet = machines.length <= 1 && !controlPlanePresent;
 
@@ -154,6 +156,7 @@ export function summarizeFleetHub(
     hubOnline,
     hubActiveThreads,
     voterNodeIds,
+    learnerNodeIds,
   };
 }
 
@@ -294,6 +297,117 @@ export function canStepDownWebHub(input: {
       m.sample?.disk.level !== "critical" &&
       m.sample?.pressure.level !== "critical",
   );
+}
+
+export type VoterPlanDisabledReason =
+  | "reconnecting"
+  | "control_plane_disabled"
+  | "control_plane_superseded"
+  | "quorum_lost"
+  | "no_leader"
+  | "control_plane_failed"
+  | "host_controls_unavailable"
+  | "invalid_voter_count"
+  | "home_must_vote"
+  | "voter_offline"
+  | "voter_switched_off"
+  | "voter_outdated"
+  | "voter_low_disk"
+  | "no_changes";
+
+export interface FleetVoterPlanEvaluation {
+  readonly valid: boolean;
+  readonly isShrink: boolean;
+  readonly disabledReason: VoterPlanDisabledReason | null;
+  readonly demotedNodeIds: ReadonlyArray<string>;
+  readonly promotedNodeIds: ReadonlyArray<string>;
+  readonly sleepProneVoterIds: ReadonlyArray<string>;
+}
+
+/**
+ * Validates a target Raft voter set (1, 3, or 5 machines) before sending `POST /api/fleet/voters`.
+ * Preserves odd quorum, keeps Home voting, refuses offline/unhealthy targets, and flags sleep-prone voters.
+ */
+export function evaluateFleetVoterPlan(input: {
+  readonly snapshot: FleetSnapshot | null;
+  readonly live: boolean;
+  readonly desiredVoterIds: ReadonlyArray<string>;
+  readonly hostControlsAvailable: boolean;
+}): FleetVoterPlanEvaluation {
+  const { snapshot, live, desiredVoterIds, hostControlsAvailable } = input;
+  const overview = summarizeFleetHub(snapshot, live);
+  const currentSet = new Set(overview.voterNodeIds);
+  const desiredSet = new Set(desiredVoterIds.map((id) => id.trim()).filter((id) => id.length > 0));
+  const desired = [...desiredSet].sort();
+  const demotedNodeIds = overview.voterNodeIds.filter((id) => !desiredSet.has(id));
+  const promotedNodeIds = desired.filter((id) => !currentSet.has(id));
+  const isShrink = desired.length < overview.voterNodeIds.length;
+
+  const byId = new Map((snapshot?.machines ?? []).map((m) => [m.status.machine.nodeId, m]));
+  const sleepProneVoterIds = desired.filter((id) => {
+    const m = byId.get(id);
+    if (!m) return false;
+    return m.sample?.availability === "sleeps" || isSleepProneMachine(m.status.machine.name);
+  });
+
+  const cp = snapshot?.controlPlane;
+  let disabledReason: VoterPlanDisabledReason | null = null;
+  if (!live) {
+    disabledReason = "reconnecting";
+  } else if (!overview.controlPlanePresent) {
+    disabledReason = "control_plane_disabled";
+  } else if (overview.superseded) {
+    disabledReason = "control_plane_superseded";
+  } else if (overview.quorumLost) {
+    disabledReason = "quorum_lost";
+  } else if (overview.noLeader) {
+    disabledReason = "no_leader";
+  } else if (overview.controlPlaneState === "failed") {
+    disabledReason = "control_plane_failed";
+  } else if (overview.controlPlaneState !== "healthy" || cp?.raftServiceHealthy === false) {
+    disabledReason = "reconnecting";
+  } else if (!hostControlsAvailable) {
+    disabledReason = "host_controls_unavailable";
+  } else if (desired.length !== 1 && desired.length !== 3 && desired.length !== 5) {
+    disabledReason = "invalid_voter_count";
+  } else if (overview.hubNodeId !== null && !desiredSet.has(overview.hubNodeId)) {
+    disabledReason = "home_must_vote";
+  } else if (demotedNodeIds.length === 0 && promotedNodeIds.length === 0) {
+    disabledReason = "no_changes";
+  } else {
+    for (const id of desired) {
+      const m = byId.get(id);
+      if (!m) {
+        disabledReason = "voter_offline";
+        break;
+      }
+      if (machineIsSwitchedOff(m)) {
+        disabledReason = "voter_switched_off";
+        break;
+      }
+      if (m.status.state === "update_needed") {
+        disabledReason = "voter_outdated";
+        break;
+      }
+      if (m.status.state !== "online") {
+        disabledReason = "voter_offline";
+        break;
+      }
+      if (m.sample?.disk.level === "critical" || m.sample?.pressure.level === "critical") {
+        disabledReason = "voter_low_disk";
+        break;
+      }
+    }
+  }
+
+  return {
+    valid: disabledReason === null,
+    isShrink,
+    disabledReason,
+    demotedNodeIds,
+    promotedNodeIds,
+    sleepProneVoterIds,
+  };
 }
 
 export interface MobileHubEnvironmentInput {

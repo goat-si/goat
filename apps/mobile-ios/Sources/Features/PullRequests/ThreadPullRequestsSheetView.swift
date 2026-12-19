@@ -230,7 +230,7 @@ public struct ThreadLinkedPullRequestRowView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("#\(link.number)")
+                Text(PullRequestNumberFormatting.numberTag(link.number))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.iconMuted.color)
                     .goatTabularDigits()

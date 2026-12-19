@@ -13,7 +13,8 @@ public enum WorkspaceSlot: Hashable, Sendable {
 /// stack, the way react-native-screens nests pushes inside a presented modal.
 public struct GoatPresentedLayer: Identifiable, Hashable, Sendable {
     public let id: UUID
-    public let root: GoatRoute
+    /// Replaced in place when a link refills the open form (RN `REPLACE_PARAMS`), so the sheet stays presented.
+    public internal(set) var root: GoatRoute
     public var path: [GoatRoute]
 
     init(root: GoatRoute) {
@@ -81,6 +82,8 @@ public final class GoatNavigator {
     /// on screen right now (a branch checkout in flight). Every navigation that would drop such a route from the
     /// root path or any presented stack is refused as a whole, before any state changes.
     @ObservationIgnored public var removalGuard: (@MainActor (GoatRoute) -> Bool)?
+    /// The URL schemes `open(url:)` takes: the ones this build registers (`GoatDeepLink.appSchemes`).
+    @ObservationIgnored public var linkSchemes: Set<String> = GoatDeepLink.appSchemes
     /// Receives `goat2://new?prompt=...` links (RN `usePromptLinkResolver`). Links that arrive before a handler is
     /// installed wait in `pendingPromptLink` and are delivered when it is set.
     @ObservationIgnored public var promptLinkHandler: (@MainActor (Result<NewThreadLink, PromptLinkError>) -> Void)? {

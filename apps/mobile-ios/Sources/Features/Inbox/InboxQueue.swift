@@ -27,3 +27,9 @@ public func inboxThreadLabel(for item: InboxDecisionItem, threads: [ThreadSummar
 public func inboxQuestionControlsDisabled(item: InboxDecisionItem, inFlight: Bool) -> Bool {
     !item.canOperate || item.isPaused || inFlight
 }
+
+/// The name the Inbox machine pill shows for the machine filter: the machine's name, or its id when it has left the
+/// list (RN resolveMachineLabel, InboxTabScreen.tsx:601-608,781-785,906-913), as the Bots pill does.
+public func inboxMachinePillName(filter: String?, machines: [MachineSummary]) -> String? {
+    MachinePillSelection.name(selectedID: filter, machines: machines)
+}

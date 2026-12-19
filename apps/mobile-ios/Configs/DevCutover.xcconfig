@@ -1,0 +1,13 @@
+#include "Base.xcconfig"
+
+// Dev cutover identity: matches RN apps/mobile development variant (`APP_VARIANT=development`)
+// in packages/goat2-client/src/shared/mobileAppIdentity.ts:21-27 and apps/mobile/app.config.ts:165,239,284-292
+// so installing over GOAT 2 Dev (`si.goat.goat2.mobile.dev`) upgrades the same app container and Keychain group.
+PRODUCT_BUNDLE_IDENTIFIER = si.goat.goat2.mobile.dev
+GOAT_DISPLAY_NAME = GOAT 2 Dev
+GOAT_URL_SCHEME = goat2-dev
+GOAT_PEN_CHANNEL = dev
+// Info.plist expands build settings (not entitlements-only $(AppIdentifierPrefix)), so use $(DEVELOPMENT_TEAM).
+// SupportingFiles/GOAT2DevCutover.entitlements keeps $(AppIdentifierPrefix)si.goat.goat2.mobile.dev.
+GOAT_KEYCHAIN_ACCESS_GROUP = $(DEVELOPMENT_TEAM).si.goat.goat2.mobile.dev
+GOAT_APP_GROUP_ID = group.si.goat.goat2.mobile.dev

@@ -76,7 +76,7 @@ public struct PullRequestLabelsView: View {
                     Text("Labels")
                         .font(GoatTokens.Typography.rowTitle)
                         .foregroundStyle(palette.foreground.color)
-                    Text("#\(target.number) \u{00B7} \(target.repository)")
+                    Text(PullRequestNumberFormatting.targetSubtitle(number: target.number, repository: target.repository))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(1)
@@ -287,7 +287,7 @@ public struct PullRequestLabelsContentView: View {
         VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Labels").font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
-                Text("#\(number) \u{00B7} \(repository)").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
+                Text(PullRequestNumberFormatting.targetSubtitle(number: number, repository: repository)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
             }
             if let readOnlyReason, !readOnlyReason.isEmpty {
                 Text(readOnlyReason).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)

@@ -9,6 +9,7 @@ pub mod hub_ops;
 pub mod roster;
 pub mod status;
 pub mod transport;
+pub mod voter_ops;
 
 #[cfg(test)]
 mod fleet_failover_tests;
@@ -41,3 +42,4 @@ pub use transport::{
     BoxedRaftStream, PeerDirectory, PeerEndpoint, PenRaftDialer, RaftDialFuture, RaftDialer,
     RaftIo, SwappableRaftDialer,
 };
+pub use voter_ops::{SetVotersRequest, VoterMutationOutcome};

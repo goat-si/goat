@@ -160,3 +160,15 @@ export const mobilePreferencesState = createMobilePreferencesState(mobilePrefere
 export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
 export const mobilePreferencesConfirmedAtom = mobilePreferencesState.preferencesConfirmedAtom;
 export const updateMobilePreferencesAtom = mobilePreferencesState.updatePreferencesAtom;
+
+/**
+ * What this device's local alerts show on the lock screen: "full" only after the person turned message previews on
+ * here; anything else, including preferences that are still loading or failed to load, is "safe_generic".
+ */
+export function lockScreenPreviewOf(
+  preferences: AsyncResult.AsyncResult<MobilePreferences.Preferences, unknown>,
+): "safe_generic" | "full" {
+  return AsyncResult.isSuccess(preferences) && preferences.value.goatBotLockScreenPreview === "full"
+    ? "full"
+    : "safe_generic";
+}

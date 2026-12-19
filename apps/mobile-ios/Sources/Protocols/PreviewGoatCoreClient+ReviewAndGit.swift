@@ -274,11 +274,14 @@ extension PreviewGoatCoreClient {
         thread: GoatThreadRef,
         input: ThreadGitActionRequest
     ) async throws -> ThreadGitActionOutcome {
-        try checkForcedError()
+        try await previewGitActionPause()
         return try lock.withLock {
             let current = reviewAndGit.status(for: thread.threadId)
             guard current.capabilities.canWriteSourceControl else {
                 throw GoatCoreError.rpcFailure(message: "This connection cannot change source control.")
+            }
+            if let demoFailure = reviewAndGit.demoActionFailure(for: thread.threadId, action: input.action) {
+                throw demoFailure
             }
             var refName = current.refName
             var isDefaultRef = current.isDefaultRef
@@ -332,46 +335,36 @@ extension PreviewGoatCoreClient {
                 )
             }
 
-            let updated = ThreadGitStatusSnapshot(
-                isRepo: current.isRepo,
+            let updated = reviewAndGit.updatingStatus(
+                current,
                 refName: refName,
                 isDefaultRef: isDefaultRef,
-                hasPrimaryRemote: current.hasPrimaryRemote,
                 hasUpstream: hasUpstream,
-                hasWorkingTreeChanges: !remainingFiles.isEmpty,
                 workingTreeFiles: remainingFiles,
                 aheadCount: ahead,
                 behindCount: current.behindCount,
                 aheadOfDefaultCount: aheadOfDefault,
-                pr: pr,
-                sourceControlProviderKind: current.sourceControlProviderKind,
-                worktreePath: current.worktreePath,
-                capabilities: current.capabilities
+                pr: pr
             )
             reviewAndGit.statusByThread[thread.threadId] = updated
-            return ThreadGitActionOutcome(summary: "Completed \(input.action.rawValue)", updatedStatus: updated, prURL: pr?.url)
+            return ThreadGitActionOutcome(summary: Self.previewGitToastTitle(input.action, hadPullRequest: current.pr != nil), updatedStatus: updated, prURL: Self.previewGitResultPRURL(input.action, pr: pr))
         }
     }
 
     public func pullThreadGitBranch(thread: GoatThreadRef) async throws -> ThreadGitActionOutcome {
-        try checkForcedError()
+        try await previewGitActionPause()
         return lock.withLock {
             let current = reviewAndGit.status(for: thread.threadId)
-            let updated = ThreadGitStatusSnapshot(
-                isRepo: current.isRepo,
+            let updated = reviewAndGit.updatingStatus(
+                current,
                 refName: current.refName,
                 isDefaultRef: current.isDefaultRef,
-                hasPrimaryRemote: current.hasPrimaryRemote,
                 hasUpstream: current.hasUpstream,
-                hasWorkingTreeChanges: current.hasWorkingTreeChanges,
                 workingTreeFiles: current.workingTreeFiles,
                 aheadCount: current.aheadCount,
                 behindCount: 0,
                 aheadOfDefaultCount: current.aheadOfDefaultCount,
-                pr: current.pr,
-                sourceControlProviderKind: current.sourceControlProviderKind,
-                worktreePath: current.worktreePath,
-                capabilities: current.capabilities
+                pr: current.pr
             )
             reviewAndGit.statusByThread[thread.threadId] = updated
             return ThreadGitActionOutcome(summary: "Pulled latest changes", updatedStatus: updated)
@@ -405,21 +398,17 @@ extension PreviewGoatCoreClient {
                 at: 0
             )
             reviewAndGit.branchesByThread[thread.threadId] = branches
-            let updated = ThreadGitStatusSnapshot(
-                isRepo: current.isRepo,
+            let updated = reviewAndGit.updatingStatus(
+                current,
                 refName: branchName,
                 isDefaultRef: false,
-                hasPrimaryRemote: current.hasPrimaryRemote,
                 hasUpstream: false,
                 hasWorkingTreeChanges: current.hasWorkingTreeChanges,
                 workingTreeFiles: current.workingTreeFiles,
                 aheadCount: current.aheadCount,
                 behindCount: 0,
                 aheadOfDefaultCount: current.aheadOfDefaultCount,
-                pr: nil,
-                sourceControlProviderKind: current.sourceControlProviderKind,
-                worktreePath: current.worktreePath,
-                capabilities: current.capabilities
+                pr: nil
             )
             reviewAndGit.statusByThread[thread.threadId] = updated
             return updated
@@ -445,21 +434,17 @@ extension PreviewGoatCoreClient {
             }
             let targetIsDefault = branches.first(where: { $0.name == branchName })?.isDefault ?? (branchName == "main")
             reviewAndGit.branchesByThread[thread.threadId] = branches
-            let updated = ThreadGitStatusSnapshot(
-                isRepo: current.isRepo,
+            let updated = reviewAndGit.updatingStatus(
+                current,
                 refName: branchName,
                 isDefaultRef: targetIsDefault,
-                hasPrimaryRemote: current.hasPrimaryRemote,
                 hasUpstream: current.hasUpstream,
                 hasWorkingTreeChanges: current.hasWorkingTreeChanges,
                 workingTreeFiles: current.workingTreeFiles,
                 aheadCount: current.aheadCount,
                 behindCount: current.behindCount,
                 aheadOfDefaultCount: current.aheadOfDefaultCount,
-                pr: current.pr,
-                sourceControlProviderKind: current.sourceControlProviderKind,
-                worktreePath: current.worktreePath,
-                capabilities: current.capabilities
+                pr: current.pr
             )
             reviewAndGit.statusByThread[thread.threadId] = updated
             return updated
@@ -494,11 +479,10 @@ extension PreviewGoatCoreClient {
                 at: 0
             )
             reviewAndGit.branchesByThread[thread.threadId] = branches
-            let updated = ThreadGitStatusSnapshot(
-                isRepo: current.isRepo,
+            let updated = reviewAndGit.updatingStatus(
+                current,
                 refName: input.newBranch,
                 isDefaultRef: false,
-                hasPrimaryRemote: current.hasPrimaryRemote,
                 hasUpstream: false,
                 hasWorkingTreeChanges: false,
                 workingTreeFiles: [],
@@ -506,9 +490,7 @@ extension PreviewGoatCoreClient {
                 behindCount: 0,
                 aheadOfDefaultCount: 0,
                 pr: nil,
-                sourceControlProviderKind: current.sourceControlProviderKind,
-                worktreePath: newPath,
-                capabilities: current.capabilities
+                worktreePath: newPath
             )
             reviewAndGit.statusByThread[thread.threadId] = updated
             return updated

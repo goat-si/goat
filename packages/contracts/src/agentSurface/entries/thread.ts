@@ -7,11 +7,11 @@ export const threadEntries = {
     verb: "send_attachments",
     name: "goat_thread_send_attachments",
     toolkit: "attachment",
-    summary: "Send uploaded attachments to this thread or any other thread in this environment.",
+    summary: "Send uploaded attachments to this thread or another authorized local thread.",
     description:
-      "Send uploaded attachments in a new message to this or another thread in this environment. Retry with the same clientRequestId to avoid a second message. Acceptance does not confirm provider support or turn completion. Uncertain dispatch retains claimed files.",
+      "Send uploaded attachments in a new message to this or another local thread that thread.send may reach. The bytes are copied into the target thread. Retry with the same clientRequestId to avoid a second message. Acceptance does not confirm provider support or turn completion. Uncertain dispatch retains claimed files.",
     guide:
-      "Omit threadId to send to this thread. The target cannot have broader permission modes than the caller. Retry with the same clientRequestId and arguments to reuse the first message; use a new key for a new message. Acceptance confirms message intake, not provider support for the attachment or turn completion. If dispatch outcome is uncertain, retain the claimed files.",
+      "Omit threadId to send to this thread. Another local thread, a child included, is allowed exactly when thread.send from this caller to that target is allowed; cross-machine targets are not supported. Each attachment is an upload this caller prepared. For another thread, the bytes are copied into the target and the caller's uploads are marked sent after the target accepts the input. Retry with the same clientRequestId and arguments to reuse the first message; use a new key for a new message. A refusal such as no_active_run completes the key with that answer, so retry with a new clientRequestId; the uploads that send would have marked stay pending. Acceptance confirms message intake, not provider support for the attachment or turn completion. If dispatch outcome is uncertain, retain the claimed files.",
     idempotency: "key",
     reconcile: "thread.read",
     effect: "destructive",

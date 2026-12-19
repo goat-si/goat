@@ -7,6 +7,8 @@ struct GoatBotSuggestTray: View {
     @Environment(\.goatPalette) private var palette
     let items: [GoatBotSuggestion]
     let onSelect: (GoatBotSuggestion) -> Void
+    /// The rows' own height, measured; the tray is never taller than its rows.
+    @State private var rowsHeight: CGFloat = 0
 
     /// RN TRAY_MAX_HEIGHT.
     static let maxHeight: CGFloat = 220
@@ -23,16 +25,26 @@ struct GoatBotSuggestTray: View {
             .accessibilityLabel("Suggestions")
     }
 
-    /// ImageRenderer does not paint ScrollView contents, so headless renders draw the stack; iOS keeps the scroller.
+    /// The tray is as tall as its rows, at most `maxHeight`, and gives way when the screen leaves less (RN caps it to the
+    /// space left above the composer). ImageRenderer does not paint ScrollView contents, so headless renders draw the
+    /// stack, clipped to the same height; iOS keeps the scroller.
     @ViewBuilder
     private var viewport: some View {
         #if os(iOS)
-        ScrollView { rows }
-            .frame(maxHeight: Self.maxHeight)
-            .fixedSize(horizontal: false, vertical: true)
+        ScrollView { measuredRows }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: cap)
         #else
-        rows
+        measuredRows
+            .frame(minHeight: 0, maxHeight: cap, alignment: .top)
+            .clipped()
         #endif
+    }
+
+    private var cap: CGFloat { min(Self.maxHeight, rowsHeight > 0 ? rowsHeight : Self.maxHeight) }
+
+    private var measuredRows: some View {
+        rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
     }
 
     private var rows: some View {

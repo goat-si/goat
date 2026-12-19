@@ -456,6 +456,10 @@ impl Actor {
     pub(super) fn handle_inputs(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             match msg {
+                Msg::ChatApproval(cmd, reply) => {
+                    let result = self.chat_approve(*cmd).await;
+                    let _ = reply.send(result);
+                }
                 Msg::UiInput(input, reply, ui, _) => {
                     let result = match self.check_tui_free().await {
                         Ok(()) => {
@@ -562,6 +566,9 @@ impl Actor {
                 Msg::InputWithCeiling(input, ceiling, reply) => {
                     let result = self.admit_with_ceiling(input, ceiling).await;
                     let _ = reply.send(result);
+                }
+                Msg::FreshSessionInput(input, reply) => {
+                    drop(reply.send(self.fresh_session_input(input).await))
                 }
                 Msg::BoardWake(input, urgent, reply) => {
                     drop(reply.send(self.board_wake(input, urgent).await))

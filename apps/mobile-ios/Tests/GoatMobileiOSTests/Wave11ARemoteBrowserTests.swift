@@ -23,11 +23,7 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         _ message: String = "condition",
         _ condition: () async -> Bool
     ) async throws {
-        for _ in 0..<100_000 {
-            if await condition() { return }
-            await Task.yield()
-        }
-        XCTFail("Timed out waiting for \(message)")
+        await waitUntilPolled(message, condition)
     }
 
     private func waitForFixture(
@@ -43,12 +39,8 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
                 if await condition() { matched = true; return }
             }
         }
-        for _ in 0..<100_000 {
-            if matched { waiter.cancel(); return }
-            await Task.yield()
-        }
+        await waitUntilPolled(message) { matched }
         waiter.cancel()
-        XCTFail("Timed out waiting for \(message)")
     }
 
     private func loadLive(_ viewModel: RemoteBrowserViewModel) async throws {

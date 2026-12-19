@@ -177,15 +177,10 @@ public actor LegacyExpoSecureStoreMigrator {
         case .success(let specs):
             orderedSpecs = specs
         case .postponed(let key):
-            return .postponed(
-                KeychainCutoverReport(
-                    migratedKeys: [],
-                    preservedExistingNativeKeys: [],
-                    postponedKeys: [key],
-                    skippedNotPresentCount: 0,
-                    protectedDataReady: false
-                )
-            )
+            return .postponed(KeychainCutoverReport(
+                migratedKeys: [], preservedExistingNativeKeys: [], postponedKeys: [key],
+                skippedNotPresentCount: 0, protectedDataReady: false
+            ))
         case .failure(let message):
             return .failed(message)
         }
@@ -198,22 +193,14 @@ public actor LegacyExpoSecureStoreMigrator {
         for spec in orderedSpecs {
             guard protectedDataGate.isCurrentlyUnlockedNow else {
                 postponed.append(spec.key)
-                return .postponed(
-                    KeychainCutoverReport(
-                        migratedKeys: migrated,
-                        preservedExistingNativeKeys: preserved,
-                        postponedKeys: postponed,
-                        skippedNotPresentCount: skipped,
-                        protectedDataReady: false
-                    )
-                )
+                return .postponed(KeychainCutoverReport(
+                    migratedKeys: migrated, preservedExistingNativeKeys: preserved, postponedKeys: postponed,
+                    skippedNotPresentCount: skipped, protectedDataReady: false
+                ))
             }
             do {
                 let outcome = try reader.migrateKeyToNativeStorage(
-                    forKey: spec.key,
-                    namespace: spec.namespace,
-                    authMode: .noAuth,
-                    overwriteExistingNative: false
+                    forKey: spec.key, namespace: spec.namespace, authMode: .noAuth, overwriteExistingNative: false
                 )
                 switch outcome {
                 case .migrated:
@@ -227,15 +214,10 @@ public actor LegacyExpoSecureStoreMigrator {
                     skipped += 1
                 case .postponedInteractionNotAllowed:
                     postponed.append(spec.key)
-                    return .postponed(
-                        KeychainCutoverReport(
-                            migratedKeys: migrated,
-                            preservedExistingNativeKeys: preserved,
-                            postponedKeys: postponed,
-                            skippedNotPresentCount: skipped,
-                            protectedDataReady: false
-                        )
-                    )
+                    return .postponed(KeychainCutoverReport(
+                        migratedKeys: migrated, preservedExistingNativeKeys: preserved, postponedKeys: postponed,
+                        skippedNotPresentCount: skipped, protectedDataReady: false
+                    ))
                 }
             } catch {
                 return .failed("Migration failed for \(spec.key): \(error.localizedDescription)")
@@ -246,15 +228,10 @@ public actor LegacyExpoSecureStoreMigrator {
             return .waitingForDeviceUnlock
         }
 
-        return .completed(
-            KeychainCutoverReport(
-                migratedKeys: migrated,
-                preservedExistingNativeKeys: preserved,
-                postponedKeys: postponed,
-                skippedNotPresentCount: skipped,
-                protectedDataReady: true
-            )
-        )
+        return .completed(KeychainCutoverReport(
+            migratedKeys: migrated, preservedExistingNativeKeys: preserved, postponedKeys: postponed,
+            skippedNotPresentCount: skipped, protectedDataReady: true
+        ))
     }
 
     // MARK: - Dependency-Ordered Plan Construction
@@ -277,6 +254,7 @@ public actor LegacyExpoSecureStoreMigrator {
         }
 
         // 1. Pen machines & pairings (Noise leaf keys -> records -> indexes last).
+        var discoveredOutboxEnvIDs: [String] = []
         switch inspectPenIndex(
             indexKey: LegacyExpoSecureStoreKeys.penMachinesIndex,
             recordKeyBuilder: LegacyExpoSecureStoreKeys.penMachineKey(nodeID:),
@@ -285,7 +263,8 @@ public actor LegacyExpoSecureStoreMigrator {
         ) {
         case .postponed(let key): return .postponed(key)
         case .failure(let message): return .failure(message)
-        case .found(let refs, let records):
+        case .found(let refs, let records, let envIDs):
+            discoveredOutboxEnvIDs.append(contentsOf: envIDs)
             for keyRef in refs {
                 appendUnique(MigrationKeySpec(key: keyRef, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
             }
@@ -304,7 +283,7 @@ public actor LegacyExpoSecureStoreMigrator {
         ) {
         case .postponed(let key): return .postponed(key)
         case .failure(let message): return .failure(message)
-        case .found(let refs, let records):
+        case .found(let refs, let records, _):
             for keyRef in refs {
                 appendUnique(MigrationKeySpec(key: keyRef, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
             }
@@ -327,20 +306,41 @@ public actor LegacyExpoSecureStoreMigrator {
         case .absent: break
         }
 
-        // 3. Authoritative sharded secrets (hot-shell SQLite envelope supersedes legacy monolith!).
+        // 3. Authoritative sharded secrets (hot-shell SQLite envelope supersedes legacy monolith & v0!).
         switch discoverShardedSecretKeys() {
         case .postponed(let key): return .postponed(key)
         case .failure(let message): return .failure(message)
-        case .authoritativeEnvelope(let keys):
+        case .authoritativeEnvelope(let keys, let envIDs):
+            discoveredOutboxEnvIDs.append(contentsOf: envIDs)
             for secretKey in keys {
                 appendUnique(MigrationKeySpec(key: secretKey, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
             }
-        case .legacyMonolithFallback(let keys, let includeMonolith):
+        case .legacyMonolithFallback(let keys, let includeMonolith, let includeLegacyV0, let envIDs):
+            discoveredOutboxEnvIDs.append(contentsOf: envIDs)
             for secretKey in keys {
                 appendUnique(MigrationKeySpec(key: secretKey, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
             }
             if includeMonolith {
                 appendUnique(MigrationKeySpec(key: LegacyExpoSecureStoreKeys.legacyConnectionCatalogV1, namespace: .migratingStorage, required: false), into: &parentRecordSpecs)
+            }
+            if includeLegacyV0 {
+                appendUnique(MigrationKeySpec(key: LegacyExpoSecureStoreKeys.legacyConnectionsV0, namespace: .migratingStorage, required: false), into: &parentRecordSpecs)
+            }
+        }
+
+        // 4. Optional per-environment offline approval outbox DEKs (RN uses JS `encodeURIComponent(envId)`).
+        for envID in discoveredOutboxEnvIDs {
+            let uriEncoded = LegacyExpoSecureStoreKeys.encodeURIComponent(envID)
+            appendUnique(
+                MigrationKeySpec(key: LegacyExpoSecureStoreKeys.offlineOutboxDekKey(encodedEnvironmentID: uriEncoded), namespace: .nativeSecretStore, required: false),
+                into: &leafKeySpecs
+            )
+            let segEncoded = LegacyExpoSecureStoreKeys.encodeSecureKeySegment(envID)
+            if segEncoded != uriEncoded {
+                appendUnique(
+                    MigrationKeySpec(key: LegacyExpoSecureStoreKeys.offlineOutboxDekKey(encodedEnvironmentID: segEncoded), namespace: .nativeSecretStore, required: false),
+                    into: &leafKeySpecs
+                )
             }
         }
 
@@ -405,7 +405,7 @@ public actor LegacyExpoSecureStoreMigrator {
 
     private enum IndexInspectionResult {
         case absent
-        case found(keyRefs: [String], recordKeys: [String])
+        case found(keyRefs: [String], recordKeys: [String], envIDs: [String])
         case postponed(String)
         case failure(String)
     }
@@ -433,10 +433,12 @@ public actor LegacyExpoSecureStoreMigrator {
 
         var keyRefs: [String] = []
         var recordKeys: [String] = []
+        var envIDs: [String] = []
         for nodeID in nodeIDs {
             guard LegacyExpoSecureStoreKeys.isValidPenNodeID(nodeID) else {
                 return .failure("\(label) index contains invalid Pen node id '\(nodeID)'.")
             }
+            envIDs.append(nodeID)
             let recordKey = recordKeyBuilder(nodeID)
             let rawRecord: String?
             do {
@@ -451,12 +453,16 @@ public actor LegacyExpoSecureStoreMigrator {
             }
             do {
                 keyRefs.append(contentsOf: try extractKeyRefs(recordData))
+                if let obj = try? JSONSerialization.jsonObject(with: recordData) as? [String: Any],
+                   let envID = obj["environmentId"] as? String, !envID.isEmpty {
+                    envIDs.append(envID)
+                }
             } catch {
                 return .failure("\(label) record \(recordKey) is damaged: \(error.localizedDescription)")
             }
             recordKeys.append(recordKey)
         }
-        return .found(keyRefs: keyRefs, recordKeys: recordKeys)
+        return .found(keyRefs: keyRefs, recordKeys: recordKeys, envIDs: envIDs)
     }
 
     private static func isValidPhoneKeyRef(_ ref: String) -> Bool {
@@ -505,8 +511,8 @@ public actor LegacyExpoSecureStoreMigrator {
     }
 
     private enum ShardedDiscoveryResult {
-        case authoritativeEnvelope([String])
-        case legacyMonolithFallback([String], includeMonolith: Bool)
+        case authoritativeEnvelope([String], envIDs: [String])
+        case legacyMonolithFallback([String], includeMonolith: Bool, includeLegacyV0: Bool, envIDs: [String])
         case postponed(String)
         case failure(String)
     }
@@ -527,7 +533,7 @@ public actor LegacyExpoSecureStoreMigrator {
                     for envID in validated.remoteDpopEnvironmentIDs where !envID.isEmpty {
                         extraKeys.append(LegacyExpoSecureStoreKeys.shardedDpopKey(environmentID: envID))
                     }
-                    return .authoritativeEnvelope(extraKeys)
+                    return .authoritativeEnvelope(extraKeys, envIDs: validated.environmentIDs)
                 case .failure(let error):
                     return .failure("Local connection catalog metadata invalid: \(error)")
                 }
@@ -536,9 +542,8 @@ public actor LegacyExpoSecureStoreMigrator {
             return .failure("Could not read local catalog metadata envelope: \(error.localizedDescription)")
         }
 
-        // 2. Fallback to legacy monolith blob ONLY when local v2 envelope is absent.
-        // Monolith `goat.connection-catalog.v1` must be a valid v1 `ConnectionCatalogDocument`
-        // holding embedded credentials directly (no pre-sharded keys required).
+        // 2. Fallback to legacy monolith blob (`goat.connection-catalog.v1`) and v0 (`goat.connections`)
+        // ONLY when local v2 envelope is absent.
         let catalogRaw: String?
         do {
             catalogRaw = try reader.readStringIfProtectedDataAvailable(
@@ -551,14 +556,40 @@ public actor LegacyExpoSecureStoreMigrator {
             return .failure("Could not inspect legacy connection catalog: \(error.localizedDescription)")
         }
 
+        var includeMonolith = false
+        var envIDs: [String] = []
         if let catalogRaw {
             switch CatalogSchemaValidator.validateV1CatalogDocument(json: catalogRaw) {
             case .success:
-                return .legacyMonolithFallback(extraKeys, includeMonolith: true)
+                includeMonolith = true
+                envIDs.append(contentsOf: CatalogSchemaValidator.extractEnvironmentIDs(fromV1CatalogJSON: catalogRaw))
             case .failure(let error):
                 return .failure("Legacy connection catalog invalid: \(error)")
             }
         }
-        return .legacyMonolithFallback(extraKeys, includeMonolith: false)
+
+        let v0Raw: String?
+        do {
+            v0Raw = try reader.readStringIfProtectedDataAvailable(
+                forKey: LegacyExpoSecureStoreKeys.legacyConnectionsV0,
+                namespace: .migratingStorage
+            )
+        } catch LegacySecureStoreError.interactionNotAllowed, LegacySecureStoreError.protectedDataUnavailable {
+            return .postponed(LegacyExpoSecureStoreKeys.legacyConnectionsV0)
+        } catch {
+            return .failure("Could not inspect legacy connections v0: \(error.localizedDescription)")
+        }
+
+        var includeLegacyV0 = false
+        if let v0Raw {
+            switch CatalogSchemaValidator.extractEnvironmentIDs(fromLegacyConnectionsV0JSON: v0Raw) {
+            case .success(let v0EnvIDs):
+                includeLegacyV0 = true
+                envIDs.append(contentsOf: v0EnvIDs)
+            case .failure(let error):
+                return .failure("Legacy connections v0 invalid: \(error)")
+            }
+        }
+        return .legacyMonolithFallback(extraKeys, includeMonolith: includeMonolith, includeLegacyV0: includeLegacyV0, envIDs: envIDs)
     }
 }

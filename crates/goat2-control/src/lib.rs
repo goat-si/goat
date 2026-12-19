@@ -19,7 +19,8 @@ pub mod types;
 pub mod wire;
 
 pub use node::{
-    ControlAccess, ControlAuthorizer, ControlNode, ControlTimings, NodeConfig, VoterPath,
+    ControlAccess, ControlAuthorizer, ControlNode, ControlTimings, NodeConfig, VOTER_STANDBY_KEY,
+    VoterPath, encode_voter_standby_machines, voter_standby_machines,
 };
 pub use state::{
     Command, ControlEntry, ControlState, MAX_ENTRY_BYTES, MAX_INLINE_PAYLOAD_BYTES,

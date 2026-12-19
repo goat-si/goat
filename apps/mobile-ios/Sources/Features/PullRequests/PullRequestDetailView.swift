@@ -79,7 +79,7 @@ public struct PullRequestDetailView: View {
         }
         .background(palette.screen.color.ignoresSafeArea())
         .safeAreaInset(edge: .bottom, spacing: 0) { floatingBottomToolbar }
-        .navigationTitle("#\(viewModel.target.number)")
+        .navigationTitle(PullRequestNumberFormatting.numberTag(viewModel.target.number))
         .modifier(PullRequestNavigationSubtitleModifier(subtitle: subtitleText))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

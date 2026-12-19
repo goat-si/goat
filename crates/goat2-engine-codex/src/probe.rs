@@ -50,7 +50,7 @@ const MAX_VERSION_STDOUT_BYTES: u64 = 64 * 1024;
 /// v1 `PREFERRED_DEFAULT_CODEX_MODELS`: the first present in model/list is the default.
 const PREFERRED_DEFAULT_MODELS: [&str; 3] = ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"];
 
-fn parse_skills_list(
+pub(crate) fn parse_skills_list(
     value: &Value,
     cwd: &str,
 ) -> Result<Vec<goat2_contracts::ServerProviderSkill>, String> {
