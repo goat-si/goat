@@ -26,6 +26,10 @@ public final class SettingsMemoryUndoCoordinator {
     @ObservationIgnored private var workerTask: Task<Void, Never>?
     @ObservationIgnored private var activeWorkerEntry: SettingsMemoryQueuedUndo?
     @ObservationIgnored private var activeWorkerID: UUID?
+    /// A claimed restore's write is never cancelled (RN aborts only the status watch,
+    /// InterruptedMemoryUndoNotice.tsx:47-52); a reconcile asked for meanwhile runs once the write settles.
+    @ObservationIgnored private var claimedWriteInFlight = false
+    @ObservationIgnored private var reconcileAfterWrite = false
 
     deinit {
         workerTask?.cancel()
@@ -74,6 +78,10 @@ public final class SettingsMemoryUndoCoordinator {
     }
 
     private func cancelBackgroundWorker() {
+        if claimedWriteInFlight {
+            reconcileAfterWrite = true
+            return
+        }
         workerTask?.cancel()
         workerTask = nil
         activeWorkerEntry = nil
@@ -81,6 +89,10 @@ public final class SettingsMemoryUndoCoordinator {
     }
 
     private func reconcileBackgroundWorker() {
+        if claimedWriteInFlight {
+            reconcileAfterWrite = true
+            return
+        }
         guard let client,
               let entry = undoQueue.read(),
               !entry.failed,
@@ -103,6 +115,10 @@ public final class SettingsMemoryUndoCoordinator {
                 self.workerTask = nil
                 self.activeWorkerEntry = nil
                 self.activeWorkerID = nil
+            }
+            if self.reconcileAfterWrite {
+                self.reconcileAfterWrite = false
+                self.reconcileBackgroundWorker()
             }
         }
     }
@@ -137,7 +153,11 @@ public final class SettingsMemoryUndoCoordinator {
                   undoQueue.read() == entry,
                   !undoQueue.hasScreen(environmentID: entry.environmentID),
                   undoQueue.claim() else { return }
-            defer { undoQueue.release() }
+            claimedWriteInFlight = true
+            defer {
+                claimedWriteInFlight = false
+                undoQueue.release()
+            }
             if status.deviceId != entry.deviceID {
                 try? undoQueue.clear()
                 return

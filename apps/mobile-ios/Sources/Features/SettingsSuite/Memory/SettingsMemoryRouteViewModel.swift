@@ -150,11 +150,14 @@ public final class SettingsMemoryRouteViewModel {
             }
             return
         }
-        guard let environmentID,
-              state == .loading || state == .failure || state == .unsupported || state == .noPermission else { return }
-        if leaveUndoScreen == nil {
+        // The open screen owns its queued restore even while its computer is offline, so the app-scope worker
+        // never starts a second write for the same entry when the computer reconnects.
+        if let environmentID, leaveUndoScreen == nil,
+           state == .offline || state == .loading || state == .failure || state == .unsupported || state == .noPermission {
             leaveUndoScreen = undoQueue.enterScreen(environmentID: environmentID)
         }
+        guard let environmentID,
+              state == .loading || state == .failure || state == .unsupported || state == .noPermission else { return }
         cancelSubscriptions()
         legacy?.stop()
         legacy = nil
@@ -277,7 +280,9 @@ public final class SettingsMemoryRouteViewModel {
             state = .noPermission
             return
         }
-        if let existing = legacy {
+        // SettingsMemoryRouteScreen.tsx:260-271 keys the connected view on permissions: when read access comes back
+        // (or is granted for the first time) the page mounts fresh and loads status and the browser again.
+        if let existing = legacy, existing.permissions.canRead || !permissions.canRead {
             state = .legacyConnected
             existing.applyPermissionsSynchronously(permissions)
             if !existing.permissions.canRead {
@@ -292,6 +297,7 @@ public final class SettingsMemoryRouteViewModel {
                 }
             }
         } else {
+            legacy?.stop()
             let legacyVM = SettingsMemoryLegacyViewModel(
                 environmentID: environmentID,
                 deviceLabel: deviceLabel,
