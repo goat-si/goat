@@ -88,9 +88,9 @@ internal fun terminalMatchesMachine(
     threadId: String,
 ): Boolean {
     if (selectedMachineId == null) return true
-    if (selectedMachineId == environmentId) return true
-    // Relayed threads encode remote node IDs; match raw prefix when present.
-    return threadId.startsWith("goat2-remote:") && selectedMachineId.contains(environmentId)
+    val remote = decodeRemoteMachineThreadId(threadId)
+    val expected = if (remote != null) remoteMachineKey(environmentId, remote.first) else environmentId
+    return selectedMachineId == expected
 }
 
 internal enum class ThreadsConnectionPillKind {
