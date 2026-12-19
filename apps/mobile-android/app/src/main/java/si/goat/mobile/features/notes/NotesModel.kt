@@ -1,6 +1,8 @@
 package si.goat.mobile.features.notes
 
+import androidx.annotation.StringRes
 import java.text.Normalizer
+import si.goat.mobile.R
 import si.goat.mobile.core.NoteModelSelection
 import si.goat.mobile.core.NoteOutboxRow
 import si.goat.mobile.core.NoteOutboxState
@@ -27,9 +29,6 @@ fun noteRouteParams(environmentId: String, path: String): GoatRouteParams = Goat
 /**
  * Tracks newly created paths opened from `NotesDestination` (`create = true` in RN
  * `NotesRouteScreen.tsx:106`) without modifying `GoatRoute.Note`.
- *
- * Each [markCreating] issues a unique marker token; [consumeCreatingMarker] consumes it once on
- * initial entry and returns [restoredMarker] idempotently across activity recreation.
  */
 object NotesCreateSession {
     private val lock = Any()
@@ -46,10 +45,6 @@ object NotesCreateSession {
     fun consumeCreating(environmentId: String, path: String): Boolean =
         consumeCreatingMarker(environmentId, path) != null
 
-    /**
-     * Returns [restoredMarker] immediately when recreating a saved create-session screen, or
-     * consumes and returns the pending marker once when entering the screen for the first time.
-     */
     fun consumeCreatingMarker(
         environmentId: String,
         path: String,
@@ -130,7 +125,7 @@ data class NoteListRow(
     val preview: String,
     val updatedAt: String,
     val sync: NoteSyncState,
-    val group: String,
+    val group: NotesText,
 )
 
 fun noteSyncState(row: NoteOutboxRow? = null): NoteSyncState = when {
@@ -140,10 +135,10 @@ fun noteSyncState(row: NoteOutboxRow? = null): NoteSyncState = when {
     else -> NoteSyncState.PENDING
 }
 
-fun noteSyncLabel(state: NoteSyncState): String? = when (state) {
-    NoteSyncState.PENDING -> "Saved on this phone · syncs when connected"
-    NoteSyncState.SYNCING -> "Syncing…"
-    NoteSyncState.CONFLICT -> "Needs your choice"
+fun noteSyncLabel(state: NoteSyncState): NotesText? = when (state) {
+    NoteSyncState.PENDING -> NotesText.Res(R.string.a8_notes_sync_pending)
+    NoteSyncState.SYNCING -> NotesText.Res(R.string.a8_notes_sync_syncing)
+    NoteSyncState.CONFLICT -> NotesText.Res(R.string.a8_notes_sync_conflict)
     NoteSyncState.SYNCED -> null
 }
 
@@ -167,7 +162,11 @@ fun noteListRows(
             preview = note.preview,
             updatedAt = note.updatedAt,
             sync = NoteSyncState.SYNCED,
-            group = if (note.pinned) "Pinned" else (note.folder ?: "Notes"),
+            group = when {
+                note.pinned -> NotesText.Res(R.string.a8_notes_group_pinned)
+                note.folder != null -> NotesText.Raw(note.folder)
+                else -> NotesText.Res(R.string.a8_notes_title)
+            },
         )
     }
     for (row in outbox) {
@@ -186,7 +185,11 @@ fun noteListRows(
             preview = previous?.preview ?: "",
             updatedAt = previous?.updatedAt ?: "",
             sync = noteSyncState(row),
-            group = if (pinned) "Pinned" else (folder ?: "Notes"),
+            group = when {
+                pinned -> NotesText.Res(R.string.a8_notes_group_pinned)
+                folder != null -> NotesText.Raw(folder)
+                else -> NotesText.Res(R.string.a8_notes_title)
+            },
         )
     }
     return byPath.values.sortedWith(
@@ -248,64 +251,70 @@ private fun humanizeUnknownToken(raw: String): String {
 private val RAW_TOKEN_REGEX = Regex("^[a-z0-9]+(?:[_-][a-z0-9]+)*$", RegexOption.IGNORE_CASE)
 
 /** Mirrors RN `localizeNoteStatus` (`statusLabels.ts:23-41`). */
-fun localizeNoteStatus(status: NoteStatus): String = when (status) {
-    NoteStatus.IDEA -> "idea"
-    NoteStatus.DOING -> "doing"
-    NoteStatus.DONE -> "done"
+@StringRes
+fun localizeNoteStatus(status: NoteStatus): Int = when (status) {
+    NoteStatus.IDEA -> R.string.a8_notes_status_idea
+    NoteStatus.DOING -> R.string.a8_notes_status_doing
+    NoteStatus.DONE -> R.string.a8_notes_status_done
 }
 
 /** Mirrors RN `localizeThreadStatus` (`statusLabels.ts:47-98`). */
-fun localizeThreadStatus(status: String): String = when (normalizeEnumToken(status)) {
-    "running" -> "Running"
-    "working", "in_progress", "active" -> "Working"
-    "idle" -> "Idle"
-    "waiting" -> "Waiting"
-    "pending" -> "Pending"
-    "queued" -> "Queued"
-    "starting" -> "Starting"
-    "completed", "succeeded", "success" -> "Completed"
-    "done" -> "Done"
-    "failed" -> "Failed"
-    "error" -> "Error"
-    "cancelled", "canceled" -> "Cancelled"
-    "interrupted" -> "Interrupted"
-    "stopped" -> "Stopped"
-    "paused" -> "Paused"
-    "blocked" -> "Blocked"
-    "needs_attention", "needs_you", "needs_human", "needs_input" -> "Needs you"
-    "expired" -> "Expired"
-    "declined" -> "Declined"
-    "approved" -> "Approved"
-    else -> humanizeUnknownToken(status)
+fun localizeThreadStatus(status: String): NotesText = when (normalizeEnumToken(status)) {
+    "running" -> NotesText.Res(R.string.a8_notes_thread_status_running)
+    "working", "in_progress", "active" -> NotesText.Res(R.string.a8_notes_thread_status_working)
+    "idle" -> NotesText.Res(R.string.a8_notes_thread_status_idle)
+    "waiting" -> NotesText.Res(R.string.a8_notes_thread_status_waiting)
+    "pending" -> NotesText.Res(R.string.a8_notes_thread_status_pending)
+    "queued" -> NotesText.Res(R.string.a8_notes_thread_status_queued)
+    "starting" -> NotesText.Res(R.string.a8_notes_thread_status_starting)
+    "completed", "succeeded", "success" -> NotesText.Res(R.string.a8_notes_thread_status_completed)
+    "done" -> NotesText.Res(R.string.a8_notes_thread_status_done)
+    "failed" -> NotesText.Res(R.string.a8_notes_thread_status_failed)
+    "error" -> NotesText.Res(R.string.a8_notes_thread_status_error)
+    "cancelled", "canceled" -> NotesText.Res(R.string.a8_notes_thread_status_cancelled)
+    "interrupted" -> NotesText.Res(R.string.a8_notes_thread_status_interrupted)
+    "stopped" -> NotesText.Res(R.string.a8_notes_thread_status_stopped)
+    "paused" -> NotesText.Res(R.string.a8_notes_thread_status_paused)
+    "blocked" -> NotesText.Res(R.string.a8_notes_thread_status_blocked)
+    "needs_attention", "needs_you", "needs_human", "needs_input" -> NotesText.Res(R.string.a8_notes_thread_status_needs_you)
+    "expired" -> NotesText.Res(R.string.a8_notes_thread_status_expired)
+    "declined" -> NotesText.Res(R.string.a8_notes_thread_status_declined)
+    "approved" -> NotesText.Res(R.string.a8_notes_thread_status_approved)
+    else -> NotesText.Raw(humanizeUnknownToken(status))
 }
 
 /** Mirrors RN `localizeRunOutcome` (`statusLabels.ts:289-318`). */
-fun localizeRunOutcome(outcome: String): String = when (normalizeEnumToken(outcome)) {
-    "success", "succeeded", "ok", "completed", "done" -> "Completed"
-    "failed", "failure", "error" -> "Failed"
-    "cancelled", "canceled" -> "Cancelled"
-    "stopped" -> "Stopped"
-    "interrupted" -> "Interrupted"
-    "blocked" -> "Blocked"
-    "needs_human", "needs_input", "needs_you" -> "Needs you"
-    "noop", "no_op" -> "No changes"
-    else -> if (RAW_TOKEN_REGEX.matches(outcome.trim())) humanizeUnknownToken(outcome) else outcome.trim()
+fun localizeRunOutcome(outcome: String): NotesText = when (normalizeEnumToken(outcome)) {
+    "success", "succeeded", "ok", "completed", "done" -> NotesText.Res(R.string.a8_notes_thread_status_completed)
+    "failed", "failure", "error" -> NotesText.Res(R.string.a8_notes_thread_status_failed)
+    "cancelled", "canceled" -> NotesText.Res(R.string.a8_notes_thread_status_cancelled)
+    "stopped" -> NotesText.Res(R.string.a8_notes_thread_status_stopped)
+    "interrupted" -> NotesText.Res(R.string.a8_notes_thread_status_interrupted)
+    "blocked" -> NotesText.Res(R.string.a8_notes_thread_status_blocked)
+    "needs_human", "needs_input", "needs_you" -> NotesText.Res(R.string.a8_notes_thread_status_needs_you)
+    "noop", "no_op" -> NotesText.Res(R.string.a8_notes_run_outcome_no_changes)
+    else -> NotesText.Raw(if (RAW_TOKEN_REGEX.matches(outcome.trim())) humanizeUnknownToken(outcome) else outcome.trim())
 }
 
 data class NoteThreadPresentation(
-    val label: String,
-    val status: String,
+    val label: NotesText,
+    val status: NotesText,
 )
 
 /** Mirrors RN `noteThreadPresentation` (`notes-model.ts:112-133`). */
 fun noteThreadPresentation(link: NoteThreadLink, title: String?): NoteThreadPresentation {
-    val threadTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: "Thread"
-    val hostLabel = link.host ?: "This hub"
+    val threadTitle = title?.trim()?.takeIf { it.isNotEmpty() }?.let(NotesText::Raw)
+        ?: NotesText.Res(R.string.a8_notes_thread_fallback)
+    val hostLabel = link.host?.let(NotesText::Raw) ?: NotesText.Res(R.string.a8_notes_this_hub)
     val status = link.lastResult?.let { result ->
-        val outcomeLabel = result.outcome?.let(::localizeRunOutcome) ?: "No result reported"
-        "${localizeThreadStatus(result.runStatus)} · $outcomeLabel"
-    } ?: "No result yet"
-    return NoteThreadPresentation(label = "$threadTitle · $hostLabel", status = status)
+        val outcomeLabel = result.outcome?.let(::localizeRunOutcome)
+            ?: NotesText.Res(R.string.a8_notes_no_result_reported)
+        NotesText.Joined(" \u00b7 ", listOf(localizeThreadStatus(result.runStatus), outcomeLabel))
+    } ?: NotesText.Res(R.string.a8_notes_no_result_yet)
+    return NoteThreadPresentation(
+        label = NotesText.Joined(" \u00b7 ", listOf(threadTitle, hostLabel)),
+        status = status,
+    )
 }
 
 enum class NoteDiffLineKind {
@@ -379,7 +388,7 @@ fun diffNoteLines(phoneBody: String, hubBody: String): NoteLineDiff {
 
 sealed interface NoteEditorSupport {
     data class Live(val lineBreak: String) : NoteEditorSupport
-    data class Source(val reason: String) : NoteEditorSupport
+    data class Source(val reason: NotesText) : NoteEditorSupport
 }
 
 private val CR_ONLY_REGEX = Regex("\r(?!\n)")
@@ -388,15 +397,11 @@ private val STANDALONE_LF_REGEX = Regex("(?:^|[^\r])\n")
 /** Mirrors RN `live-editor/note-editor-support.ts:11-23`. */
 fun noteEditorSupport(body: String): NoteEditorSupport {
     if (CR_ONLY_REGEX.containsMatchIn(body)) {
-        return NoteEditorSupport.Source(
-            "This note uses carriage-return line breaks, so it opens as markdown source.",
-        )
+        return NoteEditorSupport.Source(NotesText.Res(R.string.a8_notes_editor_source_cr))
     }
     val crlf = "\r\n" in body
     if (crlf && STANDALONE_LF_REGEX.containsMatchIn(body)) {
-        return NoteEditorSupport.Source(
-            "This note mixes Windows and Unix line breaks, so it opens as markdown source.",
-        )
+        return NoteEditorSupport.Source(NotesText.Res(R.string.a8_notes_editor_source_mixed))
     }
     return NoteEditorSupport.Live(if (crlf) "\r\n" else "\n")
 }

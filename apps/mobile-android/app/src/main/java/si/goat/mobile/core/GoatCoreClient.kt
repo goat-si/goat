@@ -103,6 +103,7 @@ interface GoatCoreClient :
         threadId: String,
         askId: String,
         answer: String,
+        attachments: List<ComposerAttachment> = emptyList(),
     ): CoreActionResult
 
     suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult

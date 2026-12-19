@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitHostCalls
 import si.goat.mobile.core.GitStackedAction
@@ -150,7 +152,7 @@ fun GitConfirmDestination(
             .background(colors.card),
     ) {
         DomainHeader(
-            title = "Confirm action",
+            title = stringResource(R.string.a8_git_confirm_action),
             onBack = { navigator.goBack() },
             showBottomBorder = false,
         )
@@ -170,12 +172,12 @@ fun GitConfirmDestination(
 
             GitSheetCard {
                 Text(
-                    text = copy?.title ?: "Run action on default branch?",
+                    text = copy?.title?.resolve() ?: stringResource(R.string.a8_git_confirm_fallback_title),
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.foreground,
                 )
                 Text(
-                    text = copy?.description ?: "Choose how to continue.",
+                    text = copy?.description?.resolve() ?: stringResource(R.string.a8_git_confirm_fallback_desc),
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.foregroundMuted,
                 )
@@ -183,7 +185,7 @@ fun GitConfirmDestination(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 GitSheetActionButton(
-                    label = copy?.continueLabel ?: "Continue",
+                    label = copy?.continueLabel?.resolve() ?: stringResource(R.string.a8_git_continue),
                     icon = Icons.AutoMirrored.Rounded.ArrowForward,
                     tone = DomainButtonTone.Secondary,
                     enabled = uiState.canWriteSourceControl && copy != null && !busy,
@@ -194,7 +196,7 @@ fun GitConfirmDestination(
                     },
                 )
                 GitSheetActionButton(
-                    label = "Feature branch & continue",
+                    label = stringResource(R.string.a8_git_feature_branch_continue),
                     icon = Icons.AutoMirrored.Rounded.CallSplit,
                     tone = DomainButtonTone.Primary,
                     enabled = uiState.canFeatureBranchContinue && copy != null && !busy,

@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
@@ -53,6 +54,7 @@ import java.util.Date
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.MediaCapabilitiesResponse
 import si.goat.mobile.core.MediaHostCalls
 import si.goat.mobile.core.MediaKind
@@ -88,7 +90,7 @@ fun MediaViewerOverlay(
     var copied by remember { mutableStateOf(false) }
     var zoomedKey by remember { mutableStateOf<String?>(null) }
     var deleteConfirmItem by remember { mutableStateOf<MediaLibraryItem?>(null) }
-    var errorAlert by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var errorAlert by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var dismissDragY by remember { mutableFloatStateOf(0f) }
 
     val safeIndex = pagerState.currentPage.coerceIn(0, (items.size - 1).coerceAtLeast(0))
@@ -148,9 +150,9 @@ fun MediaViewerOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                ViewerIconButton(label = "Close", icon = Icons.Filled.Close, onClick = onClose)
+                ViewerIconButton(label = stringResource(R.string.a8_media_close), icon = Icons.Filled.Close, onClick = onClose)
                 ViewerIconButton(
-                    label = "Info",
+                    label = stringResource(R.string.a8_media_info),
                     icon = Icons.Outlined.Info,
                     selected = infoOpen,
                     onClick = { infoOpen = !infoOpen },
@@ -166,7 +168,7 @@ fun MediaViewerOverlay(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 ) {
                     BeforeAfterPill(
-                        label = "Before",
+                        label = stringResource(R.string.a8_media_before),
                         selected = showBefore,
                         onClick = {
                             showBefore = true
@@ -174,7 +176,7 @@ fun MediaViewerOverlay(
                         },
                     )
                     BeforeAfterPill(
-                        label = "After",
+                        label = stringResource(R.string.a8_media_after),
                         selected = !showBefore,
                         onClick = {
                             showBefore = false
@@ -234,43 +236,49 @@ fun MediaViewerOverlay(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     ViewerIconButton(
-                        label = "Share",
+                        label = stringResource(R.string.a8_media_share),
                         icon = Icons.Outlined.Share,
                         onClick = {
                             scope.launch {
                                 shareMediaItem(context, hostCalls, environmentId, current)
-                                    .onFailure { errorAlert = "Unable to share" to "Please try again." }
+                                    .onFailure {
+                                        errorAlert = R.string.a8_media_unable_to_share to R.string.a8_media_please_try_again
+                                    }
                             }
                         },
                     )
                     ViewerIconButton(
-                        label = "Favorite",
+                        label = stringResource(R.string.a8_media_favorite),
                         icon = if (current.saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
                         selected = current.saved,
                         onClick = { onToggleSaved(current) },
                     )
                     if (current.kind == MediaKind.IMAGE) {
                         ViewerIconButton(
-                            label = "Edit",
+                            label = stringResource(R.string.a8_media_mode_edit),
                             icon = Icons.Outlined.Edit,
                             onClick = { onEdit(current) },
                         )
                     }
                     ViewerIconButton(
-                        label = "Reuse",
+                        label = stringResource(R.string.a8_media_reuse),
                         icon = Icons.Rounded.Repeat,
                         onClick = { onReuse(current) },
                     )
                     ViewerIconButton(
-                        label = if (copied) "Copied" else "Copy",
+                        label = stringResource(if (copied) R.string.a8_media_copied else R.string.a8_media_copy),
                         icon = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
                         onClick = {
                             val ok = copyPromptToClipboard(context, current.prompt)
-                            if (ok) copied = true else errorAlert = "Unable to copy" to "Please try again."
+                            if (ok) {
+                                copied = true
+                            } else {
+                                errorAlert = R.string.a8_media_unable_to_copy to R.string.a8_media_please_try_again
+                            }
                         },
                     )
                     ViewerIconButton(
-                        label = "Delete",
+                        label = stringResource(R.string.a8_media_delete),
                         icon = Icons.Outlined.Delete,
                         onClick = { deleteConfirmItem = current },
                     )
@@ -280,9 +288,9 @@ fun MediaViewerOverlay(
 
         deleteConfirmItem?.let { target ->
             ViewerConfirmDialog(
-                title = "Delete media?",
-                message = "This cannot be undone.",
-                confirmLabel = "Delete",
+                title = stringResource(R.string.a8_media_delete_title),
+                message = stringResource(R.string.a8_media_delete_message),
+                confirmLabel = stringResource(R.string.a8_media_delete),
                 destructive = true,
                 onDismiss = { deleteConfirmItem = null },
                 onConfirm = {
@@ -300,11 +308,11 @@ fun MediaViewerOverlay(
             )
         }
 
-        errorAlert?.let { (title, message) ->
+        errorAlert?.let { (titleRes, messageRes) ->
             ViewerConfirmDialog(
-                title = title,
-                message = message,
-                confirmLabel = "OK",
+                title = stringResource(titleRes),
+                message = stringResource(messageRes),
+                confirmLabel = stringResource(R.string.a8_media_ok),
                 destructive = false,
                 showCancel = false,
                 onDismiss = { errorAlert = null },
@@ -322,7 +330,7 @@ private fun ViewerInfoPanel(
     val modelLabel = remember(current, capabilities) {
         formatMobileMediaModelLabel(current.provider, current.model, capabilities)
     }
-    val ratioDesc = remember(current.aspectRatio) { formatMobileRatioDescriptor(current.aspectRatio) }
+    val ratioDesc = formatMobileRatioDescriptorRes(current.aspectRatio)?.let { stringResource(it) }
     val ratioLabel = when {
         current.aspectRatio != null && ratioDesc != null -> "${current.aspectRatio} · $ratioDesc"
         else -> current.aspectRatio
@@ -370,6 +378,6 @@ private fun ViewerInfoPanel(
 private fun copyPromptToClipboard(context: Context, prompt: String): Boolean = runCatching {
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         ?: return@runCatching false
-    manager.setPrimaryClip(ClipData.newPlainText("Prompt", prompt))
+    manager.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.a8_media_prompt), prompt))
     true
 }.getOrDefault(false)

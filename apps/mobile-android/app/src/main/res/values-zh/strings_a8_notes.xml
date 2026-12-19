@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lane A8 localized strings from RN apps/mobile/src/i18n/translations/*.json (pass-7 N8-307). -->
+<resources>
+    <string name="a8_notes_title">笔记</string>
+    <string name="a8_notes_hub_subtitle">笔记保存在所选中心上。编辑内容会先保存在此手机上，然后再进行同步。</string>
+    <string name="a8_notes_connect_hub_title">连接中心</string>
+    <string name="a8_notes_connect_hub_message">请与您的中心配对以阅读和编辑笔记。</string>
+    <string name="a8_notes_invalid_path">请使用 note.md 或 folder/note.md 格式，不要包含隐藏或空白的路径段。</string>
+    <string name="a8_notes_duplicate_path">该路径下已存在笔记，请从列表中打开。</string>
+    <string name="a8_notes_offline_banner">离线草稿会保留在此手机上，当此连接拥有编辑权限时会进行同步。</string>
+    <string name="a8_notes_new_path_a11y">新笔记路径</string>
+    <string name="a8_notes_create_note">创建笔记</string>
+    <string name="a8_notes_read_only">此连接仅有只读访问权限。</string>
+    <string name="a8_notes_feed_error_saved">%1$s 已保存的编辑内容仍保留在此手机上。</string>
+    <string name="a8_notes_partial_list">中心返回了部分列表。</string>
+    <string name="a8_notes_connecting">正在连接到中心…</string>
+    <string name="a8_notes_empty_title">暂无笔记。</string>
+    <string name="a8_notes_empty_message">在上方创建笔记即可将其保存在此手机上并与中心同步。</string>
+    <string name="a8_notes_group_pinned">已固定</string>
+    <string name="a8_notes_sync_pending">已保存在此手机上 · 连接后同步</string>
+    <string name="a8_notes_sync_syncing">同步中…</string>
+    <string name="a8_notes_sync_conflict">需要您选择</string>
+    <string name="a8_notes_status_idea">想法</string>
+    <string name="a8_notes_status_doing">进行中</string>
+    <string name="a8_notes_status_done">已完成</string>
+    <string name="a8_notes_thread_status_running">运行中</string>
+    <string name="a8_notes_thread_status_working">正在处理</string>
+    <string name="a8_notes_thread_status_idle">空闲</string>
+    <string name="a8_notes_thread_status_waiting">等待中</string>
+    <string name="a8_notes_thread_status_pending">待处理</string>
+    <string name="a8_notes_thread_status_queued">排队中</string>
+    <string name="a8_notes_thread_status_starting">正在启动</string>
+    <string name="a8_notes_thread_status_completed">已完成</string>
+    <string name="a8_notes_thread_status_done">完成</string>
+    <string name="a8_notes_thread_status_failed">失败</string>
+    <string name="a8_notes_thread_status_error">错误</string>
+    <string name="a8_notes_thread_status_cancelled">已取消</string>
+    <string name="a8_notes_thread_status_interrupted">已中断</string>
+    <string name="a8_notes_thread_status_stopped">已停止</string>
+    <string name="a8_notes_thread_status_paused">已暂停</string>
+    <string name="a8_notes_thread_status_blocked">已阻止</string>
+    <string name="a8_notes_thread_status_needs_you">待你处理</string>
+    <string name="a8_notes_thread_status_expired">已过期</string>
+    <string name="a8_notes_thread_status_declined">已拒绝</string>
+    <string name="a8_notes_thread_status_approved">已批准</string>
+    <string name="a8_notes_run_outcome_no_changes">无更改</string>
+    <string name="a8_notes_thread_fallback">对话</string>
+    <string name="a8_notes_this_hub">此中枢</string>
+    <string name="a8_notes_no_result_reported">未报告结果</string>
+    <string name="a8_notes_no_result_yet">暂无结果</string>
+    <string name="a8_notes_unsaved_title">未保存的笔记</string>
+    <string name="a8_notes_unsaved_message">离开前请在此手机上保存修改或将其放弃。</string>
+    <string name="a8_notes_keep_editing">继续编辑</string>
+    <string name="a8_notes_discard_edits">放弃修改</string>
+    <string name="a8_notes_delete_has_local_edits">此笔记在此手机上有未同步修改。删除前请先保存或放弃。</string>
+    <string name="a8_notes_delete_has_outbox_edits">此手机上有此笔记的修改。删除前请先同步或放弃。</string>
+    <string name="a8_notes_delete_conflict">此笔记已在中枢上发生更改。请查看后，如仍要删除请再次执行删除。</string>
+    <string name="a8_notes_sync_saving_on_phone">正在手机上保存…</string>
+    <string name="a8_notes_sync_unsaved">未保存的修改</string>
+    <string name="a8_notes_sync_loading_saved">正在加载已保存的修改…</string>
+    <string name="a8_notes_sync_new_note">新笔记 · 在手机上保存以创建</string>
+    <string name="a8_notes_sync_not_loaded">未加载</string>
+    <string name="a8_notes_sync_offline_last_loaded">离线 · 显示上次加载的笔记</string>
+    <string name="a8_notes_sync_synced">已与中枢同步</string>
+    <string name="a8_notes_saving">正在保存…</string>
+    <string name="a8_notes_save_on_phone">保存到手机</string>
+    <string name="a8_notes_refresh_sync">刷新 / 同步</string>
+    <string name="a8_notes_discard_saved_edits">放弃已保存的修改</string>
+    <string name="a8_notes_discard_saved_edits_title">要放弃已保存的修改吗？</string>
+    <string name="a8_notes_discard_saved_edits_message">这会移除此手机上的草稿，但不会删除已保存在中枢上的笔记。</string>
+    <string name="a8_notes_cancel">取消</string>
+    <string name="a8_notes_discard">丢弃</string>
+    <string name="a8_notes_discard_changed">草稿已更改或已开始同步。放弃前请先检查。</string>
+    <string name="a8_notes_compare_versions">比较版本</string>
+    <string name="a8_notes_retry_saving">重试保存到手机</string>
+    <string name="a8_notes_start_work_from_note">从此笔记开始工作</string>
+    <string name="a8_notes_deleting">正在删除…</string>
+    <string name="a8_notes_delete_note">删除笔记</string>
+    <string name="a8_notes_delete_note_title">要删除笔记吗？</string>
+    <string name="a8_notes_delete_note_message">“%1$s”将从中枢的“笔记”中移除。</string>
+    <string name="a8_notes_delete">删除</string>
+    <string name="a8_notes_markdown_a11y">笔记 Markdown</string>
+    <string name="a8_notes_edit_markdown">编辑 Markdown</string>
+    <string name="a8_notes_connect_to_open">请连接到中枢以打开此笔记。</string>
+    <string name="a8_notes_conflict_legend">+ 此手机上新增 · − 中心版本中已删除</string>
+    <string name="a8_notes_conflict_keep_mine_warning">如果中心发生变更，“保留我的版本”可能会再次产生冲突。</string>
+    <string name="a8_notes_conflict_large_note">笔记较长：正在高亮显示完整版本。</string>
+    <string name="a8_notes_conflict_on_phone">此手机上</string>
+    <string name="a8_notes_empty_note">空白笔记</string>
+    <string name="a8_notes_conflict_on_hub">中心上</string>
+    <string name="a8_notes_conflict_use_theirs">使用对方版本</string>
+    <string name="a8_notes_conflict_keep_mine">保留我的版本</string>
+    <string name="a8_notes_conflict_none_title">没有未解决的冲突</string>
+    <string name="a8_notes_conflict_none_message">此笔记没有未解决的冲突。</string>
+    <string name="a8_notes_back">返回</string>
+    <string name="a8_notes_start_work_title">开始工作</string>
+    <string name="a8_notes_start_work_node">节点</string>
+    <string name="a8_notes_start_work_choose_node">选择节点</string>
+    <string name="a8_notes_start_work_project">项目</string>
+    <string name="a8_notes_start_work_project_selected">%1$s · 已选择</string>
+    <string name="a8_notes_start_work_loading_projects">正在加载项目…</string>
+    <string name="a8_notes_start_work_no_projects">此节点上没有可用的项目。</string>
+    <string name="a8_notes_start_work_model">模型</string>
+    <string name="a8_notes_start_work_hub_default">中枢默认</string>
+    <string name="a8_notes_start_work_choose_model">选择模型</string>
+    <string name="a8_notes_start_work_runtime_note">工作将使用中枢的默认运行模式在项目文件夹中开始。</string>
+    <string name="a8_notes_start_work_retry_note">重试时将保留所选的节点、项目和模型。</string>
+    <string name="a8_notes_start_work_ambiguous">启动结果未知。再次选择“开始”前，请先检查主机上的线程。重试不会自动启动另一个线程。</string>
+    <string name="a8_notes_start_work_starting">正在启动…</string>
+    <string name="a8_notes_start_work_retry">重试此次尝试</string>
+    <string name="a8_notes_start_work_start_again">重新开始</string>
+    <string name="a8_notes_start_work_reload_targets">重新加载目标</string>
+    <string name="a8_notes_toolbar_bold">粗体</string>
+    <string name="a8_notes_toolbar_italic">斜体</string>
+    <string name="a8_notes_toolbar_heading">标题</string>
+    <string name="a8_notes_toolbar_bullet">项目符号列表</string>
+    <string name="a8_notes_toolbar_checklist">任务列表</string>
+    <string name="a8_notes_toolbar_undo">撤销</string>
+    <string name="a8_notes_toolbar_redo">重做</string>
+    <string name="a8_notes_toolbar_show_markdown">显示 Markdown</string>
+    <string name="a8_notes_toolbar_hide_keyboard">隐藏键盘</string>
+    <string name="a8_notes_open_thread">打开对话</string>
+    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
+    <!-- RN untranslated (NotesRouteScreen.tsx placeholder (not wrapped in gt())) -->
+    <string name="a8_notes_path_placeholder">folder/note.md</string>
+    <!-- RN untranslated (note-editor-support.ts:13) -->
+    <string name="a8_notes_editor_source_cr">This note uses carriage-return line breaks, so it opens as markdown source.</string>
+    <!-- RN untranslated (note-editor-support.ts:19) -->
+    <string name="a8_notes_editor_source_mixed">This note mixes Windows and Unix line breaks, so it opens as markdown source.</string>
+    <!-- RN untranslated (rpc/delivery.ts:10) -->
+    <string name="a8_notes_err_could_not_load">Notes could not be loaded. Try again when connected.</string>
+    <!-- RN untranslated (outbox-controller.ts:198) -->
+    <string name="a8_notes_err_could_not_sync">Note could not sync.</string>
+    <!-- RN untranslated (useNoteFiles.ts:132) -->
+    <string name="a8_notes_err_could_not_open_file">Could not open file</string>
+    <!-- RN untranslated (Android multiline editor placeholder (not in RN en.json)) -->
+    <string name="a8_notes_editor_placeholder">Write markdown…</string>
+    <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
+    <string name="a8_notes_checkbox_checked">Checked: %1$s</string>
+    <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
+    <string name="a8_notes_checkbox_unchecked">Unchecked: %1$s</string>
+</resources>
