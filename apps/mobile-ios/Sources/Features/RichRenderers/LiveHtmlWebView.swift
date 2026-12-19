@@ -213,9 +213,16 @@ public struct LiveHtmlWebView: View {
                 pool.acquire(slotID: slotKey)
             }
         }
-        .onChange(of: slotKey) { _, newSlot in
+        // A visual that leaves the screen frees its pool place, as RN unregisters an unmounted slot (#6703 review P2-3).
+        .onDisappear {
+            if !fullscreen {
+                pool.release(slotID: slotKey)
+            }
+        }
+        .onChange(of: slotKey) { oldSlot, newSlot in
             if !fullscreen {
                 isReady = false
+                pool.release(slotID: oldSlot)
                 pool.acquire(slotID: newSlot)
                 if let cached = pool.cachedHeight(for: newSlot) {
                     measuredHeight = LiveHtmlSecurityPolicy.clampContentHeight(cached, minHeight: minHeight, maxHeight: maxHeight)

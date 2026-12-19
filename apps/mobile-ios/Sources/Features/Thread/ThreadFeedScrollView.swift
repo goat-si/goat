@@ -193,6 +193,8 @@ public struct ThreadFeedScrollView: View {
         })
         .environment(\.threadMcpAppFeed, detail.feed)
         .environment(\.threadMcpAppFeedGeneration, viewModel.feedUpdateGeneration)
+        // Pooled web views (live visuals, MCP apps) follow the app into the background and back (#6703 review P2-3).
+        .webViewPoolLifecycle()
         // Use template (RN ThreadDetailScreen.tsx:1372-1381).
         .environment(\.threadUseArtifactTemplate, Self.useTemplateAction(for: viewModel))
     }

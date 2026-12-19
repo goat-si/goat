@@ -56,7 +56,10 @@ struct ThreadMcpAppView: View {
         .onChange(of: reference) { _, next in Task { await runtime.refresh(reference: next) } }
         .onChange(of: feed) { _, _ in Task { await runtime.refresh(reference: reference) } }
         .onChange(of: feedGeneration) { _, _ in Task { await runtime.refresh(reference: reference) } }
-        .onDisappear { runtime.stop() }
+        .onDisappear {
+            runtime.stop()
+            pool.release(slotID: slotID)
+        }
         .sheet(item: $runtime.confirmation, onDismiss: { runtime.sheetDismissed() }) { confirmation in
             ThreadMcpAppConfirmationView(confirmation: confirmation, answer: runtime.answer)
         }
