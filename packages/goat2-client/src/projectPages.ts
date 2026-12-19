@@ -2,6 +2,31 @@
 // can advance one window. Search and direct selection may warm cards but never page it.
 import type { ProjectCardPage, ProjectCardRequest, ProjectCardScope, ThreadCard } from "@goat2/contracts-rs";
 
+/** The host pages quiet launched threads per launcher (crates/goat2-contracts project_cards.rs). A client asks for it
+ * (projectPage initial launchChildren) only from a host that advertises it: an older host refuses the field. */
+export const GOAT2_LAUNCH_PAGES_CAPABILITY = "launch_pages/1";
+/** The host serves cursor-paged all-threads / per-machine listing across the fleet (projectPage list). */
+export const GOAT2_FLEET_THREAD_PAGES_CAPABILITY = "fleet_thread_pages/1";
+
+export interface FleetThreadListQuery {
+  readonly nodeId?: string;
+  readonly localOnly?: boolean;
+  readonly status?: "all" | "needs_you" | "active" | "quiet";
+  readonly query?: string;
+  readonly sort?: "updated_at" | "created_at" | "settled";
+  readonly limit?: number;
+}
+
+export interface FleetThreadListWindow {
+  readonly request: Extract<ProjectCardRequest, { kind: "list" }>;
+  readonly totalCount: number;
+  readonly remaining: number;
+  readonly omittedCount: number;
+  readonly partial: boolean;
+  readonly loading: boolean;
+  readonly failed: boolean;
+}
+
 export interface ProjectPageState extends ProjectCardPage {
   readonly loading: boolean;
   readonly failed: boolean;
@@ -22,19 +47,37 @@ type SearchWindow = {
   readonly failed: boolean;
 };
 type Flight = { result: Promise<boolean>; changed: Set<string> };
+type ListFlight = {
+  readonly generation: number;
+  readonly key: string;
+  readonly changed: Set<string>;
+  result: Promise<boolean>;
+};
 
 const sameScope = (a: ProjectCardPage, b: ProjectCardPage) =>
-  a.nodeId === b.nodeId && a.projectId === b.projectId;
+  a.nodeId === b.nodeId && a.projectId === b.projectId && a.parentThreadId === b.parentThreadId;
 
 const identity = (id: string, node?: string) => JSON.stringify([node, id]);
 
+const sameEntries = (a: readonly ProjectPageState[], b: readonly ProjectPageState[]) =>
+  a.length === b.length && a.every((page, index) => page === b[index]);
+
 export class ProjectCardPager {
+  /** Every page: project and search windows, and launch pages (parentThreadId). */
+  private all: readonly ProjectPageState[] = [];
+  /** Project and search windows only: what every project reader saw before launch pages. */
   private pages: readonly ProjectPageState[] = [];
+  /** Launch pages: the quiet launched threads each launcher holds back. */
+  private launches: readonly ProjectPageState[] = [];
   private readonly listeners = new Set<() => void>();
   private readonly flights = new Map<string, Flight>();
   private ready = false;
+  private fleetListReady = false;
   private searchKey = "";
   private searchWindow: SearchWindow | null = null;
+  private listGeneration = 0;
+  private listFlight: ListFlight | null = null;
+  private listWindow: FleetThreadListWindow | null = null;
 
   private readonly load: Read;
   private readonly accept: Accept;
@@ -51,7 +94,11 @@ export class ProjectCardPager {
 
   getSnapshot = () => this.pages;
 
+  getLaunchSnapshot = () => this.launches;
+
   getSearchSnapshot = () => this.searchWindow;
+
+  getListSnapshot = () => this.listWindow;
 
   private setSearch(window: SearchWindow | null) {
     if (this.searchWindow === window) return;
@@ -59,13 +106,33 @@ export class ProjectCardPager {
     for (const listener of this.listeners) listener();
   }
 
+  private setList(window: FleetThreadListWindow | null) {
+    if (this.listWindow === window) return;
+    this.listWindow = window;
+    for (const listener of this.listeners) listener();
+  }
+
   get supported() { return this.ready; }
 
-  get partial() { return this.pages.some(page => page.remaining > 0); }
+  get fleetListSupported() { return this.ready && this.fleetListReady; }
+
+  setFleetListSupport(supported: boolean) {
+    this.fleetListReady = supported;
+    if (!supported && (this.listFlight !== null || this.listWindow !== null)) {
+      this.clearList();
+    }
+  }
+
+  get partial() { return this.all.some(page => page.remaining > 0); }
 
   private publish(pages: readonly ProjectPageState[]) {
-    if (!pages.length && !this.pages.length) return;
-    this.pages = pages;
+    if (!pages.length && !this.all.length) return;
+    this.all = pages;
+    // A launch page update keeps the project snapshot's identity, and the other way round.
+    const projects = pages.filter(page => page.parentThreadId === undefined);
+    const launches = pages.filter(page => page.parentThreadId !== undefined);
+    if (!sameEntries(projects, this.pages)) this.pages = projects;
+    if (!sameEntries(launches, this.launches)) this.launches = launches;
     for (const listener of this.listeners) listener();
   }
 
@@ -73,16 +140,23 @@ export class ProjectCardPager {
     this.flights.clear();
     this.searchKey = "";
     this.setSearch(null);
-    return this.pages.map(page => page.loading ? { ...page, loading: false } : page);
+    this.listGeneration += 1;
+    this.listFlight = null;
+    this.setList(null);
+    return this.all.map(page => page.loading ? { ...page, loading: false } : page);
   }
 
   disconnect() {
     this.ready = false;
+    this.fleetListReady = false;
     this.publish(this.idle());
   }
 
   reset(nodeId?: string) {
-    if (nodeId === undefined) this.ready = false;
+    if (nodeId === undefined) {
+      this.ready = false;
+      this.fleetListReady = false;
+    }
     this.publish(this.idle().filter(page => nodeId !== undefined && page.nodeId !== nodeId));
   }
 
@@ -95,9 +169,10 @@ export class ProjectCardPager {
   // A live removal, same-sequence read refresh, or promotion wins over an
   // overlapping index read. Keep this set only for the lifetime of that read.
   changed(id: string, nodeId?: string) {
-    if (!this.flights.size) return;
+    if (!this.flights.size && this.listFlight === null) return;
     const key = identity(id, nodeId);
     for (const flight of this.flights.values()) flight.changed.add(key);
+    this.listFlight?.changed.add(key);
   }
 
   private read(request: ProjectCardRequest, page?: ProjectPageState, sort?: string): Promise<boolean> {
@@ -106,7 +181,7 @@ export class ProjectCardPager {
     const pending = this.flights.get(key);
     if (pending) return pending.result;
     const update = (replacement: ProjectPageState) => {
-      this.publish(this.pages.map(entry => sameScope(entry, replacement) ? replacement : entry));
+      this.publish(this.all.map(entry => sameScope(entry, replacement) ? replacement : entry));
     };
     const flight: Flight = { changed: new Set(), result: Promise.resolve(false) };
     this.flights.set(key, flight);
@@ -143,7 +218,7 @@ export class ProjectCardPager {
 
   next(scope: ProjectCardPage, sort?: string): Promise<boolean> {
     const page = this.pages.find(entry => sameScope(entry, scope));
-    if (!page || page.remaining <= 0 || !this.ready) return Promise.resolve(false);
+    if (!page || page.remaining <= 0 || !this.ready || page.parentThreadId !== undefined) return Promise.resolve(false);
     const order = sort ?? page.sort;
     const request: ProjectCardRequest = {
       kind: "next", projectId: page.projectId, sort: order,
@@ -152,6 +227,25 @@ export class ProjectCardPager {
     };
     if (page.loading) return this.flights.get(JSON.stringify(request))?.result ?? Promise.resolve(false);
     return this.read(request, page, order);
+  }
+
+  /** The page counting the quiet threads one launcher started that the host has not sent yet (launch_pages/1), or
+   * undefined when every one of them is here. A collapsed launch group shows its total from this without the cards. */
+  launchPage(parentThreadId: string, nodeId?: string): ProjectPageState | undefined {
+    return this.launches.find(page => page.parentThreadId === parentThreadId && page.nodeId === nodeId);
+  }
+
+  /** Loads up to LAUNCH_PAGE_STEP more of one launcher's quiet launched threads (newest update first). */
+  nextChildren(parentThreadId: string, nodeId?: string): Promise<boolean> {
+    const page = this.launchPage(parentThreadId, nodeId);
+    if (!page || page.remaining <= 0 || !this.ready) return Promise.resolve(false);
+    const request: ProjectCardRequest = {
+      kind: "children", parentThreadId,
+      ...(nodeId === undefined ? {} : { nodeId }),
+      before: page.before,
+    };
+    if (page.loading) return this.flights.get(JSON.stringify(request))?.result ?? Promise.resolve(false);
+    return this.read(request, page, page.sort);
   }
 
   search(query: string, scopes?: readonly ProjectCardScope[]): Promise<boolean> {
@@ -175,6 +269,178 @@ export class ProjectCardPager {
     const ok = await this.read(request);
     if (!ok && key === this.searchKey) this.setSearch({ ...current, loading: false, failed: true });
     return ok;
+  }
+
+  private validateListPage(
+    answer: ProjectPageAnswer,
+    request: Extract<ProjectCardRequest, { kind: "list" }>,
+  ): { readonly page: ProjectCardPage; readonly omittedCount: number } {
+    if (answer.pages.length !== 1) {
+      throw new Error("Expected exactly one fleet list page");
+    }
+    const tail = answer.pages[0];
+    if (!tail || tail.projectId !== null || tail.parentThreadId !== undefined) {
+      throw new Error("Invalid fleet list page scope");
+    }
+    if ((tail.nodeId ?? undefined) !== request.nodeId) {
+      throw new Error("Mismatched fleet list page machine");
+    }
+    if (
+      !Number.isInteger(tail.totalCount) ||
+      !Number.isInteger(tail.remaining) ||
+      tail.totalCount < 0 ||
+      tail.remaining < 0 ||
+      tail.remaining > tail.totalCount
+    ) {
+      throw new Error("Invalid fleet list page counts");
+    }
+    const omittedCount = tail.omittedCount ?? 0;
+    if (!Number.isInteger(omittedCount) || omittedCount < 0) {
+      throw new Error("Invalid fleet list omitted count");
+    }
+    if (tail.remaining > 0) {
+      if (typeof tail.before !== "string" || tail.before.length === 0 || tail.before === request.before) {
+        throw new Error("Missing or non-advancing fleet list cursor");
+      }
+      if (answer.cards.length === 0) {
+        throw new Error("Empty nonterminal fleet list page");
+      }
+    } else if (tail.before !== null) {
+      throw new Error("Unexpected fleet list cursor at end of window");
+    }
+    const maxCards = Math.min(Math.max(request.limit ?? 50, 1), 100);
+    if (answer.cards.length > maxCards || answer.cards.length > tail.totalCount) {
+      throw new Error("Fleet list card count exceeds page bounds");
+    }
+    const seen = new Set<string>();
+    for (const card of answer.cards) {
+      const cardNode = card.machine?.nodeId;
+      if (request.nodeId !== undefined && cardNode !== request.nodeId) {
+        throw new Error("Fleet list card machine mismatch");
+      }
+      if (request.nodeId === undefined && request.localOnly === true && cardNode !== undefined) {
+        throw new Error("Remote card returned in local-only fleet list");
+      }
+      const key = identity(card.id, cardNode);
+      if (seen.has(key)) {
+        throw new Error("Duplicate card in fleet list page");
+      }
+      seen.add(key);
+    }
+    return { page: tail, omittedCount };
+  }
+
+  private runListFlight(
+    request: Extract<ProjectCardRequest, { kind: "list" }>,
+    loadingWindow: FleetThreadListWindow,
+    failureWindow: FleetThreadListWindow,
+  ): Promise<boolean> {
+    if (!this.fleetListSupported) {
+      return Promise.resolve(false);
+    }
+    const key = JSON.stringify(request);
+    if (this.listFlight && this.listFlight.key === key) {
+      return this.listFlight.result;
+    }
+    const generation = ++this.listGeneration;
+    const flight: ListFlight = {
+      generation,
+      key,
+      changed: new Set(),
+      result: Promise.resolve(false),
+    };
+    this.listFlight = flight;
+    this.setList(loadingWindow);
+    flight.result = (async () => {
+      try {
+        const answer = await this.load(request);
+        if (this.listGeneration !== generation || this.listFlight !== flight) {
+          return false;
+        }
+        const { page: tail, omittedCount } = this.validateListPage(answer, request);
+        const cards = answer.cards.filter(
+          (card) => !flight.changed.has(identity(card.id, card.machine?.nodeId)),
+        );
+        this.accept(cards, request);
+        if (this.listGeneration !== generation || this.listFlight !== flight) {
+          return false;
+        }
+        const { before: _prev, ...base } = request;
+        this.setList({
+          request: tail.before && tail.remaining > 0 ? { ...base, before: tail.before } : base,
+          totalCount: tail.totalCount,
+          remaining: tail.remaining,
+          omittedCount,
+          partial: omittedCount > 0,
+          loading: false,
+          failed: false,
+        });
+        return true;
+      } catch {
+        if (this.listGeneration === generation && this.listFlight === flight) {
+          this.setList(failureWindow);
+        }
+        return false;
+      } finally {
+        if (this.listFlight === flight) {
+          this.listFlight = null;
+        }
+      }
+    })();
+    return flight.result;
+  }
+
+  /** Cursor-paged listing across all machines (or one machine / status / title filter) beyond the initial cap. */
+  list(options: FleetThreadListQuery = {}): Promise<boolean> {
+    const trimmed = options.query?.trim();
+    const request: Extract<ProjectCardRequest, { kind: "list" }> = {
+      kind: "list",
+      ...(options.nodeId !== undefined ? { nodeId: options.nodeId } : {}),
+      ...(options.localOnly === true ? { localOnly: true } : {}),
+      ...(options.status !== undefined ? { status: options.status } : {}),
+      ...(trimmed ? { query: trimmed } : {}),
+      ...(options.sort !== undefined ? { sort: options.sort } : {}),
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    };
+    if (!this.fleetListSupported) {
+      this.clearList();
+      return Promise.resolve(false);
+    }
+    const baseWindow: FleetThreadListWindow = {
+      request,
+      totalCount: 0,
+      remaining: 0,
+      omittedCount: 0,
+      partial: false,
+      loading: true,
+      failed: false,
+    };
+    return this.runListFlight(request, baseWindow, { ...baseWindow, loading: false, failed: true });
+  }
+
+  /** Fetches the next page of the current `list()` query using its opaque keyset cursor. */
+  moreListResults(): Promise<boolean> {
+    const current = this.listWindow;
+    if (
+      !current ||
+      current.loading ||
+      !this.fleetListSupported ||
+      current.remaining <= 0 ||
+      !current.request.before
+    ) {
+      return Promise.resolve(false);
+    }
+    return this.runListFlight(
+      current.request,
+      { ...current, loading: true, failed: false },
+      { ...current, loading: false, failed: true },
+    );
+  }
+
+  clearList(): void {
+    this.listGeneration += 1;
+    this.listFlight = null;
+    this.setList(null);
   }
 
   async lookup(threadIds: readonly string[], nodeId?: string): Promise<boolean> {

@@ -494,6 +494,27 @@ async fn an_organize_whose_fence_ran_out_after_its_receipt_changes_nothing() {
     p.shutdown().await;
 }
 
+/// Waits deterministically (via thread live-event subscription, zero fixed sleeps) until `thread`
+/// has an active run recorded on its store card.
+async fn wait_active_run(host: &Host, thread: &ThreadId) -> goat2_contracts::RunId {
+    let (mut live, _) = host.watch(thread);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(run_id) = host.store().card(thread).and_then(|c| c.active_run_id) {
+                return run_id;
+            }
+            match live.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    tokio::task::yield_now().await;
+                }
+            }
+        }
+    })
+    .await
+    .expect("launched thread did not record an active run within 10s")
+}
+
 /// Review P1 (#6312): a remote force stop whose fence runs out before the thread takes it stops
 /// nothing (the thread's actor drops it), and the receiver answers it as fenced.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -508,10 +529,10 @@ async fn a_force_stop_taken_after_the_fence_ran_out_stops_nothing() {
         caller_runtime_mode: None,
     };
     let run = || p.receiver.store().card(&thread).unwrap().active_run_id;
-    let before = run();
+    let before = wait_active_run(&p.receiver, &thread).await;
     let late = late_at(&p, "remote_force_stop", force()).await;
     assert_eq!(refusal(&late), Some("brain_fenced"), "{late:?}");
-    assert_eq!(run(), before, "the run was not stopped");
+    assert_eq!(run(), Some(before), "the run was not stopped");
     let stopped = in_time(&p, force()).await;
     assert!(stopped.ok, "{stopped:?}");
     p.shutdown().await;

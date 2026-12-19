@@ -307,9 +307,10 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
       { type: "mouse", action: "up", x: 720, y: 405, button: "left", buttons: 0, clickCount: 1, modifiers: 0 },
     ]);
 
-    // Wheel scroll at center -> maps to (720, 405) with deltaY.
+    // Wheel scroll at center -> maps to (720, 405) with deltaY and flushes on animation frame.
     await act(async () => {
       stage.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 400, clientY: 400, deltaX: 0, deltaY: 120 }));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     });
     expect(fake.inputCalls[2]?.event).toEqual({
       type: "wheel",

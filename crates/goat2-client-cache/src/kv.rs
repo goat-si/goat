@@ -1,0 +1,140 @@
+//! Namespaced durable & volatile key-value store and `0xdead10cc`-safe sibling DB engine (`M1-C`).
+//!
+//! Disjoint lane ownership: `M1-C` owns `crates/goat2-client-cache/src/kv.rs` and `kv/**`.
+
+pub mod engine;
+pub(crate) mod external;
+pub mod ops;
+mod quiesce;
+mod writer;
+
+#[cfg(test)]
+mod tests;
+
+use serde::{Deserialize, Serialize};
+
+pub use engine::{SiblingDbEngine, SiblingEngineStats};
+pub use ops::{
+    clear_volatile, delete, delete_namespace, get, get_batch, namespace_bytes_octet_length,
+    prefix_scan, purge_expired, set, set_batch, stats, total_bytes_octet_length,
+};
+
+/// Maximum single KV value size in UTF-8 bytes (4 MiB).
+pub const MAX_KV_VALUE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum operations in a single atomic KV batch write or batch get.
+pub const MAX_KV_BATCH_OPS: usize = 512;
+/// Maximum aggregate UTF-8 bytes across all entries in a single `set_batch` call (8 MiB).
+pub const MAX_KV_BATCH_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum valid lifecycle generation accepted by the sibling engine (`i64::MAX`).
+pub const MAX_SIBLING_GENERATION: u64 = i64::MAX as u64;
+/// Default limit for `prefix_scan` when caller passes `None`.
+pub const DEFAULT_KV_PREFIX_LIMIT: u32 = 100;
+/// Hard ceiling for `prefix_scan` rows per call.
+pub const MAX_KV_PREFIX_LIMIT: u32 = 1_000;
+
+/// Reserved namespace owned exclusively by the cutover migration state machine (blocked from generic KV mutations).
+pub const RESERVED_CUTOVER_NAMESPACE: &str = "cutover";
+
+/// Namespaces that are always durable and NEVER cleared by `clear_volatile()` (OPT-20-B parity).
+pub const PROTECTED_DURABLE_NAMESPACES: &[&str] = &[
+    "cutover",
+    "catalog",
+    "crash_latch",
+    "migration",
+    "durable",
+    "preferences",
+    "note_outbox",
+    "thread_outbox",
+    "composer_drafts",
+    "app_group",
+];
+
+/// Exact keys that are always durable regardless of namespace (OPT-20-B catalog metadata parity).
+pub const PROTECTED_DURABLE_KEYS: &[&str] = &[
+    "goat.catalog.metadata.v2",
+    "goat.migration.cutover.phase",
+    "goat.crash.latch",
+];
+
+/// Returns `true` if `(namespace, key)` must always be preserved across `clear_volatile()`.
+pub fn is_protected_durable(namespace: &str, key: &str) -> bool {
+    PROTECTED_DURABLE_NAMESPACES.contains(&namespace) || PROTECTED_DURABLE_KEYS.contains(&key)
+}
+
+/// One namespaced KV entry persisted in `kv_entries (namespace, key, value, updated_at_ms)`.
+///
+/// Field layout is frozen by `M1-0` (`sibling_store_seam.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KvEntry {
+    pub namespace: String,
+    pub key: String,
+    pub value: String,
+    pub updated_at_ms: i64,
+}
+
+/// Durability class of a KV entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KvDurability {
+    /// Evictable cache/ephemeral data cleared by `clear_volatile()`.
+    #[default]
+    Volatile,
+    /// Durable metadata (catalog, migration markers, crash-latches, outbox) preserved by `clear_volatile()`.
+    Durable,
+}
+
+/// Write descriptor for setting a single KV entry with durability and optional TTL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KvWrite {
+    pub namespace: String,
+    pub key: String,
+    pub value: String,
+    pub durability: KvDurability,
+    /// Optional absolute expiry timestamp in epoch milliseconds (`None` = no TTL).
+    pub expires_at_ms: Option<i64>,
+    pub updated_at_ms: i64,
+}
+
+impl KvWrite {
+    /// Resolves effective durability, upgrading protected namespaces/keys to `Durable`.
+    pub fn effective_durability(&self) -> KvDurability {
+        if self.durability == KvDurability::Durable
+            || is_protected_durable(&self.namespace, &self.key)
+        {
+            KvDurability::Durable
+        } else {
+            KvDurability::Volatile
+        }
+    }
+}
+
+/// Aggregate row counts and `octet_length` byte sizing for `kv_entries`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KvStats {
+    pub total_entries: u64,
+    pub durable_entries: u64,
+    pub volatile_entries: u64,
+    pub total_bytes: u64,
+    pub durable_bytes: u64,
+    pub volatile_bytes: u64,
+}
+
+/// DDL for the `kv_entries` table inside `shell-store.sqlite`.
+pub fn kv_schema_sql() -> &'static str {
+    "CREATE TABLE IF NOT EXISTS kv_entries (
+        namespace TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        durable INTEGER NOT NULL DEFAULT 0 CHECK (durable IN (0, 1)),
+        expires_at_ms INTEGER,
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (namespace, key)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS kv_entries_durable_ns
+        ON kv_entries (durable, namespace, key);
+    CREATE INDEX IF NOT EXISTS kv_entries_expires
+        ON kv_entries (expires_at_ms) WHERE expires_at_ms IS NOT NULL;"
+}

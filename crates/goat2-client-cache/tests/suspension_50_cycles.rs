@@ -103,7 +103,7 @@ fn probe_lock(path: &Path) -> String {
     if rc != 0 {
         return format!("error {}", std::io::Error::last_os_error());
     }
-    if fl.l_type == libc::F_UNLCK as _ {
+    if i64::from(fl.l_type) == i64::from(libc::F_UNLCK) {
         "free".into()
     } else {
         format!("locked {} {}", fl.l_type, fl.l_pid)

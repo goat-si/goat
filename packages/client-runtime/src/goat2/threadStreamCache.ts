@@ -1,11 +1,15 @@
 import { scopeRemoteTurnItem } from "./remoteThreadIdentity.ts";
 import {
-  OrchestrationV2ConversationMessage,
-  OrchestrationV2TurnItem,
+  MessageId,
+  PlanId,
+  RunId,
   ThreadId,
   ThreadTokenUsageSnapshot,
+  TurnItemId,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
 } from "@goat2/contracts";
 import { isKnownTurnItem, type TurnItem } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
@@ -102,7 +106,7 @@ const parseUsageDate = (value: string | null | undefined): DateTime.Utc | null =
 export function createIncrementalThreadStreamCache(initialThreadId: string): IncrementalThreadStreamCache {
   let initialized = false;
   let threadId: ThreadId = ThreadId.make(initialThreadId);
-  let activeRunId: string | null = null;
+  let activeRunId: RunId | null = null;
   let activeRunStartedAt: DateTime.Utc | null = null;
   let updatedAt: DateTime.Utc = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
   let primaryProviderThread: OrchestrationV2ProviderThread | null = null;
@@ -120,12 +124,15 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
   >();
   const cache = new Map<string, ActiveStreamEntry>();
 
-  const decodeAssistantMessage = (
+  const buildAssistantMessage = (
     item: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>,
     msgId: string,
   ): OrchestrationV2ConversationMessage | undefined => {
-    const decodedMsg = Schema.decodeUnknownOption(OrchestrationV2ConversationMessage)({
-      id: msgId,
+    if (typeof msgId !== "string" || typeof item.text !== "string") return undefined;
+    const trimmedId = msgId.trim();
+    if (trimmedId.length === 0) return undefined;
+    return {
+      id: MessageId.make(trimmedId),
       threadId,
       runId: item.runId,
       nodeId: null,
@@ -137,8 +144,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
       creationSource: "provider",
       createdAt: item.startedAt ?? item.updatedAt,
       updatedAt: item.updatedAt,
-    });
-    return Option.isSome(decodedMsg) ? decodedMsg.value : undefined;
+    };
   };
 
   const allocActiveItemId = (rawId: string, runId: string | null): string => {
@@ -212,7 +218,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
             : String(item.messageId);
       baseSeenMsgIds.add(msgId);
       seenMsgIds.add(msgId);
-      message = decodeAssistantMessage(item, msgId);
+      message = buildAssistantMessage(item, msgId);
     }
 
     runningItemIds.set(rawId, {
@@ -260,13 +266,26 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
       return projectItemStartedImpl(state, runningItem) ?? undefined;
     }
 
+    const validLiveText = typeof liveText === "string" ? liveText : undefined;
+    const validToolOut =
+      activeToolOut !== undefined && typeof activeToolOut.text === "string"
+        ? activeToolOut
+        : undefined;
+    if (validLiveText === undefined && validToolOut === undefined) return undefined;
+    if (typeof threadId !== "string") return undefined;
+    const trimmedThreadId = threadId.trim();
+    if (trimmedThreadId.length === 0) return undefined;
+    if (activeRunId !== null && (typeof activeRunId !== "string" || activeRunId.trim().length === 0)) {
+      return undefined;
+    }
     const startedAt = activeRunStartedAt ?? updatedAt;
     const itemId = allocActiveItemId(rawId, activeRunId);
     maxOrdinal += 1;
+    if (!Number.isSafeInteger(maxOrdinal) || maxOrdinal < 0) return undefined;
     const base = {
-      id: itemId,
-      threadId,
-      runId: activeRunId,
+      id: TurnItemId.make(itemId),
+      threadId: ThreadId.make(trimmedThreadId),
+      runId: activeRunId !== null ? RunId.make(activeRunId.trim()) : null,
       nodeId: null,
       providerThreadId: null,
       providerTurnId: null,
@@ -280,45 +299,28 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
       updatedAt,
     };
 
-    let rawTurnItem: Record<string, unknown> | undefined;
-    if (liveText !== undefined) {
+    let item: OrchestrationV2TurnItem | undefined;
+    if (validLiveText !== undefined) {
       const kind = state.streamKinds[rawId] ?? "assistant_text";
-      rawTurnItem =
+      item =
         kind === "reasoning_text" || kind === "reasoning_summary_text"
-          ? { ...base, type: "reasoning", text: liveText, streaming: true }
+          ? { ...base, type: "reasoning", text: validLiveText, streaming: true }
           : kind === "plan_text"
-            ? { ...base, type: "proposed_plan", planId: itemId, markdown: liveText, streaming: true }
-            : { ...base, type: "assistant_message", messageId: itemId, text: liveText, streaming: true };
-    } else if (activeToolOut !== undefined) {
-      rawTurnItem =
-        activeToolOut.kind === "file_change_output"
-          ? { ...base, type: "file_change", fileName: "file", diffStr: activeToolOut.text }
-          : { ...base, type: "command_execution", input: "", output: activeToolOut.text };
+            ? { ...base, type: "proposed_plan", planId: PlanId.make(itemId), markdown: validLiveText, streaming: true }
+            : { ...base, type: "assistant_message", messageId: MessageId.make(itemId), text: validLiveText, streaming: true };
+    } else if (validToolOut !== undefined) {
+      item =
+        validToolOut.kind === "file_change_output"
+          ? { ...base, type: "file_change", fileName: "file", diffStr: validToolOut.text }
+          : { ...base, type: "command_execution", input: "", output: validToolOut.text };
     }
-    if (rawTurnItem === undefined) return undefined;
+    if (item === undefined) return undefined;
 
-    const decodedItem = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(rawTurnItem);
-    if (Option.isNone(decodedItem)) return undefined;
-    const item = decodedItem.value;
     let message: OrchestrationV2ConversationMessage | undefined;
     if (item.type === "assistant_message") {
       const msgId = seenMsgIds.has(String(item.messageId)) ? String(item.id) : String(item.messageId);
       seenMsgIds.add(msgId);
-      const decodedMsg = Schema.decodeUnknownOption(OrchestrationV2ConversationMessage)({
-        id: msgId,
-        threadId,
-        runId: item.runId,
-        nodeId: null,
-        role: "assistant",
-        text: item.text,
-        attachments: item.attachments ?? [],
-        streaming: item.streaming,
-        createdBy: "agent",
-        creationSource: "provider",
-        createdAt: item.startedAt ?? item.updatedAt,
-        updatedAt: item.updatedAt,
-      });
-      if (Option.isSome(decodedMsg)) message = decodedMsg.value;
+      message = buildAssistantMessage(item, msgId);
     }
     const entry: ActiveStreamEntry = message !== undefined ? { item, message } : { item };
     cache.set(rawId, entry);
@@ -518,7 +520,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
         completedMsgIds.set(completedKey, msgId);
         baseSeenMsgIds.add(msgId);
         seenMsgIds.add(msgId);
-        message = decodeAssistantMessage(item, msgId);
+        message = buildAssistantMessage(item, msgId);
       }
 
       return message !== undefined ? { item, message } : { item };

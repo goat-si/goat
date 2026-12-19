@@ -81,6 +81,9 @@ describe("shared redaction fixtures", () => {
     [["ya", "29.a."].join(""), 20_000],
     [[" ey", "Jaaaaa.."].join(""), 20_000],
     [" basic ", 20_000],
+    ["https://a:b ", 20_000],
+    ["token=a..", 20_000],
+    ["a".repeat(64) + "=1 ", 5_000],
   ] as const)("stays fast on %j repeated %i times", (unit, times) => {
     const input = unit.repeat(times);
     const started = performance.now();

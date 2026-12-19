@@ -162,12 +162,18 @@ export function createInboxReturnTracker() {
   const keyOf = (thread: ThreadKeyInput) => `${thread.environmentId}:${thread.id}`;
   const states = new Map<
     string,
-    { working: boolean; deadline: number | null; placement: string | null }
+    { working: boolean; deadline: number | null; placement: TrackedInboxThread | null }
   >();
   const returns = new Map<string, number>();
   const listeners = new Set<() => void>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let version = 0;
+  let lastThreads: readonly TrackedInboxThread[] | null = null;
+  let lastVersion = -1;
+  let lastObservation: {
+    readonly isWorking: (thread: WorkingThreadInput & ThreadKeyInput) => boolean;
+    readonly returnedAt: (thread: ThreadKeyInput) => number | undefined;
+  } | undefined;
   const now = () => {
     // @effect-diagnostics-next-line globalDate:off - The grace deadline is wall-clock time shared by web and native clients.
     return Date.now();
@@ -214,7 +220,15 @@ export function createInboxReturnTracker() {
         timer = undefined;
         states.clear();
         returns.clear();
+        lastThreads = null;
+        lastObservation = undefined;
         return { isWorking: isThreadWorking, returnedAt: () => undefined };
+      }
+      if (lastThreads !== null && lastVersion === version && lastObservation !== undefined &&
+          (lastThreads === threads || (lastThreads.length === threads.length &&
+            threads.every((thread, index) => thread === lastThreads?.[index])))) {
+        lastThreads = threads;
+        return lastObservation;
       }
       const present = new Set<string>();
       const at = now();
@@ -225,19 +239,7 @@ export function createInboxReturnTracker() {
         present.add(key);
         const previous = states.get(key);
         const actual = isThreadWorking(thread);
-        const placement =
-          actual || previous?.working
-            ? JSON.stringify([
-                thread.archivedAt,
-                thread.deletedAt,
-                thread.pinnedAt,
-                thread.settledOverride,
-                thread.settledAt,
-                thread.snoozedAt,
-                thread.snoozedUntil,
-                thread.activeOrderKey,
-              ])
-            : null;
+        const placement = actual || previous?.working ? thread : null;
         const actionable =
           thread.hasPendingApprovals ||
           thread.hasPendingUserInput ||
@@ -246,7 +248,17 @@ export function createInboxReturnTracker() {
           (thread.interactionMode === "plan" && thread.hasActionableProposedPlan) ||
           thread.runtime?.lastError != null ||
           thread.latestRun?.status === "failed";
-        const moved = previous !== undefined && previous.placement !== placement;
+        const before = previous?.placement;
+        const moved = previous !== undefined && (before == null || placement == null
+          ? before !== placement
+          : (before.archivedAt ?? null) !== (placement.archivedAt ?? null) ||
+            (before.deletedAt ?? null) !== (placement.deletedAt ?? null) ||
+            (before.pinnedAt ?? null) !== (placement.pinnedAt ?? null) ||
+            (before.settledOverride ?? null) !== (placement.settledOverride ?? null) ||
+            (before.settledAt ?? null) !== (placement.settledAt ?? null) ||
+            (before.snoozedAt ?? null) !== (placement.snoozedAt ?? null) ||
+            (before.snoozedUntil ?? null) !== (placement.snoozedUntil ?? null) ||
+            (before.activeOrderKey ?? null) !== (placement.activeOrderKey ?? null));
         const excluded =
           thread.archivedAt != null ||
           thread.deletedAt != null ||
@@ -274,10 +286,13 @@ export function createInboxReturnTracker() {
       const observedWorking = new Map<string, boolean>();
       states.forEach((state, key) => observedWorking.set(key, state.working));
       const observedReturns = new Map(returns);
-      return {
+      lastThreads = threads;
+      lastVersion = version;
+      lastObservation = {
         isWorking: (thread) => observedWorking.get(keyOf(thread)) ?? isThreadWorking(thread),
         returnedAt: (thread) => observedReturns.get(keyOf(thread)),
       };
+      return lastObservation;
     },
     isWorking: (thread: WorkingThreadInput & ThreadKeyInput) =>
       states.get(keyOf(thread))?.working ?? isThreadWorking(thread),

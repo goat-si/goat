@@ -386,29 +386,23 @@ fn rust_home(dir: &Path, version: i64) -> (PenIdentity, String) {
         noise_pub: peer.noise_pub_b64(),
         name: "peer".into(),
     };
+    let mut inv_a = Invite::default();
+    inv_a.id = "a".into();
+    inv_a.secret = Some(vec![1; 32]);
+    inv_a.expires_at = 1_900_000_000_000;
+    let mut inv_b = Invite::default();
+    inv_b.id = "b".into();
+    inv_b.secret = Some(vec![2; 32]);
+    inv_b.expires_at = 1_900_000_000_000;
+    inv_b.subject = Some(sub);
+    inv_b.mint_id = "m".into();
+    let mut fence = Invite::default();
+    fence.mint_id = "f".into();
+    fence.state = "cancelled".into();
+    fence.at = 5;
     let mut offers = Offers {
-        by_id: vec![
-            Invite {
-                id: "a".into(),
-                secret: Some(vec![1; 32]),
-                expires_at: 1_900_000_000_000,
-                ..Invite::default()
-            },
-            Invite {
-                id: "b".into(),
-                secret: Some(vec![2; 32]),
-                expires_at: 1_900_000_000_000,
-                subject: Some(sub),
-                mint_id: "m".into(),
-                ..Invite::default()
-            },
-        ],
-        fences: vec![Invite {
-            mint_id: "f".into(),
-            state: "cancelled".into(),
-            at: 5,
-            ..Invite::default()
-        }],
+        by_id: vec![inv_a, inv_b],
+        fences: vec![fence],
         rewrite: false,
     };
     home.save_offers(&mut offers, 0).expect("offers");

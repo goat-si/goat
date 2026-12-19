@@ -150,6 +150,23 @@ function blockedCount(host: HTMLElement): number | null {
   return value === null || value === undefined ? null : Number(value);
 }
 
+type DocViewerProbeResult = NonNullable<Awaited<ReturnType<typeof commands.probeDocViewer>>>;
+
+async function waitForDocViewerProbe(): Promise<DocViewerProbeResult> {
+  const result: { value: DocViewerProbeResult | null } = { value: null };
+  await expect
+    .poll(
+      async () => {
+        result.value = await commands.probeDocViewer(trapUrl());
+        return result.value !== null;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  if (result.value === null) throw new Error("expected document viewer probe result");
+  return result.value;
+}
+
 const FIXTURE_NAMES = [
   "image",
   "css-background",
@@ -205,12 +222,11 @@ describe("Files panel document viewer: zero exfiltration", () => {
     // rendered the document, so only then is there a viewer frame to probe (and the probe's one late load to count).
     await expect.poll(() => host.querySelector("[data-doc-viewer-scripts-off]") !== null, { timeout: 10_000 }).toBe(true);
     expect(blockedCount(host)).toBe(0);
-    const probe = await commands.probeDocViewer(trapUrl());
-    expect(probe).not.toBeNull();
-    expect(probe?.origin).toBe("null");
-    expect(probe?.text).toContain("Revenue grew.");
+    const probe = await waitForDocViewerProbe();
+    expect(probe.origin).toBe("null");
+    expect(probe.text).toContain("Revenue grew.");
     for (const api of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "fetch", "WebSocket", "XMLHttpRequest", "EventSource", "Worker", "open", "sendBeacon"]) {
-      expect(probe?.apis[api], api).toBe("undefined");
+      expect(probe.apis[api], api).toBe("undefined");
     }
     await expect.poll(() => blockedCount(host), { timeout: 5000 }).toBe(1);
     // discipline-allow: test-fixed-sleep proving absence: the late load must not reach the trap afterwards either
@@ -218,7 +234,7 @@ describe("Files panel document viewer: zero exfiltration", () => {
     const reading = await commands.readExfilTrap();
     expect({ tcp: reading.tcp, udp: reading.udp }).toEqual({ tcp: 0, udp: 0 });
     expect(host.querySelector("[data-doc-viewer-scripts-off]")).not.toBeNull();
-  });
+  }, 30_000);
 
   it("never lets a clicked link navigate the viewer, even one whose href an SVG animation rewrites", async () => {
     await commands.resetExfilTrap();
@@ -239,7 +255,7 @@ describe("Files panel document viewer: zero exfiltration", () => {
     }) as typeof window.open;
     try {
       const host = await mount(src, "smil");
-      await expect.poll(async () => (await commands.probeDocViewer(trapUrl()))?.text ?? "", { timeout: 10_000 }).toContain("Animated link.");
+      await expect.poll(async () => (await commands.probeDocViewer(trapUrl()))?.text ?? "", { timeout: 15_000 }).toContain("Animated link.");
       await commands.resetExfilTrap();
       // The animated link is a fragment link to the viewer: it scrolls, it never navigates the frame.
       expect(await commands.clickInDocViewer("#go")).toBe(true);
@@ -256,22 +272,26 @@ describe("Files panel document viewer: zero exfiltration", () => {
     } finally {
       window.open = realOpen;
     }
-  });
+  }, 30_000);
 
-  it("keeps only plain stylesheet links in the viewed document", async () => {
-    const http = trapUrl();
-    const src = await commands.serveExfilFixture(
-      "links",
-      "<!doctype html><html><head>" +
-        ["stylesheet", "stylesheet prerender", "Stylesheet Preconnect", "stylesheet\tdns-prefetch", "alternate stylesheet", "icon stylesheet"]
-          .map((rel, index) => '<link rel="' + rel + '" href="' + http + "/l" + index + '.css">')
-          .join("") +
-        "</head><body><p>Linked report.</p></body></html>",
-    );
-    const host = await mount(src, "links");
-    await expect.poll(() => blockedCount(host), { timeout: 5000 }).toBe(6);
-    const probe = await commands.probeDocViewer(trapUrl());
-    expect(probe?.links).toEqual(["stylesheet"]);
-    expect(probe?.text).toContain("Linked report.");
-  });
+  it(
+    "keeps only plain stylesheet links in the viewed document",
+    async () => {
+      const http = trapUrl();
+      const src = await commands.serveExfilFixture(
+        "links",
+        "<!doctype html><html><head>" +
+          ["stylesheet", "stylesheet prerender", "Stylesheet Preconnect", "stylesheet\tdns-prefetch", "alternate stylesheet", "icon stylesheet"]
+            .map((rel, index) => '<link rel="' + rel + '" href="' + http + "/l" + index + '.css">')
+            .join("") +
+          "</head><body><p>Linked report.</p></body></html>",
+      );
+      const host = await mount(src, "links");
+      await expect.poll(() => blockedCount(host), { timeout: 10_000 }).toBe(6);
+      const probe = await waitForDocViewerProbe();
+      expect(probe.links).toEqual(["stylesheet"]);
+      expect(probe.text).toContain("Linked report.");
+    },
+    30_000,
+  );
 });

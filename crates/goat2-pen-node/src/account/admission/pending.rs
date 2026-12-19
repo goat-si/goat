@@ -208,10 +208,7 @@ impl PendingBook {
         let prev = st.list()[idx].clone();
         let mut next = prev.clone();
         next.request_id = request_id;
-        next.qr_challenge = challenge;
-        next.qr_expires_at = now.saturating_add(clamp_qr_ttl(ttl_ms));
-        next.qr_used = false;
-        next.verify_code = code;
+        next.replace_qr(challenge, code, now.saturating_add(clamp_qr_ttl(ttl_ms)));
         next.mesh_id = mesh_id.to_owned();
         next.approver_node_id = approver_node_id.to_owned();
         next.acct_gen = acct_gen;
@@ -229,10 +226,7 @@ impl PendingBook {
         let mut changed = false;
         for p in st.list_mut() {
             if !p.qr_challenge.is_empty() || !p.verify_code.is_empty() || !p.qr_used {
-                p.qr_challenge.clear();
-                p.verify_code.clear();
-                p.qr_expires_at = 0;
-                p.qr_used = true;
+                p.clear_qr();
                 changed = true;
             }
         }

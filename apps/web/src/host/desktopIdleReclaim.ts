@@ -8,6 +8,7 @@ import type { DesktopRendererActivity } from "../env.d.ts";
 import { noteIdleReclaimCandidate, setIdleReclaimBusy } from "../lib/idleMemoryReclaim.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import type { ThreadCard } from "./wire.ts";
+import { runningCardCounts } from "./cardSelectors.ts";
 
 export interface IdleReclaimView {
   /** The main column's content: mode plus the bot or thread it shows. */
@@ -51,10 +52,7 @@ export function idleReclaimSignals(previous: IdleReclaimView | null, next: IdleR
 
 /** True while any thread's turn is running (stops at the first one). */
 export function hasRunningThread(cards: Readonly<Record<string, Pick<ThreadCard, "status">>>): boolean {
-  for (const id in cards) {
-    if (cards[id]?.status === "running") return true;
-  }
-  return false;
+  return runningCardCounts(cards).running > 0;
 }
 
 export function useDesktopIdleReclaimSignals(view: IdleReclaimView): void {

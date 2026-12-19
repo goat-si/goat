@@ -6,7 +6,13 @@ import android.content.res.Configuration
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import expo.modules.goatnativecontrols.PenDirectHintOwnership
+import expo.modules.goatpenrs.core.GoatBoardBridge
+import expo.modules.goatpenrs.core.GoatClientCoreSockets
+import expo.modules.goatpenrs.core.GoatFeedReducerBridge
+import expo.modules.goatpenrs.core.GoatPenRustHintProvider
+import expo.modules.goatpenrs.core.GoatPenTransportBridge
 import expo.modules.goatpenrs.core.PenChannel
+import expo.modules.goatpenrs.core.resolvePenChannel
 import expo.modules.goatpenrs.core.PenOpenOptions
 import expo.modules.goatpenrs.core.clientWsZstdOffer
 import expo.modules.goatpenrs.core.decodeClientWsZstd
@@ -19,6 +25,7 @@ import expo.modules.goatpenrs.core.penRetireTunnels
 import expo.modules.goatthreadfeed.FeedReducerRegistry
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import si.goat.mobile.pen.MemoryTrimDispatcher
 
 /** The events GoatPenRsModule itself sends; service groups add theirs through [GoatPenRsServiceGroups.events]. */
 internal val GOAT_PEN_RS_CORE_EVENTS = listOf(
@@ -70,7 +77,7 @@ class GoatPenRsModule : Module() {
   private fun existingTransport(): GoatPenTransportBridge? = transport
 
   private fun channel(): PenChannel =
-    if (appContext.applicationContext.packageName.startsWith("si.goat.goat2.mobile.dev")) PenChannel.DEV else PenChannel.RELEASE
+    resolvePenChannel(appContext.applicationContext.packageName)
 
   private fun fenceDirectHints(nodeId: String) {
     existingTransport()?.let { bridge ->
@@ -342,6 +349,20 @@ class GoatPenRsModule : Module() {
 
     Function("penSocketPath") { socketId: String ->
       existingTransport()?.socketPath(socketId) ?: "unknown"
+    }
+
+    // What the person is looking at (penTransportBridge.ts): other threads and background sockets wait
+    // the offscreen window. No transport yet means no queued frames, so there is nothing to scope.
+    Function("penSetActiveScope") { socketIds: List<String>, threadId: String? ->
+      val transport = existingTransport() ?: return@Function false
+      transport.setActiveScope(socketIds, threadId)
+      true
+    }
+
+    Function("penClearActiveScope") {
+      val transport = existingTransport() ?: return@Function false
+      transport.clearActiveScope()
+      true
     }
 
     Function("penForgetRelayWinners") {

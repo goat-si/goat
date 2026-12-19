@@ -30,6 +30,7 @@ import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../l
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
+import { writeBootPreferencesMirrorAsync } from "./boot-preferences-cache";
 
 const PREFERENCES_KEY = "goat.preferences";
 const PREFERENCES_FALLBACK_KEY = "goat.preferences.fallback";
@@ -220,10 +221,17 @@ interface PreferencesFallback {
   readonly preferences: Preferences;
 }
 
+export interface LoadedPreferencesResult {
+  readonly preferences: Preferences;
+  /** True only when storage reads cleanly confirmed the returned preferences (or confirmed empty install). */
+  readonly authoritative: boolean;
+}
+
 export class MobilePreferencesStore extends Context.Service<
   MobilePreferencesStore,
   {
     readonly load: Effect.Effect<Preferences, MobilePreferencesLoadError>;
+    readonly loadWithStatus?: Effect.Effect<LoadedPreferencesResult, MobilePreferencesLoadError>;
     readonly savePatch: (
       patch: Partial<Preferences>,
     ) => Effect.Effect<Preferences, MobilePreferencesSaveError>;
@@ -671,8 +679,9 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     // Even a successful load may have recovered from a failed read or migrated data.
     // In those cases a waiting reader must still get its own attempt.
     let clean = databaseAvailable && fallbackResult._tag === "Success" && fallbackResult.success === null;
+    let legacyJson: string | null = null;
     if (parsed === null) {
-      const legacyJson = yield* secureStorage.getItem(PREFERENCES_KEY);
+      legacyJson = yield* secureStorage.getItem(PREFERENCES_KEY);
       clean = clean && Option.isNone(storedJson) && legacyJson === null;
       const legacyPreferences = parsePayload(legacyJson);
       parsed = legacyPreferences;
@@ -693,8 +702,20 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
 
     rawSavedViews = parsed?.pullRequestSavedViews;
     rawSavedViewsJson = sourcePayload === null ? undefined : savedViewsJsonValue(sourcePayload);
+    const loaded = loadedPreferences(parsed);
+    const authoritative =
+      parsed !== null
+        ? fallbackResult._tag === "Success"
+        : databaseAvailable &&
+          fallbackResult._tag === "Success" &&
+          Option.isNone(storedJson) &&
+          legacyJson === null;
+    if (authoritative) {
+      void writeBootPreferencesMirrorAsync(loaded);
+    }
     return {
-      preferences: loadedPreferences(parsed),
+      preferences: loaded,
+      authoritative,
       payload: clean ? sourcePayload : undefined,
     };
   });
@@ -702,18 +723,27 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
   // Workspace hydration and the appearance atom can overlap at launch. Only readers
   // already queued for this store's first load keep the group after it settles.
   // Each keeps its own permit and cancellation, and parses its own copy of the payload.
-  const fresh = Effect.map(loadUnlocked, (result) => result.preferences);
+  const freshWithStatus = Effect.map(
+    loadUnlocked,
+    (result): LoadedPreferencesResult => ({
+      preferences: result.preferences,
+      authoritative: result.authoritative,
+    }),
+  );
   let initial: { payload?: string | null } | "settled" | "updated" = {};
-  const load = Effect.suspend(() => {
+  const loadWithStatus = Effect.suspend(() => {
     const group = initial;
-    if (typeof group !== "object") return lock.withPermits(1)(fresh);
+    if (typeof group !== "object") return lock.withPermits(1)(freshWithStatus);
     return lock.withPermits(1)(
       Effect.suspend(() => {
-        if (initial === "updated") return fresh;
+        if (initial === "updated") return freshWithStatus;
         if (group.payload !== undefined) {
-          return Effect.succeed(loadedPreferences(parsePayload(group.payload)));
+          return Effect.succeed<LoadedPreferencesResult>({
+            preferences: loadedPreferences(parsePayload(group.payload)),
+            authoritative: true,
+          });
         }
-        if (initial !== group) return fresh;
+        if (initial !== group) return freshWithStatus;
         return loadUnlocked.pipe(
           Effect.onExit((exit) => Effect.sync(() => {
             if (initial !== group) return;
@@ -722,11 +752,17 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
               group.payload = exit.value.payload;
             }
           })),
-          Effect.map((result) => result.preferences),
+          Effect.map(
+            (result): LoadedPreferencesResult => ({
+              preferences: result.preferences,
+              authoritative: result.authoritative,
+            }),
+          ),
         );
       }),
     );
   }).pipe(Effect.mapError((cause) => new MobilePreferencesLoadError({ cause })));
+  const load = Effect.map(loadWithStatus, (result) => result.preferences);
 
   const update = Effect.fn("MobilePreferencesStore.update")(function* (transform) {
     // Close admission before waiting, including for readers queued behind this write.
@@ -782,6 +818,7 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
           yield* saveJson(payload);
           const parsed = parsePayload(payload);
           const saved = parsed === null ? {} : sanitizePreferences(parsed);
+          void writeBootPreferencesMirrorAsync(saved);
           const finalViews = touched ? updatedViews : rawSavedViews;
           const status =
             Array.isArray(finalViews) && finalViews.length > PULL_REQUEST_SAVED_VIEWS_MAX_COUNT
@@ -803,6 +840,7 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
 
   return MobilePreferencesStore.of({
     load,
+    loadWithStatus,
     update,
     savePatch: (patch) => update(() => patch),
   });

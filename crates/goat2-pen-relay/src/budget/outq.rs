@@ -4,8 +4,8 @@
 //! messages (the challenge, pongs, OPEN and CLOSE frames, the close) are bounded per socket by the windows,
 //! [`MAX_QUEUED_PONGS`] and the queue cap.
 //!
-//! The traffic tallies Go keeps here (`track`, `endSession`, `delivered`, item marks) belong to the traffic log
-//! (P3-C, `traffic.go`) and arrive with its wiring.
+//! The traffic tallies (`track`, `end_session`, `delivered`, item marks) connect delivered bytes
+//! directly to [`crate::accounting::SessionTally`].
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -20,6 +20,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use super::pool::{Budget, alloc_size, go_cap};
+use crate::accounting::SessionTally;
 use crate::contract::{MAX_QUEUED_PONGS, QUEUE_SLACK, RELAY_HEADROOM, SOCKET_WINDOW};
 
 /// What each queued item costs beyond its buffer: its ring slot, at a quarter of the ring full at worst
@@ -87,6 +88,8 @@ const ITEM_TEXT: u8 = 1;
 const ITEM_PONG: u8 = 1 << 1;
 const ITEM_CHARGED: u8 = 1 << 2;
 const ITEM_SESSION: u8 = 1 << 3;
+const ITEM_TUNNEL: u8 = 1 << 4;
+const ITEM_MARK: u8 = 1 << 5;
 
 /// One queued message. Kept small: Go's `itemOverhead` pays for four ring slots, which is what a ring at a quarter
 /// full holds per item.
@@ -118,6 +121,15 @@ impl OutItem {
         }
     }
 
+    fn mark(sid: u32) -> Self {
+        OutItem {
+            data: Box::default(),
+            sid,
+            close: 0,
+            flags: ITEM_MARK,
+        }
+    }
+
     fn is(&self, flag: u8) -> bool {
         self.flags & flag != 0
     }
@@ -131,7 +143,7 @@ impl OutItem {
 /// The ring's smallest size (`minRing`).
 const MIN_RING: usize = 8;
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct State {
     ring: VecDeque<OutItem>,
     /// What the queued items cost, the one being written excluded.
@@ -149,6 +161,9 @@ struct State {
     done: bool,
     writer_done: bool,
     close_timer: Option<JoinHandle<()>>,
+    own: Option<Arc<SessionTally>>,
+    tallies: HashMap<u32, Arc<SessionTally>>,
+    writing_tally: Option<Arc<SessionTally>>,
 }
 
 /// A socket's outbound queue.
@@ -213,9 +228,33 @@ impl OutQueue {
         self.offer_built(
             n,
             sid,
+            ITEM_CHARGED,
             |buf| {
                 buf.push(wire::FRAME_DATA);
                 buf.extend_from_slice(&sid.to_le_bytes());
+                buf.extend_from_slice(payload);
+            },
+            before_push,
+        )
+    }
+
+    /// Queues a DATA frame carrying `client_sid` on the wire toward a `/v2/tunnel` client while keying queue
+    /// accounting and traffic tallies by the room-unique `room_sid` (`offerTunnelFrameWith`).
+    pub fn offer_tunnel_frame_with(
+        &self,
+        client_sid: u32,
+        room_sid: u32,
+        payload: &[u8],
+        before_push: impl FnOnce(),
+    ) -> bool {
+        let n = wire::HEADER_LEN + payload.len();
+        self.offer_built(
+            n,
+            room_sid,
+            ITEM_CHARGED | ITEM_TUNNEL,
+            |buf| {
+                buf.push(wire::FRAME_DATA);
+                buf.extend_from_slice(&client_sid.to_le_bytes());
                 buf.extend_from_slice(payload);
             },
             before_push,
@@ -227,6 +266,7 @@ impl OutQueue {
         self.offer_built(
             data.len(),
             sid,
+            ITEM_CHARGED,
             |buf| buf.extend_from_slice(data),
             before_push,
         )
@@ -236,6 +276,7 @@ impl OutQueue {
         &self,
         n: usize,
         sid: u32,
+        flags: u8,
         fill: impl FnOnce(&mut Vec<u8>),
         before_push: impl FnOnce(),
     ) -> bool {
@@ -248,7 +289,7 @@ impl OutQueue {
         }
         let mut buf = Vec::with_capacity(n);
         fill(&mut buf);
-        let it = OutItem::new(buf.into_boxed_slice(), sid, ITEM_CHARGED);
+        let it = OutItem::new(buf.into_boxed_slice(), sid, flags);
         let cost = it.cost();
         if cost > reserved {
             if !self.try_charge(cost - reserved) {
@@ -293,8 +334,9 @@ impl OutQueue {
             if it.is(ITEM_CHARGED) {
                 self.release(c);
             }
-            self.drop_locked(&mut st);
+            let released = self.drop_locked(&mut st);
             drop(st);
+            release_tallies(released);
             self.abort.abort();
             self.wake.notify_one();
             return;
@@ -314,8 +356,37 @@ impl OutQueue {
         self.wake.notify_one();
     }
 
-    /// Ends the queue: gives back what its items cost and what it reserved (`dropLocked`).
-    fn drop_locked(&self, st: &mut State) {
+    /// Sets the tally a client's queue counts its delivered session data toward (`setOwn`).
+    pub fn set_own(&self, tally: Arc<SessionTally>) {
+        self.lock().own = Some(tally);
+    }
+
+    /// Has this uplink or tunnel queue count `sid`'s DATA toward `tally` and hold it until the session's end mark is
+    /// passed (`track`). Returns false without retaining when the queue has ended or already holds `sid`.
+    pub fn track(&self, sid: u32, tally: Arc<SessionTally>) -> bool {
+        let mut st = self.lock();
+        if st.done || st.tallies.contains_key(&sid) {
+            return false;
+        }
+        tally.retain();
+        st.tallies.insert(sid, tally);
+        true
+    }
+
+    /// Queues `sid`'s end mark behind its frames (`endSession`).
+    pub fn end_session(&self, sid: u32) {
+        let mut st = self.lock();
+        if !st.tallies.contains_key(&sid) {
+            return;
+        }
+        st.ring.push_back(OutItem::mark(sid));
+        drop(st);
+        self.wake.notify_one();
+    }
+
+    /// Ends the queue: gives back what its items cost and what it reserved (`dropLocked`), returning the held
+    /// session tallies to be released after the queue lock is dropped.
+    fn drop_locked(&self, st: &mut State) -> Vec<Arc<SessionTally>> {
         st.done = true;
         self.release(st.charged + st.reserved);
         st.bytes = 0;
@@ -324,6 +395,7 @@ impl OutQueue {
         st.session_bytes = 0;
         st.ring = VecDeque::new();
         st.by_sid = HashMap::new();
+        st.tallies.drain().map(|(_, t)| t).collect()
     }
 
     /// What the queue holds for one session and in total, overhead included (`queued`).
@@ -433,6 +505,21 @@ impl OutQueue {
     /// Takes the oldest item, still charged: the writer gives its cost back once written (`pop`).
     fn pop(st: &mut State) -> Option<OutItem> {
         let it = st.ring.pop_front()?;
+        if it.is(ITEM_MARK) {
+            return Some(it);
+        }
+        st.writing_tally = None;
+        if it.is(ITEM_CHARGED) && !it.is(ITEM_SESSION) {
+            let t = if it.sid != 0 {
+                st.tallies.get(&it.sid).cloned()
+            } else {
+                st.own.clone()
+            };
+            if let Some(t) = t {
+                t.retain();
+                st.writing_tally = Some(t);
+            }
+        }
         let c = it.cost();
         st.bytes -= c;
         st.writing = c;
@@ -463,12 +550,13 @@ impl OutQueue {
         Some(it)
     }
 
-    /// Gives back the cost of the item the writer held (`written`).
-    fn written(&self) {
+    /// Gives back the cost of the item the writer held (`written`), returning its retained tally (if any).
+    fn written(&self) -> Option<Arc<SessionTally>> {
         let mut st = self.lock();
         self.release(st.writing_charged);
         st.writing = 0;
         st.writing_charged = 0;
+        st.writing_tally.take()
     }
 
     async fn run(self: Arc<Self>, mut ws: Box<dyn WsWriter>) {
@@ -476,12 +564,13 @@ impl OutQueue {
         drop(ws);
         // Whatever way the writer ends, what the queue still has charged or reserved goes back: an admitted
         // session's unused CLOSE reservation on an uplink that closed or was replaced included.
-        let timer = {
+        let (timer, released) = {
             let mut st = self.lock();
-            self.drop_locked(&mut st);
+            let released = self.drop_locked(&mut st);
             st.writer_done = true;
-            st.close_timer.take()
+            (st.close_timer.take(), released)
         };
+        release_tallies(released);
         if let Some(t) = timer {
             t.abort();
         }
@@ -502,8 +591,17 @@ impl OutQueue {
                 self.wake.notified().await;
                 continue;
             };
+            if it.is(ITEM_MARK) {
+                let removed = self.lock().tallies.remove(&it.sid);
+                if let Some(t) = removed {
+                    t.release();
+                }
+                continue;
+            }
             if it.close != 0 {
-                self.written();
+                if let Some(t) = self.written() {
+                    t.release();
+                }
                 // An aborted connection is gone (Go's `CloseNow` closed it): nothing more is sent on it, and the abort
                 // wins over a close that is ready at the same moment.
                 if self.abort.is_aborted() {
@@ -520,6 +618,9 @@ impl OutQueue {
                 }
                 return;
             }
+            let data_len = it.data.len();
+            let is_tunnel = it.is(ITEM_TUNNEL);
+            let item_sid = it.sid;
             let res = if self.abort.is_aborted() {
                 Err(io::Error::from(io::ErrorKind::NotConnected))
             } else {
@@ -531,258 +632,43 @@ impl OutQueue {
                     }
                 }
             };
-            self.written();
+            let tally = self.written();
+            if let Some(t) = tally {
+                if res.is_ok() {
+                    delivered(is_tunnel, item_sid, data_len, &t);
+                }
+                t.release();
+            }
             if res.is_err() {
                 self.abort.abort();
                 self.write_failed();
-                let mut st = self.lock();
-                self.drop_locked(&mut st);
+                let released = {
+                    let mut st = self.lock();
+                    self.drop_locked(&mut st)
+                };
+                release_tallies(released);
                 return;
             }
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::AtomicUsize;
-
-    use super::*;
-    use crate::budget::BudgetConfig;
-    use crate::budget::pool::{Pool, Source};
-
-    /// Blocks every write until released, as a peer that stopped reading; counts writes and closes.
-    #[derive(Clone, Default)]
-    struct Stalled {
-        release: Arc<Notify>,
-        released: Arc<AtomicBool>,
-        writes: Arc<AtomicUsize>,
-    }
-
-    impl WsWriter for Stalled {
-        fn write(&mut self, _text: bool, _data: Box<[u8]>) -> WriteFuture<'_, io::Result<()>> {
-            let s = self.clone();
-            Box::pin(async move {
-                loop {
-                    let n = s.release.notified();
-                    if s.released.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    n.await;
-                }
-                s.writes.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            })
-        }
-
-        fn close(&mut self, _code: u16) -> WriteFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    impl Stalled {
-        fn release(&self) {
-            self.released.store(true, Ordering::SeqCst);
-            self.release.notify_waiters();
-        }
-    }
-
-    #[derive(Clone, Default)]
-    struct Fast {
-        closes: Arc<Mutex<Vec<u16>>>,
-    }
-
-    impl WsWriter for Fast {
-        fn write(&mut self, _text: bool, _data: Box<[u8]>) -> WriteFuture<'_, io::Result<()>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn close(&mut self, code: u16) -> WriteFuture<'_, ()> {
-            self.closes.lock().unwrap().push(code);
-            Box::pin(async {})
-        }
-    }
-
-    fn budget(cfg: BudgetConfig) -> (Arc<Pool>, Budget) {
-        let pool = Arc::new(Pool::new(&cfg));
-        (
-            Arc::clone(&pool),
-            Budget::new(pool, Arc::new(Source::default())),
-        )
-    }
-
-    #[test]
-    fn session_frame_cost_is_go_s() {
-        assert_eq!(SESSION_FRAME_COST, 136);
-    }
-
-    #[test]
-    fn item_overhead_covers_a_ring_slot_at_a_quarter_full() {
-        // held_internal_test.go:137-142.
-        assert!(4 * std::mem::size_of::<OutItem>() <= ITEM_OVERHEAD);
-    }
-
-    #[tokio::test]
-    async fn a_drained_ring_gives_back_its_peak() {
-        let ws = Stalled::default();
-        let q = OutQueue::start(
-            Box::new(ws.clone()),
-            Abort::new(),
-            Duration::from_secs(3600),
-            None,
-            None,
-        );
-        for _ in 0..4096 {
-            q.binary(&[0]);
-        }
-        let peak = q.lock().ring.capacity();
-        assert!(peak >= 4000);
-        ws.release();
-        while !q.lock().ring.is_empty() {
-            tokio::task::yield_now().await;
-        }
-        // One pop past a quarter full halves it, so the drained ring is far below its peak.
-        assert!(
-            q.lock().ring.capacity() < peak / 2,
-            "{} of {peak}",
-            q.lock().ring.capacity()
-        );
-    }
-
-    #[tokio::test]
-    async fn tiny_queued_items_count_toward_the_queue_limit_so_memory_stays_bounded() {
-        // outq_test.go:53-70.
-        let ws = Stalled::default();
-        let abort = Abort::new();
-        let q = OutQueue::start(
-            Box::new(ws.clone()),
-            Arc::clone(&abort),
-            Duration::from_secs(3600),
-            None,
-            None,
-        );
-        let limit = SOCKET_WINDOW + RELAY_HEADROOM + QUEUE_SLACK;
-        for _ in 0..limit / 32 {
-            q.binary(&[0]);
-        }
-        let held = q.lock().ring.len();
-        assert!(
-            abort.is_aborted(),
-            "{held} one-byte items queued without an abort"
-        );
-        assert!(held <= limit / 32);
-        ws.release();
-    }
-
-    #[tokio::test]
-    async fn queued_pongs_are_capped() {
-        // outq_test.go:72-102.
-        let ws = Stalled::default();
-        let q = OutQueue::start(
-            Box::new(ws.clone()),
-            Abort::new(),
-            Duration::from_secs(3600),
-            None,
-            None,
-        );
-        q.binary(&[1]);
-        for _ in 0..100 {
-            q.text("pong");
-        }
-        let held = q.lock().ring.iter().filter(|it| it.is(ITEM_PONG)).count();
-        assert!(held <= MAX_QUEUED_PONGS, "{held} pongs queued");
-        ws.release();
-    }
-
-    #[tokio::test]
-    async fn a_closed_queue_stops_its_close_timer_when_the_writer_ends() {
-        // outq_test.go:104-119.
-        let ws = Fast::default();
-        let q = OutQueue::start(
-            Box::new(ws.clone()),
-            Abort::new(),
-            Duration::from_secs(3600),
-            None,
-            None,
-        );
-        q.close(1000);
-        q.wait().await;
-        assert!(q.lock().close_timer.is_none());
-        assert_eq!(*ws.closes.lock().unwrap(), vec![1000]);
-    }
-
-    #[tokio::test]
-    async fn charges_follow_go_s_size_classes_and_return_once_written() {
-        let (pool, b) = budget(BudgetConfig::default());
-        let ws = Stalled::default();
-        let q = OutQueue::start(
-            Box::new(ws.clone()),
-            Abort::new(),
-            Duration::from_secs(3600),
-            Some(b),
-            None,
-        );
-        // The first item goes to the writer at once and stays charged while it is written.
-        assert!(q.offer_with(&[0; 5000], 0, || {}));
-        assert!(q.offer_frame_with(7, &[0; 10], || {}));
-        tokio::task::yield_now().await;
-        // 5000 bytes take Go's 5376-byte size class; a 15-byte frame takes 16.
-        assert_eq!(pool.queued(), (5376 + 128 + 16 + 128) as i64);
-        let (mine, _) = q.queued(7);
-        assert_eq!(mine, 16 + 128);
-        ws.release();
-        q.close(1000);
-        q.wait().await;
-        assert_eq!(pool.queued(), 0);
-    }
-
-    #[tokio::test]
-    async fn a_session_frame_reservation_is_bounded_and_given_back() {
-        let (pool, b) = budget(BudgetConfig::default());
-        let ws = Stalled::default();
-        let q = OutQueue::start(
-            Box::new(ws.clone()),
-            Abort::new(),
-            Duration::from_secs(3600),
-            Some(b),
-            None,
-        );
-        let mut n = 0;
-        while q.reserve(2 * SESSION_FRAME_COST) {
-            n += 1;
-        }
-        assert_eq!(n, SESSION_FRAME_ROOM / (2 * SESSION_FRAME_COST));
-        assert_eq!(pool.queued(), (n * 2 * SESSION_FRAME_COST) as i64);
-        q.push_reserved(&wire::MuxFrame::open(1).encode(), SESSION_FRAME_COST);
-        q.unreserve(SESSION_FRAME_COST);
-        ws.release();
-        q.close(1000);
-        q.wait().await;
-        assert_eq!(
-            pool.queued(),
-            0,
-            "the writer's end gives back every reservation"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_stalled_write_times_out_aborts_and_reports_once() {
-        let ws = Stalled::default();
-        let abort = Abort::new();
-        let failed = Arc::new(AtomicUsize::new(0));
-        let f = Arc::clone(&failed);
-        let q = OutQueue::start(
-            Box::new(ws.clone()),
-            Arc::clone(&abort),
-            Duration::from_millis(50),
-            None,
-            Some(Box::new(move || {
-                f.fetch_add(1, Ordering::SeqCst);
-            })),
-        );
-        q.binary(&[1]);
-        q.wait().await;
-        assert!(abort.is_aborted());
-        assert_eq!(failed.load(Ordering::SeqCst), 1);
+fn delivered(is_tunnel: bool, sid: u32, data_len: usize, t: &SessionTally) {
+    if is_tunnel {
+        t.add_from_node(data_len.saturating_sub(wire::HEADER_LEN) as u64);
+    } else if sid != 0 {
+        t.add_to_node(data_len.saturating_sub(wire::HEADER_LEN) as u64);
+    } else {
+        t.add_from_node(data_len as u64);
     }
 }
+
+fn release_tallies(tallies: Vec<Arc<SessionTally>>) {
+    for t in tallies {
+        t.release();
+    }
+}
+
+#[cfg(test)]
+#[path = "outq_tests.rs"]
+mod tests;

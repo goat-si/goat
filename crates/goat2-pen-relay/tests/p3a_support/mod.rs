@@ -189,15 +189,34 @@ impl Drop for GoRelay {
 
 pub fn start_go(flags: &[&str]) -> GoRelay {
     let home = tempfile::tempdir().unwrap();
-    let child = Command::new(go_binary())
-        .args(["relay", "serve", "--plain", "--listen", "127.0.0.1:0"])
+    let stderr_path = home.path().join("stderr.log");
+    let stderr_file = std::fs::File::create(&stderr_path).unwrap();
+    let mut cmd = Command::new(go_binary());
+    cmd.args(["relay", "serve", "--plain", "--listen", "127.0.0.1:0"])
         .args(flags)
         .env_clear()
-        .env("HOME", home.path())
+        .env("HOME", home.path());
+    #[cfg(windows)]
+    {
+        // Windows Winsock (WSAStartup) and Go's os.UserHomeDir/os.TempDir require SystemRoot/WINDIR,
+        // USERPROFILE, TEMP/TMP, and PATH; clearing them causes immediate startup failure.
+        cmd.env("USERPROFILE", home.path())
+            .env("TEMP", home.path())
+            .env("TMP", home.path());
+        for var in ["SystemRoot", "WINDIR", "PATH"] {
+            if let Some(val) = std::env::var_os(var) {
+                cmd.env(var, val);
+            }
+        }
+    }
+    let child = cmd
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .expect("start the Go relay");
+    // Drop `cmd` immediately so the parent releases its `stderr.log` handle before `relay` is built;
+    // on Windows, holding the file open across an unwind would block `TempDir::drop` from cleaning `home`.
+    drop(cmd);
     // The guard owns the child from here on: whatever happens next, it is killed and reaped.
     let mut relay = GoRelay {
         child,
@@ -211,14 +230,22 @@ pub fn start_go(flags: &[&str]) -> GoRelay {
         let _ = BufReader::new(stdout).read_line(&mut line);
         let _ = tx.send(line);
     });
-    let line = rx
-        .recv_timeout(Duration::from_secs(60))
-        .expect("the Go relay did not say where it listens within 60 s");
+    let line = rx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| {
+        let status = relay.child.try_wait().ok().flatten();
+        let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+        panic!(
+            "the Go relay did not say where it listens within 60 s ({e}; status: {status:?}, stderr: {stderr:?})"
+        )
+    });
     // "goat2-pen relay listening on 127.0.0.1:PORT (mode)"
     let addr = line
         .split_whitespace()
         .find(|w| w.starts_with("127.0.0.1:"))
-        .unwrap_or_else(|| panic!("Go relay said {line:?}"))
+        .unwrap_or_else(|| {
+            let status = relay.child.try_wait().ok().flatten();
+            let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+            panic!("Go relay said {line:?} (status: {status:?}, stderr: {stderr:?})")
+        })
         .to_owned();
     relay.target.url = format!("http://{addr}");
     relay

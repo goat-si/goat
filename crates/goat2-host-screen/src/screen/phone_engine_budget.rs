@@ -59,4 +59,20 @@ impl Goat2PhoneEngine {
         }
         Ok(())
     }
+
+    /// Scopes the active cell input budget around an adapter write so the adapter re-checks the
+    /// remaining deadline margin immediately before sending on the wire (after any slow
+    /// accessibility/foreground probes).
+    pub(super) async fn with_input_budget<F: std::future::Future>(
+        &self,
+        ctx: &PhoneCallCtx,
+        device_id: &str,
+        fut: F,
+    ) -> F::Output {
+        let budget = goat2_phone::InputBudget {
+            deadline: ctx.deadline,
+            min_remaining: self.input_budget(device_id),
+        };
+        goat2_phone::scope_input_budget(budget, fut).await
+    }
 }

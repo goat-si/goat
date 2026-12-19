@@ -215,6 +215,7 @@ export interface BuildSidebarVirtualItemsInput {
     readonly layout: SidebarRowLayout;
     readonly childrenByParentKey: ReadonlyMap<string, readonly EnvironmentThreadShell[]>;
     readonly shownChildren: (key: string) => readonly EnvironmentThreadShell[];
+    readonly remaining?: (key: string) => number;
     readonly sectionOf: (child: EnvironmentThreadShell) => SidebarSection;
   };
 }
@@ -247,7 +248,7 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     if (!launch || !children || !shown?.length) return;
     const variant = resolveSidebarRowVariant(section, parentVariant, launch.layout);
     for (const child of shown) pushThread(child, launch.sectionOf(child), depth + 1, key, variant);
-    const hidden = children.length - shown.length;
+    const hidden = children.length - shown.length + (launch.remaining?.(key) ?? 0);
     if (hidden > 0) items.push({ kind: "launch-more", key: "launch-more:" + key, parentKey: key, depth: depth + 1, hidden });
   };
 
@@ -296,7 +297,7 @@ function virtualItemRowAttr(item: SidebarVirtualItem): string | null {
   return null;
 }
 
-function virtualItemsAreEqual(previous: SidebarVirtualItem, next: SidebarVirtualItem): boolean {
+export function virtualItemsAreEqual(previous: SidebarVirtualItem, next: SidebarVirtualItem): boolean {
   if (previous.kind !== next.kind || previous.key !== next.key) return false;
   if (previous.kind === "thread" && next.kind === "thread") {
     return (

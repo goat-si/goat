@@ -6,6 +6,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
+import { useThreadListRowVisible } from "./thread-list-row-visibility";
 import type { ThreadListV2Status } from "./threadListV2";
 import { folderName } from "./thread-list-v2-label";
 
@@ -70,6 +71,7 @@ const SPINNER_SCALE = SPINNER_SIZE / 20;
 
 /** The working status icon: a native indicator, animated off the JS thread like the system's own. */
 export function ThreadListV2WorkingSpinner(props: { readonly tintClassName: string }) {
+  const animating = useThreadListRowVisible();
   return (
     <View
       style={{
@@ -81,6 +83,7 @@ export function ThreadListV2WorkingSpinner(props: { readonly tintClassName: stri
     >
       <AppActivityIndicator
         accessibilityElementsHidden
+        animating={animating}
         importantForAccessibility="no"
         size="small"
         colorClassName={props.tintClassName}

@@ -290,6 +290,14 @@ describe("applyShellStreamEvent", () => {
 });
 
 describe("reuseUnchangedThreadShells", () => {
+  it("retains the snapshot and array when decoded data is unchanged", () => {
+    const previous = { ...v2ShellSnapshot, threads: [v2ThreadShell] };
+    const incoming = { ...previous, threads: [{ ...v2ThreadShell }] };
+    expect(reuseUnchangedThreadShells(previous, incoming)).toBe(previous);
+    const advanced = reuseUnchangedThreadShells(previous, { ...incoming, snapshotSequence: 5 });
+    expect(advanced.threads).toBe(previous.threads);
+    expect(advanced.snapshotSequence).toBe(5);
+  });
   const link: ThreadPullRequestLink = {
     host: "github.com",
     repository: "goat-si/goat",

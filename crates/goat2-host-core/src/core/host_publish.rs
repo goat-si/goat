@@ -613,6 +613,8 @@ impl Host {
         crate::bot::guards::observed(self, id, &appended.lines);
         if ring {
             self.prompt_suggestions_observed(id, appended);
+            self.outbound_webhooks()
+                .noted(id, &appended.card, &appended.lines);
         }
         // The card reaches `cards_tx` through the store's own card channel ([card_forward]), in
         // cardSeq order across threads; a send from here could overtake another thread's card.

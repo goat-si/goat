@@ -3,6 +3,7 @@ import { ORCHESTRATION_V2_WS_METHODS, ProjectId, type OrchestrationV2ShellStream
 import type { ClientFrame, ThreadCard } from "@goat2/contracts-rs";
 import { Deferred, Effect, Fiber, Queue, Stream } from "effect";
 import { projectCardPagerFor } from "@goat2/client-runtime/goat2/projectPages";
+import { GOAT2_FLEET_THREAD_PAGES_CAPABILITY } from "@goat2/client";
 import { ensureGoat2BotsSnapshot } from "./botMethods.ts";
 import { getGoat2RecordedCard } from "./threadRegistry.ts";
 import { createGoat2ShellCursorStore, registerGoat2Methods, subscribeGoat2Shell, type SubscribeGoat2ShellOptions } from "./shellMethod.ts";
@@ -36,9 +37,20 @@ const open = (host: Host, options: SubscribeGoat2ShellOptions = {}) => Effect.ge
   return { wire, queue, fiber, snapshot: first.snapshot };
 });
 
-const pagedHost = () => Effect.gen(function* () {
+const pagedHost = (capabilities: readonly string[] = []) => Effect.gen(function* () {
   const requests = yield* Queue.unbounded<Extract<ClientFrame, { type: "subscribe_cards" }>>();
   const host = makeHostDouble({
+    ...(capabilities.length > 0
+      ? {
+          hello: {
+            type: "phone_hello",
+            hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [...capabilities], hostVersion: "test" },
+            environmentId: "machine",
+            label: "Machine",
+            phoneId: "abcdefghijklmnopqrstuvwxyz",
+          },
+        }
+      : {}),
     subscriptions: peers,
     onSend(frame, { push }) {
       if (frame.type !== "subscribe_cards") return;
@@ -85,6 +97,26 @@ describe("GOAT 2 mobile project pages", () => {
       ]);
       expect(cursorStore.get("machine")?.cursor).toBeNull();
       expect(writes).toEqual([null, null]);
+    }));
+
+  it.effect("asks a host that pages launched threads for launch pages, and only that host", () =>
+    Effect.gen(function* () {
+      const host = makeHostDouble({
+        subscriptions: peers,
+        hello: { type: "phone_hello", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: ["launch_pages/1"], hostVersion: "test" },
+          environmentId: "machine", label: "Machine", phoneId: "abcdefghijklmnopqrstuvwxyz" },
+        onSend(frame, { push }) {
+          if (frame.type !== "subscribe_cards") return;
+          push({ type: "card_changed", subId: frame.subId, card: card("first") });
+          push({ type: "card_page", subId: frame.subId, pages: [{ projectId: null, parentThreadId: "first", totalCount: 1344, remaining: 1334, before: "ten" }] });
+          push({ ...caught, subId: frame.subId });
+        },
+      });
+      yield* open(host);
+      expect(host.sent.filter(frame => frame.type === "subscribe_cards")).toEqual([
+        expect.objectContaining({ after: null, projectPage: { kind: "initial", sort: "settled", launchChildren: true } }),
+      ]);
+      expect(projectCardPagerFor("machine").launchPage("first")).toMatchObject({ totalCount: 1344, remaining: 1334 });
     }));
 
   it.effect("hydrates a remote body hit before folder filtering despite a same-id local card", () =>
@@ -327,5 +359,43 @@ describe("GOAT 2 mobile project pages", () => {
       expect(getGoat2RecordedCard(wire, "match")).toBeDefined();
       expect(getGoat2RecordedCard(wire, "late")).toBeUndefined();
       expect(pager.getSnapshot()).toBe(before);
+    }));
+
+  it.effect("declines fleet list reads without sending frames when host does not advertise fleet_thread_pages/1", () =>
+    Effect.gen(function* () {
+      const { host, requests, pager } = yield* pagedHost();
+      yield* open(host);
+      yield* Queue.take(requests);
+      expect(pager.fleetListSupported).toBe(false);
+      expect(yield* Effect.promise(() => pager.list({ nodeId: "node-100", limit: 50 }))).toBe(false);
+      expect(yield* Queue.size(requests)).toBe(0);
+    }));
+
+  it.effect("pages threads on machine #100 via fleet list reads when host advertises fleet_thread_pages/1", () =>
+    Effect.gen(function* () {
+      const { host, requests, pager } = yield* pagedHost([GOAT2_FLEET_THREAD_PAGES_CAPABILITY]);
+      const { wire, queue } = yield* open(host);
+      yield* Queue.take(requests);
+      expect(pager.fleetListSupported).toBe(true);
+      const node100 = { nodeId: "node-100", name: "Machine 100" };
+      const pending = pager.list({ nodeId: "node-100", limit: 50 });
+      const read = yield* Queue.take(requests);
+      expect(read).toMatchObject({
+        after: null,
+        includeRemote: true,
+        projectPage: { kind: "list", nodeId: "node-100", limit: 50 },
+      });
+      host.push({ type: "card_changed", subId: read.subId, card: { ...card("m100-t0000"), machine: node100 } });
+      host.push({
+        type: "card_page",
+        subId: read.subId,
+        pages: [{ projectId: null, nodeId: "node-100", before: null, totalCount: 200, remaining: 0 }],
+      });
+      expect(yield* Effect.promise(() => pending)).toBe(true);
+      expect(getGoat2RecordedCard(wire, "m100-t0000", "node-100")).toBeDefined();
+      expect(yield* Queue.take(queue)).toMatchObject({
+        kind: "thread.updated",
+        thread: { id: "goat2-remote:node-100:m100-t0000" },
+      });
     }));
 });

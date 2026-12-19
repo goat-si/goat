@@ -369,3 +369,20 @@ it("requires environment maintenance authority to stage a server update", () => 
     expect(clientRpcRequiredScopes(method, { stageOnly: true })).toEqual(["environment:maintain"]);
   }
 });
+
+it("guards webhook test, replay and rotation, and leaves delivery reads open like listing routines", () => {
+  for (const method of [
+    WS_METHODS.scheduledTasksList,
+    WS_METHODS.scheduledTasksListWebhookDeliveries,
+    WS_METHODS.scheduledTasksGetWebhookDelivery,
+  ]) {
+    expect(clientRpcRequiredScopes(method, {}), method).toEqual([]);
+  }
+  for (const method of [
+    WS_METHODS.scheduledTasksRotateWebhookToken,
+    WS_METHODS.scheduledTasksTestWebhook,
+    WS_METHODS.scheduledTasksReplayWebhookDelivery,
+  ]) {
+    expect(clientRpcRequiredScopes(method, {}), method).toEqual(["orchestration:operate"]);
+  }
+});

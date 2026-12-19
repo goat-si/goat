@@ -11,13 +11,14 @@ import {
   inlineCodeFilePathCandidate,
   parseMarkdownFileLink,
 } from "@goat2/client/markdown-links";
+import { registerMemoryWarningEviction } from "./memoryWarningHooks";
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsProsePaths);
 export type MarkdownNode = Root | RootContent;
 
-const PARSE_CACHE_CAPACITY = 4;
-const NORMALIZE_CACHE_CAPACITY = 4;
-const STREAM_CACHE_CAPACITY = 4;
+const PARSE_CACHE_CAPACITY = 24;
+const NORMALIZE_CACHE_CAPACITY = 24;
+const STREAM_CACHE_CAPACITY = 24;
 const EMPTY_FILE_HREFS: ReadonlySet<string> = new Set();
 
 interface ParseCacheEntry {
@@ -75,11 +76,17 @@ export function resetMarkdownParseStatsForTesting(): void {
   parsedCharsForTesting = 0;
 }
 
-export function clearMarkdownCachesForTesting(): void {
+export function clearMarkdownCaches(): void {
   parseCache.length = 0;
   normalizeCache.length = 0;
   streamRenderCache.length = 0;
   streamImageCache.length = 0;
+}
+
+registerMemoryWarningEviction(clearMarkdownCaches);
+
+export function clearMarkdownCachesForTesting(): void {
+  clearMarkdownCaches();
 }
 
 interface MarkdownEdit {

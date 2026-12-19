@@ -1,0 +1,359 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_bots">봇</string>
+    <string name="tab_threads">스레드</string>
+    <string name="tab_inbox">받은함</string>
+    <string name="tab_library">라이브러리</string>
+    <string name="action_new_thread">새 스레드</string>
+    <string name="action_pair_machine">기기 연결</string>
+    <string name="action_open_account">계정 및 연결</string>
+    <string name="action_back">뒤로</string>
+
+    <!-- Common Actions -->
+    <string name="action_send">보내기</string>
+    <string name="action_cancel">취소</string>
+    <string name="action_save">저장</string>
+    <string name="action_delete">삭제</string>
+    <string name="action_retry">다시 시도</string>
+    <string name="action_refresh">새로고침</string>
+    <string name="action_search">검색</string>
+    <string name="action_copy">복사</string>
+    <string name="action_share">공유</string>
+    <string name="action_close">닫기</string>
+    <string name="action_done">완료</string>
+    <string name="action_edit">편집</string>
+    <string name="action_add">추가</string>
+    <string name="action_remove">제거</string>
+    <string name="action_confirm">확인</string>
+    <string name="action_continue">계속</string>
+    <string name="action_connect">연결</string>
+    <string name="action_disconnect">연결 해제</string>
+    <string name="action_dismiss">닫기</string>
+    <string name="action_undo">실행 취소</string>
+    <string name="action_open">열기</string>
+    <string name="action_apply">적용</string>
+
+    <!-- Common States & Errors -->
+    <string name="common_loading">불러오는 중</string>
+    <string name="common_offline">오프라인</string>
+    <string name="common_online">온라인</string>
+    <string name="common_error">오류</string>
+    <string name="common_copied">복사됨</string>
+    <string name="common_saved">저장됨</string>
+    <string name="common_all">전체</string>
+    <string name="common_none">없음</string>
+    <string name="common_unknown">알 수 없음</string>
+    <string name="common_today">오늘</string>
+    <string name="common_yesterday">어제</string>
+    <string name="common_just_now">방금 전</string>
+    <string name="common_active">활성</string>
+    <string name="common_current">현재</string>
+    <string name="error_generic">오류가 생겼어요.</string>
+    <string name="error_with_message">오류: %1$s</string>
+    <string name="error_access_denied">접근 권한이 없어요</string>
+    <string name="error_expired">만료됨</string>
+    <string name="error_failed">실패</string>
+    <string name="error_computer_offline">컴퓨터가 오프라인이에요</string>
+    <string name="error_host_unreachable">컴퓨터에 연결할 수 없거나 잠자기 상태예요</string>
+    <string name="error_check_connection">호스트 연결을 확인하고 다시 시도하세요.</string>
+    <string name="error_request_timed_out">요청 시간이 초과되었어요.</string>
+    <string name="error_not_found">찾을 수 없음</string>
+
+    <!-- Threads -->
+    <string name="threads_title">스레드</string>
+    <string name="threads_search_placeholder">스레드 검색</string>
+    <string name="threads_all_hosts">모든 호스트</string>
+    <string name="threads_pinned">고정됨</string>
+    <string name="threads_archived">보관됨</string>
+    <string name="threads_archived_title">보관된 스레드</string>
+    <string name="threads_archived_count">보관됨 (%1$d)</string>
+    <string name="threads_unread">읽지 않음</string>
+    <string name="threads_empty">아직 스레드가 없습니다</string>
+    <string name="threads_open">스레드 열기</string>
+    <string name="threads_archive">보관</string>
+    <string name="threads_unarchive">보관 해제</string>
+    <string name="threads_pin">고정</string>
+    <string name="threads_unpin">고정 해제</string>
+    <string name="threads_load_more">더 불러오기</string>
+    <string name="threads_latest">최신</string>
+    <string name="threads_on_host">%1$s의 스레드</string>
+    <string name="threads_streaming_response">응답 스트리밍 중</string>
+
+    <!-- Bots -->
+    <string name="bots_title">봇</string>
+    <string name="bots_all">모든 봇</string>
+    <string name="bots_shared">공유</string>
+    <string name="bots_new">새 봇</string>
+    <string name="bots_add_custom">사용자 지정 봇 추가</string>
+    <string name="bots_activity">봇 활동</string>
+    <string name="bots_name_label">봇: %1$s</string>
+    <string name="bots_bindings_count">봇 연결 (%1$d)</string>
+    <string name="bots_alerts_on_host">%1$s의 봇 알림</string>
+    <string name="bots_quick_prompt">빠른 프롬프트</string>
+    <string name="bots_quick_starters">빠른 시작</string>
+    <string name="bots_status_idle">유휴</string>
+    <string name="bots_status_running">실행 중</string>
+
+    <!-- Inbox -->
+    <string name="inbox_title">받은함</string>
+    <string name="inbox_needs_you">확인 필요</string>
+    <string name="inbox_snoozed">스누즈됨</string>
+    <string name="inbox_approve">승인</string>
+    <string name="inbox_deny">거절</string>
+    <string name="inbox_answer">응답하기</string>
+    <string name="inbox_answer_to_continue">계속하려면 답변해 주세요</string>
+    <string name="inbox_snooze">다시 알림</string>
+    <string name="inbox_unsnooze">다시 알림 해제</string>
+    <string name="inbox_mark_read">읽음으로 표시</string>
+    <string name="inbox_mark_all_read">모두 읽음으로 표시</string>
+    <string name="inbox_approval_needed">승인 필요</string>
+    <string name="inbox_approval_needed_on_host">%1$s에서 승인이 필요해요.</string>
+    <string name="inbox_awaiting_approval">승인 대기</string>
+    <string name="inbox_write_answer_placeholder">답변을 입력하세요…</string>
+    <string name="inbox_inspect_live_run">실시간 실행 보기</string>
+    <string name="inbox_requires_biometric">Face ID 필요</string>
+
+    <!-- Library -->
+    <string name="library_title">라이브러리</string>
+    <string name="library_workspace_title">워크스페이스 라이브러리</string>
+    <string name="library_connected_machines">연결된 머신</string>
+    <string name="library_connected">연결됨</string>
+    <string name="library_clear_cache">캐시 지우기</string>
+    <string name="library_clear_caches">캐시 지우기</string>
+    <string name="library_clear_cached_data_size">캐시된 데이터 %1$s 지우기</string>
+    <string name="library_switch_manage">전환 / 관리</string>
+    <string name="library_no_paired_machines">연결된 기기가 아직 없어요. 컴퓨터를 연결해 봇과 스레드를 동기화하세요.</string>
+
+    <!-- Pairing -->
+    <string name="pairing_title">GOAT 2 호스트 연결</string>
+    <string name="pairing_add_host">호스트 추가</string>
+    <string name="pairing_scan_qr">QR 코드 스캔</string>
+    <string name="pairing_paste_link">페어링 링크 붙여넣기</string>
+    <string name="pairing_code_label">페어링 코드</string>
+    <string name="pairing_code_value">코드: %1$s</string>
+    <string name="pairing_expired">페어링 링크나 코드가 만료되었어요</string>
+    <string name="pairing_checking_status">연결 상태 확인 중…</string>
+    <string name="pairing_cancel">페어링 취소</string>
+    <string name="pairing_connect_via_link">링크로 연결</string>
+    <string name="pairing_connect_with_code">코드로 연결</string>
+    <string name="pairing_remove_host">호스트 제거</string>
+    <string name="pairing_retry_migration">마이그레이션 다시 시도</string>
+
+    <!-- Composer -->
+    <string name="composer_placeholder">답장, @멘션 또는 /명령어</string>
+    <string name="composer_stop">중지</string>
+    <string name="composer_attachments">첨부 파일</string>
+    <string name="composer_attach_file">파일 첨부</string>
+    <string name="composer_settings_title">작성기 설정</string>
+    <string name="composer_offline_outbox">오프라인 · 보낼 편지함</string>
+    <string name="composer_cancel_queued">대기 중인 메시지 취소</string>
+    <string name="composer_copy_code_block">코드 블록 복사</string>
+    <string name="composer_queued_notice">메시지가 기다렸다가 지금 턴이 끝나면 실행돼요.</string>
+    <string name="composer_queue_failed">메시지를 대기열에 넣지 못했어요. 다시 시도해 주세요.</string>
+
+    <!-- Model Picker -->
+    <string name="model_picker_model">모델</string>
+    <string name="model_picker_choose_model">모델 선택</string>
+    <string name="model_picker_effort">추론 강도</string>
+    <string name="model_picker_reasoning_effort">추론 강도</string>
+    <string name="model_picker_execution_mode">실행 모드</string>
+    <string name="model_picker_runtime_mode">실행 모드</string>
+    <string name="model_picker_provider">프로바이더</string>
+    <string name="model_picker_all_providers">모든 프로바이더</string>
+    <string name="model_picker_default">기본값</string>
+    <string name="model_picker_backup_models">백업 모델</string>
+    <string name="model_picker_effort_low">낮음</string>
+    <string name="model_picker_effort_medium">보통</string>
+    <string name="model_picker_effort_high">높음</string>
+
+    <!-- Usage -->
+    <string name="usage_title">사용량</string>
+    <string name="usage_tokens">토큰</string>
+    <string name="usage_cached_input">캐시된 입력</string>
+    <string name="usage_cache_read">캐시 읽기</string>
+    <string name="usage_cache_write">캐시 쓰기</string>
+    <string name="usage_cache_savings">캐시 절감액</string>
+    <string name="usage_cost">비용</string>
+    <string name="usage_session">세션</string>
+    <string name="usage_across_sessions">%1$d개 세션</string>
+    <string name="usage_cached_copy_time">캐시된 사본 · %1$s</string>
+    <string name="usage_resets_time">%1$s에 초기화</string>
+    <string name="usage_context_window">컨텍스트 창</string>
+
+    <!-- Diff Viewer -->
+    <string name="diff_title">Diff 보기</string>
+    <string name="diff_copy_hunk">변경 블록 복사</string>
+    <string name="diff_refresh">Diff 새로고침</string>
+    <string name="diff_no_changes">변경 없음</string>
+    <string name="diff_binary_badge">바이너리</string>
+    <string name="diff_unified">통합 보기</string>
+    <string name="diff_split">분할 보기</string>
+    <string name="diff_files_changed_count">변경된 파일: %1$d</string>
+
+    <!-- Files Browser -->
+    <string name="files_title">파일</string>
+    <string name="files_refresh">파일 새로고침</string>
+    <string name="files_search_placeholder">파일 검색</string>
+    <string name="files_copy_path">경로 복사</string>
+    <string name="files_too_large_preview">보존된 원본이 너무 커서 미리 볼 수 없어요.</string>
+    <string name="files_close_preview">파일 미리보기 닫기</string>
+    <string name="files_empty_directory">비어 있는 폴더</string>
+
+    <!-- Terminal -->
+    <string name="terminal_title">터미널</string>
+    <string name="terminal_command">명령</string>
+    <string name="terminal_new_session">새 터미널 세션</string>
+    <string name="terminal_clear_scrollback">스크롤백 지우기</string>
+    <string name="terminal_scrollback_cleared">스크롤백을 지웠어요. 아래에 명령어를 입력하세요.</string>
+    <string name="terminal_kill_session">세션 종료</string>
+    <string name="terminal_run_command_placeholder">셸 명령어 실행…</string>
+    <string name="terminal_run">실행</string>
+
+    <!-- Pull Requests -->
+    <string name="pr_title">풀 리퀘스트</string>
+    <string name="pr_status_open">열기</string>
+    <string name="pr_status_merged">병합됨</string>
+    <string name="pr_status_closed">닫힘</string>
+    <string name="pr_status_draft">초안</string>
+    <string name="pr_checks_passed">검사 통과</string>
+    <string name="pr_checks_failed">검사 실패</string>
+    <string name="pr_merge">병합</string>
+    <string name="pr_actions">작업</string>
+    <string name="pr_approve_and_send">승인 후 발송</string>
+    <string name="pr_refresh_before_merge">병합하기 전에 스택을 새로고침하세요.</string>
+    <string name="pr_request_changes">변경 요청</string>
+    <string name="pr_no_checks">보고된 체크 실행이 아직 없어요.</string>
+    <string name="pr_no_comments">리뷰 댓글이 아직 없어요.</string>
+
+    <!-- Git Write -->
+    <string name="gitwrite_title">Git 쓰기</string>
+    <string name="gitwrite_branch">브랜치</string>
+    <string name="gitwrite_worktree">워크트리</string>
+    <string name="gitwrite_create_worktree">워크트리 만들기</string>
+    <string name="gitwrite_commit">반영</string>
+    <string name="gitwrite_commit_message">커밋 메시지</string>
+    <string name="gitwrite_discard_changes">변경 버리기</string>
+    <string name="gitwrite_branches_worktrees">브랜치 및 워크트리</string>
+    <string name="gitwrite_switch_branch">브랜치 전환</string>
+    <string name="gitwrite_create_branch">브랜치 만들기</string>
+    <string name="gitwrite_amend_commit">이전 커밋 수정</string>
+    <string name="gitwrite_staged_changes">스테이징된 변경 사항</string>
+    <string name="gitwrite_working_tree">작업 트리</string>
+    <string name="gitwrite_applying_change">Git 변경 사항 적용 중…</string>
+
+    <!-- Notes -->
+    <string name="notes_title">노트</string>
+    <string name="notes_preview">미리보기</string>
+    <string name="notes_delete">메모 삭제</string>
+    <string name="notes_empty">아직 노트가 없어요</string>
+    <string name="notes_new">새 노트</string>
+    <string name="notes_title_placeholder">노트 제목</string>
+    <string name="notes_body_placeholder">Markdown 본문</string>
+    <string name="notes_add_tag">태그 추가</string>
+    <string name="notes_revision_conflict">수정 충돌이 감지되었어요</string>
+    <string name="notes_nothing_to_preview">아직 미리볼 내용이 없어요.</string>
+
+    <!-- Memory -->
+    <string name="memory_title">메모리</string>
+    <string name="memory_plural">메모리 목록</string>
+    <string name="memory_refresh">메모리 새로고침</string>
+    <string name="memory_read_only">읽기 전용</string>
+    <string name="memory_edit">메모리 편집</string>
+    <string name="memory_field_title">제목</string>
+    <string name="memory_search_placeholder">메모리 검색</string>
+    <string name="memory_incomplete_search">메모리 검색이 완료되지 않았어요</string>
+    <string name="memory_retry_scan">스캔 다시 시도</string>
+    <string name="memory_tags_label">태그</string>
+
+    <!-- Media Studio -->
+    <string name="media_studio_title">미디어 스튜디오</string>
+    <string name="media_studio_prompt">프롬프트</string>
+    <string name="media_studio_generate">생성</string>
+    <string name="media_studio_kind_image">이미지</string>
+    <string name="media_studio_kind_video">비디오</string>
+    <string name="media_studio_kind_audio">오디오</string>
+    <string name="media_studio_aspect_ratio">화면 비율</string>
+    <string name="media_studio_generating">생성 중…</string>
+    <string name="media_studio_gallery">갤러리</string>
+    <string name="media_studio_active_jobs">진행 중인 작업</string>
+    <string name="media_studio_asset_preview">에셋 미리보기</string>
+    <string name="media_studio_delete_asset">에셋 삭제</string>
+
+    <!-- Live View -->
+    <string name="live_view_title">라이브 뷰</string>
+    <string name="live_view_badge_live">실시간</string>
+    <string name="live_view_take_control">제어하기</string>
+    <string name="live_view_emergency_stop">긴급 중지</string>
+    <string name="live_view_forward">앞으로</string>
+    <string name="live_view_access_on_machine">%1$s의 라이브 접근</string>
+    <string name="live_view_controlling_target">%1$s 제어 중</string>
+    <string name="live_view_not_enabled">이 호스트에서는 라이브 제어가 활성화되어 있지 않습니다.</string>
+    <string name="live_view_release">제어 해제</string>
+    <string name="live_view_redacted_input">가려진 입력</string>
+
+    <!-- Settings -->
+    <string name="settings_title">설정</string>
+    <string name="settings_appearance">모양</string>
+    <string name="settings_theme_light">라이트</string>
+    <string name="settings_theme_dark">다크</string>
+    <string name="settings_theme_system">시스템</string>
+    <string name="settings_language">언어</string>
+    <string name="settings_privacy">개인정보 보호</string>
+    <string name="settings_account">계정</string>
+    <string name="settings_sign_out">로그아웃</string>
+    <string name="settings_sign_in">로그인</string>
+    <string name="settings_interface">인터페이스</string>
+    <string name="settings_options">옵션</string>
+    <string name="settings_decisions">결정</string>
+    <string name="settings_lock_screen_privacy">잠금 화면 개인정보 보호</string>
+    <string name="settings_protected_apps">보호된 앱</string>
+    <string name="settings_privacy_and_security">개인정보 보호 및 보안</string>
+
+    <!-- Machines -->
+    <string name="machines_title">기기</string>
+    <string name="machines_all">전체 기기</string>
+    <string name="machines_choose">기기 선택</string>
+    <string name="machines_home">홈</string>
+    <string name="machines_reconnect">다시 연결</string>
+    <string name="machines_forget">잊기</string>
+    <string name="machines_connecting">연결 중…</string>
+    <string name="machines_connections_title">기기 및 연결</string>
+    <string name="machines_set_home">기본 기기로 설정</string>
+    <string name="machines_re_add">다시 추가</string>
+    <string name="machines_recently_forgotten">최근 연결 해제한 기기</string>
+
+    <!-- Fleet Control -->
+    <string name="fleet_title">플릿</string>
+    <string name="fleet_control_title">봇 및 플릿 제어</string>
+    <string name="fleet_run_now">지금 실행</string>
+    <string name="fleet_pause">일시정지</string>
+    <string name="fleet_resume">다시 시작</string>
+    <string name="fleet_schedule">일정</string>
+    <string name="fleet_scheduled_tasks">예약된 작업</string>
+    <string name="fleet_load_tasks_failed">예약된 작업을 불러오지 못했습니다.</string>
+    <string name="fleet_last_run">마지막 실행</string>
+    <string name="fleet_active_bots">활성 봇</string>
+    <string name="fleet_scheduled_runs">예약된 실행</string>
+
+    <!-- Notifications -->
+    <string name="notifications_title">알림</string>
+    <string name="notifications_allow">알림 허용</string>
+    <string name="notifications_enable">알림 켜기</string>
+    <string name="notifications_system_settings_hint">시스템 설정에서 GOAT 알림을 허용해 주세요.</string>
+    <string name="notifications_quiet_hours">방해 금지 시간</string>
+    <string name="notifications_bypass_quiet_hours">확인 요청은 방해 금지 예외</string>
+    <string name="notifications_delivery_quiet_hours">전달 및 방해 금지 시간</string>
+    <string name="notifications_empty">알림이 없어요</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics_title">진단</string>
+    <string name="diagnostics_copy">진단 정보 복사</string>
+    <string name="diagnostics_crash_log_unavailable">크래시 로그를 사용할 수 없음</string>
+    <string name="diagnostics_version">버전</string>
+    <string name="diagnostics_delete_versions_confirm">%1$s 및 버전 %2$d개를 삭제할까요?</string>
+    <string name="diagnostics_runtime_health">런타임 및 연결 상태</string>
+    <string name="diagnostics_volatile_cache">임시 캐시 및 저장 공간</string>
+    <string name="diagnostics_clear_volatile_cache">임시 캐시 지우기</string>
+    <string name="diagnostics_export_bundle">진단 번들 내보내기</string>
+    <string name="diagnostics_no_recent_logs">최근 진단 로그가 없어요.</string>
+</resources>

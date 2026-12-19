@@ -246,6 +246,14 @@ impl PenLinks {
         target: &ServiceTarget,
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, MuxFetchOutcome> {
+        // The hash of the status held, sent so an unchanged status comes back small; dropped for
+        // a retry when the held copy changed before the answer arrived.
+        let mut held_hash = self
+            .members
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)
+            .and_then(|m| m.last_status_hash.clone());
         for attempt in 0..2 {
             if attempt > 0 {
                 tracker.reset();
@@ -272,7 +280,13 @@ impl PenLinks {
             // the round trip on an open stream keeps its own budget, whatever the dial took
             let reply = tokio::time::timeout(
                 HOST_STATUS_RPC_TIMEOUT,
-                conn.request(PeerMuxOp::HostStatus, seq),
+                conn.request_with(
+                    PeerMuxRequest {
+                        if_status_hash: held_hash.clone(),
+                        ..PeerMuxRequest::new(String::new(), PeerMuxOp::HostStatus)
+                    },
+                    seq,
+                ),
             )
             .await
             .unwrap_or_else(|_| {
@@ -296,6 +310,34 @@ impl PenLinks {
                         return Err(MuxFetchOutcome::Error(PeerStatusError::Unsupported(
                             "remote host returned an empty mux status payload".into(),
                         )));
+                    };
+                    let status = if resp.status_unchanged {
+                        // Only the hash this hub sent, echoed back, vouches for the held part.
+                        let completed = (resp.status_hash.is_some()
+                            && resp.status_hash == held_hash)
+                            .then(|| {
+                                self.complete_unchanged_status(
+                                    pen_node_id,
+                                    held_hash.as_deref(),
+                                    status,
+                                )
+                            })
+                            .flatten();
+                        match completed {
+                            Some(full) => full,
+                            None if attempt == 0 => {
+                                held_hash = None;
+                                continue;
+                            }
+                            None => {
+                                return Err(MuxFetchOutcome::Error(PeerStatusError::Unsupported(
+                                    "remote host answered an unchanged status it could not vouch for"
+                                        .into(),
+                                )));
+                            }
+                        }
+                    } else {
+                        status
                     };
                     // Defense-in-depth: payload machine id must match the bound device id verified in mesh_hello.
                     if status.machine.node_id != device_id {

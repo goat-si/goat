@@ -10,6 +10,7 @@
 
 use goat2_pen_proto::mesh::bound::Subject;
 use goat2_pen_proto::strictjson::{self, Fields, Value};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::dirs::Home;
 use crate::error::{Result, StoreError};
@@ -62,6 +63,14 @@ impl std::fmt::Debug for Invite {
     }
 }
 
+impl Drop for Invite {
+    fn drop(&mut self) {
+        self.zeroize_secret();
+    }
+}
+
+impl ZeroizeOnDrop for Invite {}
+
 impl std::fmt::Debug for InviteFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InviteFile")
@@ -70,6 +79,38 @@ impl std::fmt::Debug for InviteFile {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    static WIPE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn wipe_secret_buf(secret: &mut Vec<u8>) {
+    secret.zeroize();
+    #[cfg(test)]
+    WIPE_COUNT.with(|c| c.set(c.get() + 1));
+}
+
+impl Zeroize for InviteFile {
+    fn zeroize(&mut self) {
+        if let Some(secret) = &mut self.secret {
+            wipe_secret_buf(secret);
+        }
+        self.secret = None;
+        if let Some(bound_secret) = &mut self.bound_secret {
+            wipe_secret_buf(bound_secret);
+        }
+        self.bound_secret = None;
+    }
+}
+
+impl Drop for InviteFile {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for InviteFile {}
 
 const NAMES: &[&str] = &[
     "id",
@@ -100,18 +141,25 @@ impl InviteFile {
                 s => Some(Subject::from_value(s).map_err(|x| StoreError::json(OFFERS_FILE, x))?),
             };
         }
-        Ok(InviteFile {
-            id: f.string("id").map_err(e)?,
-            secret: f.bytes("secret").map_err(e)?,
-            expires_at: f.i64("expiresAt").map_err(e)?,
-            subject,
-            mint_id: f.string("mintId").map_err(e)?,
-            bound_secret: f.bytes("boundSecret").map_err(e)?,
-            bound_expires_at: f.i64("boundExpiresAt").map_err(e)?,
-            state: f.string("state").map_err(e)?,
-            nonce: f.string("nonce").map_err(e)?,
-            at: f.i64("at").map_err(e)?,
-        })
+        // Populate incrementally so `Drop` wipes any secret already decoded if a later field fails.
+        let mut out = InviteFile::default();
+        out.id = f.string("id").map_err(e)?;
+        out.secret = f
+            .bytes_zeroizing("secret")
+            .map_err(e)?
+            .map(|mut z| std::mem::take(&mut *z));
+        out.expires_at = f.i64("expiresAt").map_err(e)?;
+        out.subject = subject;
+        out.mint_id = f.string("mintId").map_err(e)?;
+        out.bound_secret = f
+            .bytes_zeroizing("boundSecret")
+            .map_err(e)?
+            .map(|mut z| std::mem::take(&mut *z));
+        out.bound_expires_at = f.i64("boundExpiresAt").map_err(e)?;
+        out.state = f.string("state").map_err(e)?;
+        out.nonce = f.string("nonce").map_err(e)?;
+        out.at = f.i64("at").map_err(e)?;
+        Ok(out)
     }
 
     /// The entry's JSON; every member is `omitempty`.
@@ -156,43 +204,52 @@ impl InviteFile {
 
     /// `inviteFile.invite`.
     pub fn invite(&self) -> Invite {
-        let mut x = Invite {
+        let bound = self.subject.is_some() && !self.earlier_form();
+        Invite {
             id: self.id.clone(),
-            secret: self.secret.clone(),
-            expires_at: self.expires_at,
+            secret: if bound {
+                self.bound_secret.clone()
+            } else {
+                self.secret.clone()
+            },
+            expires_at: if bound {
+                self.bound_expires_at
+            } else {
+                self.expires_at
+            },
             subject: self.subject.clone(),
             mint_id: self.mint_id.clone(),
             state: self.state.clone(),
             nonce: self.nonce.clone(),
             at: self.at,
-        };
-        if self.subject.is_some() && !self.earlier_form() {
-            x.secret.clone_from(&self.bound_secret);
-            x.expires_at = self.bound_expires_at;
         }
-        x
     }
 }
 
 impl Invite {
+    /// Zeroizes the invite's secret bytes in place and clears `self.secret`.
+    pub fn zeroize_secret(&mut self) {
+        if let Some(secret) = &mut self.secret {
+            wipe_secret_buf(secret);
+        }
+        self.secret = None;
+    }
+
     /// `Invite.MarshalJSON`: a bound invite's secret and expiry go under boundSecret and boundExpiresAt.
     pub fn file(&self) -> InviteFile {
-        let mut f = InviteFile {
+        let bound = self.subject.is_some();
+        InviteFile {
             id: self.id.clone(),
-            secret: self.secret.clone(),
-            expires_at: self.expires_at,
+            secret: if bound { None } else { self.secret.clone() },
+            expires_at: if bound { 0 } else { self.expires_at },
             subject: self.subject.clone(),
             mint_id: self.mint_id.clone(),
+            bound_secret: if bound { self.secret.clone() } else { None },
+            bound_expires_at: if bound { self.expires_at } else { 0 },
             state: self.state.clone(),
             nonce: self.nonce.clone(),
             at: self.at,
-            ..InviteFile::default()
-        };
-        if self.subject.is_some() {
-            f.bound_secret = f.secret.take();
-            f.bound_expires_at = std::mem::take(&mut f.expires_at);
         }
-        f
     }
 
     fn expired(&self, now_ms: i64) -> bool {
@@ -209,7 +266,25 @@ pub struct Offers {
     pub rewrite: bool,
 }
 
+impl Drop for Offers {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
+impl ZeroizeOnDrop for Offers {}
+
 impl Offers {
+    /// Zeroizes every invite secret held in `by_id` and `fences`.
+    pub fn zeroize_secrets(&mut self) {
+        for x in &mut self.by_id {
+            x.zeroize_secret();
+        }
+        for x in &mut self.fences {
+            x.zeroize_secret();
+        }
+    }
+
     /// `LoadInvites`'s decode of the file's value.
     pub fn from_value(v: &Value) -> Result<Self> {
         let mut o = Offers::default();
@@ -229,36 +304,54 @@ impl Offers {
                 it => InviteFile::from_value(it)?,
             };
             o.rewrite = o.rewrite || f.earlier_form();
-            let x = f.invite();
+            let mut x = f.invite();
             if !x.id.is_empty() {
                 match o.by_id.iter_mut().find(|e| e.id == x.id) {
-                    Some(slot) => *slot = x,
+                    Some(slot) => {
+                        slot.zeroize_secret();
+                        *slot = x;
+                    }
                     None => o.by_id.push(x),
                 }
             } else if !x.mint_id.is_empty() && x.state == INVITE_CANCELLED {
                 match o.fences.iter_mut().find(|e| e.mint_id == x.mint_id) {
-                    Some(slot) => *slot = x,
+                    Some(slot) => {
+                        slot.zeroize_secret();
+                        *slot = x;
+                    }
                     None => o.fences.push(x),
                 }
+            } else {
+                x.zeroize_secret();
             }
         }
         Ok(o)
     }
 
     /// `commitLocked`'s settling at `now_ms`: an expired ordinary invite is dropped, an expired bound one becomes an
-    /// expired entry; then the list Go writes (entries, then fences).
+    /// expired entry; then the list Go writes (entries, then fences). Settled secrets are zeroized in place before
+    /// removal or replacement.
     pub fn settle(&mut self, now_ms: i64) {
-        self.by_id
-            .retain(|x| !(x.expired(now_ms) && x.subject.is_none()));
+        self.by_id.retain_mut(|x| {
+            if x.expired(now_ms) && x.subject.is_none() {
+                x.zeroize_secret();
+                false
+            } else {
+                true
+            }
+        });
         for x in &mut self.by_id {
             if x.expired(now_ms) {
+                x.zeroize_secret();
                 *x = Invite {
                     id: x.id.clone(),
+                    secret: None,
+                    expires_at: 0,
                     subject: x.subject.clone(),
                     mint_id: x.mint_id.clone(),
                     state: INVITE_EXPIRED.into(),
+                    nonce: String::new(),
                     at: x.expires_at,
-                    ..Invite::default()
                 };
             }
         }
@@ -299,7 +392,8 @@ impl Home {
         next.settle(now_ms);
         {
             let _g = self.lock()?;
-            self.write_json(OFFERS_FILE, &next.to_value(), 0o600)?;
+            let val = next.to_value();
+            self.write_json(OFFERS_FILE, &val, 0o600)?;
         }
         next.rewrite = false;
         *o = next;
@@ -311,4 +405,81 @@ impl Home {
 pub fn decode_offers(b: &[u8]) -> Result<Offers> {
     let v = strictjson::parse(b).map_err(|e| StoreError::json(OFFERS_FILE, e))?;
     Offers::from_value(&v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn take_wipe_count() -> usize {
+        WIPE_COUNT.with(|c| c.replace(0))
+    }
+
+    #[test]
+    fn invite_wipe_helper_overwrites_backing_bytes_and_runs_on_settle_and_drop() {
+        let _ = take_wipe_count();
+        let mut inv = Invite::default();
+        inv.id = "backing".into();
+        inv.secret = Some(vec![0xA5u8; 32]);
+        let buf = inv.secret.as_mut().expect("secret present");
+        let len = buf.len();
+        wipe_secret_buf(buf);
+        assert_eq!(take_wipe_count(), 1);
+        assert!(buf.is_empty());
+        assert!(buf.capacity() >= len);
+        // SAFETY: `wipe_secret_buf` calls `Vec<u8>::zeroize`, which writes `0u8` via volatile writes
+        // to `0..len` before clearing len while retaining the live heap allocation.
+        for slot in &buf.spare_capacity_mut()[..len] {
+            assert_eq!(unsafe { slot.assume_init_read() }, 0u8);
+        }
+        inv.secret = None;
+        drop(inv);
+
+        // Standalone Invite drop invokes the production wipe helper.
+        let _ = take_wipe_count();
+        let mut standalone = Invite::default();
+        standalone.id = "solo".into();
+        standalone.secret = Some(vec![0x3Cu8; 32]);
+        drop(standalone);
+        assert_eq!(take_wipe_count(), 1, "Drop for Invite must wipe its secret");
+
+        // Offers::settle invokes the production wipe helper for both expired ordinary and bound entries,
+        // and Offers::drop wipes the remaining live entry.
+        let _ = take_wipe_count();
+        let mut exp_plain = Invite::default();
+        exp_plain.id = "ep".into();
+        exp_plain.secret = Some(vec![0x11; 32]);
+        exp_plain.expires_at = 100;
+        let mut exp_bound = Invite::default();
+        exp_bound.id = "eb".into();
+        exp_bound.secret = Some(vec![0x22; 32]);
+        exp_bound.expires_at = 100;
+        exp_bound.subject = Some(Subject {
+            sign_pub: "s".into(),
+            noise_pub: "n".into(),
+            name: "p".into(),
+        });
+        exp_bound.mint_id = "m".into();
+        let mut live = Invite::default();
+        live.id = "live".into();
+        live.secret = Some(vec![0x33; 32]);
+        live.expires_at = 500;
+        let mut offers = Offers {
+            by_id: vec![exp_plain, exp_bound, live],
+            fences: Vec::new(),
+            rewrite: false,
+        };
+        offers.settle(200);
+        assert_eq!(
+            take_wipe_count(),
+            2,
+            "settle must wipe both expired ordinary and bound secrets"
+        );
+        drop(offers);
+        assert_eq!(
+            take_wipe_count(),
+            1,
+            "dropping Offers must wipe remaining live secret"
+        );
+    }
 }

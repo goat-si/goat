@@ -134,7 +134,7 @@ impl CellState<'_> {
                     Ok(done) => self.on_goat_done(env, done).await?,
                     Err(_) => return Err(ChildError::Protocol),
                 },
-                Event::Frame(frame_res) => self.on_frame(env, frame_res?).await?,
+                Event::Frame(frame_res) => Box::pin(self.on_frame(env, frame_res?)).await?,
             };
             if let Flow::Finish(output) = flow {
                 return Ok(output);

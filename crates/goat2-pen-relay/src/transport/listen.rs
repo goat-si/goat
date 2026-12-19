@@ -17,11 +17,74 @@ use tokio::net::{TcpListener, TcpStream};
 use super::TransportConfig;
 use super::source::source_key;
 use crate::contract::SOCKET_BUFFER;
+use crate::serve::server::Admission;
 
 #[derive(Debug, Default)]
 struct Counts {
     total: usize,
     per_source: HashMap<String, usize>,
+}
+
+/// Accept-time connection caps for [`crate::serve::server::serve_on`] (`listen.go` behind the [`Admission`] seam).
+#[derive(Debug)]
+pub struct CapAdmission {
+    counts: Arc<Mutex<Counts>>,
+    max_sockets: usize,
+    max_per_ip: usize,
+}
+
+impl CapAdmission {
+    pub fn new(cfg: &TransportConfig) -> Self {
+        CapAdmission {
+            counts: Arc::default(),
+            max_sockets: cfg.max_sockets(),
+            max_per_ip: cfg.max_per_ip(),
+        }
+    }
+
+    pub fn open(&self) -> usize {
+        self.counts.lock().unwrap_or_else(|e| e.into_inner()).total
+    }
+}
+
+struct CapGuard {
+    counts: Arc<Mutex<Counts>>,
+    key: String,
+}
+
+impl Drop for CapGuard {
+    fn drop(&mut self) {
+        let mut c = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        c.total -= 1;
+        if let Some(n) = c.per_source.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                c.per_source.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl Admission for CapAdmission {
+    fn admit(&self, stream: &TcpStream, remote: SocketAddr) -> Option<Box<dyn Send>> {
+        let key = source_key(remote);
+        {
+            let mut c = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+            let held = c.per_source.get(&key).copied().unwrap_or(0);
+            if c.total >= self.max_sockets || held >= self.max_per_ip {
+                return None;
+            }
+            c.total += 1;
+            *c.per_source.entry(key.clone()).or_default() += 1;
+        }
+        let sock = socket2::SockRef::from(stream);
+        let _ = sock.set_recv_buffer_size(SOCKET_BUFFER);
+        let _ = sock.set_send_buffer_size(SOCKET_BUFFER);
+        Some(Box::new(CapGuard {
+            counts: Arc::clone(&self.counts),
+            key,
+        }))
+    }
 }
 
 /// A listener that caps the connections it hands out (Go's `capListener`).

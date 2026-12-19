@@ -420,6 +420,8 @@ pub(super) async fn host_status(
                         decision_free_text: true,
                         // lane goat2_perf_host_push: the push budget (set_push, subscribe_cards.options)
                         push,
+                        launch_pages: true,
+                        fleet_thread_pages: true,
                         remote_assets: true,
                         remote_skills: true,
                         // Remote 9-Surface P1 (#4631): subscribe_projects with machine (ws/remote_projects.rs);
@@ -449,6 +451,8 @@ pub(super) async fn host_status(
                         board_resolve: host.board().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
+                        // Labs (Phase 4a-1): the Pen implementation this process runs and why, for a local UI only.
+                        pen_impl: local.then(|| goat2_mesh::pen::impl_resolution().status()),
                         // C5-47: true when this host runs the real computer-use engine.
                         computer_use_apps: host.serves_computer_use_apps(),
                         // G37: true when this host answers zero-prompt list_desktop_apps.
@@ -477,6 +481,8 @@ pub(super) async fn host_status(
                         slack_channel: host.serves_slack_channel(),
                         // Unified multi-platform bot channels (default-off in Cycle 2).
                         bot_channels: host.serves_bot_channels(),
+                        // B-11: loopback sidecar slot ops of bot_channel.
+                        sidecars: host.serves_sidecars(),
                         // CQ remote @thread context resolution capability.
                         remote_thread_context: host.serves_remote_thread_context(),
                         // lane goat2_p7_host_events S2: stall notices and work_stall_wait.

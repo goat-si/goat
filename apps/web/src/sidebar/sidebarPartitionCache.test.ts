@@ -94,13 +94,13 @@ describe("incremental sidebar partition (mesh-30: 10,000 cards, 500 changes a se
     });
   }
 
-  it("takes the full pass for a launch, subagent or side-chat link, an added or a removed card", () => {
+  it("takes the full pass for a subagent, a changed launch link, an added or a removed card", () => {
     let cards = world();
     const holds = { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() };
     const refs = { holds, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
     const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
     let previous = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
-    const linked = Object.keys(cards).find((k) => cards[k]!.launchedBy != null || cards[k]!.parent != null)!;
+    const linked = Object.keys(cards).find((k) => cards[k]!.parent != null)!;
     const plainKey = Object.keys(cards).find((k) => plain(cards[k]!, cards))!;
     const variants: Array<Record<string, Goat2SidebarCard>> = [
       { ...cards, [linked]: { ...cards[linked]!, updatedAt: "2026-12-05T11:00:00.000Z" } },
@@ -526,4 +526,122 @@ it("keeps pinned threads in Pinned (above Priority) while running, unread, or wi
   const snoozedResult = deriveSidebarPartition({ ...base, ...refs, previous: afterUnpin, shellsData: deriveSidebarShells(cards, keyOf) });
   expect(keysOf(snoozedResult.snoozedRows)).toEqual([runningShellKey]);
   expect(keysOf(snoozedResult.sortedPins)).toEqual([parentShellKey]);
+});
+
+describe("incremental sidebar partition for launch families (one launch with 1,000 launched threads)", () => {
+  const example = demoWorld().threads["t-copy"]!.card as unknown as Goat2SidebarCard;
+  const at = (seconds: number) => new Date(Date.parse("2026-12-18T00:00:00.000Z") + seconds * 1000).toISOString();
+  const card = (id: string, index: number, fields: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard => ({
+    ...example, id, title: "Thread " + id, projectId: "p", createdAt: at(index), updatedAt: at(index), machine: null, parent: null,
+    launchedBy: null, sideChatOf: null, status: "idle", activeRunId: null, settledOverride: null, needsYou: null, pinnedAt: undefined,
+    snoozedUntil: null, unread: false, cardSeq: 1, ...fields,
+  } as Goat2SidebarCard);
+  const launchedBy = (threadId: string, via: "thread_launch" | "delegate_task") =>
+    ({ kind: "launch", threadId, environmentId: null, environmentLabel: null, threadTitle: "Launcher", via }) as Goat2SidebarCard["launchedBy"];
+  function family(): Record<string, Goat2SidebarCard> {
+    const cards: Record<string, Goat2SidebarCard> = { [threadKey("launcher", null)]: card("launcher", 0, { status: "running", activeRunId: "run-l" }) };
+    for (let i = 0; i < 1000; i++) {
+      const running = i % 50 === 0;
+      cards[threadKey("child-" + i, null)] = card("child-" + i, i + 1, {
+        launchedBy: launchedBy("launcher", i % 3 === 0 ? "delegate_task" : "thread_launch"),
+        ...(running ? { status: "running", activeRunId: "run-" + i } : {}),
+      });
+    }
+    for (let i = 0; i < 200; i++) cards[threadKey("plain-" + i, null)] = card("plain-" + i, 2000 + i);
+    return cards;
+  }
+  const fold = (r: SidebarPartitionResult) => [...r.fold.childrenByParentKey].map(([parent, rows]) => [parent, keysOf(rows)]);
+
+  it("keeps a streaming launched thread incremental and matches a full pass through status, title and launcher changes", () => {
+    const random = rng(4242);
+    let cards = family();
+    const refs = { holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+    const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
+    let previous = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+    const keys = Object.keys(cards).filter((key) => key.includes("child-") || key.includes("launcher"));
+    let deltas = 0;
+    for (let step = 0; step < 200; step++) {
+      const key = keys[Math.floor(random() * keys.length)]!;
+      const old = cards[key]!;
+      const pick = random();
+      const next: Record<string, unknown> = { ...old, cardSeq: (old as Goat2SidebarCard & { cardSeq: number }).cardSeq + 1 };
+      // Mostly streaming ticks (no sort input changes); sometimes a status, title, read or prompt change.
+      if (pick < 0.6) next.latestAnswerExcerpt = "Streaming " + step;
+      else if (pick < 0.75) { next.status = old.status === "running" ? "idle" : "running"; next.activeRunId = old.status === "running" ? null : "run-x" + step; }
+      else if (pick < 0.85) next.title = old.title + " *";
+      else if (pick < 0.92) next.unread = !old.unread;
+      else next.updatedAt = at(5000 + step);
+      cards = { ...cards, [key]: next as unknown as Goat2SidebarCard };
+      const oracle = { holds: { current: new Map(refs.holds.current) }, releasedKeys: { current: new Set(refs.releasedKeys.current) }, releasingKeys: { current: new Map(refs.releasingKeys.current) } };
+      const shellsData = deriveSidebarShells(cards, keyOf);
+      if (shellsData.delta) deltas++;
+      const result = deriveSidebarPartition({ ...base, previous, shellsData, ...refs });
+      const full = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }), ...oracle });
+      expect(summary(result), "step " + step).toEqual(summary(full));
+      expect(fold(result), "groups at step " + step).toEqual(fold(full));
+      const shown = result.fold.childrenByParentKey.get(threadKey("launcher", null) === key ? key : keyOf(result.fold.roots.find((row) => row.id === "launcher")!));
+      shown?.forEach((row) => expect(row).toBe(result.inputsKey.shellsData.shellByKey.get(keyOf(row))));
+      previous = result;
+    }
+    // Streaming ticks dominate, and each one stays off the full shells rebuild.
+    expect(deltas).toBeGreaterThan(100);
+    // About 400 full derivations of a 1,200-card sidebar as the reference: slow on a loaded machine.
+  }, 30_000);
+
+  it("rebuilds in full when a delegated thread starts or a launcher is renamed", () => {
+    const cards = family();
+    const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
+    deriveSidebarShells(cards, keyOf);
+    const delegated = threadKey("child-3", null);
+    const started = { ...cards, [delegated]: { ...cards[delegated]!, status: "running", activeRunId: "run-3" } as Goat2SidebarCard };
+    expect(deriveSidebarShells(started, keyOf).delta).toBeUndefined();
+    const launcher = threadKey("launcher", null);
+    const renamed = { ...started, [launcher]: { ...started[launcher]!, title: "Renamed" } };
+    const shellsData = deriveSidebarShells(renamed, keyOf);
+    expect(shellsData.delta).toBeUndefined();
+    const child = shellsData.shellByKey.get(keyOf(shellsData.shells.find((row) => row.id === "child-1")!))!;
+    expect(child.source.launchedBy?.threadTitle).toBe("Renamed");
+    expect(deriveSidebarPartition({ ...base, previous: null, shellsData, holds: { current: new Map() }, releasedKeys: { current: new Set() }, releasingKeys: { current: new Map() } }).fold.roots.length).toBeGreaterThan(0);
+  });
+});
+
+it("keeps the launch summary map when a full pass changes no launch group", () => {
+  const example = demoWorld().threads["t-copy"]!.card as unknown as Goat2SidebarCard;
+  const at = "2026-12-18T00:00:00.000Z";
+  const make = (id: string, fields: Partial<Goat2SidebarCard> = {}) => ({ ...example, id, projectId: "p", createdAt: at, updatedAt: at, machine: null,
+    parent: null, launchedBy: null, status: "idle", activeRunId: null, settledOverride: null, needsYou: null, ...fields }) as Goat2SidebarCard;
+  const cards: Record<string, Goat2SidebarCard> = { [threadKey("launcher", null)]: make("launcher") };
+  for (let i = 0; i < 3; i++) cards[threadKey("child-" + i, null)] = make("child-" + i, { launchedBy: { kind: "launch", threadId: "launcher", environmentId: null, environmentLabel: null, threadTitle: "L", via: "thread_launch" } as Goat2SidebarCard["launchedBy"] });
+  const refs = { holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+  const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
+  const first = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+  // An added plain thread takes the full pass but touches no launch group.
+  const next = { ...cards, [threadKey("other", null)]: make("other") };
+  const second = deriveSidebarPartition({ ...base, previous: first, shellsData: deriveSidebarShells(next, keyOf), ...refs });
+  expect(second.signature).not.toBe(first.signature);
+  expect(second.launchSummaryByParentKey).toBe(first.launchSummaryByParentKey);
+});
+
+it("folds a launched thread under its launcher again when it is unpinned", () => {
+  const example = demoWorld().threads["t-copy"]!.card as unknown as Goat2SidebarCard;
+  const at = "2026-12-18T00:00:00.000Z";
+  const make = (id: string, fields: Partial<Goat2SidebarCard> = {}) => ({ ...example, id, projectId: "p", createdAt: at, updatedAt: at, machine: null,
+    parent: null, launchedBy: null, status: "idle", activeRunId: null, settledOverride: null, needsYou: null, ...fields }) as Goat2SidebarCard;
+  const launch = { kind: "launch", threadId: "launcher", environmentId: null, environmentLabel: null, threadTitle: "L", via: "thread_launch" } as Goat2SidebarCard["launchedBy"];
+  let cards: Record<string, Goat2SidebarCard> = {
+    [threadKey("launcher", null)]: make("launcher"),
+    [threadKey("child", null)]: make("child", { launchedBy: launch, pinnedAt: at, pinOrderKey: "a0" } as Partial<Goat2SidebarCard>),
+    [threadKey("other", null)]: make("other", { launchedBy: launch }),
+  };
+  const refs = { holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+  const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
+  const first = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+  expect(keysOf(first.fold.roots).some((key) => key.endsWith(":child"))).toBe(true);
+  const key = threadKey("child", null);
+  cards = { ...cards, [key]: { ...cards[key]!, pinnedAt: undefined, pinOrderKey: undefined } as Goat2SidebarCard };
+  const next = deriveSidebarPartition({ ...base, previous: first, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+  const full = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }),
+    holds: { current: new Map() }, releasedKeys: { current: new Set() }, releasingKeys: { current: new Map() } });
+  expect(keysOf(next.fold.roots)).toEqual(keysOf(full.fold.roots));
+  expect([...next.fold.childrenByParentKey].map(([parent, rows]) => [parent, keysOf(rows)])).toEqual([...full.fold.childrenByParentKey].map(([parent, rows]) => [parent, keysOf(rows)]));
 });

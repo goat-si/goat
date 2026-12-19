@@ -253,7 +253,7 @@ function getServerSnapshot(): AgentCursorSettings {
 }
 
 export function useAgentCursorSettings(client?: HostClient | null): AgentCursorSettings {
-  const bridge = client ? getOrCreateBridge(client) : null;
+  const bridge = client && typeof client.watchSettings === "function" ? getOrCreateBridge(client) : null;
   return useSyncExternalStore(
     bridge ? bridge.subscribeStore : subscribeLocal,
     bridge ? bridge.getSnapshot : getAgentCursorSettings,

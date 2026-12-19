@@ -1,0 +1,359 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_bots">机器人</string>
+    <string name="tab_threads">线程</string>
+    <string name="tab_inbox">收件箱</string>
+    <string name="tab_library">资料库</string>
+    <string name="action_new_thread">新线程</string>
+    <string name="action_pair_machine">配对设备</string>
+    <string name="action_open_account">账号与连接</string>
+    <string name="action_back">返回</string>
+
+    <!-- Common Actions -->
+    <string name="action_send">发送</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_save">保存</string>
+    <string name="action_delete">删除</string>
+    <string name="action_retry">重试</string>
+    <string name="action_refresh">刷新</string>
+    <string name="action_search">搜索</string>
+    <string name="action_copy">复制</string>
+    <string name="action_share">分享</string>
+    <string name="action_close">关闭</string>
+    <string name="action_done">完成</string>
+    <string name="action_edit">编辑</string>
+    <string name="action_add">添加</string>
+    <string name="action_remove">移除</string>
+    <string name="action_confirm">确认</string>
+    <string name="action_continue">继续</string>
+    <string name="action_connect">连接</string>
+    <string name="action_disconnect">断开连接</string>
+    <string name="action_dismiss">忽略</string>
+    <string name="action_undo">撤销</string>
+    <string name="action_open">打开</string>
+    <string name="action_apply">应用</string>
+
+    <!-- Common States & Errors -->
+    <string name="common_loading">加载中</string>
+    <string name="common_offline">离线</string>
+    <string name="common_online">在线</string>
+    <string name="common_error">错误</string>
+    <string name="common_copied">已复制</string>
+    <string name="common_saved">已保存</string>
+    <string name="common_all">全部</string>
+    <string name="common_none">无</string>
+    <string name="common_unknown">未知</string>
+    <string name="common_today">今天</string>
+    <string name="common_yesterday">昨天</string>
+    <string name="common_just_now">刚刚</string>
+    <string name="common_active">已启用</string>
+    <string name="common_current">当前</string>
+    <string name="error_generic">发生错误。</string>
+    <string name="error_with_message">错误：%1$s</string>
+    <string name="error_access_denied">访问被拒绝</string>
+    <string name="error_expired">已过期</string>
+    <string name="error_failed">失败</string>
+    <string name="error_computer_offline">电脑离线</string>
+    <string name="error_host_unreachable">电脑无法访问或处于睡眠状态</string>
+    <string name="error_check_connection">请检查主机连接后重试。</string>
+    <string name="error_request_timed_out">请求超时。</string>
+    <string name="error_not_found">未找到</string>
+
+    <!-- Threads -->
+    <string name="threads_title">线程</string>
+    <string name="threads_search_placeholder">搜索线程</string>
+    <string name="threads_all_hosts">全部主机</string>
+    <string name="threads_pinned">已固定</string>
+    <string name="threads_archived">已归档</string>
+    <string name="threads_archived_title">已归档线程</string>
+    <string name="threads_archived_count">已归档（%1$d）</string>
+    <string name="threads_unread">未读</string>
+    <string name="threads_empty">暂无会话</string>
+    <string name="threads_open">打开对话</string>
+    <string name="threads_archive">已归档</string>
+    <string name="threads_unarchive">取消归档</string>
+    <string name="threads_pin">置顶</string>
+    <string name="threads_unpin">取消置顶</string>
+    <string name="threads_load_more">加载更多</string>
+    <string name="threads_latest">最新</string>
+    <string name="threads_on_host">%1$s 上的线程</string>
+    <string name="threads_streaming_response">正在流式接收回复</string>
+
+    <!-- Bots -->
+    <string name="bots_title">机器人</string>
+    <string name="bots_all">所有机器人</string>
+    <string name="bots_shared">共享</string>
+    <string name="bots_new">新建机器人</string>
+    <string name="bots_add_custom">添加自定义机器人</string>
+    <string name="bots_activity">机器人活动</string>
+    <string name="bots_name_label">机器人：%1$s</string>
+    <string name="bots_bindings_count">机器人绑定 (%1$d)</string>
+    <string name="bots_alerts_on_host">%1$s 上的机器人提醒</string>
+    <string name="bots_quick_prompt">快速提示词</string>
+    <string name="bots_quick_starters">快速开始</string>
+    <string name="bots_status_idle">空闲</string>
+    <string name="bots_status_running">运行中</string>
+
+    <!-- Inbox -->
+    <string name="inbox_title">收件箱</string>
+    <string name="inbox_needs_you">待你处理</string>
+    <string name="inbox_snoozed">已稍后提醒</string>
+    <string name="inbox_approve">批准</string>
+    <string name="inbox_deny">拒绝</string>
+    <string name="inbox_answer">回答</string>
+    <string name="inbox_answer_to_continue">请回答以继续</string>
+    <string name="inbox_snooze">延后</string>
+    <string name="inbox_unsnooze">取消稍后提醒</string>
+    <string name="inbox_mark_read">标记为已读</string>
+    <string name="inbox_mark_all_read">全部标为已读</string>
+    <string name="inbox_approval_needed">需要审批</string>
+    <string name="inbox_approval_needed_on_host">%1$s 上需要审批。</string>
+    <string name="inbox_awaiting_approval">等待批准</string>
+    <string name="inbox_write_answer_placeholder">输入回复…</string>
+    <string name="inbox_inspect_live_run">查看实时运行</string>
+    <string name="inbox_requires_biometric">需要面容 ID</string>
+
+    <!-- Library -->
+    <string name="library_title">资料库</string>
+    <string name="library_workspace_title">工作区资料库</string>
+    <string name="library_connected_machines">已连接的机器</string>
+    <string name="library_connected">已连接</string>
+    <string name="library_clear_cache">清除缓存</string>
+    <string name="library_clear_caches">清除缓存</string>
+    <string name="library_clear_cached_data_size">清除 %1$s 缓存数据</string>
+    <string name="library_switch_manage">切换 / 管理</string>
+    <string name="library_no_paired_machines">尚未配对任何设备。配对一台电脑即可同步机器人和线程。</string>
+
+    <!-- Pairing -->
+    <string name="pairing_title">配对 GOAT 2 主机</string>
+    <string name="pairing_add_host">添加主机</string>
+    <string name="pairing_scan_qr">扫描二维码</string>
+    <string name="pairing_paste_link">粘贴配对链接</string>
+    <string name="pairing_code_label">配对码</string>
+    <string name="pairing_code_value">代码：%1$s</string>
+    <string name="pairing_expired">配对链接或代码已过期</string>
+    <string name="pairing_checking_status">正在检查配对状态…</string>
+    <string name="pairing_cancel">取消配对</string>
+    <string name="pairing_connect_via_link">通过链接连接</string>
+    <string name="pairing_connect_with_code">使用配对码连接</string>
+    <string name="pairing_remove_host">移除主机</string>
+    <string name="pairing_retry_migration">重试迁移</string>
+
+    <!-- Composer -->
+    <string name="composer_placeholder">回复、@提及 或 /命令</string>
+    <string name="composer_stop">停止</string>
+    <string name="composer_attachments">附件能力</string>
+    <string name="composer_attach_file">附加文件</string>
+    <string name="composer_settings_title">输入设置</string>
+    <string name="composer_offline_outbox">离线 · 发件箱</string>
+    <string name="composer_cancel_queued">取消排队消息</string>
+    <string name="composer_copy_code_block">复制代码块</string>
+    <string name="composer_queued_notice">你的消息会等待，在当前回合结束后运行。</string>
+    <string name="composer_queue_failed">无法将消息加入队列，请重试。</string>
+
+    <!-- Model Picker -->
+    <string name="model_picker_model">模型</string>
+    <string name="model_picker_choose_model">选择模型</string>
+    <string name="model_picker_effort">推理强度</string>
+    <string name="model_picker_reasoning_effort">推理深度</string>
+    <string name="model_picker_execution_mode">执行模式</string>
+    <string name="model_picker_runtime_mode">运行模式</string>
+    <string name="model_picker_provider">提供方</string>
+    <string name="model_picker_all_providers">所有提供商</string>
+    <string name="model_picker_default">默认</string>
+    <string name="model_picker_backup_models">备用模型</string>
+    <string name="model_picker_effort_low">低</string>
+    <string name="model_picker_effort_medium">中</string>
+    <string name="model_picker_effort_high">高</string>
+
+    <!-- Usage -->
+    <string name="usage_title">用量</string>
+    <string name="usage_tokens">Token</string>
+    <string name="usage_cached_input">缓存输入</string>
+    <string name="usage_cache_read">缓存读取</string>
+    <string name="usage_cache_write">缓存写入</string>
+    <string name="usage_cache_savings">缓存节省</string>
+    <string name="usage_cost">费用</string>
+    <string name="usage_session">会话</string>
+    <string name="usage_across_sessions">共 %1$d 个会话</string>
+    <string name="usage_cached_copy_time">缓存副本 · %1$s</string>
+    <string name="usage_resets_time">%1$s 重置</string>
+    <string name="usage_context_window">上下文窗口</string>
+
+    <!-- Diff Viewer -->
+    <string name="diff_title">差异查看器</string>
+    <string name="diff_copy_hunk">复制差异块</string>
+    <string name="diff_refresh">刷新差异</string>
+    <string name="diff_no_changes">无更改</string>
+    <string name="diff_binary_badge">二进制</string>
+    <string name="diff_unified">统一视图</string>
+    <string name="diff_split">分栏视图</string>
+    <string name="diff_files_changed_count">已更改文件：%1$d</string>
+
+    <!-- Files Browser -->
+    <string name="files_title">文件</string>
+    <string name="files_refresh">刷新文件</string>
+    <string name="files_search_placeholder">搜索文件</string>
+    <string name="files_copy_path">复制路径</string>
+    <string name="files_too_large_preview">保留的原件过大，无法预览。</string>
+    <string name="files_close_preview">关闭文件预览</string>
+    <string name="files_empty_directory">空目录</string>
+
+    <!-- Terminal -->
+    <string name="terminal_title">终端</string>
+    <string name="terminal_command">命令</string>
+    <string name="terminal_new_session">新建终端会话</string>
+    <string name="terminal_clear_scrollback">清除回滚缓冲</string>
+    <string name="terminal_scrollback_cleared">已清除回滚缓冲。请在下方输入命令。</string>
+    <string name="terminal_kill_session">终止会话</string>
+    <string name="terminal_run_command_placeholder">运行 Shell 命令…</string>
+    <string name="terminal_run">运行</string>
+
+    <!-- Pull Requests -->
+    <string name="pr_title">拉取请求</string>
+    <string name="pr_status_open">打开</string>
+    <string name="pr_status_merged">已合并</string>
+    <string name="pr_status_closed">已关闭</string>
+    <string name="pr_status_draft">草稿</string>
+    <string name="pr_checks_passed">检查已通过</string>
+    <string name="pr_checks_failed">检查失败</string>
+    <string name="pr_merge">合并</string>
+    <string name="pr_actions">操作</string>
+    <string name="pr_approve_and_send">批准并发送</string>
+    <string name="pr_refresh_before_merge">合并前请先刷新堆叠。</string>
+    <string name="pr_request_changes">请求更改</string>
+    <string name="pr_no_checks">尚未上报任何检查运行。</string>
+    <string name="pr_no_comments">暂无评审评论。</string>
+
+    <!-- Git Write -->
+    <string name="gitwrite_title">Git 写入</string>
+    <string name="gitwrite_branch">分支</string>
+    <string name="gitwrite_worktree">工作树</string>
+    <string name="gitwrite_create_worktree">创建工作树</string>
+    <string name="gitwrite_commit">提交</string>
+    <string name="gitwrite_commit_message">提交消息</string>
+    <string name="gitwrite_discard_changes">放弃更改</string>
+    <string name="gitwrite_branches_worktrees">分支与工作树</string>
+    <string name="gitwrite_switch_branch">切换分支</string>
+    <string name="gitwrite_create_branch">创建分支</string>
+    <string name="gitwrite_amend_commit">修正上次提交</string>
+    <string name="gitwrite_staged_changes">已暂存的更改</string>
+    <string name="gitwrite_working_tree">工作树</string>
+    <string name="gitwrite_applying_change">正在应用 Git 更改…</string>
+
+    <!-- Notes -->
+    <string name="notes_title">笔记</string>
+    <string name="notes_preview">预览</string>
+    <string name="notes_delete">删除笔记</string>
+    <string name="notes_empty">暂无笔记</string>
+    <string name="notes_new">新建笔记</string>
+    <string name="notes_title_placeholder">笔记标题</string>
+    <string name="notes_body_placeholder">Markdown 正文</string>
+    <string name="notes_add_tag">添加标签</string>
+    <string name="notes_revision_conflict">检测到版本冲突</string>
+    <string name="notes_nothing_to_preview">暂无可预览内容。</string>
+
+    <!-- Memory -->
+    <string name="memory_title">记忆</string>
+    <string name="memory_plural">记忆列表</string>
+    <string name="memory_refresh">刷新记忆</string>
+    <string name="memory_read_only">只读</string>
+    <string name="memory_edit">编辑记忆</string>
+    <string name="memory_field_title">标题</string>
+    <string name="memory_search_placeholder">搜索记忆</string>
+    <string name="memory_incomplete_search">记忆搜索不完整</string>
+    <string name="memory_retry_scan">重试扫描</string>
+    <string name="memory_tags_label">标签</string>
+
+    <!-- Media Studio -->
+    <string name="media_studio_title">媒体工作室</string>
+    <string name="media_studio_prompt">提示词</string>
+    <string name="media_studio_generate">生成</string>
+    <string name="media_studio_kind_image">图像</string>
+    <string name="media_studio_kind_video">视频</string>
+    <string name="media_studio_kind_audio">音频</string>
+    <string name="media_studio_aspect_ratio">宽高比</string>
+    <string name="media_studio_generating">正在生成…</string>
+    <string name="media_studio_gallery">图库</string>
+    <string name="media_studio_active_jobs">进行中的任务</string>
+    <string name="media_studio_asset_preview">素材预览</string>
+    <string name="media_studio_delete_asset">删除素材</string>
+
+    <!-- Live View -->
+    <string name="live_view_title">实时视图</string>
+    <string name="live_view_badge_live">实时</string>
+    <string name="live_view_take_control">接管控制</string>
+    <string name="live_view_emergency_stop">紧急停止</string>
+    <string name="live_view_forward">前进</string>
+    <string name="live_view_access_on_machine">%1$s 的实时访问</string>
+    <string name="live_view_controlling_target">正在控制 %1$s</string>
+    <string name="live_view_not_enabled">此主机未启用实时控制。</string>
+    <string name="live_view_release">释放控制</string>
+    <string name="live_view_redacted_input">脱敏输入</string>
+
+    <!-- Settings -->
+    <string name="settings_title">设置</string>
+    <string name="settings_appearance">外观</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_language">语言</string>
+    <string name="settings_privacy">隐私</string>
+    <string name="settings_account">账号</string>
+    <string name="settings_sign_out">退出登录</string>
+    <string name="settings_sign_in">登录</string>
+    <string name="settings_interface">界面</string>
+    <string name="settings_options">选项</string>
+    <string name="settings_decisions">决策</string>
+    <string name="settings_lock_screen_privacy">锁屏隐私</string>
+    <string name="settings_protected_apps">受保护的应用</string>
+    <string name="settings_privacy_and_security">隐私与安全</string>
+
+    <!-- Machines -->
+    <string name="machines_title">设备</string>
+    <string name="machines_all">所有设备</string>
+    <string name="machines_choose">选择设备</string>
+    <string name="machines_home">主节点</string>
+    <string name="machines_reconnect">重新连接</string>
+    <string name="machines_forget">遗忘</string>
+    <string name="machines_connecting">正在连接…</string>
+    <string name="machines_connections_title">设备与连接</string>
+    <string name="machines_set_home">设为主设备</string>
+    <string name="machines_re_add">重新添加</string>
+    <string name="machines_recently_forgotten">最近移除的设备</string>
+
+    <!-- Fleet Control -->
+    <string name="fleet_title">机群</string>
+    <string name="fleet_control_title">机器人与集群控制</string>
+    <string name="fleet_run_now">立即运行</string>
+    <string name="fleet_pause">暂停</string>
+    <string name="fleet_resume">继续</string>
+    <string name="fleet_schedule">运行计划</string>
+    <string name="fleet_scheduled_tasks">定时任务</string>
+    <string name="fleet_load_tasks_failed">无法加载定时任务。</string>
+    <string name="fleet_last_run">上次运行</string>
+    <string name="fleet_active_bots">活跃机器人</string>
+    <string name="fleet_scheduled_runs">定时运行</string>
+
+    <!-- Notifications -->
+    <string name="notifications_title">通知</string>
+    <string name="notifications_allow">允许通知</string>
+    <string name="notifications_enable">开启通知</string>
+    <string name="notifications_system_settings_hint">请在系统设置中允许 GOAT 发送通知。</string>
+    <string name="notifications_quiet_hours">免打扰时段</string>
+    <string name="notifications_bypass_quiet_hours">需处理请求不受免打扰限制</string>
+    <string name="notifications_delivery_quiet_hours">推送与免打扰时段</string>
+    <string name="notifications_empty">暂无通知</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics_title">诊断</string>
+    <string name="diagnostics_copy">复制诊断信息</string>
+    <string name="diagnostics_crash_log_unavailable">崩溃日志不可用</string>
+    <string name="diagnostics_version">版本</string>
+    <string name="diagnostics_delete_versions_confirm">删除 %1$s 及其 %2$d 个版本？</string>
+    <string name="diagnostics_runtime_health">运行时与连接状态</string>
+    <string name="diagnostics_volatile_cache">临时缓存与存储</string>
+    <string name="diagnostics_clear_volatile_cache">清除临时缓存</string>
+    <string name="diagnostics_export_bundle">导出诊断包</string>
+    <string name="diagnostics_no_recent_logs">暂无近期诊断日志。</string>
+</resources>

@@ -11,7 +11,11 @@ import {
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
   OrchestrationV2RuntimeRequest,
+  PlanId,
+  RunId,
+  ThreadId,
   ThreadTokenUsageSnapshot,
+  TurnItemId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2RunStatus,
@@ -375,7 +379,8 @@ const sanitizeAttachments = (items: ReadonlyArray<unknown> | undefined): Array<C
 const sanitizeModel = (raw: { readonly instanceId?: string; readonly model?: string; readonly options?: unknown } | undefined, fbInstance = "codex") => {
   const instanceId = slug(raw?.instanceId, fbInstance);
   const model = nonBlank(raw?.model, "unknown");
-  const full = raw?.options != null ? { instanceId, model, options: raw.options } : { instanceId, model };
+  if (raw?.options == null) return { instanceId, model };
+  const full = { instanceId, model, options: raw.options };
   return Option.isSome(decodeModel(full)) ? full : { instanceId, model };
 };
 
@@ -913,6 +918,47 @@ const makeBaseItem = (id: string, threadId: string, runId: string | null, ordina
   ordinal, status, title, startedAt, completedAt, updatedAt,
 });
 
+const makeValidatedBaseItem = (
+  id: string,
+  threadId: string,
+  runId: string | null,
+  ordinal: number,
+  status: OrchestrationV2TurnItemStatus,
+  startedAt: DateTime.Utc,
+  completedAt: DateTime.Utc | null,
+  updatedAt: DateTime.Utc,
+  title: string | null = null,
+) => {
+  if (typeof id !== "string" || typeof threadId !== "string") return null;
+  if (!Number.isSafeInteger(ordinal) || ordinal < 0) return null;
+  const trimmedId = id.trim();
+  const trimmedThreadId = threadId.trim();
+  if (trimmedId.length === 0 || trimmedThreadId.length === 0) return null;
+  let validatedRunId: RunId | null = null;
+  if (runId !== null) {
+    if (typeof runId !== "string") return null;
+    const trimmedRunId = runId.trim();
+    if (trimmedRunId.length === 0) return null;
+    validatedRunId = RunId.make(trimmedRunId);
+  }
+  return {
+    id: TurnItemId.make(trimmedId),
+    threadId: ThreadId.make(trimmedThreadId),
+    runId: validatedRunId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal,
+    status,
+    title,
+    startedAt,
+    completedAt,
+    updatedAt,
+  } as const;
+};
+
 /**
  * An engine's own user_message for a person's input (Muse, ACP and OpenCode pass one through carrying the host
  * input id) replaces the projected input row, which held the read time (run.started / input.delivered). An engine
@@ -1356,12 +1402,22 @@ export function projectGoat2Thread(
   // Engine items can carry a provider request id while request.opened assigns a host id.
   // The host's itemId and runId bind the persisted item to the answerable request, including
   // logs written before those ids were aligned. Do not match reused item ids across runs.
+  let userInputRequestsByKey: Map<string, RequestDraft> | undefined;
   const requestForItem = (item: TurnItem, runId: string | null) => {
     if (!isKnownTurnItem(item) || item.type !== "user_input_request") return undefined;
-    return [...requests.values()].findLast((req) =>
-      req.opened.itemId === item.id && req.opened.runId === runId &&
-      mapReqKind(req.opened.kind, req.opened.item) === "user_input",
-    );
+    if (userInputRequestsByKey === undefined) {
+      userInputRequestsByKey = new Map<string, RequestDraft>();
+      for (const req of requests.values()) {
+        if (
+          req.opened.itemId != null &&
+          mapReqKind(req.opened.kind, req.opened.item) === "user_input"
+        ) {
+          // Overwrite in insertion order so the latest matching request wins (matches findLast).
+          userInputRequestsByKey.set(`${req.opened.runId ?? ""}\u0000${req.opened.itemId}`, req);
+        }
+      }
+    }
+    return userInputRequestsByKey.get(`${runId ?? ""}\u0000${item.id}`);
   };
 
   const projectedItems: Array<{ readonly item: OrchestrationV2TurnItem; readonly synthetic: boolean }> = [];
@@ -1515,13 +1571,18 @@ export function projectGoat2Thread(
     if (entry.kind === "session_cleared") {
       const itemId = allocId(`session_cleared:${entry.reason}:${entry.seq}`, null);
       maxOrdinal += 1;
-      const decoded = decodeTurnItemOption({
-        ...makeBaseItem(itemId, threadId, null, maxOrdinal, "completed", entry.at, entry.at, entry.at, null),
-        type: "system_notice",
-        message: entry.reason === "bot_session_reset" ? "Bot session reset" : "Context cleared",
-        severity: "info",
-      });
-      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
+      const base = makeValidatedBaseItem(itemId, threadId, null, maxOrdinal, "completed", entry.at, entry.at, entry.at, null);
+      if (base !== null) {
+        projectedItems.push({
+          item: {
+            ...base,
+            type: "system_notice",
+            message: entry.reason === "bot_session_reset" ? "Bot session reset" : "Context cleared",
+            severity: "info",
+          },
+          synthetic: true,
+        });
+      }
     } else if (entry.kind === "interrupt_result") {
       const heldBackgroundStop =
         !fenced &&
@@ -1532,12 +1593,17 @@ export function projectGoat2Thread(
       if (heldBackgroundStop) continue;
       const itemId = allocId(`interrupt-result:${entry.runId}`, entry.runId);
       maxOrdinal += 1;
-      const decoded = decodeTurnItemOption({
-        ...makeBaseItem(itemId, threadId, entry.runId, maxOrdinal, "interrupted", entry.at, entry.at, entry.at, null),
-        type: "run_interrupt_result",
-        message: "Run interrupted",
-      });
-      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
+      const base = makeValidatedBaseItem(itemId, threadId, entry.runId, maxOrdinal, "interrupted", entry.at, entry.at, entry.at, null);
+      if (base !== null) {
+        projectedItems.push({
+          item: {
+            ...base,
+            type: "run_interrupt_result",
+            message: "Run interrupted",
+          },
+          synthetic: true,
+        });
+      }
     } else if (entry.kind === "completed") {
       let source = entry.item;
       if (isKnownTurnItem(entry.item) && entry.item.type === "user_message") {
@@ -1597,7 +1663,7 @@ export function projectGoat2Thread(
     } else if (entry.kind === "user_notified") {
       const itemId = allocId(`user-notified:${entry.seq}`, entry.notified.runId);
       maxOrdinal += 1;
-      const base = makeBaseItem(
+      const base = makeValidatedBaseItem(
         itemId,
         threadId,
         entry.notified.runId,
@@ -1607,20 +1673,20 @@ export function projectGoat2Thread(
         entry.notified.at,
         entry.notified.at,
       );
-      const decoded = decodeTurnItemOption({
-        ...base,
-        ...(isHostNotice(entry.notified)
-          ? { type: "system_notice", message: entry.notified.text, severity: "info" }
+      if (base !== null) {
+        const item: OrchestrationV2TurnItem = isHostNotice(entry.notified)
+          ? { ...base, type: "system_notice", message: entry.notified.text, severity: "info" }
           : {
+              ...base,
               type: "assistant_message",
-              messageId: itemId,
+              messageId: MessageId.make(base.id),
               text: entry.notified.text,
               streaming: false,
               // The result that answers the run in full is its final answer (v1 marks it `final_answer`; zen keeps it).
-              ...(entry.notified.answersRun === true ? { phase: "final_answer" } : {}),
-            }),
-      });
-      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
+              ...(entry.notified.answersRun === true ? { phase: "final_answer" as const } : {}),
+            };
+        projectedItems.push({ item, synthetic: true });
+      }
     } else if (entry.kind === "child") {
       const itemId = allocId(`child:${entry.draft.childThreadId}`, entry.draft.runId);
       maxOrdinal += 1;
@@ -1660,26 +1726,41 @@ export function projectGoat2Thread(
         continue;
       }
       const inputIntent = isPendingQueued
-        ? "queued_turn"
+        ? ("queued_turn" as const)
         : input.deliveredAs === "steer" || handingOff
-          ? "steer"
-          : "turn_start";
+          ? ("steer" as const)
+          : ("turn_start" as const);
       const readAt = isPendingQueued ? null : input.readAt;
-      const decoded = decodeTurnItemOption(compact({
-        ...makeBaseItem(
-          itemId,
-          threadId,
-          itemRunId,
-          maxOrdinal,
-          isPendingQueued ? "pending" : "completed",
-          input.at,
-          readAt,
-          readAt ?? input.at,
-        ),
-        type: "user_message", createdBy: input.createdBy, creationSource: input.creationSource, messageId: input.inputId,
-        senderThreadId: input.senderThreadId, inputIntent, text: input.text, attachments: input.attachments,
-      }));
-      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
+      const trimmedMsgId = typeof input.inputId === "string" ? input.inputId.trim() : "";
+      const base =
+        trimmedMsgId.length > 0 && typeof input.text === "string"
+          ? makeValidatedBaseItem(
+              itemId,
+              threadId,
+              itemRunId,
+              maxOrdinal,
+              isPendingQueued ? "pending" : "completed",
+              input.at,
+              readAt,
+              readAt ?? input.at,
+            )
+          : null;
+      if (base !== null) {
+        projectedItems.push({
+          item: {
+            ...base,
+            type: "user_message",
+            createdBy: input.createdBy as "user" | "agent" | "system",
+            creationSource: input.creationSource as "web" | "mobile" | "mcp" | "provider" | "server",
+            messageId: MessageId.make(trimmedMsgId),
+            ...(input.senderThreadId !== undefined ? { senderThreadId: ThreadId.make(input.senderThreadId) } : {}),
+            inputIntent,
+            text: input.text,
+            attachments: input.attachments,
+          },
+          synthetic: true,
+        });
+      }
     }
   }
 
@@ -1720,26 +1801,35 @@ export function projectGoat2Thread(
     }
 
     for (const [rawId, text] of Object.entries(state.streaming)) {
-      if (handledStreaming.has(rawId)) continue;
+      if (handledStreaming.has(rawId) || typeof text !== "string") continue;
       const kind = state.streamKinds[rawId] ?? "assistant_text";
       if (kind === "assistant_text" && (liveAfterResult(activeRunId) || hidesLiveBotPlaceholder(text))) continue;
       const itemId = allocId(rawId, activeRunId);
       maxOrdinal += 1;
-      const base = makeBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);
-      const raw = kind === "reasoning_text" || kind === "reasoning_summary_text" ? { ...base, type: "reasoning", text, streaming: true }
-        : kind === "plan_text" ? { ...base, type: "proposed_plan", planId: itemId, markdown: text, streaming: true }
-        : { ...base, type: "assistant_message", messageId: itemId, text, streaming: true };
-      const decoded = decodeTurnItemOption(raw);
-      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: false });
+      const base = makeValidatedBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);
+      if (base !== null) {
+        const item: OrchestrationV2TurnItem =
+          kind === "reasoning_text" || kind === "reasoning_summary_text"
+            ? { ...base, type: "reasoning", text, streaming: true }
+            : kind === "plan_text"
+              ? { ...base, type: "proposed_plan", planId: PlanId.make(base.id), markdown: text, streaming: true }
+              : { ...base, type: "assistant_message", messageId: MessageId.make(base.id), text, streaming: true };
+        projectedItems.push({ item, synthetic: false });
+      }
     }
 
     for (const [rawId, out] of Object.entries(state.toolOutput)) {
-      if (out.finishedRunId !== undefined || handledOutputs.has(rawId)) continue;
+      if (out.finishedRunId !== undefined || handledOutputs.has(rawId) || typeof out.text !== "string") continue;
       const itemId = allocId(rawId, activeRunId);
       maxOrdinal += 1;
-      const base = makeBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);
-      const decoded = decodeTurnItemOption(out.kind === "file_change_output" ? { ...base, type: "file_change", fileName: "file", diffStr: out.text } : { ...base, type: "command_execution", input: "", output: out.text });
-      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: false });
+      const base = makeValidatedBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);
+      if (base !== null) {
+        const item: OrchestrationV2TurnItem =
+          out.kind === "file_change_output"
+            ? { ...base, type: "file_change", fileName: "file", diffStr: out.text }
+            : { ...base, type: "command_execution", input: "", output: out.text };
+        projectedItems.push({ item, synthetic: false });
+      }
     }
   }
 
@@ -1898,26 +1988,27 @@ export function projectGoat2Thread(
     const unresponsiveAt = parseDate(activeRunStop.unresponsiveAt);
     const itemId = allocId(`run-interrupt-request:${activeRunStop.runId}`, activeRunStop.runId);
     maxOrdinal += 1;
-    const decoded = decodeTurnItemOption(
-      compact({
-        ...makeBaseItem(
-          itemId,
-          threadId,
-          activeRunStop.runId,
-          maxOrdinal,
-          "waiting",
-          requestedAt,
-          null,
-          unresponsiveAt ?? requestedAt,
-        ),
-        type: "run_interrupt_request",
-        message: "Stopped by user",
-        ...(unresponsiveAt !== null ? { unresponsiveAt } : {}),
-        holdsQueue: true,
-      }),
+    const base = makeValidatedBaseItem(
+      itemId,
+      threadId,
+      activeRunStop.runId,
+      maxOrdinal,
+      "waiting",
+      requestedAt,
+      null,
+      unresponsiveAt ?? requestedAt,
     );
-    if (Option.isSome(decoded)) {
-      projectedItems.push({ item: decoded.value, synthetic: true });
+    if (base !== null) {
+      projectedItems.push({
+        item: {
+          ...base,
+          type: "run_interrupt_request",
+          message: "Stopped by user",
+          ...(unresponsiveAt !== null ? { unresponsiveAt } : {}),
+          holdsQueue: true,
+        },
+        synthetic: true,
+      });
     }
   }
 

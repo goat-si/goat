@@ -117,11 +117,6 @@
         "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
       },
       {
-        "file": "apps/mobile/src/native/ProjectChipIconImages.tsx",
-        "site": "apps/mobile/src/native/ProjectChipIconImages.tsx#family:projectGlyphImageAtom#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      },
-      {
         "file": "apps/mobile/src/state/composerDraftSelection.ts",
         "site": "apps/mobile/src/state/composerDraftSelection.ts#family:composerDraftSelectionAtom#1",
         "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
@@ -251,11 +246,6 @@
       {
         "file": "apps/web/src/ui-state/shortcuts.ts",
         "site": "apps/web/src/ui-state/shortcuts.ts#sort:deriveSidebarThreadIds:sort#4",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "packages/client-runtime/src/goat2/shellProjection.ts",
-        "site": "packages/client-runtime/src/goat2/shellProjection.ts#sort:folderProjectShell:sort#1",
         "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
       },
       {

@@ -60,6 +60,63 @@ pub trait Grant: Send + Sync + 'static {
     /// (`meter.go` `applyEntitlement`).
     fn control_rate(&self) -> f64;
     fn control_burst(&self) -> f64;
+
+    /// Returns the concrete [`crate::policy::Entitlement`] when backed by one, so revocation checks and kicks see
+    /// the full verified entitlement without losing fields.
+    fn as_entitlement(&self) -> Option<&crate::policy::Entitlement> {
+        None
+    }
+}
+
+impl Grant for crate::policy::Entitlement {
+    fn account_id(&self) -> &str {
+        &self.account_id
+    }
+    fn node_id(&self) -> &str {
+        &self.node_id
+    }
+    fn expires_at(&self) -> i64 {
+        self.expires_at
+    }
+    fn can_relay(&self) -> bool {
+        self.can_relay()
+    }
+    fn has_scope(&self, scope: &str) -> bool {
+        self.has_scope(scope)
+    }
+    fn allows_scope(&self, scopes: &[&str]) -> bool {
+        self.allows_scope(scopes)
+    }
+    fn has_uplink_scope(&self) -> bool {
+        self.has_uplink_scope()
+    }
+    fn has_client_scope(&self) -> bool {
+        self.has_client_scope()
+    }
+    fn jti(&self) -> &str {
+        &self.jti
+    }
+    fn cap_bytes(&self) -> u64 {
+        self.cap_bytes
+    }
+    fn effective_rate_bytes_per_sec(&self) -> f64 {
+        self.effective_rate_bytes_per_sec()
+    }
+    fn issued_at(&self) -> i64 {
+        self.issued_at
+    }
+    fn is_unmetered(&self) -> bool {
+        self.is_unmetered()
+    }
+    fn control_rate(&self) -> f64 {
+        self.control_rate
+    }
+    fn control_burst(&self) -> f64 {
+        self.control_burst
+    }
+    fn as_entitlement(&self) -> Option<&crate::policy::Entitlement> {
+        Some(self)
+    }
 }
 
 /// Why a presented entitlement token was refused (Go's `ErrEntitlementRevoked` against every other error).

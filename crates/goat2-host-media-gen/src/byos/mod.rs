@@ -1,7 +1,7 @@
 //! Official subscription CLI (BYOS) adapters and live capability probing.
 //!
 //! Security boundary:
-//! - Every subprocess resolves its executable via `goat2_engine_api::path_env::resolve_program`
+//! - Windows Codex uses the provider’s native CLI lookup. Every subprocess uses `resolve_program`
 //!   and spawns inside `goat2_engine_api::spawn_guard::{ProcessTree, spawn_locked, NoConsoleWindow}`
 //!   with `stdin(Stdio::null())`, `kill_on_drop(true)`, and a hard timeout.
 //! - Every generated image read back from disk goes through `inputs::read_confined_file_under_root`
@@ -87,6 +87,10 @@ pub struct SystemByosCliRunner;
 #[async_trait]
 impl ByosCliRunner for SystemByosCliRunner {
     fn which(&self, program: &str) -> Option<PathBuf> {
+        #[cfg(windows)]
+        if program == "codex" {
+            return goat2_engine_codex::windows_program::default_cli_path().ok();
+        }
         let path_env = std::env::var_os("PATH");
         let resolved = resolve_program(Path::new(program), path_env.as_deref(), None).ok()?;
         // An absolute program (a pinned binary) comes back as written: it must exist.

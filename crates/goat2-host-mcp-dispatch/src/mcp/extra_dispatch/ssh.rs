@@ -211,22 +211,88 @@ pub(super) async fn handle_ssh_host_status(
     direct
 }
 
+fn ssh_host_prepare_payload_digest(host_alias: &str, args: &SshHostPrepareArgs) -> String {
+    use sha2::{Digest, Sha256};
+
+    fn hash_str(h: &mut Sha256, s: &str) {
+        h.update((s.len() as u64).to_be_bytes());
+        h.update(s.as_bytes());
+    }
+    fn hash_opt(h: &mut Sha256, opt: Option<&str>) {
+        match opt {
+            Some(s) => {
+                h.update([1u8]);
+                hash_str(h, s);
+            }
+            None => h.update([0u8]),
+        }
+    }
+
+    let mut h = Sha256::new();
+    h.update(b"ssh.host_prepare:v1\0");
+    hash_str(&mut h, host_alias);
+    hash_opt(&mut h, args.archive.as_deref());
+    hash_opt(&mut h, args.binary.as_deref());
+    hash_opt(&mut h, args.sha256.as_deref());
+    hash_opt(&mut h, args.base_url.as_deref());
+    hash_opt(&mut h, args.version.as_deref());
+    hash_opt(&mut h, args.data_dir.as_deref());
+    hash_opt(&mut h, args.join_code.as_deref());
+    match args.port {
+        Some(p) => {
+            h.update([1u8]);
+            h.update(p.to_be_bytes());
+        }
+        None => h.update([0u8]),
+    }
+    h.update([u8::from(args.force_upgrade.unwrap_or(false))]);
+    let full = format!("{:x}", h.finalize());
+    full[..32].to_owned()
+}
+
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' refusal type, matching other validators in extra_dispatch
+pub(super) fn validate_ssh_host_prepare(
+    host: &Host,
+    caller: &Caller,
+    args: &Value,
+) -> Result<(SshHostPrepareArgs, String, ExtraWritePolicy), SurfaceResult> {
+    let decoded: SshHostPrepareArgs =
+        serde_json::from_value(args.clone()).map_err(|err| invalid_params(err.to_string()))?;
+    if decoded.client_request_id.trim().is_empty()
+        || decoded.client_request_id.encode_utf16().count() > 256
+    {
+        return Err(invalid_params(
+            "clientRequestId must be 1 to 256 non-blank characters.",
+        ));
+    }
+    let host_alias =
+        crate::ssh::host_prepare::validate_ssh_host_alias(&decoded.host).map_err(invalid_params)?;
+    authorize_ssh_host_write(host, caller)?;
+    let digest = ssh_host_prepare_payload_digest(&host_alias, &decoded);
+    let policy = ExtraWritePolicy {
+        scope: format!("threads.remote:ssh.host_prepare:{host_alias}:{digest}"),
+        allow_session: false,
+        summary: "Allow this agent to bootstrap a remote SSH host?".to_owned(),
+        detail: format!(
+            "The agent wants to run ssh.host_prepare on '{host_alias}' to install or start goat2-host over key-only SSH."
+        ),
+        handoff_title: format!(
+            "This needs a person's threads.remote approval for ssh.host_prepare on '{host_alias}'. GOAT asked them on the needs-you card; call again once they answer."
+        ),
+    };
+    Ok((decoded, host_alias, policy))
+}
+
 pub(super) async fn handle_ssh_host_prepare(
     host: &Host,
     caller: &Caller,
     args: Value,
 ) -> SurfaceResult {
-    let args: SshHostPrepareArgs = match serde_json::from_value(args) {
+    let (args, host_alias, policy) = match validate_ssh_host_prepare(host, caller, &args) {
         Ok(v) => v,
-        Err(err) => return invalid_params(err.to_string()),
+        Err(res) => return res,
     };
-    if args.client_request_id.trim().is_empty() {
-        return invalid_params("clientRequestId is required.");
-    }
-    if let Err(msg) = crate::ssh::host_prepare::validate_ssh_host_alias(&args.host) {
-        return invalid_params(msg);
-    }
-    if let Err(res) = authorize_ssh_host_write(host, caller) {
+    if let Err(res) = enforce_extra_write_policy(host, caller, "ssh.host_prepare", policy).await {
         return res;
     }
     let _fenced = match host.fence(caller).await {
@@ -234,7 +300,7 @@ pub(super) async fn handle_ssh_host_prepare(
         Err(e) => return *e,
     };
     let req = crate::ssh::host_prepare::SshHostPrepareRequest {
-        host: args.host,
+        host: host_alias,
         archive: args.archive.map(PathBuf::from),
         binary: args.binary.map(PathBuf::from),
         sha256: args.sha256,

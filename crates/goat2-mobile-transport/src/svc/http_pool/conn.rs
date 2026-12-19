@@ -1,5 +1,8 @@
 //! One HTTP/1.1 session over a Pen stream, the request it sends and the response body that hands it back.
 
+use super::upload_progress::{
+    ChunkedBytesBody, ReaderBody, UploadProgressCallback, UploadProgressTracker,
+};
 use super::*;
 
 pub(crate) struct IoStats {
@@ -179,27 +182,31 @@ pub(crate) fn keep_after<B>(method: &Method, resp: &Response<B>) -> bool {
         && (h.contains_key(header::CONTENT_LENGTH) || chunked)
 }
 
-pub(crate) async fn build_request(
+pub(crate) fn build_request(
     target: &PoolTarget,
     req: &PoolRequest,
+    on_progress: Option<UploadProgressCallback>,
 ) -> Result<Request<ReqBody>, PoolError> {
     validate_http_path(&req.path)?;
     let body: ReqBody = match &req.body {
         RequestBody::Empty => Empty::<Bytes>::new()
             .map_err(|never| match never {})
             .boxed(),
-        RequestBody::Bytes(b) => Full::new(b.clone()).map_err(|never| match never {}).boxed(),
-        RequestBody::File { path, len } => {
-            let file = tokio::fs::File::open(path)
-                .await
-                .map_err(|e| PoolError::Io(format!("open upload source: {e}")))?;
-            ReaderBody {
-                file,
-                remaining: *len,
-                buf: vec![0u8; 64 * 1024],
+        RequestBody::Bytes(b) => match on_progress {
+            Some(cb) if !b.is_empty() => ChunkedBytesBody {
+                progress: UploadProgressTracker::new(b.len() as u64, cb),
+                bytes: b.clone(),
+                offset: 0,
             }
-            .boxed()
-        }
+            .boxed(),
+            _ => Full::new(b.clone()).map_err(|never| match never {}).boxed(),
+        },
+        RequestBody::File { file, len } => ReaderBody::new(
+            Arc::clone(file),
+            *len,
+            on_progress.map(|cb| UploadProgressTracker::new(*len, cb)),
+        )
+        .boxed(),
     };
     let mut builder = Request::builder()
         .method(req.method.clone())
@@ -221,55 +228,6 @@ pub(crate) async fn build_request(
     builder
         .body(body)
         .map_err(|e| PoolError::Invalid(format!("request: {e}")))
-}
-
-/// A file request body of a fixed length.
-pub(crate) struct ReaderBody {
-    pub(crate) file: tokio::fs::File,
-    pub(crate) remaining: u64,
-    pub(crate) buf: Vec<u8>,
-}
-
-impl Body for ReaderBody {
-    type Data = Bytes;
-    type Error = std::io::Error;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
-        if self.remaining == 0 {
-            return Poll::Ready(None);
-        }
-        let this = &mut *self;
-        let want = this.buf.len().min(this.remaining as usize);
-        let mut rb = ReadBuf::new(&mut this.buf[..want]);
-        match Pin::new(&mut this.file).poll_read(cx, &mut rb) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Err(e)) => Poll::Ready(Some(Err(e))),
-            Poll::Ready(Ok(())) => {
-                let n = rb.filled().len();
-                if n == 0 {
-                    return Poll::Ready(Some(Err(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        "upload source shrank",
-                    ))));
-                }
-                this.remaining -= n as u64;
-                Poll::Ready(Some(Ok(Frame::data(Bytes::copy_from_slice(
-                    &this.buf[..n],
-                )))))
-            }
-        }
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.remaining == 0
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.remaining)
-    }
 }
 
 /// Keeps a response's session (and its owner tag) until the body ends.

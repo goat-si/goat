@@ -233,10 +233,16 @@ export function PhoneLiveMirrorCursor({
   threadId,
   deviceId,
   humanInput = false,
+  fit = "fill",
+  frameWidth = 0,
+  frameHeight = 0,
 }: {
   readonly threadId: string;
   readonly deviceId: string | null;
   readonly humanInput?: boolean;
+  readonly fit?: "fill" | "contain";
+  readonly frameWidth?: number;
+  readonly frameHeight?: number;
 }) {
   const { snapshot, activeAgentCount } = useDeviceCardAgentCursor(threadId, deviceId);
   return (
@@ -245,9 +251,9 @@ export function PhoneLiveMirrorCursor({
       snapshot={snapshot}
       activeAgentCount={activeAgentCount}
       humanInput={humanInput}
-      fit="fill"
-      frameWidth={0}
-      frameHeight={0}
+      fit={fit}
+      frameWidth={frameWidth}
+      frameHeight={frameHeight}
       surfaceKind="phone"
     />
   );

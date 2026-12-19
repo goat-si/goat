@@ -500,3 +500,292 @@ function readShellColdIndexUnchecked(
   }
 }
 
+import type {
+  ActiveRustShellStore,
+  RustCardQueryCursor,
+  RustShellCardRecord,
+  RustShellSaveOutcome,
+} from "./rustShellStore";
+
+const RUST_SHELL_BASELINE_MANIFEST_PREFIX = "goat2:shell-rust-baseline:";
+
+export function rustShellBaselineManifestKey(environmentId: string): string {
+  return RUST_SHELL_BASELINE_MANIFEST_PREFIX + environmentId;
+}
+
+/**
+ * Namespaces cards by their owning `(environmentId, nodeId)` pair with an injective JSON-tuple
+ * encoding so two environments observing the same remote node — or environments whose IDs contain
+ * arbitrary punctuation — can never collide, overwrite each other's rows, or delete each other's
+ * baselines on clear.
+ */
+export function rustShellScopedMachineId(environmentId: string, nodeId: string): string {
+  return JSON.stringify([environmentId, nodeId]);
+}
+
+export type ShellColdPersistResult =
+  | {
+      readonly backend: "rust";
+      readonly upserted: number;
+      readonly deleted: number;
+      readonly skipped: number;
+      readonly outcome: RustShellSaveOutcome;
+    }
+  | { readonly backend: "js-cold-index"; readonly result: ShellColdIndexWrite };
+
+export type ShellColdLoadResult =
+  | { readonly backend: "rust"; readonly result: ShellColdIndexRead }
+  | { readonly backend: "js-cold-index"; readonly result: ShellColdIndexRead };
+
+function parseCardTimestampMs(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) return Math.floor(raw);
+  if (typeof raw === "string" && raw.length > 0) {
+    const parsed = Date.parse(raw);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function mapRawCardToRustRecord(
+  environmentId: string,
+  raw: Record<string, unknown>,
+): RustShellCardRecord | null {
+  if (typeof raw.id !== "string" || raw.id.length === 0) return null;
+  const rawNode =
+    isPlainObject(raw.machine) && typeof raw.machine.nodeId === "string" && raw.machine.nodeId.length > 0
+      ? raw.machine.nodeId
+      : environmentId;
+  const machineNode = rustShellScopedMachineId(environmentId, rawNode);
+  const parentThreadId =
+    isPlainObject(raw.parent) && typeof raw.parent.threadId === "string"
+      ? raw.parent.threadId
+      : typeof raw.parentThreadId === "string"
+        ? raw.parentThreadId
+        : null;
+  const status = typeof raw.status === "string" ? raw.status : "idle";
+  const archived = raw.archivedAt != null && raw.archivedAt !== "";
+  // Mirror CardIndexes::is_running / shellProjection: `ThreadFence` is an object `{ at, reason }`
+  // (or `true` in compact fixtures); any non-null/non-false fence stops running & attention counts.
+  const fenced = raw.fenced !== undefined && raw.fenced !== null && raw.fenced !== false;
+  const running = !fenced && !archived && (typeof raw.activeRunId === "string" || status === "running");
+  const needsYou =
+    !fenced &&
+    !archived &&
+    ((isPlainObject(raw.needsYou) && typeof raw.needsYou.kind === "string") ||
+      raw.needsYou === true ||
+      (typeof raw.openAsks === "number" && raw.openAsks > 0));
+  const updatedAtMs = Math.max(
+    parseCardTimestampMs(raw.updatedAtMs),
+    parseCardTimestampMs(raw.updatedAt),
+    parseCardTimestampMs(raw.activeRunStartedAt),
+    parseCardTimestampMs(raw.latestRunCompletedAt),
+    parseCardTimestampMs(raw.createdAt),
+  );
+  return {
+    machineId: machineNode,
+    threadId: raw.id,
+    projectId: typeof raw.projectId === "string" ? raw.projectId : "",
+    parentThreadId,
+    title: typeof raw.title === "string" ? raw.title : "",
+    status,
+    running,
+    needsYou,
+    archived,
+    updatedAtMs,
+    cardSeq:
+      typeof raw.cardSeq === "number" && Number.isFinite(raw.cardSeq)
+        ? Math.max(0, Math.floor(raw.cardSeq))
+        : 0,
+    // Store the full lossless ThreadCard JSON so cold restarts reconstruct every field (`engine`, etc.).
+    payload: JSON.stringify(raw),
+  };
+}
+
+/**
+ * Persists a lossless shell baseline (every card's full JSON payload + inbox + cursor manifest)
+ * through Rust incremental delta upserts when `rustStore` is active (bypassing the ~12ms JS
+ * content hash and columnar chunk re-encode), falling back cleanly to the JS cold index otherwise.
+ */
+export async function writeShellColdIndexOrRustDelta(
+  kv: ShellColdIndexKv,
+  environmentId: string,
+  baseline: ShellColdIndexBaseline,
+  memo: ShellColdIndexMemo,
+  rustStore?: Pick<ActiveRustShellStore, "cardSync"> | null,
+  options?: { readonly essential?: boolean; readonly nowMs?: number },
+): Promise<ShellColdPersistResult> {
+  if (rustStore != null) {
+    const nowMs = options?.nowMs ?? Date.now();
+    const mapped: Array<RustShellCardRecord> = [];
+    const machineSet = new Set<string>();
+    for (const raw of baseline.cards) {
+      if (!isPlainObject(raw)) continue;
+      const record = mapRawCardToRustRecord(environmentId, raw);
+      if (record === null) continue;
+      mapped.push(record);
+      machineSet.add(record.machineId);
+    }
+    const manifest = JSON.stringify({
+      v: 1,
+      gen: nextToken(),
+      cursor: baseline.cursor,
+      cardCount: mapped.length,
+      machines: [...machineSet].sort(),
+      ...(baseline.inbox !== undefined ? { inbox: [...baseline.inbox] } : {}),
+    });
+    const kvPuts = [
+      {
+        key: rustShellBaselineManifestKey(environmentId),
+        value: manifest,
+        version: 1,
+        updatedAtMs: nowMs,
+        expiresAtMs: null,
+      },
+    ];
+    const delta = await rustStore.cardSync.syncMachineCards(environmentId, mapped, {
+      kvPuts,
+      essential: options?.essential ?? false,
+      nowMs,
+    });
+    return { backend: "rust", ...delta };
+  }
+  return {
+    backend: "js-cold-index",
+    result: writeShellColdIndex(kv, environmentId, baseline, memo),
+  };
+}
+
+/**
+ * Loads and validates a lossless shell baseline from the Rust shell store (verifying manifest
+ * schema, exact card count, every decoded card's validity, and post-paging manifest generation
+ * consistency). Purely read-only so concurrent writers or transient read errors never lose a
+ * valid manifest; callers resubscribe fresh on `absent`/`invalid`.
+ */
+export async function readShellColdIndexOrRustDelta(
+  kv: ShellColdIndexKv,
+  environmentId: string,
+  memo?: ShellColdIndexMemo,
+  rustStore?: Pick<ActiveRustShellStore, "native" | "query"> | null,
+): Promise<ShellColdLoadResult> {
+  if (rustStore == null) {
+    return { backend: "js-cold-index", result: readShellColdIndex(kv, environmentId, memo) };
+  }
+  const manifestKey = rustShellBaselineManifestKey(environmentId);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let manifestEntry: { readonly value: string } | null;
+    try {
+      manifestEntry = await rustStore.native.getKv(manifestKey, null);
+    } catch {
+      // Transient native read failure (e.g. suspended/busy): never delete persisted data.
+      return { backend: "rust", result: { status: "absent" } };
+    }
+    if (manifestEntry === null) {
+      return { backend: "rust", result: { status: "absent" } };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(manifestEntry.value);
+    } catch {
+      // Malformed JSON manifest: report invalid without racing a concurrent newer writer.
+      return { backend: "rust", result: { status: "invalid" } };
+    }
+    if (!isPlainObject(parsed) || parsed.v !== 1) {
+      return { backend: "rust", result: { status: "invalid" } };
+    }
+    const expectedCount = parsed.cardCount;
+    const machines = parsed.machines;
+    const inbox = parsed.inbox;
+    if (
+      typeof expectedCount !== "number" ||
+      !Number.isInteger(expectedCount) ||
+      expectedCount < 0 ||
+      !Array.isArray(machines) ||
+      !machines.every((m) => typeof m === "string" && m.length > 0) ||
+      (inbox !== undefined && (!Array.isArray(inbox) || !inbox.every(isPlainObject)))
+    ) {
+      return { backend: "rust", result: { status: "invalid" } };
+    }
+    const cards: Array<Record<string, unknown>> = [];
+    let invalidCardFound = false;
+    try {
+      for (const machineId of machines) {
+        let cursor: RustCardQueryCursor | null = null;
+        while (true) {
+          const page = await rustStore.query.queryCards({ machineId }, cursor, 256);
+          for (const row of page.cards) {
+            if (typeof row.payload !== "string" || row.payload.length === 0) {
+              invalidCardFound = true;
+              break;
+            }
+            let decoded: unknown;
+            try {
+              decoded = JSON.parse(row.payload);
+            } catch {
+              invalidCardFound = true;
+              break;
+            }
+            if (!isPlainObject(decoded) || !isValidCard(decoded)) {
+              invalidCardFound = true;
+              break;
+            }
+            cards.push(decoded);
+          }
+          if (invalidCardFound) break;
+          cursor = page.nextCursor ?? null;
+          if (!page.hasMore || cursor === null) break;
+        }
+        if (invalidCardFound) break;
+      }
+    } catch {
+      // Transient native query error: do not delete a valid manifest; let caller resubscribe.
+      return { backend: "rust", result: { status: "absent" } };
+    }
+    // Verify the manifest did not change or get invalidated while we paged cards across machines
+    // (prevents mixing pages from two generations during a concurrent single- or multi-chunk write).
+    let confirmEntry: { readonly value: string } | null;
+    try {
+      confirmEntry = await rustStore.native.getKv(manifestKey, null);
+    } catch {
+      return { backend: "rust", result: { status: "absent" } };
+    }
+    if (confirmEntry === null) {
+      return { backend: "rust", result: { status: "absent" } };
+    }
+    if (confirmEntry.value !== manifestEntry.value) {
+      // Concurrent update committed a new manifest; retry once without deleting the newer manifest.
+      continue;
+    }
+    if (invalidCardFound || cards.length !== expectedCount) {
+      return { backend: "rust", result: { status: "invalid" } };
+    }
+    return {
+      backend: "rust",
+      result: {
+        status: "ok",
+        baseline: {
+          cursor: parsed.cursor,
+          cards,
+          ...(inbox !== undefined ? { inbox: inbox as Array<Record<string, unknown>> } : {}),
+        },
+      },
+    };
+  }
+  return { backend: "rust", result: { status: "absent" } };
+}
+
+/** Deletes both the Rust shell baseline (cards + manifest) and any legacy JS cold index entries. */
+export async function deleteShellColdIndexOrRustDelta(
+  kv: ShellColdIndexKv,
+  environmentId: string,
+  memo?: ShellColdIndexMemo,
+  rustStore?: Pick<ActiveRustShellStore, "cardSync"> | null,
+): Promise<void> {
+  deleteShellColdIndex(kv, environmentId, memo);
+  if (rustStore != null) {
+    await rustStore.cardSync.clearMachine(environmentId, {
+      kvDeletes: [rustShellBaselineManifestKey(environmentId)],
+      essential: true,
+    });
+  }
+}
+

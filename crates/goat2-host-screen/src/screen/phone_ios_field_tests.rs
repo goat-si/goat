@@ -26,8 +26,14 @@ struct FakeState {
     refresh_fails: bool,
 }
 
+struct BgObserveGate {
+    reached: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
 struct Fake {
     state: Arc<Mutex<FakeState>>,
+    bg_observe_gate: Arc<Mutex<Option<BgObserveGate>>>,
     /// Every request other than reads: `method` plus `params`.
     writes: Arc<Mutex<Vec<(String, Value)>>>,
     server: tokio::task::JoinHandle<()>,
@@ -48,8 +54,13 @@ fn spawn(state: FakeState) -> Fake {
     let sock = dir.path().join("field.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     let state = Arc::new(Mutex::new(state));
+    let bg_observe_gate: Arc<Mutex<Option<BgObserveGate>>> = Arc::new(Mutex::new(None));
     let writes = Arc::new(Mutex::new(Vec::new()));
-    let (state_t, writes_t) = (Arc::clone(&state), Arc::clone(&writes));
+    let (state_t, gate_t, writes_t) = (
+        Arc::clone(&state),
+        Arc::clone(&bg_observe_gate),
+        Arc::clone(&writes),
+    );
     let server = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let (read_half, mut write_half) = stream.into_split();
@@ -67,6 +78,13 @@ fn spawn(state: FakeState) -> Fake {
             let method = req["method"].as_str().unwrap_or("").to_owned();
             let params = req["params"].clone();
             let st = state_t.lock().unwrap().clone();
+            if method == "observe" && params["background"] == true {
+                let gate = gate_t.lock().unwrap().take();
+                if let Some(gate) = gate {
+                    let _ = gate.reached.send(());
+                    let _ = gate.release.await;
+                }
+            }
             let result = match method.as_str() {
                 "observe" if st.hung && params["background"] == true => {
                     let mut out = json!({
@@ -128,6 +146,7 @@ fn spawn(state: FakeState) -> Fake {
     });
     Fake {
         state,
+        bg_observe_gate,
         writes,
         server,
         adapter: Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock)),
@@ -404,5 +423,139 @@ async fn an_incomplete_discovery_never_releases_the_lease() {
     assert_eq!(err.code(), "device_not_found");
     assert!(!err.message().contains("was released"), "{}", err.message());
     assert!(fake.writes.lock().unwrap().is_empty());
+    fake.server.abort();
+}
+
+/// #6408 P1: a slow accessibility/foreground read inside the adapter can burn the remaining cell
+/// budget after the initial check in `call_inner`; the adapter must re-check before writing so no
+/// input goes on the wire with too little time left to observe its outcome.
+#[tokio::test(start_paused = true)]
+async fn slow_foreground_read_refuses_input_when_budget_is_burned_before_write() {
+    let fake = spawn(FakeState {
+        connected: true,
+        lease_owner: "screen-cell:t-field",
+        hung: false,
+        refresh_fails: false,
+    });
+    let engine = engine(&fake);
+    engine
+        .call(ctx(1, true, PLENTY), PhoneMethod::PhoneObserve, json!({}))
+        .await
+        .expect("observe identifies a physical iPhone");
+
+    let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    *fake.bg_observe_gate.lock().unwrap() = Some(BgObserveGate {
+        reached: reached_tx,
+        release: release_rx,
+    });
+
+    // Starts with 12s left (> 10s physical budget), then the foreground read burns 4s so only 8s
+    // remain right before the adapter writes the swipe.
+    let call_fut = engine.call(
+        ctx(2, true, std::time::Duration::from_secs(12)),
+        PhoneMethod::PhoneSwipe,
+        json!({ "startX": 100, "startY": 300, "endX": 100, "endY": 100 }),
+    );
+    tokio::pin!(call_fut);
+
+    let ((), res) = tokio::join!(
+        async {
+            reached_rx
+                .await
+                .expect("adapter must run background foreground read before swipe");
+            tokio::time::advance(std::time::Duration::from_secs(4)).await;
+            let _ = release_tx.send(());
+        },
+        &mut call_fut,
+    );
+    let err = res.expect_err("burned budget before write must refuse cleanly");
+    assert_eq!(err.code(), "deadline_exceeded");
+    assert!(
+        err.nothing_sent(),
+        "nothing sent when budget burned: {err:?}"
+    );
+    assert!(
+        fake.writes.lock().unwrap().is_empty(),
+        "no device write may be sent after budget burned: {:?}",
+        fake.writes.lock().unwrap()
+    );
+    fake.server.abort();
+}
+
+/// #6408 P1: a slow policy check (`check_mutation`) burning the cell budget after the entry check
+/// in `call_inner` must refuse before dispatching to the adapter.
+#[tokio::test(start_paused = true)]
+async fn slow_policy_check_refuses_input_when_budget_is_burned_before_dispatch() {
+    struct GatedPolicy {
+        gate: Mutex<Option<BgObserveGate>>,
+    }
+
+    #[async_trait::async_trait]
+    impl PhoneAccessPolicy for GatedPolicy {
+        async fn check_readiness(&self, _thread: &ThreadId) -> PhoneReadiness {
+            PhoneReadiness::Ready
+        }
+
+        async fn check_mutation(
+            &self,
+            _thread: &ThreadId,
+            _device_id: &str,
+        ) -> PhoneAccessDecision {
+            let gate = self.gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                let _ = gate.reached.send(());
+                let _ = gate.release.await;
+            }
+            PhoneAccessDecision::Allowed
+        }
+    }
+
+    let fake = spawn(FakeState {
+        connected: true,
+        lease_owner: "screen-cell:t-field",
+        hung: false,
+        refresh_fails: false,
+    });
+    let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let policy = Arc::new(GatedPolicy {
+        gate: Mutex::new(Some(BgObserveGate {
+            reached: reached_tx,
+            release: release_rx,
+        })),
+    });
+    let engine = Goat2PhoneEngine::with_access_policy(Arc::clone(&fake.adapter), policy);
+    engine
+        .call(ctx(1, true, PLENTY), PhoneMethod::PhoneObserve, json!({}))
+        .await
+        .expect("observe identifies a physical iPhone");
+
+    let call_fut = engine.call(
+        ctx(2, true, std::time::Duration::from_secs(12)),
+        PhoneMethod::PhoneSwipe,
+        json!({ "startX": 100, "startY": 300, "endX": 100, "endY": 100 }),
+    );
+    tokio::pin!(call_fut);
+
+    let ((), res) = tokio::join!(
+        async {
+            reached_rx.await.expect("policy check_mutation must run");
+            tokio::time::advance(std::time::Duration::from_secs(4)).await;
+            let _ = release_tx.send(());
+        },
+        &mut call_fut,
+    );
+    let err = res.expect_err("burned budget during policy check must refuse cleanly");
+    assert_eq!(err.code(), "deadline_exceeded");
+    assert!(
+        err.nothing_sent(),
+        "nothing sent when budget burned: {err:?}"
+    );
+    assert!(
+        fake.writes.lock().unwrap().is_empty(),
+        "no device write may be sent after budget burned: {:?}",
+        fake.writes.lock().unwrap()
+    );
     fake.server.abort();
 }

@@ -861,4 +861,70 @@ mod remote_launch_person_turn {
             "explicit foreground decline must keep beating FullAccess even after accepted person steer"
         );
     }
+
+    /// Owner 2026-12-18: the approval gates full-access lifts (bot.write, terminal grants) follow
+    /// the same provenance as full-access computer use: the unattended turn of a Pen 2 launch
+    /// still asks a person, while a turn the person typed on the same thread runs directly.
+    #[tokio::test]
+    async fn full_access_lifted_gates_follow_person_provenance() {
+        let h = Harness::open().await;
+        let tid = h.create_remote_launched_thread(
+            "lifted-gates",
+            ThreadKind::User,
+            LaunchLineageVia::ThreadLaunch,
+            "thr_hub_origin_lifted",
+            RuntimeMode::FullAccess,
+        );
+        let wait = std::time::Duration::ZERO;
+        let read = crate::grants::Grant::TerminalRead;
+
+        // 1. Unattended Turn 1 (remote launch over Pen 2): both gates ask.
+        h.remote_launch_input(&tid, format!("remote:{tid}:launch"))
+            .await;
+        let turn1 = h.caller(&tid, None).await;
+        assert!(!crate::grants::full_access_person_run(&h.host, &turn1).await);
+        assert!(matches!(
+            crate::control::gate::authorize_control_write(
+                &h.host,
+                &turn1,
+                "bot.create",
+                Some("lifted-digest-1")
+            )
+            .await,
+            Err(SurfaceResult::NeedsHuman { .. })
+        ));
+        assert!(matches!(
+            h.host
+                .require_grant_with_timeout(&turn1, read, "terminal.read", wait)
+                .await,
+            Err(SurfaceResult::NeedsHuman { .. })
+        ));
+        h.finish(&tid, &turn1).await;
+
+        // 2. A turn the person typed: both gates run directly with no new card.
+        h.person_says(&tid, "human-lifted", "check the bots", "followup")
+            .await;
+        let human = h.caller(&tid, Some(&turn1.run_id)).await;
+        assert!(crate::grants::full_access_person_run(&h.host, &human).await);
+        let open_before = h.host.store().fold(&tid).unwrap().open_requests.len();
+        crate::control::gate::authorize_control_write(
+            &h.host,
+            &human,
+            "bot.create",
+            Some("lifted-digest-2"),
+        )
+        .await
+        .expect("bot.create runs directly on the person's full-access turn");
+        assert!(
+            h.host
+                .require_grant_with_timeout(&human, read, "terminal.read", wait)
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            h.host.store().fold(&tid).unwrap().open_requests.len(),
+            open_before,
+            "no new approval card on the person's turn"
+        );
+    }
 }

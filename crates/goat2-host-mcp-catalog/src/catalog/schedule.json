@@ -16,7 +16,7 @@
     },
     "summary": "Schedule a recurring task",
     "description": "Create persistent recurring timer or webhook work in the host scheduler; runs continue without holding an active turn. Reconcile retries with schedule.list or pass clientRequestId.",
-    "guide": "Create a recurring scheduled task in the caller's project (or specified projectId). Schedule trigger types:\n- interval: {type:'interval', everyMs} with everyMs >= 60000.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday..6=Saturday, local wall clock).\n- webhook: schema accepted for GOAT 1 parity; returns not_available until the host webhook receiver lands.\n\nnotificationPolicy accepts all_runs (default), failed_runs_only, or important_updates (bound threads only). Runs in this thread's project post here by default; pass bindToCurrentThread:false for a fresh thread per run. freshSession:true returns not_available until per-run session reset lands. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh creates the task on that machine (a worker member is refused, not_authorized): projectId (a project there) is required and bindToCurrentThread cannot be true; each run is a fresh thread in that project's folder with its default model, at this thread's runtime mode. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
+    "guide": "Create a recurring task in the caller's project (or projectId). Triggers:\n- interval: {type:'interval', everyMs >= 60000}.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday, local time).\n- webhook: runs per request to /v1/hooks/<id>/<token> here (the owner's app shows the URL). No signature: the URL token authenticates. signature.scheme hmac (default), github, slack or standard_webhooks; secret via signature.secretRef (goat_handoff_create). captureMode:true stores the next request without a run. Not with host.\n\nRuns post here by default (bindToCurrentThread:false: a fresh thread per run). freshSession:true returns not_available. With host, a full peer creates the task on that machine (a worker member: not_authorized): projectId (a project there) is required, bindToCurrentThread cannot be true, and each run is a fresh thread in that project's folder with its default model at this thread's runtime mode. An older GOAT 2 answers remote_outdated, untouched; a lost answer is unknown_outcome: read schedule.list with host before retrying.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -89,6 +89,10 @@
                 },
                 "secretRef": {
                   "type": ["string", "null"]
+                },
+                "scheme": {
+                  "type": ["string", "null"],
+                  "enum": ["hmac", "github", "slack", "standard_webhooks", null]
                 }
               },
               "required": ["header"],
@@ -140,6 +144,9 @@
               }
             },
             "allowChecksWithoutPullRequest": {
+              "type": ["boolean", "null"]
+            },
+            "captureMode": {
               "type": ["boolean", "null"]
             }
           },
@@ -333,7 +340,7 @@
     },
     "summary": "Update a scheduled task",
     "description": "Update a scheduled task, pause it with enabled=false, or change its schedule, prompt, or thread binding. Omitted top-level fields stay unchanged. Retry with the same clientRequestId.",
-    "guide": "Pass scheduledTaskId from schedule.list. Omit top-level fields to keep stored values. Set enabled=false to pause without deleting. Set bindToCurrentThread=true to bind to this thread, or false to unbind (when unbinding an important_updates task, explicitly set notificationPolicy to all_runs or failed_runs_only). Updating prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's effective runtime mode. freshSession:true and webhook triggers return not_available until per-run session reset and host webhook ingress land. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh changes a task on that machine in any project (a worker member is refused, not_authorized); changing what or when it runs is refused (not_allowed) when the task runs above this thread's runtime mode, and bindToCurrentThread cannot be true. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
+    "guide": "Pass scheduledTaskId from schedule.list. Omit top-level fields to keep stored values. Set enabled=false to pause without deleting. Set bindToCurrentThread=true to bind to this thread, or false to unbind (when unbinding an important_updates task, explicitly set notificationPolicy to all_runs or failed_runs_only). Updating prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's effective runtime mode. freshSession:true returns not_available until per-run session reset lands. A webhook schedule keeps its stored signature scheme and secret unless signature changes; changing the scheme needs the secret again (signature.secretRef). Webhook schedules cannot be changed with host. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh changes a task on that machine in any project (a worker member is refused, not_authorized); changing what or when it runs is refused (not_allowed) when the task runs above this thread's runtime mode, and bindToCurrentThread cannot be true. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -406,6 +413,10 @@
                 },
                 "secretRef": {
                   "type": ["string", "null"]
+                },
+                "scheme": {
+                  "type": ["string", "null"],
+                  "enum": ["hmac", "github", "slack", "standard_webhooks", null]
                 }
               },
               "required": ["header"],
@@ -457,6 +468,9 @@
               }
             },
             "allowChecksWithoutPullRequest": {
+              "type": ["boolean", "null"]
+            },
+            "captureMode": {
               "type": ["boolean", "null"]
             }
           },
@@ -614,7 +628,7 @@
     },
     "summary": "Run a scheduled task now through the existing scheduler.",
     "description": "Dispatch a manual run of a scheduled task immediately without waiting for the turn to complete. Retry with the same clientRequestId to reuse the first firing.",
-    "guide": "Requires a full-access caller. Webhook tasks refuse manual runs. Pass taskId from schedule.list. Returns taskId, threadId, link, lastRunStatus, lastRun, lastRunError, runCount, and nextRunAt. Reconcile with schedule.list.",
+    "guide": "Requires a full-access caller. Webhook tasks refuse manual runs (the owner's app and goat2 schedule run send them a test request instead). Pass taskId from schedule.list. Returns taskId, threadId, link, lastRunStatus, lastRun, lastRunError, runCount, and nextRunAt. Reconcile with schedule.list.",
     "inputSchema": {
       "type": "object",
       "properties": {

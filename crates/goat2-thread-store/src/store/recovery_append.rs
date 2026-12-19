@@ -27,7 +27,7 @@ impl Store {
         let plan = self.compaction_plan(&mut slot);
         drop(slot);
         if let Some(plan) = plan {
-            self.compact(&entry, plan);
+            self.schedule_compaction(id, &entry, plan);
         }
         Ok(out)
     }
@@ -69,7 +69,7 @@ impl Store {
         let plan = self.compaction_plan(&mut slot);
         drop(slot);
         if let Some(plan) = plan {
-            self.compact(&entry, plan);
+            self.schedule_compaction(id, &entry, plan);
         }
         Ok(out)
     }
@@ -88,6 +88,7 @@ impl Store {
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
         let mut slot = lock(&entry);
         self.ensure_ready(&mut slot)?;
+        self.take_back_queued_compaction(&mut slot);
         self.writer(&mut slot)?;
         let upper = ThreadCursor {
             epoch: slot.card.epoch.clone(),
@@ -109,6 +110,7 @@ impl Store {
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
         let mut slot = lock(&entry);
         self.ensure_ready(&mut slot)?;
+        self.take_back_queued_compaction(&mut slot);
         self.writer(&mut slot)?;
         self.check_fresh_boundary(&slot)?;
         Ok(ThreadCursor {
@@ -144,6 +146,7 @@ impl Store {
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
         let mut slot = lock(&entry);
         self.ensure_ready(&mut slot)?;
+        self.take_back_queued_compaction(&mut slot);
         // Compaction swaps the hot file under this lock and clears its writer.
         self.writer(&mut slot)?;
         self.check_fresh_boundary(&slot)?;
@@ -171,7 +174,7 @@ impl Store {
         let plan = self.compaction_plan(&mut slot);
         drop(slot);
         if let Some(plan) = plan {
-            self.compact(&entry, plan);
+            self.schedule_compaction(id, &entry, plan);
         }
         Ok(Some(out))
     }

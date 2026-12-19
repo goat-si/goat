@@ -375,9 +375,15 @@ function withoutAdaptation(source: string): string {
   );
   s = cut(s, '              aria-busy={maskingThreadRestore ? "true" : undefined}\n', "");
   s = cut(s, '                maskingThreadRestore && "opacity-0",\n', "");
+  // #6296: an answered user-input request keeps the preceding explanation outside the work fold too.
+  s = cut(s, "  /** Request ids a person answered in the log, keyed like `openRequestIds`. Such a question keeps its preceding message too (#6296). */\n  answeredRequestIds?: ReadonlySet<string> | undefined;\n", "");
+  s = cut(s, "  answeredRequestIds = EMPTY_OPEN_REQUEST_IDS,\n", "");
+  for (const indent of ["        ", "        ", "    ", "          ", "    "]) {
+    s = cut(s, `\n${indent}openRequestIds,\n${indent}answeredRequestIds,\n`, `\n${indent}openRequestIds,\n`);
+  }
   // #6048: an open user-input request keeps the preceding explanation outside the work fold.
   s = cut(s, "const EMPTY_OPEN_REQUEST_IDS: ReadonlySet<string> = new Set();\n", "");
-  s = cut(s, "  /** Request ids still open in the log, plus `runId/itemId` for each. A question keeps its preceding message only while its id is here. */\n  openRequestIds?: ReadonlySet<string> | undefined;\n", "");
+  s = cut(s, "  /** Request ids still open in the log, plus `runId/itemId` for each. A question keeps its preceding message while its id is here or it is answered. */\n  openRequestIds?: ReadonlySet<string> | undefined;\n", "");
   s = cut(s, "  openRequestIds = EMPTY_OPEN_REQUEST_IDS,\n", "");
   s = cut(s, "    ? timelineTurnFoldRunIdsByEntryId({\n        openRequestIds,\n", "    ? timelineTurnFoldRunIdsByEntryId({\n");
   s = cut(s, "      timelineTurnFoldRunIdsByEntryId({\n        openRequestIds,\n", "      timelineTurnFoldRunIdsByEntryId({\n");

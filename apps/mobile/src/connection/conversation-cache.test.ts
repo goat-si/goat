@@ -387,6 +387,52 @@ describe("clearing the conversation cache from Settings", () => {
     expect(resolveNative).not.toHaveBeenCalled();
   });
 
+  it("clears Rust shell cards through the launch cache native handle without re-resolving", async () => {
+    const fake = fakeNative();
+    const clearShellMachine = vi.fn(async () => ({ status: "saved" as const }));
+    const syncShellDelta = vi.fn(async () => ({ status: "saved" as const }));
+    const noopSaved = vi.fn(async () => ({ status: "saved" as const }));
+    const rustNative = Object.assign({}, fake.native, {
+      getKv: vi.fn(async () => null),
+      getKvBatch: vi.fn(async () => []),
+      listKvPrefix: vi.fn(async () => []),
+      putKv: noopSaved,
+      deleteKv: noopSaved,
+      pruneExpiredKv: noopSaved,
+      clearKvPrefix: noopSaved,
+      clearAllKv: noopSaved,
+      upsertShellCards: noopSaved,
+      deleteShellCards: noopSaved,
+      syncShellDelta,
+      clearShellMachine,
+      clearAllShellCards: noopSaved,
+      queryShellCards: vi.fn(async () => ({ cards: [], nextCursor: null, hasMore: false })),
+      shellSummary: vi.fn(async () => ({ totalCards: 0, archivedCards: 0, totalRunning: 0, totalNeedsYou: 0, machines: [] })),
+      trimMemory: vi.fn(async () => ({ walCheckpointed: false, flushedBytes: 0 })),
+    });
+    const cache = createConversationCacheThreadPersistence<Baseline>({
+      native: rustNative,
+      codec,
+      kv: memoryKv(),
+      appState: () => "active",
+      isBot: () => false,
+      unknownBytes: 1024,
+    });
+    fake.stored.set(conversationCacheScope("env", "t"), { seq: 1, payload: "cached" });
+    setLaunchConversationCache(cache);
+    const resolveNative = vi.fn(async () => null);
+    await clearConversationCache({ type: "environment", environmentId: "env" }, resolveNative);
+    expect(fake.stored.size).toBe(0);
+    expect(syncShellDelta).toHaveBeenCalledWith(
+      [],
+      [],
+      [],
+      expect.arrayContaining([expect.stringContaining("env")]),
+      true,
+    );
+    expect(resolveNative).not.toHaveBeenCalled();
+  });
+
   it("keeps another machine's cold baseline during a scoped clear before launch", async () => {
     const { native, stored } = fakeNative();
     for (const id of ["env", "env:other"]) stored.set(conversationCacheScope(id, "t"), { seq: 1, payload: "cached" });

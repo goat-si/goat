@@ -20,6 +20,7 @@ use super::timing::{StoredTiming, compute_next_run_for};
 use super::{
     LastRunRecord, LastRunStatus, MAX_RECENT_RUNS, MIN_INTERVAL_MS, SCHEDULED_TASKS_DB_FILE,
     ScheduleError, StoredNotificationPolicy, StoredSchedule, TaskRecord, WebhookDeliveryRecord,
+    WebhookRequestLog,
 };
 
 /// Maximum catch-up grace window for fixed-time schedules (12 hours).
@@ -125,6 +126,10 @@ CREATE TABLE IF NOT EXISTS webhook_admissions (
 CREATE TABLE IF NOT EXISTS webhook_orphan_failures (
     delivery_id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL, error TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS webhook_capture_arms (
+    task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    armed_at_ms INTEGER NOT NULL
+);
 ";
 
 const SELECT_TASK_COLUMNS: &str = "
@@ -173,8 +178,32 @@ fn migrate_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
     if !names.iter().any(|n| n == "gate_timeout_ms") {
         conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN gate_timeout_ms INTEGER;")?;
     }
+    // The stored request of a webhook delivery (inspection, capture and replay). Rows written
+    // before these columns read them as NULL: no stored request.
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('webhook_deliveries')")?;
+    let delivery_columns = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (column, ty) in [
+        ("request_query", "TEXT"),
+        ("request_headers_json", "TEXT"),
+        ("request_body", "TEXT"),
+        ("request_body_truncated", "INTEGER"),
+        ("rendered_prompt", "TEXT"),
+    ] {
+        if !delivery_columns.iter().any(|n| n == column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE webhook_deliveries ADD COLUMN {column} {ty};"
+            ))?;
+        }
+    }
     Ok(())
 }
+
+/// Recorded deliveries kept per task (GOAT 1 parity): filtered requests have their own, smaller
+/// bucket so a noisy filter cannot push real runs out of the history.
+const WEBHOOK_DELIVERY_RETENTION: i64 = 50;
+const WEBHOOK_FILTERED_DELIVERY_RETENTION: i64 = 20;
 
 fn timing_to_json(timing: &StoredTiming) -> Result<Option<String>, ScheduleError> {
     if *timing == StoredTiming::default() {
@@ -314,6 +343,50 @@ impl ScheduleStore {
     }
 
     pub fn insert_task(&mut self, task: &TaskRecord) -> Result<(), ScheduleError> {
+        self.insert_task_row(task)?;
+        self.note_capture_arm(&task.id, false, task)
+    }
+
+    /// When capture mode turns on, remember that moment: only requests received from then on
+    /// may become the sample (dispatching other requests moves `updated_at_ms`, never this).
+    fn note_capture_arm(
+        &mut self,
+        id: &str,
+        was_armed: bool,
+        task: &TaskRecord,
+    ) -> Result<(), ScheduleError> {
+        let armed = task.schedule.capture_armed();
+        if armed && !was_armed {
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO webhook_capture_arms (task_id, armed_at_ms) VALUES (?1, ?2)",
+                    params![id, task.updated_at_ms],
+                )
+                .map_err(db_err)?;
+        } else if !armed {
+            self.conn
+                .execute(
+                    "DELETE FROM webhook_capture_arms WHERE task_id = ?1",
+                    params![id],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    /// When capture mode was armed for `task_id` (`None`: not armed, or armed by an older host).
+    pub fn capture_armed_at(&self, task_id: &str) -> Result<Option<i64>, ScheduleError> {
+        self.conn
+            .query_row(
+                "SELECT armed_at_ms FROM webhook_capture_arms WHERE task_id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
+    fn insert_task_row(&mut self, task: &TaskRecord) -> Result<(), ScheduleError> {
         let schedule_json = serde_json::to_string(&task.schedule).map_err(ser_err)?;
         let last_run_json = task
             .last_run
@@ -428,6 +501,14 @@ impl ScheduleStore {
     }
 
     pub fn update_task(&mut self, task: &TaskRecord) -> Result<(), ScheduleError> {
+        let was_armed = self
+            .get_task(&task.id)?
+            .is_some_and(|old| old.schedule.capture_armed());
+        self.update_task_row(task)?;
+        self.note_capture_arm(&task.id, was_armed, task)
+    }
+
+    fn update_task_row(&mut self, task: &TaskRecord) -> Result<(), ScheduleError> {
         let schedule_json = serde_json::to_string(&task.schedule).map_err(ser_err)?;
         let last_run_json = task
             .last_run
@@ -1136,7 +1217,7 @@ impl ScheduleStore {
         delivery: &WebhookDeliveryRecord,
     ) -> Result<(String, Option<String>), ScheduleError> {
         let tx = self.conn.transaction().map_err(db_err)?;
-        tx.execute("INSERT OR IGNORE INTO webhook_deliveries (id, task_id, received_at_ms, method, content_type, body_bytes, outcome, signature_verified, pending_window, firing_accepted, missing_fields_json, error) VALUES (?1, ?2, ?3, 'POST', NULL, ?4, 'pending', 1, 1, 0, '[]', NULL)", params![delivery.id, delivery.task_id, delivery.received_at_ms, delivery.body_bytes as i64]).map_err(db_err)?;
+        tx.execute("INSERT OR IGNORE INTO webhook_deliveries (id, task_id, received_at_ms, method, content_type, body_bytes, outcome, signature_verified, pending_window, firing_accepted, missing_fields_json, error) VALUES (?1, ?2, ?3, 'POST', NULL, ?4, 'pending', ?5, 1, 0, '[]', NULL)", params![delivery.id, delivery.task_id, delivery.received_at_ms, delivery.body_bytes as i64, bool_to_i64(delivery.signature_verified)]).map_err(db_err)?;
         tx.execute("INSERT OR IGNORE INTO webhook_admissions (delivery_id, task_id, state) VALUES (?1, ?2, 'pending')", params![delivery.id, delivery.task_id]).map_err(db_err)?;
         let state = tx
             .query_row(
@@ -1196,6 +1277,187 @@ impl ScheduleStore {
         }
         tx.commit().map_err(db_err)?;
         Ok(())
+    }
+
+    /// Store the request of a delivery (redacted headers and query, capped body, rendered prompt).
+    pub fn record_webhook_request(
+        &mut self,
+        id: &str,
+        request: &WebhookRequestLog,
+    ) -> Result<(), ScheduleError> {
+        let headers = serde_json::to_string(&request.headers).map_err(ser_err)?;
+        self.conn
+            .execute(
+                "UPDATE webhook_deliveries SET request_query = ?2, request_headers_json = ?3,
+                    request_body = ?4, request_body_truncated = ?5, rendered_prompt = ?6
+                 WHERE id = ?1",
+                params![
+                    id,
+                    request.query,
+                    headers,
+                    request.body,
+                    bool_to_i64(request.body_truncated),
+                    request.rendered_prompt
+                ],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Keep delivery `id` of `task_id` as capture mode's sample in one transaction: store its
+    /// request, settle it as `captured` (no run) and switch capture off on the task's stored
+    /// schedule (re-read here, so an edit made meanwhile is never overwritten).
+    pub fn capture_webhook(
+        &mut self,
+        id: &str,
+        task_id: &str,
+        request: &WebhookRequestLog,
+        missing: &[String],
+        content_type: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), ScheduleError> {
+        let headers = serde_json::to_string(&request.headers).map_err(ser_err)?;
+        let missing = serde_json::to_string(missing).map_err(ser_err)?;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "UPDATE webhook_deliveries SET request_query = ?2, request_headers_json = ?3,
+                request_body = ?4, request_body_truncated = ?5, rendered_prompt = ?6,
+                missing_fields_json = ?7, content_type = ?8, outcome = 'captured',
+                pending_window = 0, firing_accepted = 0
+             WHERE id = ?1",
+            params![
+                id,
+                request.query,
+                headers,
+                request.body,
+                bool_to_i64(request.body_truncated),
+                request.rendered_prompt,
+                missing,
+                content_type
+            ],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "UPDATE webhook_admissions SET state = 'captured' WHERE delivery_id = ?1",
+            params![id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM webhook_capture_arms WHERE task_id = ?1",
+            params![task_id],
+        )
+        .map_err(db_err)?;
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT schedule_json FROM scheduled_tasks WHERE id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some(json) = stored {
+            let mut schedule: StoredSchedule = serde_json::from_str(&json).map_err(de_err)?;
+            if let StoredSchedule::Webhook { capture_mode, .. } = &mut schedule
+                && capture_mode.is_some()
+            {
+                *capture_mode = None;
+                tx.execute(
+                    "UPDATE scheduled_tasks SET schedule_json = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                    params![
+                        task_id,
+                        serde_json::to_string(&schedule).map_err(ser_err)?,
+                        now_ms
+                    ],
+                )
+                .map_err(db_err)?;
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        self.record_write();
+        Ok(())
+    }
+
+    /// Keep the newest settled deliveries of `task_id` (50, plus 20 filtered); pending rows stay.
+    pub fn prune_deliveries(&mut self, task_id: &str) -> Result<(), ScheduleError> {
+        for (filtered, keep) in [
+            (false, WEBHOOK_DELIVERY_RETENTION),
+            (true, WEBHOOK_FILTERED_DELIVERY_RETENTION),
+        ] {
+            self.conn
+                .execute(
+                    "DELETE FROM webhook_deliveries
+                     WHERE task_id = ?1 AND outcome != 'pending' AND (outcome = 'filtered') = ?2
+                       AND id NOT IN (
+                         SELECT id FROM webhook_deliveries
+                         WHERE task_id = ?1 AND outcome != 'pending' AND (outcome = 'filtered') = ?2
+                         ORDER BY received_at_ms DESC, id DESC LIMIT ?3)",
+                    params![task_id, filtered, keep],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    /// One delivery of `task_id` with its stored request.
+    pub fn get_delivery(
+        &self,
+        task_id: &str,
+        id: &str,
+    ) -> Result<Option<WebhookDeliveryRecord>, ScheduleError> {
+        self.conn
+            .query_row(
+                "SELECT
+                    id, task_id, received_at_ms, method, content_type, body_bytes,
+                    outcome, signature_verified, pending_window, firing_accepted,
+                    missing_fields_json, error, request_query, request_headers_json,
+                    request_body, request_body_truncated, rendered_prompt
+                 FROM webhook_deliveries WHERE task_id = ?1 AND id = ?2",
+                params![task_id, id],
+                |r| {
+                    let mut record = row_to_delivery_raw(r);
+                    if let Ok(record) = record.as_mut() {
+                        let body: Option<String> = r.get(14)?;
+                        if let Some(body) = body {
+                            let headers: Option<String> = r.get(13)?;
+                            let truncated: Option<i64> = r.get(15)?;
+                            record.request = Some(WebhookRequestLog {
+                                query: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+                                headers: headers
+                                    .and_then(|h| serde_json::from_str(&h).ok())
+                                    .unwrap_or_default(),
+                                body,
+                                body_truncated: truncated.is_some_and(|t| t != 0),
+                                rendered_prompt: r.get(16)?,
+                            });
+                        }
+                    }
+                    Ok(record)
+                },
+            )
+            .optional()
+            .map_err(db_err)?
+            .transpose()
+    }
+
+    /// Replace a webhook task's URL token.
+    pub fn set_webhook_token(
+        &mut self,
+        id: &str,
+        token: &str,
+        now_ms: i64,
+    ) -> Result<bool, ScheduleError> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE scheduled_tasks SET webhook_token = ?2, updated_at_ms = ?3
+                 WHERE id = ?1 AND webhook_token IS NOT NULL",
+                params![id, token, now_ms],
+            )
+            .map_err(db_err)?;
+        if changed > 0 {
+            self.record_write();
+        }
+        Ok(changed > 0)
     }
 
     pub fn list_deliveries(
@@ -1345,6 +1607,7 @@ fn row_to_delivery_raw(row: &Row<'_>) -> Result<WebhookDeliveryRecord, ScheduleE
         firing_accepted: firing_accepted_i64.map(|v| v != 0),
         missing_fields,
         error,
+        request: None,
     })
 }
 

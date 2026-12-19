@@ -61,7 +61,7 @@ impl Membership {
         // a live invite must be answerable over a relay (reach.go)
         self.core.poke_reach();
         let reply = self.invite_reply(&inv, &relays)?;
-        Ok((reply, inv.id))
+        Ok((reply, inv.id.clone()))
     }
 
     /// `inviteReply`.

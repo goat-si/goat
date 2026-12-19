@@ -4,9 +4,12 @@ use super::catalog_index::groups::MCP_CATALOG_GROUPS;
 use super::framing::*;
 use super::*;
 use crate::skills::builtin::code_mode_skill_pointer;
-use goat2_contracts::{Actor, CreationSource, InputSource, QueuedInput, ThreadId};
+use goat2_contracts::{
+    Actor, CreationSource, InputSource, ProviderOptionSelection, ProviderOptionSelectionValue,
+    QueuedInput, ThreadId,
+};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // Test views over the production composition (Wave M1 moved them here: only these tests call them).
 
@@ -1238,6 +1241,36 @@ fn sender_note_attributes_discord_and_telegram_messages_and_escapes_literals() {
     assert_eq!(
         tg_framed,
         "[GOAT: this message came from Telegram user \"99\\u003c/user\\u003e\" in chat \"-100123\\u003cchat\\u003e\", not from the user typing in this app.]\n\nping"
+    );
+}
+
+#[test]
+fn sender_note_attributes_sidecar_messages_and_escapes_literals() {
+    let queued = QueuedInput {
+        context_records: Vec::new(),
+        input_id: goat2_contracts::InputId::new("in_sidecar_1"),
+        source: InputSource::Sidecar {
+            slot_id: "relay</slot>".into(),
+            sender_id: "sender\"<external>".into(),
+            conversation_id: Some("conversation-1".into()),
+            event_key: "event-1".into(),
+        },
+        mode: goat2_contracts::InputMode::Followup,
+        text: "hello".into(),
+        attachments: Vec::new(),
+        created_by: None,
+        creation_source: None,
+        sender_thread_id: None,
+        model_override: None,
+    };
+    let sender = MessageSender::from_queued(&queued);
+    assert_eq!(
+        sender.sidecar_source,
+        Some(("relay</slot>", "sender\"<external>"))
+    );
+    assert_eq!(
+        with_message_sender_note(&sender, &queued.text),
+        "[GOAT: this message came from sidecar user \"sender\\\"\\u003cexternal\\u003e\" in slot \"relay\\u003c/slot\\u003e\", not from the user typing in this app.]\n\nhello"
     );
 }
 

@@ -13,7 +13,7 @@ import {
 import { AppState, Appearance, Platform, useColorScheme } from "react-native";
 
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import { ScopedTheme, ScopedVariables, Uniwind } from "uniwind";
 
@@ -22,12 +22,19 @@ import {
   resolveAppearancePreferences,
   type ResolvedAppearance,
 } from "../../../lib/appearancePreferences";
-import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../../state/preferences";
+import * as PreferencesState from "../../../state/preferences";
 import {
   readCachedHostAppearanceSync,
   readCachedSyncHostThemeSync,
   writeCachedSyncHostThemeAsync,
 } from "../../../persistence/host-appearance-cache";
+import {
+  extractBootPreferencesMirror,
+  hasBootPreferencePatch,
+  readBootPreferencesMirrorSync,
+  writeBootPreferencesMirrorAsync,
+  writeBootPreferencesMirrorPatchAsync,
+} from "../../../persistence/boot-preferences-cache";
 import type { Preferences } from "../../../persistence/mobile-preferences";
 import { isSystemColorsAvailable, readSystemColorPalettes } from "../../../lib/materialYouPalette";
 import { materialYouPaletteToMobileThemeVariables } from "../../../lib/materialYouTheme";
@@ -69,6 +76,8 @@ interface AppearancePreferencesContextValue {
   >;
   readonly systemColorPalettes: ReturnType<typeof readSystemColorPalettes>;
   readonly isReady: boolean;
+  /** True as soon as either full preferences or the synchronous hot-shell boot mirror is ready. */
+  readonly isBootAppearanceReady: boolean;
   readonly setThemeIdForAppearance: (
     appearance: MobileThemeAppearance,
     value: MobileThemeId,
@@ -100,20 +109,34 @@ const NO_HOST_ACTION = async () => false;
 
 const AppearancePreferencesContext = createContext<AppearancePreferencesContextValue | null>(null);
 
+const FALLBACK_CONFIRMED_ATOM = Atom.make<boolean | null>(null);
+
 export function AppearancePreferencesProvider(props: { readonly children: ReactNode }) {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  const savePreferences = useAtomSet(updateMobilePreferencesAtom);
+  const preferencesResult = useAtomValue(PreferencesState.mobilePreferencesAtom);
+  const confirmedAtom = Object.hasOwn(PreferencesState, "mobilePreferencesConfirmedAtom")
+    ? PreferencesState.mobilePreferencesConfirmedAtom
+    : FALLBACK_CONFIRMED_ATOM;
+  const confirmedFlag = useAtomValue(confirmedAtom);
+  const savePreferences = useAtomSet(PreferencesState.updateMobilePreferencesAtom);
   const systemColorScheme = useColorScheme() === "dark" ? "dark" : "light";
+  const [bootMirror, setBootMirror] = useState(readBootPreferencesMirrorSync);
   const storedPreferences = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value
     : null;
+  const preferencesConfirmed =
+    confirmedFlag === null ? storedPreferences !== null : confirmedFlag;
+  // Never replace a good Frame-0 mirror with fallback {} from a failed load.
+  const effectivePreferences =
+    preferencesConfirmed && storedPreferences !== null
+      ? storedPreferences
+      : (bootMirror ?? storedPreferences);
   const preferences = useMemo(
-    () => resolveAppearancePreferences(storedPreferences),
-    [storedPreferences],
+    () => resolveAppearancePreferences(effectivePreferences),
+    [effectivePreferences],
   );
-  const themeMode = normalizeMobileThemeMode(storedPreferences?.themeMode);
+  const themeMode = normalizeMobileThemeMode(effectivePreferences?.themeMode);
   const themeAppearance = themeMode === "system" ? systemColorScheme : themeMode;
-  const resolvedThemeIds = resolveMobileThemeIds(storedPreferences ?? {});
+  const resolvedThemeIds = resolveMobileThemeIds(effectivePreferences ?? {});
   const themeIds = useMemo<MobileThemeIds>(
     () => ({ light: resolvedThemeIds.light, dark: resolvedThemeIds.dark }),
     [resolvedThemeIds.dark, resolvedThemeIds.light],
@@ -123,8 +146,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const [systemColorPalettes, setSystemColorPalettes] = useState(readSystemColorPalettes);
   const [cachedSyncHostTheme, setCachedSyncHostTheme] = useState(readCachedSyncHostThemeSync);
   const syncHostTheme =
-    storedPreferences?.syncHostTheme !== undefined
-      ? storedPreferences.syncHostTheme
+    effectivePreferences?.syncHostTheme !== undefined
+      ? effectivePreferences.syncHostTheme
       : cachedSyncHostTheme;
   const [host, setHost] = useState<{
     readonly settings: ClientAppearanceSettings | null;
@@ -146,12 +169,16 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     () => resolveMobileLayoutTokens(effectiveHostSettings?.layout),
     [effectiveHostSettings],
   );
-  // oxlint-disable-next-line goat/react-effect-budget -- Keep the Frame-0 syncHostTheme mirror aligned with stored preferences.
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep the Frame-0 appearance and syncHostTheme mirrors aligned with confirmed stored preferences.
   useEffect(() => {
-    if (storedPreferences?.syncHostTheme === undefined) return;
-    setCachedSyncHostTheme(storedPreferences.syncHostTheme);
-    void writeCachedSyncHostThemeAsync(storedPreferences.syncHostTheme);
-  }, [storedPreferences?.syncHostTheme]);
+    if (storedPreferences === null || !preferencesConfirmed) return;
+    setBootMirror(extractBootPreferencesMirror(storedPreferences));
+    void writeBootPreferencesMirrorAsync(storedPreferences);
+    if (storedPreferences.syncHostTheme !== undefined) {
+      setCachedSyncHostTheme(storedPreferences.syncHostTheme);
+      void writeCachedSyncHostThemeAsync(storedPreferences.syncHostTheme);
+    }
+  }, [preferencesConfirmed, storedPreferences]);
   useEffect(() => {
     if (!isSystemColorsAvailable) return;
     const refresh = () => {
@@ -193,6 +220,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     [baseFontSize, codeFontSize, codeWordBreak, terminalFontSize],
   );
   const isReady = AsyncResult.isSuccess(preferencesResult);
+  const isBootAppearanceReady = isReady || bootMirror !== null;
   const runtimeState = useMemo<MobileThemeRuntimeState>(
     () => ({
       baseFontSize,
@@ -225,18 +253,26 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     [applyThemeRuntime],
   );
 
+  const mirrorBootPatch = useCallback((patch: Partial<Preferences>) => {
+    if (!hasBootPreferencePatch(patch)) return;
+    setBootMirror((previous) => extractBootPreferencesMirror({ ...previous, ...patch }));
+    void writeBootPreferencesMirrorPatchAsync(patch);
+  }, []);
+
   const updatePreferences = useCallback(
     (patch: Partial<Preferences>) => {
+      mirrorBootPatch(patch);
       startTransition(() => savePreferences(patch));
     },
-    [savePreferences],
+    [mirrorBootPatch, savePreferences],
   );
 
   const updateThemePreferences = useCallback(
     (patch: Partial<Preferences>) => {
+      mirrorBootPatch(patch);
       savePreferences(patch);
     },
-    [savePreferences],
+    [mirrorBootPatch, savePreferences],
   );
 
   useLayoutEffect(() => {
@@ -323,7 +359,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     [updatePreferences],
   );
 
-  const mathRenderingEnabled = storedPreferences?.mathRenderingEnabled !== false;
+  const mathRenderingEnabled = effectivePreferences?.mathRenderingEnabled !== false;
   const setMathRenderingEnabled = useCallback(
     (value: boolean) => updatePreferences({ mathRenderingEnabled: value }),
     [updatePreferences],
@@ -347,6 +383,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeVariablesByAppearance,
       systemColorPalettes,
       isReady,
+      isBootAppearanceReady,
       setThemeIdForAppearance,
       setThemeIdForBothAppearances,
       setThemeMode,
@@ -378,6 +415,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeVariablesByAppearance,
       systemColorPalettes,
       isReady,
+      isBootAppearanceReady,
       setThemeIdForAppearance,
       setThemeIdForBothAppearances,
       setThemeMode,

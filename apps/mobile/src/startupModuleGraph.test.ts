@@ -386,6 +386,11 @@ const DEFERRED_WORKSPACE_AND_NAV_FILES = [
   "apps/mobile/src/features/settings/scheduled-task-editor-state.ts",
   "apps/mobile/src/features/connection/permissionUpdateNotice.ts",
   "apps/mobile/src/features/threads/ThreadArrangementHost.tsx",
+  "apps/mobile/src/native/ProjectChipIconImages.tsx",
+  "apps/mobile/src/features/voice-input/voiceGrant.ts",
+  "apps/mobile/src/features/voice-input/voiceEnvironment.ts",
+  "apps/mobile/src/features/voice-input/VoiceAvailabilityObserver.tsx",
+  "apps/mobile/src/lib/highlights.ts",
 ];
 const DEFERRED_IOS_ONLY_WORKSPACE_FILES = [
   "apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx",
@@ -393,13 +398,15 @@ const DEFERRED_IOS_ONLY_WORKSPACE_FILES = [
   "apps/mobile/src/features/threads/CustomSnoozeSheet.ios.tsx",
   "apps/mobile/src/lib/composerImages.ts",
   "apps/mobile/src/features/workspace/WorkspaceSidebarTabs.ios.tsx",
-  "apps/mobile/src/lib/highlights.ts",
   "apps/mobile/src/features/settings/SettingsMemoryEntryPoints.tsx",
+  "apps/mobile/src/native/voiceTranscription.ios.ts",
 ];
 const DEFERRED_ANDROID_ONLY_WORKSPACE_FILES = [
   "apps/mobile/src/features/workspace/BotsTabScreen.tsx",
+  "apps/mobile/src/native/voiceTranscription.ts",
 ];
 const DEFERRED_STARTUP_PACKAGES = [
+  "expo-audio",
   "expo-notifications",
   "expo-widgets",
   "expo-quick-actions",
@@ -411,8 +418,8 @@ const DEFERRED_IOS_STARTUP_PACKAGES = [
   ...DEFERRED_STARTUP_PACKAGES,
   "@expo/ui",
   "@legendapp/list",
+  "@react-native-ai/apple",
   "@react-native-menu/menu",
-  "expo-audio",
   "expo-video",
   "react-native-enriched-markdown",
   "@pierre/diffs",

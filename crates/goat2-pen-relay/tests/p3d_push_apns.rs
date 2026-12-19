@@ -155,10 +155,31 @@ async fn p3d_apns_public_api_inherent_deliver_keeps_go_error_texts() {
 fn p3d_apns_public_api_setup_errors_use_go_texts() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing.p8");
+    let missing_err = load_apns_key_file(&missing).unwrap_err().to_string();
+    #[cfg(unix)]
     assert_eq!(
-        load_apns_key_file(&missing).unwrap_err().to_string(),
+        missing_err,
         format!("open {}: no such file or directory", missing.display())
     );
+    #[cfg(not(unix))]
+    {
+        let os_err = std::fs::File::open(&missing).unwrap_err();
+        let raw = os_err.to_string();
+        let stripped = match (os_err.raw_os_error(), raw.rfind(" (os error ")) {
+            (Some(_), Some(i)) => &raw[..i],
+            _ => raw.as_str(),
+        };
+        let mut chars = stripped.chars();
+        let lowered: String = match chars.next() {
+            Some(first) => first.to_lowercase().chain(chars).collect(),
+            None => String::new(),
+        };
+        assert_eq!(
+            missing_err,
+            format!("open {}: {lowered}", missing.display())
+        );
+        assert!(!missing_err.contains("(os error "), "{missing_err}");
+    }
     let err = ApnsProvider::new(ApnsConfig {
         key_id: "KEY1234567".into(),
         team_id: "TEAM123456".into(),

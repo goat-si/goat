@@ -16,11 +16,13 @@
 use crate::contract::or_default;
 
 mod admission;
+mod dispatch;
 mod http;
 mod listen;
 mod server;
 mod socket;
 mod source;
+mod wiring;
 mod ws_io;
 
 pub use admission::{
@@ -28,9 +30,10 @@ pub use admission::{
     tunnel_subprotocols, valid_account_id,
 };
 pub use http::{decode_path, go_quote, query_get, query_pairs};
-pub use listen::{CapConn, CapListener};
+pub use listen::{CapAdmission, CapConn, CapListener};
 pub use server::{Relay, Wiring};
 pub use source::{addr_source_key, source_key};
+pub use wiring::{CoreMeterState, CoreRelayFactory};
 pub use ws_io::{READ_CHUNK, Read, WsConn, WsReader, close_payload, valid_wire_close_code};
 
 /// Whether a client's first binary message is a Noise handshake whose bytes 1..33 are an X25519 ephemeral the relay

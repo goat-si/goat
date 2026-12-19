@@ -864,3 +864,80 @@ async fn streamed_no_reply_placeholder_never_starts_slack_stream_and_diverged_pr
     wait_for(|| h.calls("slack/stream_stop").into_iter().next()).await;
     h.host.shutdown().await;
 }
+
+/// Verifier findings on #6384: a reply that opens with NO_REPLY and an echoed watchdog prompt
+/// before its answer opens the Slack stream with the answer only, and an echo with nothing after
+/// it (a GOAT wake after a space, or more than 16 KiB) never opens one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_leaked_turn_echo_never_reaches_a_slack_stream() {
+    let (h, rt, lease_seq) = connected(held()).await;
+    answer_with(&h, |method, _| match method {
+        "slack/stream_start" => Some(Ok(
+            json!({ "channelId": CHANNEL, "ts": "1700000901.000100", "expiresAtMs": 1 }),
+        )),
+        "slack/stream_append" | "slack/stream_stop" => Some(Ok(json!({ "ok": true }))),
+        _ => None,
+    });
+    let root = "1700000801.000100";
+    let thread = ask_bot(&h, &rt, lease_seq, "EvStreamEcho", root).await;
+
+    let silent = ItemId::new("item-echo-1");
+    let spaced = "NO_REPLY\n<USER_REQUEST> [GOAT watchdog: STALLED] internal</USER_REQUEST>";
+    for ch in spaced.chars() {
+        say(&h, &thread, &silent, &ch.to_string()).await;
+    }
+    say(
+        &h,
+        &thread,
+        &silent,
+        &format!(
+            "\n<USER_REQUEST>\n[GOAT watchdog: STALLED] {}",
+            "x".repeat(17 * 1024)
+        ),
+    )
+    .await;
+    // discipline-allow: test-fixed-sleep wait past Slack's 400ms COALESCE timer to prove no slack/stream_start fires while held
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    assert!(
+        h.calls("slack/stream_start").is_empty(),
+        "an echo must not start a Slack stream: {:?}",
+        h.calls("slack/stream_start")
+    );
+    h.host.stream_done(&thread, &silent);
+
+    let answered = ItemId::new("item-echo-2");
+    say(
+        &h,
+        &thread,
+        &answered,
+        "NO_REPLY\n<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n",
+    )
+    .await;
+    say(
+        &h,
+        &thread,
+        &answered,
+        "</USER_REQUEST>\nThe result is ready.",
+    )
+    .await;
+    let start = wait_for(|| h.calls("slack/stream_start").into_iter().next()).await;
+    assert_eq!(start["markdownText"], "The result is ready.");
+    complete(
+        &h,
+        &thread,
+        &answered,
+        "NO_REPLY\n<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST>\nThe result is ready.",
+    )
+    .await;
+    wait_for(|| h.calls("slack/stream_stop").into_iter().next()).await;
+    for call in h.calls("slack/stream_append") {
+        assert!(
+            !call["markdownText"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("watchdog"),
+            "{call:?}"
+        );
+    }
+    h.host.shutdown().await;
+}

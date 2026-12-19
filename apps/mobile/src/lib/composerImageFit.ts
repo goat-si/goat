@@ -4,15 +4,15 @@ import {
   fitImageAttachmentSize,
 } from "@goat2/client/image-attachment-size";
 import { IMAGE_DIMENSIONS_HEADER_BYTES, readImageDimensions } from "@goat2/client/image-dimensions";
-import { estimateBase64ByteSize } from "./base64";
 import { loadFileSystem, loadImageManipulator } from "../native/lazyNativeModules";
 
 const PHOTO_JPEG_QUALITY = 0.85;
 const MAX_BYTE_LIMIT_SHRINKS = 3;
+const IMAGE_HEADER_BASE64_CHARS = Math.ceil(IMAGE_DIMENSIONS_HEADER_BYTES / 3) * 4;
 
 /**
- * Deletes image manipulator output this app rendered and no longer reads, such as a render whose
- * bytes are already in a data URL. Never throws; data and content URIs are skipped.
+ * Deletes image manipulator output this app rendered and no longer reads, such as a render that was
+ * already persisted or refused. Never throws; data and content URIs are skipped.
  */
 export async function discardRenderedImages(
   uris: ReadonlyArray<string | null | undefined>,
@@ -50,11 +50,61 @@ function shrinkToByteLimit(
   return next.width < size.width || next.height < size.height ? next : null;
 }
 
+function decodeBase64HeaderBytes(base64: string): Uint8Array {
+  const header = atob(base64.slice(0, IMAGE_HEADER_BASE64_CHARS));
+  const bytes = new Uint8Array(header.length);
+  for (let index = 0; index < header.length; index += 1) bytes[index] = header.charCodeAt(index);
+  return bytes;
+}
+
+async function readImageHeaderBytes(uri: string): Promise<Uint8Array | null> {
+  if (uri.startsWith("data:")) {
+    const comma = uri.indexOf(",");
+    if (comma < 0) return null;
+    return decodeBase64HeaderBytes(uri.slice(comma + 1));
+  }
+  const { File, FileMode } = await loadFileSystem();
+  const file = new File(uri);
+  if (typeof file.open === "function") {
+    const reader = file.open(FileMode.ReadOnly);
+    if (reader === undefined || reader === null) return null;
+    try {
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (total < IMAGE_DIMENSIONS_HEADER_BYTES) {
+        const chunk = await reader.readBytes(IMAGE_DIMENSIONS_HEADER_BYTES - total);
+        if (chunk.byteLength === 0) break;
+        chunks.push(chunk);
+        total += chunk.byteLength;
+      }
+      if (total === 0) return null;
+      if (chunks.length === 1) return chunks[0]!;
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return merged;
+    } finally {
+      reader.close();
+    }
+  }
+  if (typeof file.bytes === "function") {
+    const bytes = await file.bytes();
+    return bytes.byteLength > IMAGE_DIMENSIONS_HEADER_BYTES
+      ? bytes.subarray(0, IMAGE_DIMENSIONS_HEADER_BYTES)
+      : bytes;
+  }
+  return null;
+}
+
 export async function renderPhoto(
   uri: string,
   format: "jpeg" | "png" = "jpeg",
-): Promise<{ base64: string; uri: string }> {
+): Promise<{ uri: string; sizeBytes: number }> {
   const { ImageManipulator, SaveFormat } = await loadImageManipulator();
+  const { File } = await loadFileSystem();
   let image = await ImageManipulator.manipulate(uri).renderAsync();
   try {
     let size = fitImageAttachmentSize(image);
@@ -67,19 +117,17 @@ export async function renderPhoto(
       const saved = await image.saveAsync({
         format: format === "png" ? SaveFormat.PNG : SaveFormat.JPEG,
         compress: PHOTO_JPEG_QUALITY,
-        base64: true,
+        base64: false,
       });
-      if (!saved.base64) {
+      const sizeBytes = new File(saved.uri).size;
+      if (sizeBytes === null || sizeBytes <= 0) {
+        await discardRenderedImages([saved.uri]);
         throw new Error("The rendered photo has no bytes.");
       }
       // PNG ignores compress, so a resampled PNG can encode larger than its original.
-      size =
-        shrinks < MAX_BYTE_LIMIT_SHRINKS
-          ? shrinkToByteLimit(image, estimateBase64ByteSize(saved.base64))
-          : null;
-      if (size === null) return { base64: saved.base64, uri: saved.uri };
+      size = shrinks < MAX_BYTE_LIMIT_SHRINKS ? shrinkToByteLimit(image, sizeBytes) : null;
+      if (size === null) return { uri: saved.uri, sizeBytes };
       try {
-        const { File } = await loadFileSystem();
         const discarded = new File(saved.uri);
         if (discarded.exists) discarded.delete();
       } catch (error) {
@@ -91,18 +139,20 @@ export async function renderPhoto(
   }
 }
 
-/** Returns null to keep original bytes if they fit, use another format, or native rendering fails. */
+/** Returns null to keep original file if it fits, uses another format, or native rendering fails. */
 export async function fitComposerImage(image: {
   readonly uri: string;
   readonly mimeType: string;
-  readonly base64: string;
-}): Promise<{ base64: string; uri: string } | null> {
+  readonly base64?: string;
+}): Promise<{ uri: string; sizeBytes: number } | null> {
   const mimeType = downscalableImageMimeType(image.mimeType);
   if (mimeType === null) return null;
   try {
-    const header = atob(image.base64.slice(0, Math.ceil(IMAGE_DIMENSIONS_HEADER_BYTES / 3) * 4));
-    const bytes = new Uint8Array(header.length);
-    for (let index = 0; index < header.length; index += 1) bytes[index] = header.charCodeAt(index);
+    const bytes =
+      image.base64 !== undefined
+        ? decodeBase64HeaderBytes(image.base64)
+        : await readImageHeaderBytes(image.uri);
+    if (bytes === null || bytes.byteLength === 0) return null;
     const dimensions = readImageDimensions(bytes);
     if (dimensions === null || fitImageAttachmentSize(dimensions) === null) return null;
     return await renderPhoto(image.uri, mimeType === "image/png" ? "png" : "jpeg");

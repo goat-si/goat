@@ -360,12 +360,15 @@ fn a_writer_that_panicked_under_the_thread_write_lock_does_not_block_later_write
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let store = Arc::new(store);
     let id = ThreadId::new("t");
+    // A second handle keeps the poisoned lock in the map (the last handle would remove it).
+    let kept = store.write_lock(&id);
     let lock = store.write_lock(&id);
     let poisoner = std::thread::spawn(move || {
         let _held = lock.lock().unwrap();
         panic!("writer panics while holding the thread write lock");
     });
     assert!(poisoner.join().is_err());
+    assert!(kept.is_poisoned());
     assert!(store.write_lock(&id).is_poisoned());
     // Before the fix this panicked with "write: PoisonError".
     store
@@ -402,4 +405,158 @@ fn a_writer_that_panicked_under_the_thread_write_lock_does_not_block_later_write
         )
         .unwrap();
     assert!(store.card(&id).is_some());
+}
+
+/// The write lock map holds only threads being written: an entry goes with its last writer,
+/// whether the thread was written by one writer or by many at once, or deleted.
+#[test]
+fn write_lock_entries_go_with_their_last_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let store = Arc::new(store);
+    let created = || -> ThreadCreated {
+        serde_json::from_value(serde_json::json!({
+            "kind": "user", "title": "t", "followUpMode": "steer",
+            "engine": {
+                "providerInstanceId": "codex",
+                "modelSelection": {"instanceId": "codex", "model": "m"},
+                "runtimeMode": "full-access", "cwd": "/tmp"
+            }
+        }))
+        .unwrap()
+    };
+    let input = |id: String| {
+        LogEvent::InputAccepted(InputAccepted {
+            context_records: Vec::new(),
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            input_id: id.clone().into(),
+            from: InputSource::User,
+            kind: None,
+            source: None,
+            request_hash: None,
+            mode: InputMode::Followup,
+            text: "x".into(),
+            attachments: vec![],
+            client_request_id: format!("k_{id}"),
+            starts_run: false,
+            model_override: None,
+        })
+    };
+    for n in 0..40 {
+        let id = ThreadId::new(format!("t{n}"));
+        store.create(&id, created()).unwrap();
+        store.append(&id, vec![input(format!("i{n}"))]).unwrap();
+        if n % 2 == 0 {
+            store.delete(&id).unwrap();
+        }
+    }
+    assert_eq!(
+        store.write_lock_entries(),
+        0,
+        "one entry per thread ever seen"
+    );
+
+    let shared = ThreadId::new("shared");
+    store.create(&shared, created()).unwrap();
+    let workers: Vec<_> = (0..6)
+        .map(|w| {
+            let (store, id) = (store.clone(), shared.clone());
+            std::thread::spawn(move || {
+                for i in 0..20 {
+                    store
+                        .append(&id, vec![input(format!("s_{w}_{i}"))])
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().unwrap();
+    }
+    assert_eq!(store.fold(&shared).unwrap().queued_inputs.len(), 120);
+    assert_eq!(store.write_lock_entries(), 0);
+
+    // A held lock keeps its entry, so a second writer meets the same lock.
+    let held = store.write_lock(&shared);
+    let again = store.write_lock(&shared);
+    assert!(Arc::ptr_eq(&held.lock, &again.lock));
+    drop(again);
+    assert_eq!(store.write_lock_entries(), 1);
+    drop(held);
+    assert_eq!(store.write_lock_entries(), 0);
+}
+
+/// The store's status counts (host status thread counts) equal a walk over its cards.
+#[test]
+fn lane_a_card_status_counts_equal_a_walk_over_its_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let created: ThreadCreated = serde_json::from_value(serde_json::json!({
+        "kind": "user", "title": "t", "followUpMode": "steer",
+        "engine": {
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "m"},
+            "runtimeMode": "full-access", "cwd": "/tmp"
+        }
+    }))
+    .unwrap();
+    for n in 0..3 {
+        store
+            .create(&ThreadId::new(format!("t{n}")), created.clone())
+            .unwrap();
+    }
+    store
+        .append(
+            &ThreadId::new("t1"),
+            vec![LogEvent::InputAccepted(InputAccepted {
+                context_records: Vec::new(),
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                input_id: "q".into(),
+                from: InputSource::User,
+                kind: None,
+                source: None,
+                request_hash: None,
+                mode: InputMode::Followup,
+                text: "x".into(),
+                attachments: vec![],
+                client_request_id: "k_q".into(),
+                starts_run: false,
+                model_override: None,
+            })],
+        )
+        .unwrap();
+    let kept = ThreadStore::card_status_counts(&store);
+    assert_eq!(kept, CardStatusCounts::of_cards(&store.cards()));
+    assert_eq!(kept.queued, 1);
+}
+
+/// Many writers of one thread finishing at once: the last of them always removes the entry
+/// (each handle is released under the map lock).
+#[test]
+fn concurrent_last_write_locks_never_leave_an_entry_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let store = Arc::new(store);
+    let id = ThreadId::new("contended");
+    for _ in 0..200 {
+        let start = Arc::new(std::sync::Barrier::new(4));
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let (store, id, start) = (store.clone(), id.clone(), start.clone());
+                std::thread::spawn(move || {
+                    let handle = store.write_lock(&id);
+                    start.wait();
+                    drop(handle);
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        assert_eq!(store.write_lock_entries(), 0);
+    }
 }

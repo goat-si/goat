@@ -194,7 +194,10 @@ describe("native sources", () => {
       .map((name) => readFileSync(here(dir + "/" + name), "utf8"))
       .join("\n");
   const swiftSource = () => read("./ios");
-  const kotlinSource = () => read("./android/src/main/java/expo/modules/goatthreadfeed");
+  const kotlinSource = () =>
+    read("./android/src/main/java/expo/modules/goatthreadfeed") +
+    "\n" +
+    read("../../../../native/android/libs/goat-thread-feed-core/src/main/java/si/goat/mobile/threadfeed");
 
   it("never reloads the whole list and keeps rows native", () => {
     const swift = swiftSource();
