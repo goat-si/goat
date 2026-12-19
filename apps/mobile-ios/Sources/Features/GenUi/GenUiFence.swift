@@ -38,29 +38,31 @@ enum GenUiFence {
     static func openingFence(_ line: String, counter: inout ScanCounter) -> OpeningFence? {
         let units = Array(line.utf16)
         var index = 0
-        while index < units.count, index < 3, units[index] == space { index += 1 }
+        while index < units.count, index < 3, units[index] == space { index += 1; counter.steps += 1 }
         guard index < units.count, units[index] == backtick || units[index] == tilde else { return nil }
         let char = units[index], start = index
-        while index < units.count, units[index] == char { index += 1 }
+        while index < units.count, units[index] == char { index += 1; counter.steps += 1 }
         guard index - start >= 3 else { return nil }
-        for unit in units[index...] where unit == carriageReturn || unit == lineFeed {
-            counter.steps += units.count
-            return nil
+        for unit in units[index...] {
+            counter.steps += 1
+            if unit == carriageReturn || unit == lineFeed { return nil }
         }
-        counter.steps += units.count
         return OpeningFence(char: char, length: index - start, info: String(decoding: units[index...], as: UTF16.self))
     }
 
     /// RN `isClosingFenceLine`: up to three spaces, at least `minLength` of the fence character, then only spaces or tabs.
     static func isClosingFence(_ line: String, char: UInt16, minLength: Int, counter: inout ScanCounter) -> Bool {
         let units = Array(line.utf16)
-        counter.steps += units.count
         var index = 0
-        while index < units.count, index < 3, units[index] == space { index += 1 }
+        while index < units.count, index < 3, units[index] == space { index += 1; counter.steps += 1 }
         let start = index
-        while index < units.count, units[index] == char { index += 1 }
+        while index < units.count, units[index] == char { index += 1; counter.steps += 1 }
         guard index - start >= minLength else { return false }
-        return units[index...].allSatisfy { $0 == space || $0 == tab }
+        for unit in units[index...] {
+            counter.steps += 1
+            if unit != space && unit != tab { return false }
+        }
+        return true
     }
 
     /// RN `parseLiveVisualFenceMeta(meta).title` (liveVisualFence.ts:17-23): the first `title=` (ASCII case-insensitive) at
@@ -120,6 +122,7 @@ enum GenUiFence {
         func line(at start: Int) -> (line: String, next: Int) {
             let newline = text.range(of: "\n", range: NSRange(location: start, length: text.length - start)).location
             let end = newline == NSNotFound ? text.length : newline
+            counter.steps += end - start + 1
             // RN strips one trailing \r (liveVisualBlocks.ts:146), by UTF-16 unit.
             let length = end > start && text.character(at: end - 1) == carriageReturn ? end - start - 1 : end - start
             let line = text.substring(with: NSRange(location: start, length: length))

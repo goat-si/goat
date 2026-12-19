@@ -268,7 +268,8 @@ enum GenUiJSON {
                 guard digits() > 0 else { throw failure("invalid number") }
             }
             let text = String(decoding: units[start..<index], as: UTF16.self)
-            if isInteger, let integer = Int64(text) { return .integer(integer) }
+            // serde_json reads -0 as a float negative zero, not the integer 0.
+            if isInteger, let integer = Int64(text), !(integer == 0 && units[start] == 0x2D) { return .integer(integer) }
             guard let double = Double(text), double.isFinite else { throw failure("number out of range") }
             return .number(double)
         }
