@@ -122,8 +122,9 @@ object SettingsSurface {
     /**
      * Selected targets are connected environments inside the scope, matching
      * connectedSettingsTargets. serverTargetCount counts selected V1 hosts
-     * (SettingsRouteScreen.tsx:301). goatBotHomeSupported also requires the
-     * selection-level legacyPrimarySelection flag to be false (availability.ts:168).
+     * (SettingsRouteScreen.tsx:301). goatBotHomeSupported looks at every connected computer, whatever the scope,
+     * like RN's home.supported (useMobileGoatBotHomeSettings.ts:27,39), and also requires the selection-level
+     * legacyPrimarySelection flag to be false (availability.ts:168).
      */
     fun resolve(
         environments: List<SettingsEnvironment>,
@@ -160,7 +161,7 @@ object SettingsSurface {
             serverTargetCount = serverTargets.size,
             goat2MemoryTargets = goat2Targets.filter { it.memoryReachable },
             v1MemoryTargets = serverTargets.filter { it.memoryReachable },
-            goatBotHomeSupported = selectedTargets.any { it.supportsHome } && !legacyPrimarySelection,
+            goatBotHomeSupported = environments.any { it.connected && it.supportsHome } && !legacyPrimarySelection,
         )
     }
 }

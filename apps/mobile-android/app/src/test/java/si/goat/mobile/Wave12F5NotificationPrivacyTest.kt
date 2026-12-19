@@ -264,6 +264,84 @@ class Wave12F5NotificationPrivacyTest {
         assertEquals(SettingsNotificationsCopy(), SettingsNotificationsCopy.ENGLISH)
     }
 
+    /** Pass-14 N15-303: the switch follows the app preference when it changes elsewhere (RN useAtomValue). */
+    @Test
+    fun theSwitchFollowsAPreferenceChangedElsewhere() = runTest(dispatcher) {
+        val client = si.goat.mobile.core.PreviewGoatCoreClient()
+        val vm = SettingsSuiteViewModel(Recording(), lockScreenStore = client.settingsLockScreenStore())
+        vm.load()
+        advanceUntilIdle()
+        assertTrue((vm.notificationsPage().control(SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN) as SettingsControl.Toggle).checked)
+        client.setNotificationPrivacy(NotificationPrivacyMode.FULL)
+        advanceUntilIdle()
+        assertFalse((vm.notificationsPage().control(SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN) as SettingsControl.Toggle).checked)
+    }
+
+    /** Pass-13 N14-203: the computer's delivery controls are disabled on a read-only pairing and while a save runs. */
+    @Test
+    fun deliveryControlsAreDisabledWhenTheComputerCannotBeWrittenOrASaveRuns() {
+        val deliveryIds = listOf(
+            SettingsControlIds.NOTIFICATIONS_QUIET,
+            SettingsControlIds.NOTIFICATIONS_ONLY_AWAY,
+            SettingsControlIds.NOTIFICATIONS_FINISHED,
+            SettingsControlIds.NOTIFICATIONS_GRACE,
+        )
+        fun enabled(control: SettingsControl?) = when (control) {
+            is SettingsControl.Toggle -> control.enabled
+            is SettingsControl.Choice -> control.enabled
+            else -> error("unexpected " + control)
+        }
+        val writable = SettingsSuiteFixtures.snapshot()
+        val loaded = si.goat.mobile.features.settingssuite.SettingsSuiteUiState(
+            loadState = si.goat.mobile.features.settingssuite.SettingsSuiteLoadState.Loaded(writable),
+        )
+        assertTrue(deliveryIds.all { enabled(loaded.page(SettingsRoute.NOTIFICATIONS)!!.control(it)) })
+        val saving = loaded.copy(activeMutations = 1).page(SettingsRoute.NOTIFICATIONS)!!
+        assertTrue(deliveryIds.none { enabled(saving.control(it)) })
+        val readOnly = loaded.copy(
+            loadState = si.goat.mobile.features.settingssuite.SettingsSuiteLoadState.Loaded(
+                writable.copy(notifications = writable.notifications.copy(canWriteNotifications = false, quietHoursEnabled = true)),
+            ),
+        ).page(SettingsRoute.NOTIFICATIONS)!!
+        assertTrue((deliveryIds + SettingsControlIds.NOTIFICATIONS_QUIET_PRESET + SettingsControlIds.NOTIFICATIONS_NEEDS_YOU).none { enabled(readOnly.control(it)) })
+    }
+
+    /** Pass-13 N14-204: no "Quiet window" subheader, and section titles are not repeated inside their cards. */
+    @Test
+    fun deliveryChoicesCarryNoRepeatedLabel() {
+        val snapshot = SettingsSuiteFixtures.snapshot().let { it.copy(notifications = it.notifications.copy(quietHoursEnabled = true)) }
+        val page = si.goat.mobile.features.settingssuite.SettingsSuiteUiState(
+            loadState = si.goat.mobile.features.settingssuite.SettingsSuiteLoadState.Loaded(snapshot),
+        ).page(SettingsRoute.NOTIFICATIONS)!!
+        for (id in listOf(SettingsControlIds.NOTIFICATIONS_QUIET_PRESET, SettingsControlIds.NOTIFICATIONS_FINISHED, SettingsControlIds.NOTIFICATIONS_GRACE)) {
+            assertEquals(id, "", (page.control(id) as SettingsControl.Choice).label)
+        }
+    }
+
+    /**
+     * Pass-13 N14-207: GOAT Bot, Channels and Connectors follow every paired computer's home support, whatever the
+     * Settings scope (RN SettingsRouteScreen.tsx:353-355 with useMobileGoatBotHomeSettings.ts:27,39).
+     */
+    @Test
+    fun goatBotHomeSupportIgnoresTheSettingsScope() {
+        val home = si.goat.mobile.features.settingssuite.SettingsEnvironment(
+            id = "env-home", label = "Home", kind = si.goat.mobile.features.settingssuite.SettingsEnvironmentKind.GOAT2,
+            connected = true, supportsHome = true,
+        )
+        val other = home.copy(id = "env-other", label = "Other", supportsHome = false)
+        val scoped = si.goat.mobile.features.settingssuite.SettingsSurface.resolve(
+            listOf(home, other),
+            si.goat.mobile.features.settingssuite.SettingsScope(selectedEnvironmentIds = setOf("env-other")),
+        )
+        assertTrue(scoped.goatBotHomeSupported)
+        val legacy = si.goat.mobile.features.settingssuite.SettingsSurface.resolve(
+            listOf(home, other),
+            si.goat.mobile.features.settingssuite.SettingsScope(),
+            legacyPrimarySelection = true,
+        )
+        assertFalse(legacy.goatBotHomeSupported)
+    }
+
     /** The twelve shared R13 keys with RN's text by locale (catalogs at 1d97969a768, phoneAlerts.ts generic copy), in Android's catalogs and the shared iOS catalog under one key set. */
     @Test
     fun theEightStringsAreInBothNativeCatalogsWithRnText() {
@@ -290,6 +368,7 @@ class Wave12F5NotificationPrivacyTest {
         val copy = SettingsNotificationsCopy.ENGLISH
         assertEquals(RN_STRINGS.getValue("notifications_lock_screen_hide_title").getValue("en"), copy.hideLockScreenContent)
         assertEquals(RN_STRINGS.getValue("notifications_agent_scope_update_host").getValue("en"), copy.agentScopeUpdateComputer)
+        assertEquals(RN_STRINGS.getValue("settings_host_setting_not_saved").getValue("en"), copy.hostSettingNotSaved)
     }
 
     private fun jsonString(text: String) = "\"" + text.replace("\"", "\\\"") + "\""
@@ -403,6 +482,13 @@ class Wave12F5NotificationPrivacyTest {
                 "en" to "Turn failed", "de" to "Durchlauf fehlgeschlagen", "es" to "El turno falló",
                 "fr" to "Le tour a échoué", "ja" to "ターンが失敗しました", "ko" to "작업이 실패했습니다",
                 "pt-BR" to "O turno falhou", "ru" to "Ход завершился ошибкой", "zh" to "任务失败",
+            ),
+            "settings_host_setting_not_saved" to mapOf(
+                "en" to "The computer did not save the setting.", "de" to "Der Computer hat die Einstellung nicht gespeichert.",
+                "es" to "La computadora no guardó el ajuste.", "fr" to "L’ordinateur n’a pas enregistré le paramètre.",
+                "ja" to "コンピュータが設定を保存しませんでした。", "ko" to "컴퓨터에 설정을 저장하지 못했어요.",
+                "pt-BR" to "O computador não salvou a configuração.", "ru" to "Компьютер не сохранил настройку.",
+                "zh" to "电脑未能保存该设置。",
             ),
         )
     }
