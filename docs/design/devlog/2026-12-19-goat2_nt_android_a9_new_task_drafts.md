@@ -192,6 +192,31 @@ Usage's `onNewThread` (`navigator.startNewTask(coreClient.newTaskCatalog.value)`
   pending drafts, and draft screen while sending.
 - NOT RUN: emulator or device run (none required for this headless gate), live host (M3-INT not linked).
 
+## Parity pass 13 and trunk merge (`52f957cf265`, #6701 + #6712 + `devCutoverDebug`)
+
+Merged `origin/goat2_native_android_trunk` at `52f957cf26597bea346e2e9304fe62de9785518a` (`2b19707e3fd`) and closed
+Android parity pass 13 findings on top of `fe633c45611`:
+
+| Row | Status | Red test commit | Fix commit | Notes |
+|---|---|---|---|---|
+| N14-102 Usage fleet `onNewThread` resolution | Closed | `UsageFleetNavigationTest` (verified red against old empty-draft fallback) | `2b19707e3fd`, `977c7fae8a7` | Resolved `UsageDestinations.kt` toward trunk (A13 #6688, keeping `selectDetail` for `onOpenThread`): primary `navigator.startNewTask(coreClient.newTaskCatalog.value)` (RN `UsageFleetSection.tsx:60,180` -> `AdaptiveWorkspaceLayout.tsx:504-567`), fallback `GoatRoute.NewTaskProject(defaultMachine = true)`, else `null`; zero empty `GoatThreadDraft()` path. `UsageFleetNavigationTest` asserts all 3 RN outcomes + fallback + hidden + no empty draft. |
+| N14-101 (P1) Stale model selection across project switch | Closed | `1fd14b76be4` (`NewTaskModelSwitchTest`, `NewTaskProjectSwitchNoModelRobolectricTest`; verified red on both assertions) | `dcd7e2344c4`, `cd9c039a3e0` | `resolveEffectiveSelection(projectRef)` resolves only against `NewTaskLoad.Loaded` models for the active project (`NewTaskSendGate.kt`, `NewTaskDraftController.kt`, `NewTaskDraftScreen.kt`, `NewTaskThreadSettingsScreen.kt`); `NoModelDraft` shows after failed load; `NewTaskDraftControllerTest` strengthened to assert `Failed` blocks send before testing unbound core refusal. |
+| N14-103 (P2) Remembered fleet machine on reopen | Deferred (follow-up) | — | — | Requires host `NewTaskCatalog` field for remembered execution machines and async open on mount (RN `initialDraftMachine.ts:8-31`); tracked as follow-up in PR #6562. |
+
+### Final gate on `cd9c039a3e0f849232058d0d1e6c85ba66b6b474`
+
+Command: `CI=true ./gradlew --no-daemon -Pkotlin.daemon.jvmargs=-Xmx6g :app:testDebugUnitTest :app:assemblePreviewDebug :app:testDevCutoverDebugUnitTest :app:assembleDevCutoverDebug :app:contactSheetPreviewDebug` (under `/tmp/goat2-gradle.lock`).
+
+- `:app:contactSheetPreviewDebug`: 50 tests, 0 failures, 0 errors, 0 skipped — `AdaptiveFoldBandRobolectricTest.foldBandAndComposerEditing` explicitly PASSED (3.649s).
+- `:app:testPreviewDebugUnitTest`: 1649 tests, 0 failures, 0 errors, 6 skipped (pre-existing `Wave12G`/`PullRequest*HeadlessRenderTest` skips outside A9).
+- `:app:testDevDebugUnitTest`: 1649 tests, 0 failures, 0 errors, 6 skipped.
+- `:app:testDevCutoverDebugUnitTest`: 1649 tests, 0 failures, 0 errors, 6 skipped.
+- `:app:testProductionDebugUnitTest`: 1649 tests, 0 failures, 0 errors, 6 skipped.
+- `:app:assemblePreviewDebug` & `:app:assembleDevCutoverDebug`: PASSED.
+- `node --experimental-strip-types scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`: 0 findings.
+- NOT RUN: emulator or device run (none required for this headless gate), live host (M3-INT not linked).
+
+
 
 
 
