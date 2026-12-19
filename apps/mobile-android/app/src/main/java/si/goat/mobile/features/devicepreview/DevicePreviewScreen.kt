@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -25,18 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FilterNone
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -44,9 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -88,35 +77,33 @@ fun DevicePreviewScreen(
     onClose: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onRetryLoad: () -> Unit = {},
+    isFocused: Boolean = true,
+    embedded: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val colors = GoatTheme.colors
 
-    DisposableEffect(lifecycleOwner, viewModel) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> {
-                    viewModel.setFocused(true)
-                    viewModel.setForeground(true)
-                }
-                Lifecycle.Event.ON_STOP -> {
-                    viewModel.setForeground(false)
-                    viewModel.setFocused(false)
-                }
-                else -> Unit
-            }
+    DisposableEffect(lifecycleOwner, viewModel, isFocused) {
+        fun syncLifecycle() {
+            val current = lifecycleOwner.lifecycle.currentState
+            viewModel.setForeground(current.isAtLeast(Lifecycle.State.STARTED))
+            viewModel.setFocused(isFocused && current.isAtLeast(Lifecycle.State.RESUMED))
         }
+        val observer = LifecycleEventObserver { _, _ -> syncLifecycle() }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            viewModel.setFocused(false)
-            viewModel.setForeground(false)
-        }
+        syncLifecycle()
         onDispose {
             viewModel.setFocused(false)
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
+
+    // RN DevicePreviewRouteScreen.tsx:135-145: toggle fullscreen controls on shake while focused & foreground.
+    DevicePreviewShakeEffect(
+        enabled = isFocused && state.isFocused && state.isForeground && !embedded,
+        onShake = viewModel::toggleControls,
+    )
 
     BackHandler(enabled = onClose != null || !state.controlsVisible) {
         if (!state.controlsVisible) viewModel.toggleControls() else onClose?.invoke()
@@ -137,6 +124,13 @@ fun DevicePreviewScreen(
             }
         }
         DevicePreviewControlsLayer(state = state, viewModel = viewModel, onClose = onClose)
+    }
+
+    if (state.showToolVersionsDialog) {
+        DeviceToolVersionsDialog(
+            report = state.toolVersionsReport,
+            onDismiss = viewModel::dismissToolVersions,
+        )
     }
 }
 
@@ -243,7 +237,7 @@ private fun DevicePreviewFloatingBar(
 }
 
 @Composable
-private fun DevicePreviewBarButton(
+internal fun DevicePreviewBarButton(
     icon: ImageVector,
     contentDescription: String,
     enabled: Boolean,
@@ -266,151 +260,6 @@ private fun DevicePreviewBarButton(
             )
         }
     }
-}
-
-@Composable
-private fun DeviceOptions(state: DevicePreviewUiState, viewModel: DevicePreviewViewModel) {
-    var expanded by remember { mutableStateOf(false) }
-    val colors = GoatTheme.colors
-    val capabilities = state.selected?.capabilities
-
-    Box {
-        DevicePreviewBarButton(
-            Icons.Rounded.MoreHoriz,
-            stringResource(R.string.w11f_device_options),
-            enabled = true,
-        ) { expanded = true }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            shape = RoundedCornerShape(GoatTokens.CardRadius),
-            containerColor = colors.card,
-            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        ) {
-            if (state.previews.size > 1) {
-                Text(
-                    text = stringResource(R.string.w11f_device_devices),
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.foregroundMuted,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
-                state.previews.forEach { preview ->
-                    DevicePickerMenuItem(
-                        preview = preview,
-                        selected = preview.key == state.selected?.key,
-                        onClick = {
-                            expanded = false
-                            viewModel.selectDevice(preview.key)
-                        },
-                    )
-                }
-                HorizontalDivider(color = colors.divider)
-            }
-            if (capabilities?.canBack == true) {
-                DeviceMenuItem(
-                    stringResource(R.string.w11f_device_back),
-                    Icons.AutoMirrored.Rounded.ArrowBack,
-                    state.canControl,
-                ) {
-                    expanded = false
-                    viewModel.pressButton(DeviceHardwareButton.BACK)
-                }
-            }
-            DeviceMenuItem(
-                stringResource(R.string.w11f_device_app_switcher),
-                Icons.Rounded.FilterNone,
-                state.canControl,
-            ) {
-                expanded = false
-                viewModel.pressButton(DeviceHardwareButton.APP_SWITCHER)
-            }
-            if (capabilities?.canRotate == true) {
-                DeviceMenuItem(
-                    stringResource(R.string.w11f_device_rotate),
-                    Icons.Rounded.RotateRight,
-                    state.canControl,
-                ) {
-                    expanded = false
-                    viewModel.pressButton(DeviceHardwareButton.ROTATE)
-                }
-            }
-            if (capabilities?.canShutdown == true) {
-                HorizontalDivider(color = colors.divider)
-                DeviceMenuItem(
-                    label = stringResource(
-                        if (state.shuttingDown) R.string.w11f_device_shutting_down else R.string.w11f_device_shut_down,
-                    ),
-                    icon = Icons.Rounded.PowerSettingsNew,
-                    enabled = !state.shuttingDown && !state.isViewOnly && state.blockReason == null,
-                ) {
-                    expanded = false
-                    viewModel.shutdown()
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DevicePickerMenuItem(preview: DevicePreview, selected: Boolean, onClick: () -> Unit) {
-    val colors = GoatTheme.colors
-    val displayName = preview.displayName.resolve()
-    DropdownMenuItem(
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = displayName,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (preview.description.isNotEmpty()) {
-                    Text(
-                        text = preview.description,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        },
-        trailingIcon = if (selected) {
-            { Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(BarIconSize)) }
-        } else {
-            null
-        },
-        onClick = onClick,
-        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget).semantics { contentDescription = displayName },
-    )
-}
-
-@Composable
-private fun DeviceMenuItem(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
-    val colors = GoatTheme.colors
-    val contentTint = if (enabled) colors.foreground else colors.foregroundTertiary
-    DropdownMenuItem(
-        text = {
-            Text(
-                text = label,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                color = contentTint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        leadingIcon = { Icon(icon, contentDescription = null, tint = contentTint, modifier = Modifier.size(BarIconSize)) },
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget).semantics { contentDescription = label },
-    )
 }
 
 @Composable

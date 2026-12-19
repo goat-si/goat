@@ -18,6 +18,10 @@
     <string name="w11f_device_shut_down">Apagar dispositivo</string>
     <string name="w11f_device_connecting">Conectando al dispositivo...</string>
     <string name="w11f_device_retry">Reintentar</string>
+    <string name="w11f_device_retry_host">Reintentar %1$s</string>
+    <string name="w11f_device_check_tool_versions">Comprobar versiones de herramientas del dispositivo</string>
+    <string name="w11f_device_tool_versions">Versiones de herramientas del dispositivo</string>
+    <string name="w11f_device_reload_stream">Recargar transmisión</string>
     <string name="w11f_remote_computer_use_active">Uso del equipo activo</string>
     <string name="w11f_remote_controlling_target">Controlando %1$s</string>
     <string name="w11f_remote_stopping_ellipsis">Deteniendo…</string>

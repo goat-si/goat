@@ -2387,6 +2387,10 @@ class Wave11FRemoteAndInteractiveTest {
             shutdowns += key
             shutdownError?.let { throw it }
         }
+
+        override suspend fun retryHost(hostId: String) = Unit
+
+        override suspend fun inspectDeviceTools() = Unit
     }
 
     private class FakeTranscriber : VoiceTranscriber {
@@ -2675,6 +2679,8 @@ class Wave11FDeviceStreamReviewTest {
         val vm = DevicePreviewViewModel(object : DevicePreviewClient {
             override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) = Unit
             override suspend fun shutdown(key: DevicePreviewKey) = Unit
+            override suspend fun retryHost(hostId: String) = Unit
+            override suspend fun inspectDeviceTools() = Unit
         }, "thread")
         val a = DevicePreview("host", "a", "thread", DevicePlatform.IOS, false)
         val b = DevicePreview("host", "b", "thread", DevicePlatform.IOS, false)
@@ -2690,6 +2696,8 @@ class Wave11FDeviceStreamReviewTest {
         val vm = DevicePreviewViewModel(object : DevicePreviewClient {
             override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) = Unit
             override suspend fun shutdown(key: DevicePreviewKey) = Unit
+            override suspend fun retryHost(hostId: String) = Unit
+            override suspend fun inspectDeviceTools() = Unit
         }, "thread")
         val device = DevicePreview("host", "a", "thread", DevicePlatform.IOS, false)
         vm.setDevices(listOf(device))
@@ -3384,6 +3392,9 @@ class Wave11FNavigatorRegistrationTest {
         val device = object : si.goat.mobile.features.devicepreview.DevicePreviewSource {
             override val devices = kotlinx.coroutines.flow.MutableStateFlow<List<DevicePreview>?>(null)
             override val loadError = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+            override val hostState = kotlinx.coroutines.flow.MutableStateFlow(
+                si.goat.mobile.features.devicepreview.DevicePreviewHostState(),
+            )
             override val client: DevicePreviewClient = Wave11FNavFakes.deviceClient
             override fun retryLoad() = Unit
             override fun connect(threadId: String, viewModel: DevicePreviewViewModel) = AutoCloseable {}
@@ -3407,5 +3418,7 @@ private object Wave11FNavFakes {
     val deviceClient = object : DevicePreviewClient {
         override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) = Unit
         override suspend fun shutdown(key: DevicePreviewKey) = Unit
+        override suspend fun retryHost(hostId: String) = Unit
+        override suspend fun inspectDeviceTools() = Unit
     }
 }

@@ -18,6 +18,10 @@
     <string name="w11f_device_shut_down">デバイスをシャットダウン</string>
     <string name="w11f_device_connecting">デバイスに接続しています...</string>
     <string name="w11f_device_retry">再試行</string>
+    <string name="w11f_device_retry_host">%1$sを再試行</string>
+    <string name="w11f_device_check_tool_versions">デバイスツールのバージョンを確認</string>
+    <string name="w11f_device_tool_versions">デバイスツールのバージョン</string>
+    <string name="w11f_device_reload_stream">ストリームを再読み込み</string>
     <string name="w11f_remote_computer_use_active">コンピューター操作が有効</string>
     <string name="w11f_remote_controlling_target">%1$s を操作中</string>
     <string name="w11f_remote_stopping_ellipsis">停止中…</string>

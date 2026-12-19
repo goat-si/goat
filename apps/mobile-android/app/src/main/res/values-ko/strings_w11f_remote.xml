@@ -18,6 +18,10 @@
     <string name="w11f_device_shut_down">기기 종료</string>
     <string name="w11f_device_connecting">기기에 연결하는 중...</string>
     <string name="w11f_device_retry">다시 시도</string>
+    <string name="w11f_device_retry_host">%1$s 다시 시도</string>
+    <string name="w11f_device_check_tool_versions">기기 도구 버전 확인</string>
+    <string name="w11f_device_tool_versions">기기 도구 버전</string>
+    <string name="w11f_device_reload_stream">스트림 다시 불러오기</string>
     <string name="w11f_remote_computer_use_active">컴퓨터 사용 활성</string>
     <string name="w11f_remote_controlling_target">%1$s 제어 중</string>
     <string name="w11f_remote_stopping_ellipsis">중지 중…</string>

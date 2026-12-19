@@ -18,6 +18,10 @@
     <string name="w11f_device_shut_down">关闭设备</string>
     <string name="w11f_device_connecting">正在连接到设备...</string>
     <string name="w11f_device_retry">重试</string>
+    <string name="w11f_device_retry_host">重试 %1$s</string>
+    <string name="w11f_device_check_tool_versions">检查设备工具版本</string>
+    <string name="w11f_device_tool_versions">设备工具版本</string>
+    <string name="w11f_device_reload_stream">重新加载画面流</string>
     <string name="w11f_remote_computer_use_active">计算机操控已激活</string>
     <string name="w11f_remote_controlling_target">正在控制 %1$s</string>
     <string name="w11f_remote_stopping_ellipsis">正在停止…</string>

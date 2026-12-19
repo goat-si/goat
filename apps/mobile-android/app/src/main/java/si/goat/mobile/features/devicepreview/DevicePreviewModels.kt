@@ -377,4 +377,8 @@ fun deviceLiveAccessMessage(access: DeviceLiveAccess): Wave11FText? = when (acce
 interface DevicePreviewClient {
     suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput)
     suspend fun shutdown(key: DevicePreviewKey)
+    /** Retries a failed device host (RN `deviceEnvironment.list` with `{ retryHostId }`). */
+    suspend fun retryHost(hostId: String)
+    /** Inspects host device tool versions without installing/starting (RN `deviceEnvironment.list` with `{ inspectOnly: true }`). */
+    suspend fun inspectDeviceTools()
 }
