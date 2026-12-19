@@ -3,7 +3,7 @@
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
-import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
+import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";

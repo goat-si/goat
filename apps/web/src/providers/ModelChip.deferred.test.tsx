@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
+import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { ProvidersProvider } from "./context.tsx";

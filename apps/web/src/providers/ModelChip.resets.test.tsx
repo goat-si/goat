@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
+import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";

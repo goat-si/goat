@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
+import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { BotChat } from "../app/BotChat.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
