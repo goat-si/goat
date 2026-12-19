@@ -155,7 +155,11 @@ class InboxQueueViewModel(
         if (live.kind != InboxQueueKind.QUESTION || !enabled(live) || live.responseCapability == InboxResponseCapability.NOT_RESUMABLE) return
         val answers = answers(live) ?: return
         perform(live.id) {
-            val result = client.answerInboxQuestions(live.id, requireNotNull(live.requestId), answers)
+            val latest = current(live)
+            val result = if (latest == null || !latest.canOperate || latest.paused || latest.responding ||
+                latest.responseCapability == InboxResponseCapability.NOT_RESUMABLE || latest.questions != live.questions) {
+                CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
+            } else client.answerInboxQuestions(latest.id, requireNotNull(latest.requestId), answers)
             if (result == CoreActionResult.Accepted) state.update { it.copy(drafts = it.drafts - draftKey(live)) }
             result
         }

@@ -37,7 +37,7 @@ An XML/key/format-argument check covers the matching keys in each catalog.
 The standalone Robolectric run of the pre-change screen failed on the missing
 Focus position, absent question options, and absent approval button. The
 preview's blank-answer check and a changed-options-at-commit regression also
-failed before their fixes; the standalone Kotlin/JUnit follow-up passed 22
+failed before their fixes; the standalone Kotlin/JUnit follow-up passed 23
 queue, action, preview and localization tests. The standalone Kotlin UI compilation uses a generated
 resource-symbol stub and does not replace Android resource compilation.
 
@@ -72,6 +72,9 @@ Question drafts are keyed by machine, thread, request and item, pruned when the
 queue drops them, and cleared only after an accepted answer. Regressions for
 replacement requests inheriting answers and accepted drafts remaining in memory
 failed before the fix; a rejected answer retains its draft and error.
+The same machine/thread/request and capability checks run again at question
+dispatch; a regression that moved a question to another machine failed before
+that check and passed afterwards.
 
 NOT RUN: the three flavor unit-test tasks, contact-sheet gate, preview assemble,
 changed-files discipline check, and Part 2 screenshot inspection remain pending.

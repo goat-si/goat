@@ -86,6 +86,17 @@ class InboxQueueActionsTest {
         assertEquals("Could not send answer.", actions.actions.value.errors["q"])
     }
 
+    @Test fun questionCannotMoveMachinesBeforeSubmissionDispatch() = runTest {
+        val client = Client(listOf(question))
+        val actions = InboxQueueViewModel(client, backgroundScope)
+        actions.select(question, question.questions[0], "value-a")
+        actions.select(question, question.questions[1], "B")
+        actions.submit(question)
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(question.copy(machineId = "other")))
+        runCurrent()
+        assertTrue(client.answers.isEmpty())
+    }
+
     @Test fun multiselectAndOptionalAnswersPreserveProviderValues() = runTest {
         val multi = InboxQuestion("multi", "Choose", listOf(InboxQuestionOption("First", "one"),
             InboxQuestionOption("Second", "two")), multiSelect = true, allowCustomAnswer = false)
