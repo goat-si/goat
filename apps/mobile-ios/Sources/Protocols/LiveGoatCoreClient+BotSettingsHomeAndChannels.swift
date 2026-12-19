@@ -281,7 +281,9 @@ extension LiveGoatCoreClient {
     /// RN pickMobileGoatBotEnvironment (goatBotHomeMode.ts:117-137): on hosts without Home claims the saved bot's
     /// computer, else the computer picked by hand, owns GOAT Bot even while it is offline. Nothing moves to another
     /// machine by itself: an offline choice shows as offline (Channels fail closed on it) and a choice that is not
-    /// paired here resolves to no computer, as RN's lookup returns null. [supported] keeps the Pool Home picker.
+    /// paired here resolves to no computer, as RN's lookup returns null. [supported] is the Pool case: its picker stays,
+    /// and with no Pool primary set no computer is the current Home or the Proactive target; only Channels follow the
+    /// device choice.
     private func deviceChosenHomeState(
         _ chosen: String,
         supported: Bool,
@@ -294,10 +296,10 @@ extension LiveGoatCoreClient {
             supported: supported,
             hasClaimCapableHost: false,
             resolutionKnown: true,
-            homeID: matched,
+            homeID: supported ? nil : matched,
             channelsTargetID: matched,
             channelsTargetHostStatusReceived: matched.flatMap { snapshotsByEnv[$0]?.hostStatusReceived } ?? false,
-            proactiveEnvironmentID: matched,
+            proactiveEnvironmentID: supported ? nil : matched,
             targets: targets
         )
     }
