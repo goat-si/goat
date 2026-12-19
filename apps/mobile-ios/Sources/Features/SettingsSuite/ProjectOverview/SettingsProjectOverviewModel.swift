@@ -43,6 +43,8 @@ public final class SettingsProjectOverviewModel {
 
     @ObservationIgnored private var queuedAlerts: [SettingsProjectOverviewAlert] = []
     @ObservationIgnored private var lastScopeIdentity: String = ""
+    @ObservationIgnored private var requestGeneration: UInt64 = 0
+    @ObservationIgnored private var activeRefreshGeneration: UInt64?
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -172,8 +174,13 @@ public final class SettingsProjectOverviewModel {
         isPageFocused = focused
     }
 
-    /// Mirrors RN's `key={`${selectedProjectKey}:${members.map(m => m.id).join(",")}`}` remount behavior.
-    public func syncScopeIdentity() {
+    private func nextRequestGeneration() -> UInt64 {
+        requestGeneration &+= 1
+        return requestGeneration
+    }
+
+    private func applySnapshot(_ next: SettingsProjectOverviewSnapshot) {
+        snapshot = next
         let current = scopeIdentity
         if current != lastScopeIdentity {
             if !lastScopeIdentity.isEmpty {
@@ -183,21 +190,57 @@ public final class SettingsProjectOverviewModel {
         }
     }
 
+    private func reloadSnapshotIfCurrent(generation: UInt64, loadActions: Bool = false) async {
+        guard requestGeneration == generation else { return }
+        guard let refreshed = try? await client.loadProjectOverviewSnapshot(),
+              requestGeneration == generation else { return }
+        applySnapshot(refreshed)
+        if loadActions {
+            await loadActionsFilesForSelectedMembers(expectedGeneration: generation)
+        }
+    }
+
+    /// Mirrors RN's `key={`${selectedProjectKey}:${members.map(m => m.id).join(",")}`}` remount behavior.
+    public func syncScopeIdentity() {
+        let current = scopeIdentity
+        if current != lastScopeIdentity {
+            if !lastScopeIdentity.isEmpty {
+                draftNamesByScope.removeValue(forKey: lastScopeIdentity)
+            }
+            lastScopeIdentity = current
+            _ = nextRequestGeneration()
+        }
+    }
+
     public func refresh() async {
+        let generation = nextRequestGeneration()
+        activeRefreshGeneration = generation
         isLoading = true
         loadError = nil
+        defer {
+            if activeRefreshGeneration == generation {
+                isLoading = false
+                activeRefreshGeneration = nil
+            }
+        }
         do {
-            snapshot = try await client.loadProjectOverviewSnapshot()
-            syncScopeIdentity()
-            await loadActionsFilesForSelectedMembers()
+            let loaded = try await client.loadProjectOverviewSnapshot()
+            guard requestGeneration == generation else { return }
+            applySnapshot(loaded)
+            await loadActionsFilesForSelectedMembers(expectedGeneration: generation)
         } catch {
+            guard requestGeneration == generation else { return }
             loadError = Self.visibleError(error)
         }
-        isLoading = false
     }
 
     public func loadActionsFilesForSelectedMembers() async {
+        await loadActionsFilesForSelectedMembers(expectedGeneration: requestGeneration)
+    }
+
+    private func loadActionsFilesForSelectedMembers(expectedGeneration: UInt64) async {
         for member in selectedMembers {
+            guard requestGeneration == expectedGeneration else { return }
             guard let env = environment(for: member.environmentID) else { continue }
             let config = resolveProjectScriptConfiguration(environment: env, member: member)
             guard config.source == .unconfigured else { continue }
@@ -211,8 +254,10 @@ public final class SettingsProjectOverviewModel {
                     environmentID: member.environmentID,
                     workspaceRoot: member.workspaceRoot
                 )
+                guard requestGeneration == expectedGeneration else { return }
                 actionsFilesByMemberID[member.id] = result
             } catch {
+                guard requestGeneration == expectedGeneration else { return }
                 actionsFilesByMemberID[member.id] = SettingsProjectFileResult(status: .unreadable)
             }
         }
@@ -228,6 +273,7 @@ public final class SettingsProjectOverviewModel {
         guard !savingNameScopes.contains(saveScope), !trimmed.isEmpty, trimmed != displayName else { return }
         let targets = selectedMembers
         guard !targets.isEmpty else { return }
+        let generation = nextRequestGeneration()
         savingNameScopes.insert(saveScope)
         let update = SettingsProjectOverviewMemberUpdate(title: trimmed)
         let client = self.client
@@ -259,10 +305,7 @@ public final class SettingsProjectOverviewModel {
         } else if draftNamesByScope[saveScope] == submittedDraft {
             draftNamesByScope.removeValue(forKey: saveScope)
         }
-        if let refreshed = try? await self.client.loadProjectOverviewSnapshot() {
-            snapshot = refreshed
-            lastScopeIdentity = scopeIdentity
-        }
+        await reloadSnapshotIfCurrent(generation: generation)
     }
 
     public func setPinned(_ pinned: Bool) async {
@@ -276,6 +319,7 @@ public final class SettingsProjectOverviewModel {
     /// RN `organize` (SettingsProjectOverviewRouteScreen.tsx:197-224): all group members sequentially, stopping on first failure.
     private func organize(_ update: SettingsProjectOverviewMemberUpdate) async {
         guard !isOrganizing, let group = selectedGroup, canOrganize, !isOrganizeOffline else { return }
+        let generation = nextRequestGeneration()
         isOrganizing = true
         defer { isOrganizing = false }
         for member in group.members {
@@ -300,10 +344,7 @@ public final class SettingsProjectOverviewModel {
                 break
             }
         }
-        if let refreshed = try? await client.loadProjectOverviewSnapshot() {
-            snapshot = refreshed
-            lastScopeIdentity = scopeIdentity
-        }
+        await reloadSnapshotIfCurrent(generation: generation)
     }
 
     // MARK: - Removal Lifecycle (RN SettingsProjectOverviewRouteScreen.tsx:60-87,228-308)
@@ -375,6 +416,7 @@ public final class SettingsProjectOverviewModel {
         defer { finishRemoval() }
 
         guard checkRemovalAccess(confirmation.members) else { return }
+        let generation = nextRequestGeneration()
         for member in confirmation.members {
             guard checkRemovalAccess([member]) else { return }
             do {
@@ -397,10 +439,7 @@ public final class SettingsProjectOverviewModel {
             )
         }
 
-        if let refreshed = try? await client.loadProjectOverviewSnapshot() {
-            snapshot = refreshed
-            lastScopeIdentity = scopeIdentity
-        }
+        await reloadSnapshotIfCurrent(generation: generation)
         if confirmation.targetKind == .project {
             finishProjectRemoval(projectKey: confirmation.projectKey)
         }
@@ -514,6 +553,7 @@ public final class SettingsProjectOverviewModel {
               let env = selectedEnvironments.first(where: { $0.id == member.environmentID }),
               env.supportsProjectSettingsOverrides,
               env.canWriteSettings else { return }
+        let generation = nextRequestGeneration()
         savingActionsMemberIDs.insert(member.id)
         actionsErrorByMemberID[member.id] = nil
         defer { savingActionsMemberIDs.remove(member.id) }
@@ -523,10 +563,7 @@ public final class SettingsProjectOverviewModel {
                 projectID: member.projectID,
                 change: change
             )
-            if let refreshed = try? await client.loadProjectOverviewSnapshot() {
-                snapshot = refreshed
-                await loadActionsFilesForSelectedMembers()
-            }
+            await reloadSnapshotIfCurrent(generation: generation, loadActions: true)
         } catch {
             actionsErrorByMemberID[member.id] = Self.visibleError(error)
         }
