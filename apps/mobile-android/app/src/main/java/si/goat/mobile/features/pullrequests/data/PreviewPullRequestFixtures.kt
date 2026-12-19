@@ -1,35 +1,31 @@
 package si.goat.mobile.features.pullrequests.data
 
+import si.goat.mobile.core.HostConnectionSummary
+
 /**
  * Demo data for Preview builds and tests only (PreviewGoatCoreClient). Never used by the live or unbound clients.
  */
 internal object PreviewPullRequestFixtures {
-    const val OFFICE = "env-office"
-    const val LAPTOP = "env-laptop"
+    /** The Preview workspace's Mac Studio (PreviewFixtures.initialHosts), where the demo PRs live. */
+    const val OFFICE = "host-mac-lan"
     const val VIEWER = "jun"
 
-    val environments = listOf(
+    /**
+     * The PR view of the Preview workspace's machines: same ids, online exactly when the workspace says so, so a
+     * thread's machine (ThreadSummary.environmentId) is the machine its PR calls go to.
+     */
+    fun environmentsFor(hosts: List<HostConnectionSummary>): List<PullRequestEnvironment> = hosts.map { host ->
         PullRequestEnvironment(
-            id = OFFICE,
-            name = "Mac Studio (Office)",
-            connected = true,
+            id = host.id,
+            name = host.name,
+            connected = host.isOnline && !host.authExpired,
             canWriteSourceControl = true,
             canOperate = true,
             canWatch = true,
             linksThreads = true,
             reviewGuidesEnabled = true,
-        ),
-        PullRequestEnvironment(
-            id = LAPTOP,
-            name = "MacBook Pro",
-            connected = false,
-            canWriteSourceControl = true,
-            canOperate = true,
-            canWatch = true,
-            linksThreads = true,
-            reviewGuidesEnabled = false,
-        ),
-    )
+        )
+    }
 
     private val jun = PullRequestActor("jun", "Jun Park")
     private val mina = PullRequestActor("mina", "Mina Choi")

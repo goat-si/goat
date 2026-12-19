@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.detail
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -27,7 +28,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.MainActivity
 import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.PullRequestStack
 import si.goat.mobile.features.pullrequests.data.PullRequestState
 import si.goat.mobile.features.pullrequests.data.PullRequestTarget
@@ -52,7 +52,7 @@ class PullRequestDetailHeadlessRenderTest {
         withStack: Boolean = false,
         withCloseConfirm: Boolean = false,
     ): PullRequestDetailUiState = runBlocking {
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val envs = (client.loadPullRequestEnvironments() as CoreValueResult.Success).value
         val env = envs.firstOrNull { it.id == target.environmentId }
         val detailResult = client.loadPullRequestDetail(target.ref)
@@ -105,7 +105,6 @@ class PullRequestDetailHeadlessRenderTest {
             canDrawEdit = true,
             canDrawReviewers = true,
             canDrawLabels = true,
-            canDrawFiles = true,
             canDrawThread = true,
             canDrawLayer = { true },
             onBack = {},
@@ -117,7 +116,6 @@ class PullRequestDetailHeadlessRenderTest {
             onOpenLayer = {},
             onOpenReviewers = {},
             onOpenLabels = {},
-            onOpenFiles = {},
             onOpenReview = {},
             onSelectAgentEvent = {},
             onApproveWorkflows = {},
@@ -132,17 +130,17 @@ class PullRequestDetailHeadlessRenderTest {
             onConfirmDialog = {},
             onDismissConfirmDialog = {},
             onDismissAlert = {},
-            activityTabContent = { _, _ -> },
-            guideTabContent = { _, _ -> },
+            activityTabContent = { _, _, _ -> },
+            guideTabContent = { _, _, _ -> },
         )
     }
 
     private fun states(): List<Pair<String, PullRequestDetailUiState>> {
-        val openTarget = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-        val conflictTarget = PullRequestTarget("env-office", "proj-pen", "goat-si/pen", 812)
-        val draftTarget = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6541)
-        val mergedTarget = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6520)
-        val offlineTarget = PullRequestTarget("env-laptop", "proj-goat", "goat-si/goat", 6537)
+        val openTarget = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+        val conflictTarget = PullRequestTarget("host-mac-lan", "proj-pen", "goat-si/pen", 812)
+        val draftTarget = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6541)
+        val mergedTarget = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6520)
+        val offlineTarget = PullRequestTarget("host-cc03-ts", "proj-goat", "goat-si/goat", 6537)
         return listOf(
             "overview-open" to loadPreviewState(openTarget),
             "overview-stack" to loadPreviewState(openTarget, withStack = true),
