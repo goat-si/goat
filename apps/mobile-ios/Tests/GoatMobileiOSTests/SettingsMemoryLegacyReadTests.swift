@@ -4,6 +4,15 @@ import Testing
 
 @Suite("Settings Memory legacy read")
 struct SettingsMemoryLegacyReadTests {
+    @Test func missingBindingFails() async {
+        let client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient()
+        do {
+            _ = try await client.readLegacyMemory(environmentID: "e", input: .init(memorySpaceId: "s", memoryId: "m"))
+            Issue.record("Expected missing binding")
+        } catch let error as GoatCoreError {
+            #expect(error == .coreBindingNotAttached(operation: "readLegacyMemory"))
+        } catch { Issue.record("Unexpected error: \(error)") }
+    }
     @Test func rejectsForgottenItemsThatContainBodies() {
         let json = #"{"memorySpaceId":"s","memoryId":"m","pendingSync":false,"localAvailability":{"exposure":"forgotten","reasons":[],"deferred":[],"cleanupPending":false},"status":"forgotten","payload":{"text":"must not survive","evidence":[],"derivedFromMemoryRevisions":[]},"tombstone":{"memorySpaceId":"s","memoryId":"m","deleteOperationId":"o","deletingEnvironmentId":"e","deletedAtUtc":"2000-01-01T00:00:00Z","suppressedSourceKeys":[],"suppressedContent":[],"sourceExclusions":[]}}"#
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreLegacyMemoryItem.self, from: Data(json.utf8)) }
