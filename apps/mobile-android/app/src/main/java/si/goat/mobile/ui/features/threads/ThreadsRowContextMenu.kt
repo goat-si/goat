@@ -11,7 +11,6 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -20,6 +19,7 @@ import androidx.compose.material.icons.outlined.Drafts
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Timer
@@ -56,7 +56,7 @@ internal fun ThreadRowActionIcon.toImageVector(): ImageVector = when (this) {
     ThreadRowActionIcon.MOVE_UP -> Icons.Outlined.ArrowUpward
     ThreadRowActionIcon.MOVE_DOWN -> Icons.Outlined.ArrowDownward
     ThreadRowActionIcon.RENAME -> Icons.Outlined.Edit
-    ThreadRowActionIcon.REGENERATE -> Icons.Outlined.AutoAwesome
+    ThreadRowActionIcon.REGENERATE -> Icons.Outlined.Refresh
     ThreadRowActionIcon.TURN_INTO_PROJECT -> Icons.Outlined.CreateNewFolder
     ThreadRowActionIcon.AUTO_SETTLE -> Icons.Outlined.Timer
     ThreadRowActionIcon.DELETE -> Icons.Outlined.DeleteOutline
