@@ -98,6 +98,15 @@ public protocol SettingsThreadHostSettingsServing: AnyObject {
     func load() async -> SettingsThreadHostSnapshot?
     func update(_ snapshot: SettingsThreadHostSnapshot) async
     func applyAutoSettleDefaults() async
+    /// The computers that refused the last write, one "label: reason" line each; nil when every write landed.
+    var lastWriteFailure: String? { get }
+    /// Identifies the computers the service reads now; a change means the page should read again.
+    var targetKey: String { get }
+}
+
+public extension SettingsThreadHostSettingsServing {
+    var lastWriteFailure: String? { nil }
+    var targetKey: String { "" }
 }
 
 public enum SettingsMicrophonePermission: String, Equatable, Sendable {
