@@ -20,6 +20,7 @@ import si.goat.mobile.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,6 +44,9 @@ import si.goat.mobile.ui.components.GoatFaceChoice
 import si.goat.mobile.ui.components.GoatRosterTextInput
 import si.goat.mobile.core.FleetMachine
 import si.goat.mobile.core.FleetStatus
+import si.goat.mobile.core.BotRosterEntry
+import si.goat.mobile.core.BotCreationProfile
+import si.goat.mobile.core.GoatBotRosterClient
 
 /** RN features/goat-bot/MobileBotProfileSheet.tsx:210-292, 323-436, 576-607. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -50,61 +54,81 @@ import si.goat.mobile.core.FleetStatus
 internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boolean, error: String?,
     onClose: () -> Unit, onCreate: (String, String, String) -> Unit,
     machines: List<FleetMachine> = emptyList(), onSelectMachine: (String) -> Unit = {},
-    canSubmit: Boolean = true, unavailableReason: String? = null) {
+    canSubmit: Boolean = true, unavailableReason: String? = null,
+    service: GoatBotRosterClient? = null, environmentId: String? = null, mainName: String = "GOAT Bot",
+    onCreateProfile: ((BotCreationProfile) -> Unit)? = null) {
     var name by remember { mutableStateOf(initialName) }
     var purpose by remember { mutableStateOf("") }
     var avatar by remember { mutableStateOf("squircle") }
+    var color by remember(environmentId) { mutableStateOf<String?>(null) }
+    var imageUrl by remember(environmentId) { mutableStateOf<String?>(null) }
+    var modelId by remember(environmentId) { mutableStateOf<String?>(null) }
+    var avatarTab by remember(environmentId) { mutableStateOf("face") }
+    var profileBusy by remember(environmentId) { mutableStateOf(false) }
+    val effectiveBusy = busy || profileBusy
     var more by remember { mutableStateOf(false) }
     var choosingMachine by remember { mutableStateOf(false) }
     var nameChecked by remember { mutableStateOf(false) }
     var nameTyped by remember { mutableStateOf(false) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val nameLabel = stringResource(R.string.bot_roster_name)
-    ModalBottomSheet(onDismissRequest = { if (!busy) onClose() }, sheetState = sheet, containerColor = GoatTheme.colors.screen) {
+    ModalBottomSheet(onDismissRequest = { if (!effectiveBusy) onClose() }, sheetState = sheet, containerColor = GoatTheme.colors.screen) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(R.string.bot_roster_cancel)) }
+                TextButton(onClick = onClose, enabled = !effectiveBusy) { Text(stringResource(R.string.bot_roster_cancel)) }
                 Text(stringResource(R.string.bot_roster_new), Modifier.padding(top = 12.dp).semantics { heading() }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = { if (!busy && canSubmit) { if (name.isBlank()) nameChecked = true else onCreate(name.trim(), purpose, avatar) } }, enabled = !busy && canSubmit,
+                TextButton(onClick = { if (!effectiveBusy && canSubmit) { if (name.isBlank()) nameChecked = true else if (onCreateProfile != null) onCreateProfile(BotCreationProfile(name.trim(), purpose, avatar, color, imageUrl, modelId)) else onCreate(name.trim(), purpose, avatar) } }, enabled = !effectiveBusy && canSubmit,
                     modifier = Modifier.semantics { if (!canSubmit && unavailableReason != null) stateDescription = unavailableReason }) { Text(if (busy) stringResource(R.string.bot_roster_creating) else stringResource(R.string.bot_roster_create)) }
             }
-            if (!busy && !canSubmit && unavailableReason != null) Text(unavailableReason, modifier = Modifier.clearAndSetSemantics { }, color = GoatTheme.colors.foregroundMuted)
+            if (!effectiveBusy && !canSubmit && unavailableReason != null) Text(unavailableReason, modifier = Modifier.clearAndSetSemantics { }, color = GoatTheme.colors.foregroundMuted)
             if (error != null) Text(error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive }, color = GoatTheme.colors.danger)
             Text(stringResource(R.string.bot_roster_intro), color = GoatTheme.colors.foregroundMuted)
             val available = machines.filter { it.status == FleetStatus.ONLINE }
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(stringResource(R.string.bot_roster_runs_on), color = GoatTheme.colors.foregroundMuted)
-                TextButton(onClick = { choosingMachine = !choosingMachine }, enabled = available.size > 1 && !busy) { Text(machineName) }
+                TextButton(onClick = { choosingMachine = !choosingMachine }, enabled = available.size > 1 && !effectiveBusy) { Text(machineName) }
             }
             if (choosingMachine) available.forEach { machine ->
                 TextButton(onClick = { onSelectMachine(machine.id); choosingMachine = false }) { Text(machine.label) }
             }
             Text(stringResource(R.string.bot_roster_name))
-            GoatRosterTextInput(value = name, onValueChange = { if (it.length <= 64) { name = it; nameTyped = true } }, enabled = !busy,
+            GoatRosterTextInput(value = name, onValueChange = { if (it.length <= 64) { name = it; nameTyped = true } }, enabled = !effectiveBusy,
                 label = nameLabel, modifier = Modifier.onFocusChanged { if (!it.isFocused && nameTyped) nameChecked = true })
             if (nameChecked && name.isBlank()) Text(stringResource(R.string.bot_roster_name_required), color = GoatTheme.colors.foregroundMuted)
             Text(stringResource(R.string.bot_roster_avatar), Modifier.padding(top = 12.dp))
             val colors = GoatTheme.colors
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                BotAvatar(botAvatarArt(avatar, colors.foreground, colors.screen), 80.dp, false)
+                BotRosterAvatar(BotRosterEntry("preview", name, avatar = avatar, avatarColor = color, avatarImageUrl = imageUrl), 80.dp, false, false, service, environmentId)
             }
+            if (service != null && environmentId != null) {
+                BotsAvatarTabs(service.botCreationCapabilities(environmentId), avatarTab, !effectiveBusy) { avatarTab = it }
+            }
+            if (avatarTab == "face") {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TextButton(onClick = { avatar = botFaceShapes.keys.random() }, enabled = !busy) { Text(stringResource(R.string.bot_roster_shuffle)) }
+                TextButton(onClick = { avatar = botFaceShapes.keys.random(); imageUrl = null }, enabled = !effectiveBusy) { Text(stringResource(R.string.bot_roster_shuffle)) }
             }
             botFaceShapes.keys.toList().chunked(4).forEach { shapes ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     shapes.forEach { shape ->
                         val label = stringResource(shapeLabel(shape))
-                        GoatFaceChoice(label, avatar == shape, !busy, onClick = { avatar = shape }) {
+                        GoatFaceChoice(label, avatar == shape, !effectiveBusy, onClick = { avatar = shape; imageUrl = null }) {
                             BotAvatar(botAvatarArt(shape, colors.foreground, colors.screen), 40.dp, false)
                         }
                     }
                 }
             }
+            }
+            if (service != null && environmentId != null) {
+                key(environmentId) {
+                    BotsNewBotOptions(service, environmentId, busy, avatarTab, name, mainName, color, imageUrl, modelId,
+                        onColor = { color = it }, onImage = { imageUrl = it }, onModel = { modelId = it },
+                        onPending = { profileBusy = it })
+                }
+            }
             TextButton(onClick = { more = !more }, modifier = Modifier.semantics { if (more) collapse { more = false; true } else expand { more = true; true } }) { Text(stringResource(R.string.bot_roster_more)) }
             if (more) {
                 Text(stringResource(R.string.bot_roster_purpose))
-                GoatRosterTextInput(value = purpose, onValueChange = { if (it.length <= 4000) purpose = it }, enabled = !busy,
+                GoatRosterTextInput(value = purpose, onValueChange = { if (it.length <= 4000) purpose = it }, enabled = !effectiveBusy,
                     modifier = Modifier.heightIn(min = 120.dp), label = stringResource(R.string.bot_roster_purpose),
                     placeholder = stringResource(R.string.bot_roster_purpose_hint), singleLine = false)
             }

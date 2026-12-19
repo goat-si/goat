@@ -687,4 +687,25 @@
     <string name="rich_thread_link_unavailable_title">Thread unavailable</string>
     <string name="rich_thread_link_ambiguous">More than one machine has a thread with this id.</string>
     <string name="rich_thread_link_unplaced">This app can\'t tell which machine this thread runs on.</string>
+    <string name="bot_profile_face">Face</string>
+    <string name="bot_profile_generate_ai">Generate with AI</string>
+    <string name="bot_profile_upload">Upload</string>
+    <string name="bot_profile_color">Color</string>
+    <string name="bot_profile_neutral">Neutral</string>
+    <string name="bot_profile_model">Model</string>
+    <string name="bot_profile_inherit_model">Same as %1$s</string>
+    <string name="bot_profile_describe">Describe the bot face</string>
+    <string name="bot_profile_describe_hint">Describe a character or portrait…</string>
+    <string name="bot_profile_style_minimal">Minimal mascot</string>
+    <string name="bot_profile_style_soft">Soft 3D</string>
+    <string name="bot_profile_style_pixel">Pixel art</string>
+    <string name="bot_profile_style_ink">Ink line</string>
+    <string name="bot_profile_style_watercolor">Watercolor</string>
+    <string name="bot_profile_generate">Generate</string>
+    <string name="bot_profile_apply">Apply as bot face</string>
+    <string name="bot_profile_discard">Discard</string>
+    <string name="bot_profile_regenerate">Regenerate</string>
+    <string name="bot_profile_choose_image">Choose image</string>
+    <string name="bot_profile_image_unavailable">Image unavailable</string>
+    <string name="bot_profile_use_face">Use animated face</string>
 </resources>

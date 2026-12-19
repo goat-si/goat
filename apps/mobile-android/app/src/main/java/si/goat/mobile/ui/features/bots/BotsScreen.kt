@@ -78,7 +78,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                 BotsRosterContent(sections, roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer), nowMs, state.showAll, enabled = !roster.displayOnlyRefresh, canOpenBot = state.canOpenBot(),
                     canOpenEntry = { bot -> state.canOpenBot() || botTapAction(bot, roster.error, roster.environmentId) is BotTapAction.Alert },
                     onOpen = { state.openBot(it, roster) }, onPin = { state.pin(computer, roster.entries, it.id) },
-                    onUnpin = { state.unpin(computer, roster.entries, it.id) }, onToggleShowAll = { state.showAll = !state.showAll })
+                    onUnpin = { state.unpin(computer, roster.entries, it.id) }, onToggleShowAll = { state.showAll = !state.showAll }, imageClient = rosterClient, environmentId = roster.environmentId)
             }
             if (roster.displayOnlyRefresh) BotsRefreshNotice(failure, if (retry) state::retry else null)
             if (!roster.displayOnlyRefresh && (roster.phase != BotRosterPhase.PENDING || failure != null || workspace.isOffline) && (failure != null || !roster.connected || workspace.isOffline)) {
@@ -121,6 +121,6 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
             machineName = target?.label ?: roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer),
             busy = state.creating, error = state.sheetError, onClose = { state.newBotOn = null }, onCreate = state::create,
             machines = machines, onSelectMachine = { state.newBotOn = it }, canSubmit = availability?.canCreate == true,
-            unavailableReason = reason)
+            unavailableReason = reason, service = rosterClient, environmentId = targetId, mainName = if (targetId == roster.environmentId) roster.entries.firstOrNull { it.isMain }?.name ?: "GOAT Bot" else "GOAT Bot", onCreateProfile = state::createProfile)
     }
 }

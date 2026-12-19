@@ -1,5 +1,20 @@
 package si.goat.mobile.ui.features.bots
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import si.goat.mobile.R
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import si.goat.mobile.core.GoatBotRosterClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -23,7 +38,42 @@ import si.goat.mobile.ui.theme.GoatTheme
 
 /** RN features/goat-bot/MobileBotRosterNativeView.tsx:128-181. */
 @Composable
-internal fun BotRosterAvatar(bot: BotRosterEntry, size: Dp, needsYou: Boolean, working: Boolean) {
+internal fun BotRosterAvatar(bot: BotRosterEntry, size: Dp, needsYou: Boolean, working: Boolean,
+    client: GoatBotRosterClient? = null, environmentId: String? = null) {
+    val loaded by produceState<Result<android.graphics.Bitmap>?>(null, client, environmentId, bot.avatarImageUrl) {
+        val url = bot.avatarImageUrl
+        if (client != null && environmentId != null && url != null) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = client.botAvatarImage(environmentId, url)
+                    Result.success(requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)))
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { Result.failure(error) }
+            }
+        }
+    }
+    val photo = loaded?.getOrNull()
+    if (loaded?.isFailure == true) {
+        val description = stringResource(R.string.bot_profile_image_unavailable)
+        Box(Modifier.size(size).clip(CircleShape).background(GoatTheme.colors.groupedCard)
+            .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
+            Text("!", color = GoatTheme.colors.foreground)
+        }
+        return
+    }
+    if (photo != null) {
+        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+            Image(bitmap = requireNotNull(photo).asImageBitmap(), contentDescription = null,
+                modifier = Modifier.size(size).clip(CircleShape).testTag("bot-avatar-image"), contentScale = ContentScale.Crop)
+            if (needsYou) {
+                val dot = if (size.value >= 66) 12.dp else 10.dp
+                Box(Modifier.align(Alignment.TopEnd).offset(x = 2.dp, y = (-2).dp).size(dot).clip(CircleShape).background(GoatTheme.colors.screen), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(dot - 4.dp).clip(CircleShape).background(GoatTheme.colors.attention))
+                }
+            }
+        }
+        return
+    }
     val colors = GoatTheme.colors
     val accent = botAvatarColor(bot)?.let { Color(it) }
     when (val avatar = botAvatarChoice(bot)) {

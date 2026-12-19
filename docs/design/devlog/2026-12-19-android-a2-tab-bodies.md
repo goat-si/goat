@@ -327,3 +327,12 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   A red-first New bot capability test is queued through the lane Gradle wrapper.
   NOT RUN: merged-head compilation, capability implementation, final flavor gates, discipline
   check, refreshed screenshots, and live-host/device tests.
+- 2026-12-20: N18-304 now supplies a single shell-scoped `LocalFleetSelectionStore` and Bots
+  consumes it; a Robolectric test checks the provider across recomposition. N10-102 adds
+  capability-gated profile options, a preview model and avatar service, image bytes via the
+  client seam, and RN locale strings. A standalone red compile against prior build outputs
+  failed on unresolved `BotCreationCapabilities`, `BotCreationProfile`, `botCreationModels`,
+  `generateBotAvatar` and `avatarImageUrl`. A subsequent standalone Compose/Kotlin compile of
+  the changed UI and core seams succeeded against prior build outputs; it is not a merged-tree gate.
+  NOT RUN: wrapper-driven merged-tree tests, all-flavor gate, final renders and inspection,
+  discipline check, emulator/device, live-host behavior, and independent review.

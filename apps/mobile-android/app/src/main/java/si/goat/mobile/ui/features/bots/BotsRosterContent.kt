@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.core.BotRosterEntry
 import si.goat.mobile.core.RosterSections
+import si.goat.mobile.core.GoatBotRosterClient
 import si.goat.mobile.ui.components.GoatRosterRow
 import si.goat.mobile.ui.components.GoatRosterPin
 import si.goat.mobile.ui.components.GoatRosterSectionHeader
@@ -35,7 +36,8 @@ import si.goat.mobile.ui.theme.GoatTheme
 @Composable
 internal fun BotsRosterContent(sections: RosterSections, computer: String, nowMs: Long, showAll: Boolean,
     enabled: Boolean = true, canOpenBot: Boolean = true, canOpenEntry: (BotRosterEntry) -> Boolean = { canOpenBot }, onOpen: (BotRosterEntry) -> Unit, onPin: (BotRosterEntry) -> Unit,
-    onUnpin: (BotRosterEntry) -> Unit, onToggleShowAll: () -> Unit) {
+    onUnpin: (BotRosterEntry) -> Unit, onToggleShowAll: () -> Unit,
+    imageClient: GoatBotRosterClient? = null, environmentId: String? = null) {
     val allCount = sections.pinned.size + sections.unpinned.size
     Column(if (enabled) Modifier else Modifier.clearAndSetSemantics { }) {
         sections.pinned.chunked(3).forEach { line ->
@@ -49,7 +51,7 @@ internal fun BotsRosterContent(sections: RosterSections, computer: String, nowMs
                     Column(Modifier.weight(1f, fill = false).widthIn(min = if (allCount == 1) 66.dp else 96.dp, max = if (allCount == 1) 280.dp else 112.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Column((if (canOpenEntry(bot)) Modifier.clickable(enabled = enabled, role = Role.Button) { onOpen(bot) } else Modifier).semantics(mergeDescendants = true) { contentDescription = openLabel }.padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             val colors = GoatTheme.colors
-                            BotRosterAvatar(bot, 66.dp, status.needsYou, status.working)
+                            BotRosterAvatar(bot, 66.dp, status.needsYou, status.working, imageClient, environmentId)
                             Text(bot.name, Modifier.padding(top = 10.dp), color = colors.foreground, fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                             if (allCount == 1) Text(status.subtitle, fontSize = 13.sp, color = colors.foregroundMuted, maxLines = 1)
@@ -66,7 +68,7 @@ internal fun BotsRosterContent(sections: RosterSections, computer: String, nowMs
                 val pinLabel = stringResource(R.string.bot_roster_pin_name, bot.name)
                 val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
                 GoatRosterRow(name = bot.name, subtitle = status.subtitle, openLabel = openLabel, needsYou = status.needsYou, working = status.working, enabled = enabled, canOpen = canOpenEntry(bot),
-                    avatar = { BotRosterAvatar(bot, 34.dp, status.needsYou, status.working) },
+                    avatar = { BotRosterAvatar(bot, 34.dp, status.needsYou, status.working, imageClient, environmentId) },
                     onOpen = { onOpen(bot) }, trailing = {
                         GoatRosterPin(pinLabel, null, enabled && sections.canPinMore) { onPin(bot) }
                     })

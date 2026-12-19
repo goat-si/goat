@@ -10,6 +10,7 @@ data class BotRosterEntry(
     val purpose: String? = null,
     val avatar: String = "",
     val avatarColor: String? = null,
+    val avatarImageUrl: String? = null,
     val hasSession: Boolean = false,
     val sessionArchived: Boolean = false,
     val sessionDeleted: Boolean = false,
@@ -47,7 +48,30 @@ data class BotCreationAvailability(val canCreate: Boolean, val reason: String? =
 
 data class BotCreationResult(val id: String, val sessionThreadId: String)
 
+data class BotCreationCapabilities(
+    val models: Boolean = false,
+    val accent: Boolean = false,
+    val generateAvatar: Boolean = false,
+    val uploadAvatar: Boolean = false,
+)
+
+data class BotCreationModel(val id: String, val label: String)
+data class BotCreationProfile(
+    val name: String, val purpose: String, val avatar: String,
+    val color: String? = null, val avatarImageUrl: String? = null, val modelId: String? = null,
+)
+
 interface GoatBotRosterClient {
+    fun botCreationCapabilities(environmentId: String): BotCreationCapabilities = BotCreationCapabilities()
+    fun botCreationModels(environmentId: String): List<BotCreationModel> = throw UnsupportedOperationException("Bot models unavailable")
+    suspend fun generateBotAvatar(environmentId: String, prompt: String): String = throw UnsupportedOperationException("Avatar generation unavailable")
+    suspend fun uploadBotAvatar(environmentId: String, bytes: ByteArray, mimeType: String): String = throw UnsupportedOperationException("Avatar upload unavailable")
+    suspend fun botAvatarImage(environmentId: String, url: String): ByteArray = throw UnsupportedOperationException("Avatar image unavailable")
+    suspend fun createBotWithProfile(environmentId: String, profile: BotCreationProfile, requestId: String): CoreValueResult<BotCreationResult> {
+        if (profile.color != null || profile.avatarImageUrl != null || profile.modelId != null) throw UnsupportedOperationException("Bot profile options unavailable")
+        return createBot(environmentId, profile.name, profile.purpose, profile.avatar, requestId)
+    }
+
     val botRoster: StateFlow<BotRosterSnapshot>
     fun selectBotRosterMachine(id: String?): CoreActionResult
     fun botCreationAvailability(id: String): BotCreationAvailability

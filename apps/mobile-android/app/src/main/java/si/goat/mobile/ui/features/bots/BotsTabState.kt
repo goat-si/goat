@@ -46,7 +46,7 @@ internal class BotsTabState(
     private var selectionRevision = 0L
     private var synchronizedMachineId: String? = null
     private var sheetRevision = 0L
-    private var lastCreate: Pair<List<String>, String>? = null
+    private var lastCreate: Pair<List<String?>, String>? = null
     fun updateVisibility(visible: Boolean) {
         if (onBotsTab != visible) { onBotsTab = visible; navigationRevision++ }
     }
@@ -121,7 +121,8 @@ internal class BotsTabState(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { refreshError = error.message ?: error.toString() }
     } }
-    fun create(name: String, purpose: String, avatar: String) {
+    fun create(name: String, purpose: String, avatar: String) = createProfile(BotCreationProfile(name, purpose, avatar))
+    fun createProfile(profile: BotCreationProfile) {
         val environment = newBotOn ?: return
         val service = rosterClient ?: return
         if (creating) return
@@ -129,12 +130,15 @@ internal class BotsTabState(
         val routeAtTap = navigationRevision
         val selectionAtTap = selectionRevision
         val sheetAtTap = sheetRevision
-        val payload = listOf(environment, name, purpose, avatar)
+        val payload = listOf(environment, profile.name, profile.purpose, profile.avatar, profile.color, profile.avatarImageUrl, profile.modelId)
         val requestId = lastCreate?.takeIf { it.first == payload }?.second ?: java.util.UUID.randomUUID().toString()
         lastCreate = payload to requestId
         scope.launch {
             try {
-            when (val result = service.createBot(environment, name, purpose, avatar, requestId)) {
+            val created = if (profile.color == null && profile.avatarImageUrl == null && profile.modelId == null)
+                service.createBot(environment, profile.name, profile.purpose, profile.avatar, requestId)
+            else service.createBotWithProfile(environment, profile, requestId)
+            when (val result = created) {
                 is CoreValueResult.Failure -> if (sheetAtTap == sheetRevision) sheetError = result.message
                 is CoreValueResult.Success -> if (sheetAtTap == sheetRevision) {
                     newBotOn = null

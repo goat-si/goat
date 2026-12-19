@@ -29,6 +29,31 @@ class PreviewGoatCoreClient private constructor(
     MediaHostCalls by PreviewMediaHostCalls(),
     ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
     constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
+    private val previewCreation = PreviewBotCreation()
+    override fun botCreationCapabilities(environmentId: String) = previewCreation.capabilities
+    override fun botCreationModels(environmentId: String) = previewCreation.models
+    override suspend fun generateBotAvatar(environmentId: String, prompt: String) = previewCreation.generate(prompt)
+    override suspend fun uploadBotAvatar(environmentId: String, bytes: ByteArray, mimeType: String) = previewCreation.upload(bytes, mimeType)
+    override suspend fun botAvatarImage(environmentId: String, url: String) = previewCreation.image(url)
+    override suspend fun createBotWithProfile(environmentId: String, profile: BotCreationProfile, requestId: String): CoreValueResult<BotCreationResult> {
+        val previous = previewCreation.profileFor(requestId)
+        if (previous != null && previous != profile) return CoreValueResult.Failure("Request id already used for a different bot.")
+        if (profile.modelId != null && previewCreation.models.none { it.id == profile.modelId }) return CoreValueResult.Failure("Unknown model.")
+        val result = createBot(environmentId, profile.name, profile.purpose, profile.avatar, requestId)
+        if (result is CoreValueResult.Success) {
+            previewCreation.rememberProfile(requestId, profile)
+            profile.modelId?.let { model ->
+                val label = previewCreation.models.first { it.id == model }.label
+                threadStore.observeThread(result.value.sessionThreadId).value?.let { threadStore.putThread(it.threadId, it.copy(modelLabel = label)) }
+            }
+            fun update(roster: BotRosterSnapshot) = roster.copy(entries = roster.entries.map {
+                if (it.id == result.value.id) it.copy(avatarColor = profile.color, avatarImageUrl = profile.avatarImageUrl) else it
+            })
+            if (_botRoster.value.environmentId == environmentId) _botRoster.update(::update)
+            else previewRosters[environmentId]?.let { previewRosters[environmentId] = update(it) }
+        }
+        return result
+    }
     private val previewRosters = mutableMapOf<String, BotRosterSnapshot>()
     private val botCreateRequests = mutableMapOf<String, Pair<List<String>, BotCreationResult>>()
     private val _botRoster = MutableStateFlow(previewBotRoster())
@@ -117,7 +142,6 @@ class PreviewGoatCoreClient private constructor(
         // Pull request calls answer for this workspace's machines, online as the workspace says.
         pullRequestHosts.attach { _workspace.value.hosts }
     }
-
     private val threadStore = PreviewThreadStore(
         sequence = sequence,
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
@@ -169,10 +193,8 @@ class PreviewGoatCoreClient private constructor(
         hostStore.reconnectActiveHost()
     override suspend fun disconnectHost(hostId: String): CoreActionResult =
         hostStore.disconnectHost(hostId)
-
     override suspend fun removeHost(hostId: String): CoreActionResult =
         hostStore.removeHost(hostId)
-
     override suspend fun createThread(
         title: String?,
         botId: String?,
@@ -194,7 +216,6 @@ class PreviewGoatCoreClient private constructor(
         threadStore.observeThread(threadId)
         return CoreActionResult.Accepted to threadId
     }
-
     override suspend fun toggleThreadPin(threadId: String): CoreActionResult {
         if (_workspace.value.threads.none { it.id == threadId }) {
             return CoreActionResult.Rejected("Thread not found.")
@@ -208,7 +229,6 @@ class PreviewGoatCoreClient private constructor(
         }
         return CoreActionResult.Accepted
     }
-
     override suspend fun setThreadArchived(threadId: String, archived: Boolean): CoreActionResult {
         if (_workspace.value.threads.none { it.id == threadId }) {
             return CoreActionResult.Rejected("Thread not found.")
@@ -231,7 +251,6 @@ class PreviewGoatCoreClient private constructor(
         }
         return CoreActionResult.Accepted
     }
-
     override suspend fun loadMoreThreads(): CoreActionResult {
         if (loadedExtraPage) return CoreActionResult.Accepted
         loadedExtraPage = true
@@ -245,7 +264,6 @@ class PreviewGoatCoreClient private constructor(
         }
         return CoreActionResult.Accepted
     }
-
     override suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
         val target = _workspace.value.inboxItems.find { it.id == itemId }
             ?: return CoreActionResult.Rejected("Inbox item not found.")
@@ -258,7 +276,6 @@ class PreviewGoatCoreClient private constructor(
         resolveInboxDecision(itemId, target.threadId, if (approve) "Approved" else "Denied")
         return CoreActionResult.Accepted
     }
-
     override suspend fun answerInboxQuestion(itemId: String, answer: String): CoreActionResult {
         val trimmed = answer.trim()
         if (trimmed.isEmpty()) return CoreActionResult.Rejected("Enter an answer before submitting.")
@@ -273,7 +290,6 @@ class PreviewGoatCoreClient private constructor(
         resolveInboxDecision(itemId, target.threadId, "Answered: $trimmed")
         return CoreActionResult.Accepted
     }
-
     override suspend fun snoozeInboxItem(itemId: String, durationLabel: String): CoreActionResult {
         if (_workspace.value.inboxItems.none { it.id == itemId }) {
             return CoreActionResult.Rejected("Inbox item not found.")
@@ -289,7 +305,6 @@ class PreviewGoatCoreClient private constructor(
         }
         return CoreActionResult.Accepted
     }
-
     override suspend fun unsnoozeInboxItem(itemId: String): CoreActionResult {
         if (_workspace.value.inboxItems.none { it.id == itemId }) {
             return CoreActionResult.Rejected("Inbox item not found.")
@@ -310,7 +325,6 @@ class PreviewGoatCoreClient private constructor(
         }
         return CoreActionResult.Accepted
     }
-
     override suspend fun markInboxItemRead(itemId: String): CoreActionResult {
         if (_workspace.value.inboxItems.none { it.id == itemId }) {
             return CoreActionResult.Rejected("Inbox item not found.")
@@ -320,7 +334,6 @@ class PreviewGoatCoreClient private constructor(
         }
         return CoreActionResult.Accepted
     }
-
     override suspend fun markAllInboxRead(): CoreActionResult {
         updateInbox { items ->
             items.map { item ->
@@ -329,27 +342,22 @@ class PreviewGoatCoreClient private constructor(
         }
         return CoreActionResult.Accepted
     }
-
     override suspend fun sendMessage(threadId: String, text: String): CoreActionResult {
         val currentSelection = observeThread(threadId).value?.composerSelection ?: ComposerSelection()
         return threadStore.sendMessageWithOptions(threadId, text, currentSelection, emptyList())
     }
-
     override suspend fun sendMessageWithOptions(
         threadId: String,
         text: String,
         selection: ComposerSelection,
         attachments: List<ComposerAttachment>,
     ): CoreActionResult = threadStore.sendMessageWithOptions(threadId, text, selection, attachments)
-
     override suspend fun stopThreadRun(threadId: String): CoreActionResult =
         threadStore.stopThreadRun(threadId)
-
     override suspend fun updateComposerSelection(
         threadId: String,
         selection: ComposerSelection,
     ): CoreActionResult = threadStore.updateComposerSelection(threadId, selection)
-
     override suspend fun respondToInlineApproval(
         threadId: String,
         approvalId: String,
@@ -361,7 +369,6 @@ class PreviewGoatCoreClient private constructor(
         }
         return result
     }
-
     override suspend fun answerInlineAsk(
         threadId: String,
         askId: String,
@@ -377,13 +384,10 @@ class PreviewGoatCoreClient private constructor(
         }
         return result
     }
-
     override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult =
         threadStore.retryOutboxItem(threadId, outboxId)
-
     override suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult =
         threadStore.cancelOutboxItem(threadId, outboxId)
-
     override suspend fun clearThreadUnreadBelow(threadId: String): CoreActionResult =
         threadStore.clearThreadUnreadBelow(threadId)
 
