@@ -158,3 +158,101 @@ fn conversation_cache_and_card_indexes_agree_across_100_machines_and_trim_memory
     );
     assert!(cache.verify_consistency(gen_id).expect("verify").is_empty());
 }
+
+#[test]
+fn background_suspend_and_trim_memory_keep_zero_leaked_locks_and_preserve_10k_cards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("conversations-10k.sqlite");
+    let cache = ConversationCache::new(
+        db.to_string_lossy().into_owned(),
+        default_conversation_cache_config(),
+    )
+    .expect("new cache");
+    let indexes = CardIndexes::new(None);
+    let gen_id = cache.generation();
+
+    let cards: Vec<FfiShellCardRecord> = (0..10_000).map(|i| card(i % 100, i)).collect();
+    for chunk in cards.chunks(500) {
+        cache
+            .upsert_shell_cards(gen_id, CacheWriteClass::Essential, chunk.to_vec())
+            .expect("cache upsert 10k");
+        indexes
+            .upsert_shell_cards(chunk.to_vec())
+            .expect("index upsert 10k");
+    }
+    cache
+        .put_kv(
+            gen_id,
+            CacheWriteClass::Essential,
+            FfiCacheKvEntry {
+                key: "goat.catalog.metadata.v2".into(),
+                value: br#"{"schemaVersion":2}"#.to_vec(),
+                version: 1,
+                updated_at_ms: 1_700_000_000_000,
+                expires_at_ms: None,
+            },
+        )
+        .expect("put catalog kv");
+
+    let search_filter = FfiCardQueryFilter {
+        archived: Some(false),
+        search_query: Some("Release hotfix".into()),
+        ..FfiCardQueryFilter::default()
+    };
+    let cache_page = cache
+        .query_cards(
+            gen_id,
+            CacheReadClass::Required,
+            search_filter.clone(),
+            None,
+            50,
+        )
+        .expect("cache search");
+    let index_page = indexes
+        .query_cards(search_filter, None, 50)
+        .expect("index search");
+    assert_eq!(cache_page.cards.len(), 50);
+    assert!(cache_page.has_more);
+    assert_eq!(cache_page, index_page);
+
+    let trim = cache.trim_memory();
+    assert!(trim.ran);
+    assert_eq!(trim.wal_bytes_after, 0);
+    indexes.trim_memory().expect("index trim");
+
+    // Background suspend closes every SQLite handle and transaction cleanly.
+    let _ = cache.will_resign_active();
+    let quiesce = cache.did_enter_background();
+    assert_eq!(quiesce.open_connections_after, 0);
+    assert_eq!(quiesce.active_transactions_after, 0);
+    assert_eq!(cache.open_connection_count(), 0);
+    assert_eq!(cache.active_transaction_count(), 0);
+    assert!(!cache.trim_memory().ran);
+    assert_eq!(cache.open_connection_count(), 0);
+
+    // Foreground resume reopens lazily with zero data loss.
+    let _ = cache.will_enter_foreground();
+    let _ = cache.did_become_active();
+    let next_gen = cache.generation();
+    let summary = cache
+        .shell_summary(next_gen, CacheReadClass::Required)
+        .expect("summary after resume");
+    assert_eq!(summary.machines.len(), 100);
+    assert_eq!(summary, indexes.shell_summary().expect("index summary"));
+    let meta = cache
+        .get_kv(
+            next_gen,
+            CacheReadClass::Required,
+            "goat.catalog.metadata.v2".into(),
+            None,
+        )
+        .expect("get catalog kv")
+        .expect("catalog kv preserved");
+    assert_eq!(meta.value, br#"{"schemaVersion":2}"#);
+    assert!(
+        cache
+            .verify_consistency(next_gen)
+            .expect("verify")
+            .is_empty()
+    );
+}

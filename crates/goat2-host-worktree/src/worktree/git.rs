@@ -39,39 +39,6 @@ const EXIT_DRAIN: Duration = Duration::from_secs(2);
 /// "Text file busy" on macOS and Linux.
 const ETXTBSY: i32 = 26;
 
-/// v1 `REPOSITORY_SELECTORS` (`VcsProcess.ts:159-167`): inherited selectors such as a hook's
-/// `GIT_DIR` are unset so git finds the repository from the working directory.
-const REPOSITORY_SELECTORS: [&str; 7] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_QUARANTINE_PATH",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-];
-
-/// v1 `SERVER_GIT_CONFIG` (`VcsProcess.ts:145-149`) plus transport defense-in-depth (matching
-/// `projects/clone.rs`): no auto maintenance from GOAT's own git calls, bare repositories only
-/// when named explicitly, and `ext::`/`fd::` transport helpers disabled even if enabled globally.
-const SERVER_GIT_CONFIG: [(&str, &str); 5] = [
-    ("safe.bareRepository", "explicit"),
-    ("maintenance.auto", "false"),
-    ("gc.auto", "0"),
-    ("protocol.ext.allow", "never"),
-    ("protocol.fd.allow", "never"),
-];
-
-/// v1 `STATUS_UPSTREAM_REFRESH_ENV` (`statusRefreshEnvironment.ts:1-7`): a fetch never waits for
-/// a credential prompt nobody can answer.
-pub const NON_INTERACTIVE_ENV: [(&str, &str); 5] = [
-    ("GCM_INTERACTIVE", "never"),
-    ("GIT_ASKPASS", ""),
-    ("GIT_TERMINAL_PROMPT", "0"),
-    ("SSH_ASKPASS", ""),
-    ("SSH_ASKPASS_REQUIRE", "never"),
-];
-
 /// Receives each stderr output line (split on `\n` and `\r`), after redaction.
 pub type LineSink<'a> = &'a (dyn Fn(&str) + Send + Sync);
 
@@ -106,6 +73,12 @@ pub struct GitOptions<'a> {
     /// An exact stderr line (trailing whitespace aside) looked for before redaction, so a caller
     /// can tell git's messages apart even when redaction would mask a name in them.
     pub stderr_watch: Option<&'a str>,
+    /// When set, strips inherited `GIT_CONFIG_COUNT`/`GIT_CONFIG_PARAMETERS`/`GIT_CONFIG` and
+    /// proxy environment variables so `opts.env` defines a completely isolated Git configuration.
+    pub isolate_git_config: bool,
+    /// When set, scrubs inherited GOAT host-runtime identity/secret and provider/VCS token env
+    /// variables even when `isolate_git_config` is false (used by non-Unix managed bootstrap, R4 P1-4).
+    pub scrub_host_env: bool,
     /// Kept until git has exited, also when the run is cancelled: a cancelled run kills git's
     /// group and lets go of this only once git is gone (a repository's worktree admin lock,
     /// admin.rs, so the next admin command never overlaps a dying one).
@@ -198,8 +171,8 @@ impl GitCommandError {
 #[derive(Debug, Clone)]
 pub struct Git {
     program: PathBuf,
-    /// Applied to every run of this runner and its clones (carry pack handoff, `carry/pack_handoff`).
     hardening: Option<std::sync::Arc<GitHardening>>,
+    bare_root: Option<PathBuf>,
 }
 
 impl Default for Git {
@@ -207,12 +180,14 @@ impl Default for Git {
         Self {
             program: PathBuf::from("git"),
             hardening: None,
+            bare_root: None,
         }
     }
 }
 
 mod hardening;
-pub use hardening::GitHardening;
+pub use hardening::{GitHardening, NON_INTERACTIVE_ENV};
+use hardening::{REPOSITORY_SELECTORS, SERVER_GIT_CONFIG};
 
 /// Kills a process group when dropped while armed, so a cancelled run leaves no git or hook
 /// behind.
@@ -277,15 +252,33 @@ impl Git {
         Self {
             program: program.into(),
             hardening: None,
+            bare_root: None,
         }
     }
-
     /// The same git program with `hardening` applied to every run (it replaces any earlier profile).
     pub fn hardened(&self, hardening: GitHardening) -> Self {
         Self {
             program: self.program.clone(),
             hardening: Some(std::sync::Arc::new(hardening)),
+            bare_root: self.bare_root.clone(),
         }
+    }
+    /// Sets an explicit `GIT_DIR` strictly when `cwd` matches `bare_root` (`safe.bareRepository=explicit`).
+    pub fn for_bare_repo(&self, bare_root: &Path) -> Self {
+        Self {
+            program: self.program.clone(),
+            hardening: self.hardening.clone(),
+            bare_root: Some(bare_root.to_path_buf()),
+        }
+    }
+
+    /// Whether this runner explicitly authorizes bare-repository access (`GIT_DIR`) at `cwd`.
+    pub fn allows_explicit_bare_root(&self, cwd: &Path) -> bool {
+        hardening::bare_git_dir_for(self.bare_root.as_deref(), cwd).is_some()
+    }
+
+    pub(crate) fn program(&self) -> &Path {
+        &self.program
     }
 
     /// The plain runner this one was made from, without its profile.
@@ -331,9 +324,19 @@ impl Git {
         for name in REPOSITORY_SELECTORS {
             cmd.env_remove(name);
         }
+        if let Some(dir) = hardening::bare_git_dir_for(self.bare_root.as_deref(), cwd) {
+            cmd.env("GIT_DIR", dir);
+        }
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
-        for (key, value) in server_git_config_env(std::env::var("GIT_CONFIG_COUNT").ok()) {
-            cmd.env(key, value);
+        if opts.isolate_git_config {
+            hardening::apply_isolated_env_scrub(&mut cmd);
+        } else {
+            if opts.scrub_host_env {
+                hardening::apply_host_env_scrub(&mut cmd);
+            }
+            for (key, value) in server_git_config_env(std::env::var("GIT_CONFIG_COUNT").ok()) {
+                cmd.env(key, value);
+            }
         }
         for (key, value) in &opts.env {
             cmd.env(key, value);

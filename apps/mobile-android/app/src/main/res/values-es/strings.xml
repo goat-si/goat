@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">Vista previa del recurso</string>
     <string name="media_studio_delete_asset">Eliminar recurso</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">Vista en vivo</string>
-    <string name="live_view_badge_live">En vivo</string>
-    <string name="live_view_take_control">Tomar el control</string>
-    <string name="live_view_emergency_stop">Parada de emergencia</string>
-    <string name="live_view_forward">Adelante</string>
-    <string name="live_view_access_on_machine">Acceso en vivo a %1$s</string>
-    <string name="live_view_controlling_target">Controlando %1$s</string>
-    <string name="live_view_not_enabled">El control en vivo no está habilitado en este host.</string>
-    <string name="live_view_release">Soltar control</string>
-    <string name="live_view_redacted_input">Entrada oculta</string>
-
     <!-- Settings -->
     <string name="settings_title">Ajustes</string>
     <string name="settings_appearance">Apariencia</string>

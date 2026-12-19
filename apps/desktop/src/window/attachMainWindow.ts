@@ -5,9 +5,10 @@ import {
   MIN_MAIN_WINDOW_WIDTH,
   normalBoundsOnWindowDisplay,
 } from "./mainWindowPlacement.ts";
-import { createMainWindowNavigationGuard } from "./rendererNavigation.ts";
+import { createMainWindowNavigationGuard, createSubframeNavigationGuard, isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
 import { MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS } from "./rendererLoadPolicy.ts";
 import { DOC_VIEWER_PARTITION } from "../security/docViewerScheme.ts";
+import { isAllowedGuestAttachUrl } from "../preview/guestUrlPolicy.ts";
 
 type Subsystems = typeof import("../mainSubsystems.ts");
 
@@ -109,11 +110,18 @@ export function attachPreviewWebviews(
       event.preventDefault();
       return;
     }
+    if (!isAllowedGuestAttachUrl(params.src, { allowLocalPreview: true })) {
+      log(`refused <webview> with disallowed src scheme`);
+      event.preventDefault();
+      return;
+    }
     webPreferences.preload = guestPreload;
     webPreferences.sandbox = true;
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.contextIsolation = true;
+    webPreferences.webSecurity = true;
+    webPreferences.allowRunningInsecureContent = false;
     webPreferences.disableHtmlFullscreenWindowResize = true;
     // A drop must never navigate the tab around the automation port's navigate() (review on c29c7e5).
     webPreferences.navigateOnDragDrop = false;
@@ -146,12 +154,14 @@ export function attachMainWindowNavigation(
   const { isAppUrl, openExternalIfSafe, log } = deps;
   windowExternalOpeners.set(win, openExternalIfSafe);
   win.on("page-title-updated", (event) => event.preventDefault());
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    void openExternalIfSafe(url);
+  win.webContents.setWindowOpenHandler((details) => {
+    if (isTrustedMainFrameWindowOpen(win.webContents, details as never, isAppUrl)) void openExternalIfSafe(details.url);
+    else log("stopped untrusted window.open");
     return { action: "deny" };
   });
   const guard = createMainWindowNavigationGuard({ isAppUrl, openExternal: openExternalIfSafe, log });
   win.webContents.on("will-navigate", guard("navigate"));
+  win.webContents.on("will-frame-navigate", createSubframeNavigationGuard({ isAppUrl, log }));
   win.webContents.on("will-redirect", guard("redirect"));
 }
 

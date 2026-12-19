@@ -1,4 +1,5 @@
 import type {
+  ChatAttachment,
   EnvironmentId,
   ModelSelection,
   ProviderInteractionMode,
@@ -10,11 +11,13 @@ import type {
 } from "@goat2/contracts";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import type { VcsRef } from "@goat2/client-runtime/state/vcs";
+import type { UploadedMobileAttachment } from "../../lib/attachmentUpload";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 import type { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
 import type {
+  ComposerDraft,
   ComposerDraftInsertion,
   ComposerDraftWorkspaceSelection,
 } from "../../state/use-composer-drafts";
@@ -104,7 +107,11 @@ export type NewTaskFlowContextValue = {
   readonly fleetTarget: NewTaskFleetMachine | null;
   /** The config the new thread's models come from (a fleet machine's providers on its relaying host's config). */
   readonly environmentServerConfig: ServerConfig | null;
-  readonly buildFleetThreadStart: (metadata: TurnCommandMetadata) => NewTaskFleetThreadStart | null;
+  readonly buildFleetThreadStart: (
+    metadata: TurnCommandMetadata,
+    uploadedAttachments?: ReadonlyArray<UploadedMobileAttachment | ChatAttachment>,
+    draftSnapshot?: ComposerDraft,
+  ) => NewTaskFleetThreadStart | null;
   readonly switchingToEnvironmentId: EnvironmentId | null;
   readonly setSelectedModelKey: (
     key: string | null,

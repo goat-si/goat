@@ -917,4 +917,47 @@ describe("useFleetMachines bounded fan-in", () => {
     });
     expect(result).toBe(base);
   });
+
+  it("applyHotShellSummariesToNonLiveMachines preserves authoritative Rust zero counts over stale snapshots", () => {
+    const base: ReadonlyArray<FleetMachineSummary> = [
+      {
+        environmentId: EnvironmentId.make("m-rust-zero"),
+        label: "Zero",
+        status: "offline",
+        waitingCount: 0,
+        runningCount: 0,
+      },
+    ];
+    const result = applyHotShellSummariesToNonLiveMachines(base, {
+      liveMachineIds: new Set(),
+      hotShellSnapshot: {
+        schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+        savedAt: 1_700_000_000_000,
+        lastRoute: null,
+        activeMachineId: null,
+        machines: [
+          {
+            id: "m-rust-zero",
+            name: "Zero",
+            status: "offline",
+            route: "none",
+            waiting: 9,
+            running: 7,
+            unread: 0,
+            lastActivityMs: 0,
+            summarySeq: 1,
+          },
+        ],
+        cards: [],
+        pinnedBots: [],
+        inboxCounts: { needsYou: 0, unread: 0, pendingApprovals: 0 },
+        cursors: {},
+        composerDrafts: {},
+        outboxCount: 0,
+      },
+      rustCountedIds: new Set(["m-rust-zero"]),
+    });
+    expect(result[0]?.waitingCount).toBe(0);
+    expect(result[0]?.runningCount).toBe(0);
+  });
 });

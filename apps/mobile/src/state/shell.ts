@@ -44,6 +44,7 @@ import {
   HOT_SHELL_SCHEMA_VERSION,
   readHotShellSnapshotSync,
   readStoredHubEnvironmentIdSync,
+  registerHotShellBackendInstalledHook,
   writeHotShellSnapshotAsync,
   writeHotShellSnapshotSync,
   type CompactMachineStatus,
@@ -124,6 +125,10 @@ export function refreshHotShellSnapshotAtom(
   registry.set(hotShellSnapshotAtom, snapshot);
   return snapshot;
 }
+
+registerHotShellBackendInstalledHook(() => {
+  refreshHotShellSnapshotAtom();
+});
 
 const retiredSnapshots = new WeakSet<object>();
 

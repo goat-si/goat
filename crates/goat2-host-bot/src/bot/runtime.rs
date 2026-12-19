@@ -242,6 +242,7 @@ impl BotRuntime for BotService {
         guards::start(host);
         watchdog::start(host);
         proactive::start(host);
+        super::cache_lifecycle::start(host);
     }
 
     /// Hook (host shutdown): queued attention events and read marks reach the disk.
@@ -254,6 +255,7 @@ impl BotRuntime for BotService {
         }
         watchdog::shutdown(host);
         proactive::shutdown(host);
+        super::cache_lifecycle::shutdown(host);
     }
 
     fn input_accepted(
@@ -265,6 +267,7 @@ impl BotRuntime for BotService {
         text: &str,
     ) {
         super::input_accepted(host, card, input, from, text);
+        super::cache_lifecycle::activity(host, card);
         if card.kind == ThreadKind::Bot
             && *from == InputSource::System
             && text.starts_with(goat2_board::wake::BOARD_WAKE_TEXT_PREFIX)
@@ -352,6 +355,39 @@ impl BotRuntime for BotService {
         super::frame_turn(host, card, run, batch, inputs, briefed)
     }
 
+    fn fast_route(
+        &self,
+        host: &Host,
+        card: &ThreadCard,
+        batch: &[QueuedInput],
+        briefed: bool,
+        planned: Option<&goat2_contracts::ModelSelection>,
+    ) -> Option<goat2_host_ports::bot::fast_route::FastPick> {
+        let primary = planned.unwrap_or(&card.engine.model_selection);
+        let route = super::fast_route::fast_route(host, card, batch, briefed, primary)?;
+        let why = goat2_contracts::FallbackReason {
+            kind: goat2_contracts::FallbackKind::FastRoute,
+            default_selection: card.engine.model_selection.clone(),
+            unavailable: None,
+        };
+        Some((route.selection, why))
+    }
+
+    fn cache_keepwarm_supported(&self, host: &Host) -> bool {
+        super::cache_lifecycle::supported(host)
+    }
+
+    fn cache_keepwarm_status(
+        &self,
+        thread: &ThreadId,
+    ) -> Option<goat2_contracts::CacheKeepWarmStatus> {
+        super::cache_lifecycle::status(&self.state, thread)
+    }
+
+    fn cache_policy_changed(&self, host: &Host, bot: &goat2_contracts::BotProfile) {
+        super::cache_lifecycle::policy_changed(host, bot);
+    }
+
     fn run_finished(
         &self,
         host: &Host,
@@ -361,7 +397,11 @@ impl BotRuntime for BotService {
         outcome: &RunOutcome,
         last_answer: &str,
     ) {
-        super::run_finished(host, card_kind, thread, run, outcome, last_answer)
+        let bot = card_kind == ThreadKind::Bot;
+        super::run_finished(host, card_kind, thread, run, outcome, last_answer);
+        if bot {
+            super::cache_lifecycle::run_finished(host, thread, run, outcome);
+        }
     }
 
     fn nudge_is_stale(&self, host: &Host, thread: &ThreadId, run: &RunId) -> bool {

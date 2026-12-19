@@ -104,6 +104,7 @@ describe("attachPreviewWebviews", () => {
     const allowedPrefs: Record<string, unknown> = {};
     willAttach?.({ preventDefault: () => (allowedDenied = true) }, allowedPrefs, {
       partition: "persist:browser-1",
+      src: "https://example.com/",
     });
     assert.equal(allowedDenied, false);
     assert.deepEqual(allowedPrefs, {
@@ -112,9 +113,18 @@ describe("attachPreviewWebviews", () => {
       nodeIntegration: false,
       nodeIntegrationInSubFrames: false,
       contextIsolation: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
       disableHtmlFullscreenWindowResize: true,
       navigateOnDragDrop: false,
     });
+
+    let badSrcDenied = false;
+    willAttach?.({ preventDefault: () => (badSrcDenied = true) }, {}, {
+      partition: "persist:browser-1",
+      src: "file:///etc/passwd",
+    });
+    assert.equal(badSrcDenied, true);
 
     const didAttach = listeners.get("did-attach-webview");
     assert.equal(typeof didAttach, "function");

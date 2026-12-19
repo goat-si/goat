@@ -9,7 +9,7 @@ import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
 import { DEFAULT_HOST_SETTINGS } from "../settings/scopedHostSettings.ts";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
-import { ModelPicker } from "./ModelChip.tsx";
+import { ModelPicker } from "./ModelPickerPanel.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

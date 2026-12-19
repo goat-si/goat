@@ -50,6 +50,9 @@ pub(super) struct ActivityHandle {
     pub(super) active_until: Arc<std::sync::atomic::AtomicI64>,
     pub(super) pause: Arc<std::sync::Mutex<ScreenPause>>,
     pub(super) session_locked: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) settings:
+        Arc<std::sync::RwLock<Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>>>>,
+    pub(super) enabled_default: Arc<std::sync::atomic::AtomicBool>,
     pub(super) escape_tap_available: Arc<std::sync::atomic::AtomicBool>,
     pub(super) desk: Arc<dyn ApprovalDesk>,
     pub(super) activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
@@ -131,6 +134,19 @@ impl ActivityHandle {
             .is_some_and(|(exp, _)| *exp > now)
     }
 
+    fn is_enabled(&self) -> bool {
+        if let Some(rx) = self
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            return rx.borrow().computer_use_enabled;
+        }
+        self.enabled_default
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub(super) fn snapshot_with_next(&self) -> (CuaActivityState, Option<tokio::time::Instant>) {
         let (has_session, has_lease, next_expiry) =
             self.prune_and_max_expiry(tokio::time::Instant::now());
@@ -142,12 +158,15 @@ impl ActivityHandle {
         let session_locked = self
             .session_locked
             .load(std::sync::atomic::Ordering::Acquire);
+        let enabled = self.is_enabled();
         let in_flight = self
             .in_flight_calls
             .load(std::sync::atomic::Ordering::Acquire)
             > 0;
-        let active =
-            !emergency_stopped && !session_locked && (in_flight || has_session || has_lease);
+        let active = enabled
+            && !emergency_stopped
+            && !session_locked
+            && (in_flight || has_session || has_lease);
         let state = CuaActivityState {
             active,
             emergency_stopped,

@@ -9,6 +9,7 @@ import {
 } from "./AutomationPort.ts";
 import type { AutomationTabSource } from "./AutomationPortsContract.ts";
 import type { LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
+import { waitForDomReadyOffMainThread } from "../../screen/offMainThreadWait.ts";
 
 const QUERY_SELECTOR_RETRY_DELAY_MS = 35;
 const DOM_READY_RETRY_DELAY_MS = 35;
@@ -114,6 +115,11 @@ export async function waitForDomDocumentReady(input: {
   if (cdpRes === null || cdpRes.timedOut) return "not_ready";
   const session = cdpRes.value;
   if (session === null || typeof session !== "object" || session.devtoolsOpen()) return "not_ready";
+  const offThreadBudget = Math.floor(readyUntil - deadlineClock());
+  if (offThreadBudget > 0) {
+    const offThread = await raceTimeout(waitForDomReadyOffMainThread(session, offThreadBudget), offThreadBudget).catch(() => null);
+    if (offThread && !offThread.timedOut && offThread.value === "ready") return "ready";
+  }
   while (!input.isCancelled() && !session.devtoolsOpen()) {
     const remaining = Math.floor(readyUntil - deadlineClock());
     if (remaining <= 0) return "not_ready";
