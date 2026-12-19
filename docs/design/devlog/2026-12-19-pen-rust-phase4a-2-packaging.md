@@ -306,6 +306,12 @@ may not install kache or edit cargo config, so every build here ran without kach
   drive-letter `--out`, `grep --` in installcheck, `build-rust.sh` removing other targets' archives, `install-rust.ps1` not
   failing on a failed `up`), all fixed in `c9cbfe529`. No round 2 (none needed).
 
+- CI on PR #6673 (head `e7c881545`, "Fast TypeScript checks", run 50453574625): `pnpm lint:oxlint` found
+  `goat2(no-quadratic-buffer-concat)` in `scripts/lib/mobile-e2e/pen-impl.ts` (the status reply grew by `+=` per chunk; the
+  local runs had not included the oxlint step). Fixed by collecting chunks and joining once (`firstLineCollector`, capped at
+  64 KiB), tested without timers. After the fix: `pnpm --filter @goat2/oxlint-plugin test` 232 passed, `pnpm lint:oxlint`
+  exit 0, `scripts/mobile-paired-e2e.test.ts` 40 passed, ratchets exit 0, discipline 0 findings.
+
 NOT RUN: the macOS and Windows release legs, signing, notarization and SignPath (no Mac or Windows here); the dry run gives
 their proof (checklist above).
 NOT RUN: `pen/scripts/installcheck-rust.ps1` and `install-rust.ps1` (no Windows or pwsh here).
