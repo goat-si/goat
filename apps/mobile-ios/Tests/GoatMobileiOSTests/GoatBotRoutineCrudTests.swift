@@ -167,6 +167,22 @@ final class GoatBotRoutineCrudTests: XCTestCase {
         XCTAssertFalse(viewModel.routinesBusy.contains("rt-ci"))
     }
 
+    /// Review round 1 (P2): a list read that started before a delete finished cannot bring the deleted routine back.
+    func testAReloadStartedBeforeADeleteDoesNotRestoreTheRow() async {
+        let (viewModel, service) = await loaded(Self.writable)
+        await service.hold("loadHome")
+        viewModel.reloadHome()
+        await service.arrived("loadHome", times: 2)
+        viewModel.requestDeleteRoutine("rt-ci")
+        await viewModel.confirmDeleteRoutine()
+        XCTAssertFalse(viewModel.routines.contains { $0.id == "rt-ci" })
+        await service.release("loadHome")
+        await viewModel.homeTask?.value
+        XCTAssertEqual(viewModel.homePhase, .loaded)
+        XCTAssertFalse(viewModel.routines.contains { $0.id == "rt-ci" }, "the older read still listed it")
+        XCTAssertTrue(viewModel.routines.contains { $0.id == "rt-brief" })
+    }
+
     /// RN MobileBotRoutines.tsx:357-361: a work trigger rotates its secret from Edit when this phone can manage it there.
     func testWorkTriggerNoteNamesEditOnlyWhenEditCanOpen() async throws {
         let (writable, _) = await loaded(Self.writable)
