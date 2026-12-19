@@ -2,6 +2,7 @@ package si.goat.mobile.ui.features.bots
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -56,7 +57,7 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
     var prompt by remember(environment) { mutableStateOf("") }
     var candidate by remember(environment) { mutableStateOf<String?>(null) }
     var styleIndex by remember(environment) { mutableIntStateOf(0) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
             pending = true; error = null
             try {
@@ -104,7 +105,7 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
         }, enabled = !busy && !pending) { Text(stringResource(if (candidate == null) R.string.bot_profile_generate else R.string.bot_profile_regenerate)) }
     }
     if (tab == "upload" && caps.uploadAvatar) {
-        TextButton(onClick = { picker.launch("image/*") }, enabled = !busy && !pending) { Text(stringResource(R.string.bot_profile_choose_image)) }
+        TextButton(onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = !busy && !pending) { Text(stringResource(R.string.bot_profile_choose_image)) }
         if (image != null) {
             Text(stringResource(R.string.bot_profile_frame))
             Row { listOf("circle" to R.string.bot_profile_circle, "rounded" to R.string.bot_profile_rounded, "square" to R.string.bot_profile_square).forEach { (value, label) ->
