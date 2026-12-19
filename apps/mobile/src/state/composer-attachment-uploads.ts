@@ -4,7 +4,13 @@ import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
-import { releasePendingAttachmentUploads, uploadComposerAttachment } from "../lib/attachmentUpload";
+import {
+  prepareTurnAttachments,
+  releasePendingAttachmentUploads,
+  uploadComposerAttachment,
+  type UploadedMobileAttachment,
+} from "../lib/attachmentUpload";
+import { machineTransportId } from "../lib/fleetMachineKey";
 import { retainComposerAttachmentFileForPreview } from "../lib/composerAttachmentPreviewRetention";
 import {
   isFileBackedComposerAttachment,
@@ -55,13 +61,18 @@ export function useComposerAttachmentUploadState(
   attachmentId: string,
 ) {
   return useAtomValue(
-    uploadStateAtom(environmentId ? composerAttachmentUploadKey(environmentId, attachmentId) : ""),
+    uploadStateAtom(
+      environmentId
+        ? composerAttachmentUploadKey(machineTransportId(environmentId), attachmentId)
+        : "",
+    ),
   );
 }
 
 export function retryComposerAttachmentUpload(environmentId: EnvironmentId, attachmentId: string) {
-  if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
-  uploadQueue?.retry(environmentId, attachmentId);
+  const transportId = machineTransportId(environmentId);
+  if (!readEnvironmentScope(transportId, AuthOrchestrationOperateScope)) return;
+  uploadQueue?.retry(transportId, attachmentId);
 }
 
 type ComposerAttachmentUploadRequest = {
@@ -301,6 +312,31 @@ export function uploadComposerAttachmentShared(
   attachment: DraftComposerAttachment,
 ) {
   return composerAttachmentUploads().upload({ environmentId, attachment });
+}
+
+/** Uploads a fleet new-thread draft's attachments to its relaying paired host before `start_thread`. */
+export async function prepareFleetStartAttachments(input: {
+  readonly environmentId: EnvironmentId;
+  readonly draftKey: string;
+  readonly attachments: ReadonlyArray<DraftComposerAttachment>;
+  readonly supportsImageUploads: boolean;
+}): Promise<ReadonlyArray<UploadedMobileAttachment>> {
+  if (input.attachments.length === 0) return [];
+  const prepared = await prepareTurnAttachments({
+    environmentId: input.environmentId,
+    attachments: input.attachments,
+    supportsImageUploads: input.supportsImageUploads,
+    uploadAttachment: (attachment, signal) =>
+      Effect.runPromise(uploadComposerAttachmentShared(input.environmentId, attachment), { signal }),
+    persistUploadedReferences: async (attachments) => {
+      for (const attachment of attachments) {
+        setComposerDraftAttachmentUpload(input.draftKey, attachment);
+      }
+      return "persisted";
+    },
+  });
+  if (prepared.status !== "ready") throw new Error("Upload cancelled.");
+  return prepared.attachments;
 }
 
 /**

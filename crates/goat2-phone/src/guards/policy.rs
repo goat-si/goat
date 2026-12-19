@@ -229,7 +229,9 @@ impl PolicyGuard for NeutralPolicyGuard {
 /// Refuses mutations — and, when `block_read_on_denied` is true, observations — whenever the
 /// foreground app matches a hard-denied bundle ID or prefix (including owner custom additions),
 /// respecting owner exclusions only for non-immutable default apps, and delegating all other apps
-/// to [`NeutralPolicyGuard`].
+/// to [`NeutralPolicyGuard`]. Gated by the person's `blockSensitiveApps` choice
+/// ([Self::gated_by]), only the immutable Tier-0 floor and owner additions are denied while it
+/// is off.
 #[derive(Debug, Clone)]
 pub struct DenylistPolicyGuard {
     denied_bundles: BTreeSet<String>,
@@ -237,6 +239,7 @@ pub struct DenylistPolicyGuard {
     owner_config: ProtectedAppsConfig,
     block_read_on_denied: bool,
     fail_closed_on_unknown: bool,
+    toggles: Option<Arc<PhoneGuardToggles>>,
 }
 
 impl DenylistPolicyGuard {
@@ -270,7 +273,17 @@ impl DenylistPolicyGuard {
             owner_config,
             block_read_on_denied: true,
             fail_closed_on_unknown: true,
+            toggles: None,
         }
+    }
+
+    /// Follows the person's `blockSensitiveApps` choice: while it is off, only the immutable Tier-0
+    /// floor (OS authentication, keychains, password managers, authenticators, OS wallets) and the
+    /// apps the person added to their own protected list are denied. A mutation still needs a
+    /// known foreground app either way.
+    pub fn gated_by(mut self, toggles: Arc<PhoneGuardToggles>) -> Self {
+        self.toggles = Some(toggles);
+        self
     }
 
     /// Returns the normalized owner custom protected-apps configuration applied to this guard.
@@ -285,11 +298,16 @@ impl DenylistPolicyGuard {
             return false;
         }
         is_immutable_protected(&norm)
-            || self.denied_bundles.contains(&norm)
-            || self
-                .denied_prefixes
-                .iter()
-                .any(|prefix| norm.starts_with(prefix))
+            || self.owner_config.added.contains(&norm)
+            || (self
+                .toggles
+                .as_ref()
+                .is_none_or(|t| t.block_sensitive_apps())
+                && (self.denied_bundles.contains(&norm)
+                    || self
+                        .denied_prefixes
+                        .iter()
+                        .any(|prefix| norm.starts_with(prefix))))
     }
 
     pub const fn blocks_reads_on_denied(&self) -> bool {

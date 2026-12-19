@@ -39,7 +39,7 @@ async fn config_defaults_on_lazily_and_persists_atomically() {
             agent_access_enabled: Some(true),
             onboarding_completed: Some(true),
             block_sensitive_apps: Some(true),
-            project_agent_access: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -108,8 +108,8 @@ async fn revocation_blocks_agent_target_and_enforces_project_overrides() {
             enabled: Some(true),
             agent_access_enabled: Some(false),
             onboarding_completed: Some(true),
-            block_sensitive_apps: None,
             project_agent_access: Some(overrides),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -166,11 +166,8 @@ async fn revocation_blocks_agent_target_and_enforces_project_overrides() {
     remove_b.insert("proj-b".to_owned(), None);
     let _ = svc
         .configure(DeviceConfigureInput {
-            enabled: None,
-            agent_access_enabled: None,
-            onboarding_completed: None,
-            block_sensitive_apps: None,
             project_agent_access: Some(remove_b),
+            ..Default::default()
         })
         .await;
     assert!(!svc.agent_access_allowed_for(Some("proj-b")).await);
@@ -823,6 +820,43 @@ async fn pause_and_resume_simulator_and_android_preserve_session() {
         svc.resume_device(None, "MISSING").await.unwrap_err().code,
         "device_not_found"
     );
+}
+
+/// #6553: an emulator already running on a console port outside adb's default range (DESKTOP-7ITA50E: 5690, with
+/// Windows excluding 5489-5688) is attached by its serial and by its AVD name, without a boot.
+#[tokio::test]
+async fn a_running_emulator_on_another_console_port_is_attached_by_serial_and_name() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+
+    let fake = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::android("emulator-5690", "goat-dev").booted(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
+    enable_device_support(&svc, true).await;
+
+    for (thread, requested) in [("t-serial", "emulator-5690"), ("t-name", "goat-dev")] {
+        let session = svc
+            .open(DeviceOpenInput {
+                thread_id: thread.to_owned(),
+                host_id: None,
+                device_id: requested.to_owned(),
+                platform: DevicePlatform::Android,
+                boot: Some(true),
+            })
+            .await
+            .unwrap_or_else(|err| panic!("open {requested}: {err:?}"));
+        assert_eq!(session.device_id, "emulator-5690", "{requested}");
+    }
+    assert!(
+        fake.hub().log().boots.is_empty(),
+        "a running emulator is never booted again"
+    );
+    let shot = svc
+        .screenshot(None, "emulator-5690")
+        .await
+        .expect("screenshot by serial");
+    assert!(!shot.bytes.is_empty());
 }
 
 #[tokio::test]

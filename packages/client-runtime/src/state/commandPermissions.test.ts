@@ -64,7 +64,7 @@ const runtime = Atom.runtime(
     run: (_id: EnvironmentId, effect: Effect.Effect<unknown>) => effect,
   } as unknown as EnvironmentRegistry["Service"]),
 );
-const permissions = createCommandPermissions(runtime, WS_METHODS.scheduledTasksDelete);
+const permissions = createCommandPermissions(runtime, WS_METHODS.scheduledTasksRunNow);
 const setup = Effect.gen(function* () {
   const registry = AtomRegistry.make();
   registry.mount(sessions(env));
@@ -246,7 +246,7 @@ describe("command permissions", () => {
     ),
   );
 
-  it.effect.each([WS_METHODS.scheduledTasksDelete, ORCHESTRATION_V2_WS_METHODS.stopWorkflow])(
+  it.effect.each([WS_METHODS.scheduledTasksRunNow, ORCHESTRATION_V2_WS_METHODS.stopWorkflow])(
     "uses the target grant for both availability and execution of %s",
     (method) =>
       Effect.scoped(
@@ -311,15 +311,16 @@ describe("command permissions", () => {
     });
     let calls = 0;
     const command = createEnvironmentRpcCommand(runtime, {
-      label: "test.delete",
-      tag: WS_METHODS.scheduledTasksDelete,
+      label: "test.run-now",
+      tag: WS_METHODS.scheduledTasksRunNow,
       concurrency: { mode: "serial", key: () => "target" },
       execute: () =>
         Effect.promise(async () => {
           calls++;
           started();
           await gate;
-          return { id: ScheduledTaskId.make("task") };
+          // The run result is never read here; only the permission recheck is under test.
+          return { task: null as never };
         }),
     });
     const target = { environmentId: env, input: { id: ScheduledTaskId.make("task") } };
@@ -450,7 +451,7 @@ it.effect("rejects protected unary and streamed RPCs outside a guarded command",
     let writes = 0;
     const session = {
       client: {
-        [WS_METHODS.scheduledTasksDelete]: () =>
+        [WS_METHODS.scheduledTasksRunNow]: () =>
           Effect.sync(() => {
             writes++;
             return { id: ScheduledTaskId.make("task") };
@@ -467,7 +468,7 @@ it.effect("rejects protected unary and streamed RPCs outside a guarded command",
       target: { environmentId: env, label: "target" },
       session: yield* SubscriptionRef.make(Option.some(session)),
     } as unknown as EnvironmentSupervisor["Service"];
-    const unary = yield* requestGuarded(WS_METHODS.scheduledTasksDelete, {
+    const unary = yield* requestGuarded(WS_METHODS.scheduledTasksRunNow, {
       id: ScheduledTaskId.make("task"),
     }).pipe(Effect.provideService(EnvironmentSupervisor, supervisor), Effect.flip);
     expect(unary._tag).toBe("EnvironmentAuthorizationError");

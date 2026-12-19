@@ -1,0 +1,6 @@
+{
+  "approvalHash": "sha256:abc",
+  "approvalId": "cap_ext_1",
+  "approve": true,
+  "scope": "always_for_this_bot_read_only"
+}

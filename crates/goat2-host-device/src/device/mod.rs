@@ -18,6 +18,7 @@ mod actions_android;
 mod android_env;
 mod config;
 mod emulator_idle;
+mod emulator_port;
 mod hub_human_input;
 mod hub_proxy;
 mod local_host_proc;
@@ -44,6 +45,7 @@ mod types;
 mod service_build;
 mod service_control;
 mod service_ops;
+mod service_phone_guards;
 mod service_physical_ios;
 mod service_sessions;
 mod service_state;
@@ -59,9 +61,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
-
-use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
-use tokio::task::AbortHandle;
+use tokio::{sync::Mutex as AsyncMutex, sync::broadcast, sync::watch, task::AbortHandle};
 
 use self::config::{
     ANDROID_UNIDENTIFIED_PREFIX, PersistedDeviceConfig, android_control_key, android_hardware_key,
@@ -280,7 +280,7 @@ pub struct DeviceService {
     #[cfg(feature = "native-rust-ios")]
     shared_phone_daemon: Option<Arc<crate::physical_ios::NativeDaemon>>,
     allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool,
-    block_sensitive_apps: std::sync::atomic::AtomicBool,
+    phone_guards: service_phone_guards::PhoneGuardState,
     data_dir: PathBuf,
     local_host_base_url: StdMutex<Option<String>>,
     ui_token: String,
@@ -699,13 +699,15 @@ pub(crate) fn parse_usbmuxd_serials(xml: &str) -> std::collections::BTreeSet<Str
 }
 
 /// `serial:state` for every device the running adb server knows, asked over its socket
-/// (`host:devices`). Never spawns `adb`, so the watcher cannot start an adb server.
+/// (`host:devices`) at the configured server ([android_env::adb_server_addr], #6553). Never spawns `adb`, so the
+/// watcher cannot start an adb server.
 async fn adb_server_devices() -> std::collections::BTreeSet<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok(addr) = android_env::adb_server_addr() else {
+        return Default::default();
+    };
     let listed = tokio::time::timeout(Duration::from_millis(500), async {
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", 5037))
-            .await
-            .ok()?;
+        let mut stream = tokio::net::TcpStream::connect(addr.as_str()).await.ok()?;
         stream.write_all(b"000chost:devices").await.ok()?;
         let mut status = [0u8; 4];
         stream.read_exact(&mut status).await.ok()?;

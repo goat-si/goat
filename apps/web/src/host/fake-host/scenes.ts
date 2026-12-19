@@ -318,6 +318,11 @@ export abstract class FakeHostScenes extends FakeHostState {
     }
     for (const sub of this.cardSubs) this.emit({ type: "bot_work_changed", subId: sub, botId, rows: [...rows] });
   }
+  /** B-14: keep bots' tools (update_bot.tools), every skill-limit shape included. */
+  serveBotTools() {
+    this.botToolsServed = true;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   /** S2: the watchdog's notice on the bot's own thread about a worker quiet since lastActivityAt (user.notified notice,
    * source watchdog, stall), as goat2-host writes it. */
   notifyStall(botId: string, workerThreadId: string, lastActivityAt: string): string {
@@ -477,6 +482,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.codeJoinScene !== null && this.codeJoinScene.waiting.length > 0 ? { codeJoins: this.codeJoinScene.waiting.map((r) => ({ ...r })) } : {}),
       ...(this.accountJoinApprovals.length > 0 ? { accountJoinApprovals: this.accountJoinApprovals.map((r) => ({ ...r })) } : {}),
       ...(this.botWatchdog ? { botWorkLedger: true, botStallAlerts: true, ...(this.botStallStopServed ? { botStallStop: true } : {}) } : {}),
+      ...(this.botToolsServed ? { botTools: true, botSkillsDenylist: true } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.keybindingsServed ? { keybindings: true } : {}),

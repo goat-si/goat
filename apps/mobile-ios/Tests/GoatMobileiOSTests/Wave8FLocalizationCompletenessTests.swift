@@ -26,7 +26,6 @@ final class Wave8FLocalizationCompletenessTests: XCTestCase {
         "notes_",
         "memory_",
         "media_studio_",
-        "live_view_",
         "settings_",
         "machines_",
         "fleet_",
@@ -418,10 +417,11 @@ final class Wave8FLocalizationCompletenessTests: XCTestCase {
         XCTAssertTrue(parser.parse(), "Failed to parse Android values/strings.xml")
 
         let catalog = try loadCatalog()
+        // Both platforms retired Live View (iOS #6546, Android #6605), so the key sets match exactly.
         XCTAssertEqual(
             Set(catalog.strings.keys),
             Set(collector.entries.keys),
-            "iOS Localizable.xcstrings and Android values/strings.xml must have identical key sets"
+            "Shared iOS and Android localization keys must match"
         )
 
         let androidSpecRegex = try NSRegularExpression(pattern: #"%(\d+)\$([sd])"#)

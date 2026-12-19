@@ -84,6 +84,8 @@ pub const MESH_CAP_REMOTE_REPO_BOOTSTRAP: &str = "remote_dispatch.repo_bootstrap
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
+/// Peer accepts draft attachments (`UiAttachmentOffer`/`Chunk` with `threadId: None`) on `UiStartThread`.
+pub const MESH_CAP_UI_START_ATTACHMENTS: &str = "ui_start_thread.attachments/1";
 pub const MESH_CAP_UI_NEW_THREAD_OPTIONS: &str = "ui_new_thread_options/1";
 pub const MESH_CAP_UI_LIST_REFS: &str = "ui_list_refs/1";
 pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
@@ -91,13 +93,9 @@ pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
 pub const MESH_CAP_UI_REMOTE_BOARD: &str = "ui_thread_board/1";
 /// UI artifact commands and artifact change feed.
 pub const MESH_CAP_UI_THREAD_ARTIFACTS: &str = "ui_thread_control.artifacts/1";
-/// Peer accepts `mark_read` through [MESH_CAP_UI_THREAD_CONTROL] (a remote thread's read state lives on its machine).
+/// Peer accepts `mark_read`, thread commands, and Plan changes through [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
-/// Peer accepts the other thread commands of [crate::thread_commands] through [MESH_CAP_UI_THREAD_CONTROL]
-/// (model/mode changes, queue edits, retry, stop agents, rename/title, settle/snooze/pin, item details,
-/// checkpoint revert), so a person can run them on a thread that lives on this machine.
 pub const MESH_CAP_UI_THREAD_COMMANDS: &str = "ui_thread_control.commands/1";
-/// Peer enforces Plan when a forwarded change_thread turns it on (interactionMode or a Plan option).
 pub const MESH_CAP_UI_THREAD_INTERACTION: &str = "ui_thread_control.interaction_mode/1";
 /// Peer accepts `delete_thread` and `archive_thread` through [MESH_CAP_UI_THREAD_CONTROL] from a full
 /// (owner-trusted) peer ([PeerCapability::ManageThreads]).
@@ -296,9 +294,7 @@ pub const MESH_CAP_UI_REMOTE_MCP_EDIT: &str = "ui_remote_settings.mcp_edit/1";
 pub const MESH_CAP_UI_REMOTE_CODEX_HOOKS: &str = "ui_remote_settings.codex_hooks/1";
 /// Peer accepts pull request watch policy updates without dropping the field.
 pub const MESH_CAP_UI_WATCH_POLICY: &str = "ui_remote_settings.watch_policy/1";
-/// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
-/// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
-/// [MESH_CAP_UI_THREAD_CONTROL].
+/// Peer takes a person's attachments for its own threads or new remote starts (`ui_attachment_offer` and `ui_attachment_chunk` on `/mesh/rpc`).
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
 /// Peer runs a fenced, link-bound OpenCodex Child sync for its Home (`opencodex_child_sync` on `/mesh/rpc`, P1-03.1):
 /// it closes admission of new work, checks that none runs, and runs `ocx sync --expect-link` under that hold.
@@ -434,6 +430,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_REPO_BOOTSTRAP,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
+    MESH_CAP_UI_START_ATTACHMENTS,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
     MESH_CAP_UI_LIST_REFS,
     MESH_CAP_UI_THREAD_CONTROL,

@@ -1,14 +1,19 @@
 import SwiftUI
 
 /// Machines (SettingsEnvironmentsRouteScreen.tsx:60-411). System inset-grouped list.
-/// The RN row stays collapsed (expanded is false at :390), so Remove is a trailing swipe with the same confirm.
+/// The RN row stays collapsed (expanded is false at :390): Remove lives in the machine's detail page
+/// (SettingsEnvironmentDetailRouteScreen.tsx:290-296), never on this list.
 /// The diagnostics banner is omitted: MachineSummary has no connectionError string (:179-188). Try again stays for an auth-expired machine.
 public struct SettingsMachinesPage: View {
     @Environment(\.goatPalette) private var palette
     @Bindable private var model: SettingsMachinesViewModel
+    private let fleet: SettingsFleetSheetPresenter?
+    private let fleetSheet: SettingsFleetSheetBuilder?
 
-    public init(model: SettingsMachinesViewModel) {
+    public init(model: SettingsMachinesViewModel, fleet: SettingsFleetSheetPresenter? = nil, fleetSheet: SettingsFleetSheetBuilder? = nil) {
         self.model = model
+        self.fleet = fleet
+        self.fleetSheet = fleetSheet
     }
 
     public var body: some View {
@@ -22,13 +27,17 @@ public struct SettingsMachinesPage: View {
                     .listRowBackground(Color.clear)
                 }
             }
+            // No empty section when neither row applies (SettingsEnvironmentsRouteScreen.tsx:164-198).
+            if model.showsPairing || model.retryMachineID != nil {
             Section {
-                Button(action: model.openPairing) {
-                    SettingsHostValueRow(title: model.pairingLabel, value: model.pairingHubLabel, showsChevron: true)
+                if model.showsPairing {
+                    Button(action: model.openPairing) {
+                        SettingsHostValueRow(title: model.pairingLabel, value: model.pairingHubLabel, showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.pairingEnabled)
+                    .listRowBackground(palette.groupedCard.color)
                 }
-                .buttonStyle(.plain)
-                .disabled(!model.pairingEnabled)
-                .listRowBackground(palette.groupedCard.color)
                 if model.retryMachineID != nil {
                     Button(action: { Task { await model.reconnectRetry() } }) {
                         Text(model.retryTitle).font(.body).foregroundStyle(palette.foreground.color)
@@ -36,6 +45,7 @@ public struct SettingsMachinesPage: View {
                     .buttonStyle(.plain)
                     .listRowBackground(palette.groupedCard.color)
                 }
+            }
             }
             if model.showsHubCard {
                 Section {
@@ -56,14 +66,15 @@ public struct SettingsMachinesPage: View {
             }
             if model.showsFleet {
                 Section {
-                    Button(action: model.openFleet) {
-                        HStack {
-                            Text(model.hubLabel).font(.body).foregroundStyle(palette.foreground.color)
-                            Spacer()
-                            Text(model.onlineSummary).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                    Group {
+                        if model.fleetOpens {
+                            Button(action: model.openFleet) { fleetSummary }
+                                .buttonStyle(.plain)
+                        } else {
+                            // No fleet sheet yet: a summary, never another sheet in its place.
+                            fleetSummary.accessibilityElement(children: .combine)
                         }
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel(model.fleetAccessibilityLabel)
                     .listRowBackground(palette.groupedCard.color)
                 }
@@ -76,10 +87,6 @@ public struct SettingsMachinesPage: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(row.accessibilityLabel)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button("Remove", role: .destructive) { model.requestRemove(row.id) }
-                                .accessibilityLabel("Remove environment")
-                        }
                         .listRowBackground(palette.groupedCard.color)
                     }
                 }
@@ -112,30 +119,48 @@ public struct SettingsMachinesPage: View {
         .background(palette.screen.color)
         .navigationTitle(SettingsRouteName.settingsEnvironments.title)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(action: model.openPairing) {
-                    Image(systemName: "plus")
+            if model.showsPairing {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(action: model.openPairing) {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(!model.pairingEnabled)
+                    .accessibilityLabel(model.pairingLabel)
                 }
-                .disabled(!model.pairingEnabled)
-                .accessibilityLabel(model.pairingLabel)
             }
-        }
-        .alert(model.removePrompt?.title ?? "", isPresented: promptPresented) {
-            Button(model.removePrompt?.cancelTitle ?? "Cancel", role: .cancel) { model.cancelRemove() }
-            Button(model.removePrompt?.confirmTitle ?? "Remove", role: .destructive) { Task { await model.confirmRemove() } }
-        } message: {
-            Text(model.removePrompt?.message ?? "")
         }
         .alert(model.routingSaveAlert?.title ?? "", isPresented: routingAlertPresented) {
             Button("OK", role: .cancel) { model.dismissRoutingAlert() }
         } message: {
             Text(model.routingSaveAlert?.message ?? "")
         }
+        .sheet(isPresented: fleetPresented, onDismiss: { fleet?.didDismiss() }) {
+            if let fleet, let fleetSheet {
+                fleetSheet { action in fleet.runAfterDismiss(action) }
+            }
+        }
         .task { await model.load() }
     }
 
-    private var promptPresented: Binding<Bool> {
-        Binding(get: { model.removePrompt != nil }, set: { if !$0 { model.cancelRemove() } })
+    /// RN MachinePill + "{online}/{total} online" (SettingsEnvironmentsRouteScreen.tsx:241-255): the pill's chevron
+    /// shows it opens the fleet sheet; without the sheet it is a plain summary.
+    private var fleetSummary: some View {
+        HStack(spacing: 6) {
+            Text(model.hubLabel).font(.body).foregroundStyle(palette.foreground.color)
+            if model.fleetOpens {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+            Spacer()
+            Text(model.onlineSummary).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var fleetPresented: Binding<Bool> {
+        Binding(get: { fleet?.isPresented ?? false }, set: { fleet?.isPresented = $0 })
     }
 
     private var routingAlertPresented: Binding<Bool> {

@@ -13,6 +13,23 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     var pauseNextSend: Bool = false
     var pauseNextQueueOutbox: Bool = false
     var pauseNextRetryOutbox: Bool = false
+    private var composerConfigurationRecords: [ComposerConfiguration] = []
+    private var configurationGate: CheckedContinuation<Void, Never>?
+    /// Holds the next updateComposerConfiguration call until releaseConfigurationUpdate() (out-of-order tests).
+    var pauseNextConfigurationUpdate: Bool = false
+    var isConfigurationUpdatePaused: Bool { lock.withLock { configurationGate != nil } }
+
+    func releaseConfigurationUpdate() {
+        let gate = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            let current = configurationGate
+            configurationGate = nil
+            return current
+        }
+        gate?.resume()
+    }
+    var recordedComposerConfigurations: [ComposerConfiguration] {
+        lock.withLock { composerConfigurationRecords }
+    }
     var forcedError: GoatCoreError? {
         get { inner.forcedError }
         set { inner.forcedError = newValue }
@@ -22,11 +39,11 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         set { inner.simulateOfflineForThreadIDs = newValue }
     }
 
-    init(snapshot: WorkspaceSnapshot = TestGoatCoreClient.sampleSnapshot) {
+    init(snapshot: WorkspaceSnapshot = TestGoatCoreClient.sampleSnapshot, messagesByThreadID: [String: [ThreadMessageItem]]? = nil) {
         self.inner = PreviewGoatCoreClient(
             snapshot: snapshot,
             page2Threads: [],
-            messagesByThreadID: [
+            messagesByThreadID: messagesByThreadID ?? [
                 "thr-ios-scaffold": [
                     ThreadMessageItem(
                         id: "msg-1",
@@ -73,7 +90,7 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
                     id: "bot-main",
                     name: "GOAT",
                     roleSummary: "Coordinating native iOS M2-B scaffold",
-                    machineName: "mac-studio",
+                    machineID: "mac-studio",
                     activityState: .working,
                     needsYou: true,
                     unreadCount: 1,
@@ -87,7 +104,6 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
                     projectName: "goat",
                     machineName: "mac-studio",
                     previewText: "SQLite WAL quiesce verified across 50 cycles.",
-                    updatedRelativeLabel: "2m",
                     runState: .running,
                     unreadCount: 1,
                     isPinned: true
@@ -98,7 +114,6 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
                     projectName: "goat",
                     machineName: "mac-studio",
                     previewText: "Protected data gate ready for iOS 18.",
-                    updatedRelativeLabel: "18m",
                     runState: .needsApproval,
                     unreadCount: 0,
                     isPinned: false
@@ -111,9 +126,8 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
                     kind: .approval,
                     title: "Approve production signing verification",
                     summary: "Confirm U9ATA49N28 Keychain access group configuration.",
-                    sourceLabel: "mac-studio",
-                    ageLabel: "4m",
-                    requiresBiometricApproval: true
+                    requiresBiometricApproval: true,
+                    machineID: "mac-studio"
                 ),
             ],
             librarySections: [
@@ -158,12 +172,21 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         try await inner.loadWorkspaceSnapshot()
     }
 
+    /// Runs before selectMachine answers, so a test can hold the response in flight.
+    var beforeSelectMachineResponse: (@Sendable () async -> Void)?
+
     func selectMachine(id: String) async throws -> WorkspaceSnapshot {
-        try await inner.selectMachine(id: id)
+        let next = try await inner.selectMachine(id: id)
+        await beforeSelectMachineResponse?()
+        return next
     }
 
+    /// Machines asked to reconnect, in order.
+    private(set) var reconnectedMachineIDs: [String] = []
+
     func reconnectMachine(id: String) async throws -> MachineSummary {
-        try await inner.reconnectMachine(id: id)
+        reconnectedMachineIDs.append(id)
+        return try await inner.reconnectMachine(id: id)
     }
 
     func removeMachine(id: String) async throws -> WorkspaceSnapshot {
@@ -191,6 +214,7 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     }
 
     func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
+        lock.withLock { _resolvedDecisions.append(RecordedDecision(decisionID: decisionID, action: action)) }
         try await inner.resolveDecision(decisionID: decisionID, action: action)
     }
 
@@ -198,24 +222,54 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         try await inner.answerDecision(decisionID: decisionID, answer: answer)
     }
 
-    func snoozeInboxItem(itemID: String, durationLabel: String) async throws {
-        try await inner.snoozeInboxItem(itemID: itemID, durationLabel: durationLabel)
+    func answerDecision(decisionID: String, answers: [String: ThreadUserInputAnswer]) async throws {
+        lock.withLock { _answeredDecisions.append(RecordedAnswers(decisionID: decisionID, answers: answers)) }
+        try await inner.answerDecision(decisionID: decisionID, answers: answers)
     }
 
-    func unsnoozeInboxItem(itemID: String) async throws {
-        try await inner.unsnoozeInboxItem(itemID: itemID)
+    func dismissDecisionQuestion(decisionID: String) async throws {
+        lock.withLock { _dismissedDecisionIDs.append(decisionID) }
+        try await inner.dismissDecisionQuestion(decisionID: decisionID)
     }
 
-    func markInboxItemRead(itemID: String) async throws {
-        try await inner.markInboxItemRead(itemID: itemID)
+    func loadKeptItemOutput(threadID: String, itemID: String) async throws -> String {
+        try await inner.loadKeptItemOutput(threadID: threadID, itemID: itemID)
     }
 
-    func markAllInboxRead() async throws {
-        try await inner.markAllInboxRead()
+    func loadWorkspaceMedia(threadID: String, path: String) async throws -> URL {
+        try await inner.loadWorkspaceMedia(threadID: threadID, path: path)
     }
+
+    var canLoadWorkspaceMedia: Bool { inner.canLoadWorkspaceMedia }
+
+    struct RecordedDecision: Equatable { let decisionID: String; let action: InboxDecisionAction }
+    struct RecordedAnswers: Equatable { let decisionID: String; let answers: [String: ThreadUserInputAnswer] }
+    private var _resolvedDecisions: [RecordedDecision] = []
+    private var _answeredDecisions: [RecordedAnswers] = []
+    private var _dismissedDecisionIDs: [String] = []
+    /// Every decision call the client received, in order.
+    var resolvedDecisions: [RecordedDecision] { lock.withLock { _resolvedDecisions } }
+    var answeredDecisions: [RecordedAnswers] { lock.withLock { _answeredDecisions } }
+    var dismissedDecisionIDs: [String] { lock.withLock { _dismissedDecisionIDs } }
 
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
-        try await inner.loadThreadDetail(threadID: threadID, machineID: machineID)
+        if let error = lock.withLock({ _detailLoadError }) { throw error }
+        if let frozen = frozenThreadDetail { return frozen }
+        return try await inner.loadThreadDetail(threadID: threadID, machineID: machineID)
+    }
+
+    private var _detailLoadError: (any Error)?
+    /// Makes every `loadThreadDetail` throw this error (a cancelled request, a real failure).
+    var detailLoadError: (any Error)? {
+        get { lock.withLock { _detailLoadError } }
+        set { lock.withLock { _detailLoadError = newValue } }
+    }
+
+    private var _frozenThreadDetail: ThreadDetailSnapshot?
+    /// When set, every thread load returns this snapshot, as a host whose update lags behind an accepted answer would.
+    var frozenThreadDetail: ThreadDetailSnapshot? {
+        get { lock.withLock { _frozenThreadDetail } }
+        set { lock.withLock { _frozenThreadDetail = newValue } }
     }
 
     func sendMessage(
@@ -263,11 +317,48 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         try await inner.stopThreadRun(threadID: threadID)
     }
 
+    func dispatchMessage(
+        threadID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode
+    ) async throws -> ComposerDispatchResult {
+        // Route through this double's pause-gated sendMessage so send-race tests keep their gate.
+        let message = try await sendMessage(
+            threadID: threadID,
+            text: text,
+            attachments: attachments,
+            configuration: configuration
+        )
+        let detail = try await inner.loadThreadDetail(threadID: threadID, machineID: nil)
+        return ComposerDispatchResult(message: message, runState: detail.runState)
+    }
+
+    func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot {
+        try await inner.resumeThread(threadID: threadID)
+    }
+
+    func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary {
+        try await inner.startSideChat(threadID: threadID, prompt: prompt)
+    }
+
     func updateComposerConfiguration(
         threadID: String,
         configuration: ComposerConfiguration
     ) async throws -> ComposerConfiguration {
-        try await inner.updateComposerConfiguration(threadID: threadID, configuration: configuration)
+        let shouldPause = lock.withLock { () -> Bool in
+            let pause = pauseNextConfigurationUpdate
+            pauseNextConfigurationUpdate = false
+            return pause
+        }
+        if shouldPause {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.withLock { configurationGate = continuation }
+            }
+        }
+        lock.withLock { composerConfigurationRecords.append(configuration) }
+        return try await inner.updateComposerConfiguration(threadID: threadID, configuration: configuration)
     }
 
     func queueOutboxMessage(
@@ -407,6 +498,40 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         try await inner.closeTerminalSession(sessionID: sessionID)
     }
 
+    /// Filesystem read grant reported to the Files viewers (`canReadFiles`); tests turn it off.
+    var fileReadAllowed = true
+
+    func fileKind(scope: FilesScope, path: String) async throws -> FileEntryKind {
+        try await inner.fileKind(scope: scope, path: path)
+    }
+
+    func loadFileContent(scope: FilesScope, path: String) async throws -> GoatFileContent {
+        try await inner.loadFileContent(scope: scope, path: path)
+    }
+
+    /// Makes `fileAssetURL` fail while the other file calls succeed.
+    var failsAssetURL = false
+    /// Holds `fileAssetURL` until `releaseAssetURL()`.
+    var holdsAssetURL = false
+    private var heldAssetURLs: [CheckedContinuation<Void, Never>] = []
+    var hasHeldAssetURL: Bool { !heldAssetURLs.isEmpty }
+
+    func releaseAssetURL() {
+        let held = heldAssetURLs
+        heldAssetURLs = []
+        held.forEach { $0.resume() }
+    }
+
+    func fileAssetURL(scope: FilesScope, path: String) async throws -> URL {
+        if holdsAssetURL { await withCheckedContinuation { heldAssetURLs.append($0) } }
+        if failsAssetURL { throw GoatCoreError.rpcFailure(message: "asset URL unavailable") }
+        return try await inner.fileAssetURL(scope: scope, path: path)
+    }
+
+    func canReadFiles(scope: FilesScope) async throws -> Bool {
+        fileReadAllowed
+    }
+
     func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot {
         try await inner.loadPullRequests(filter: filter)
     }
@@ -421,5 +546,30 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
 
     func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem {
         try await inner.performPullRequestAction(prID: prID, action: action)
+    }
+}
+
+/// Collects what `WorkspaceViewModel.reportFailure` receives, as "operation: message".
+@MainActor
+final class WorkspaceFailureRecorder {
+    private(set) var entries: [String] = []
+
+    func attach(to workspace: WorkspaceViewModel) {
+        workspace.reportFailure = { [weak self] operation, error in
+            self?.entries.append("\(operation): \(error.localizedDescription)")
+        }
+    }
+}
+
+extension PreviewGoatCoreClient {
+    /// The preview threads carry pending questions, and a pending question hides the composer so nothing sends from it
+    /// (RN composerSlotHidden). Tests about sending settle them first; the questions stay in the feed, answered.
+    @discardableResult
+    func settlingPendingQuestions() -> PreviewGoatCoreClient {
+        lock.withLock {
+            let pending = messagesByThreadID.values.joined().compactMap(\.askRequest).filter { $0.answeredText == nil }
+            for ask in pending { markInlineAskAnswered(decisionID: ask.decisionID, answer: "Answered") }
+        }
+        return self
     }
 }

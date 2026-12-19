@@ -3,7 +3,7 @@ import Foundation
 /// Value types of the device preference document (RN state/mobile-preferences.ts and the libs it cites).
 
 /// Return key behaviour in the composer (RN lib/composerEnterBehavior.ts).
-public enum ComposerEnterBehavior: String, CaseIterable, Sendable, Equatable {
+public enum ComposerEnterBehavior: String, CaseIterable, Sendable, Equatable, Codable {
     case send
     case newline
 }

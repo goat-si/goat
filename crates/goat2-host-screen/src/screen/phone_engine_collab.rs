@@ -37,11 +37,16 @@ impl Goat2PhoneEngine {
 
     /// The phone's co-driving state as `phone.describe()` reports it: emergency stop, then a
     /// pause, then an access denial, then a person's live input.
-    pub(super) fn collab_state(&self, device_id: &str, access_denied: bool) -> SurfaceCollabState {
+    pub(super) fn collab_state_with_paused(
+        &self,
+        device_id: &str,
+        access_denied: bool,
+        device_paused: bool,
+    ) -> SurfaceCollabState {
         let mut states = vec![self.collab.state(&collab_key(device_id))];
         if self.is_emergency_stopped() {
             states.push(SurfaceCollabState::HardStop);
-        } else if self.is_device_stopped(device_id) {
+        } else if device_paused || self.is_device_stopped(device_id) {
             states.push(SurfaceCollabState::SoftPause);
         }
         if access_denied {

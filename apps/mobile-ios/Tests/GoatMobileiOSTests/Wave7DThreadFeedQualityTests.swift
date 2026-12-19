@@ -44,6 +44,12 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
         }
     }
 
+    /// Sends need the thread's preview questions settled (a pending question hides the composer).
+    func settlingPendingQuestions() -> Wave7DControlledCoreClient {
+        inner.settlingPendingQuestions()
+        return self
+    }
+
     func armPauseOnNextResolve() { lock.withLock { pauseNextResolve = true } }
     func armPauseOnNextAnswer() { lock.withLock { pauseNextAnswer = true } }
     func armPauseOnNextSend() { lock.withLock { pauseNextSend = true } }
@@ -152,11 +158,6 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
         try await inner.answerDecision(decisionID: decisionID, answer: answer)
     }
 
-    func snoozeInboxItem(itemID: String, durationLabel: String) async throws { try await inner.snoozeInboxItem(itemID: itemID, durationLabel: durationLabel) }
-    func unsnoozeInboxItem(itemID: String) async throws { try await inner.unsnoozeInboxItem(itemID: itemID) }
-    func markInboxItemRead(itemID: String) async throws { try await inner.markInboxItemRead(itemID: itemID) }
-    func markAllInboxRead() async throws { try await inner.markAllInboxRead() }
-
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         let (shouldPause, shouldFail) = lock.withLock { () -> (Bool, Bool) in
             loadThreadDetailCallCount += 1
@@ -225,6 +226,11 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
     }
 
     func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { try await inner.stopThreadRun(threadID: threadID) }
+    func dispatchMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode) async throws -> ComposerDispatchResult {
+        ComposerDispatchResult(message: try await sendMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration), runState: .idle)
+    }
+    func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot { try await inner.resumeThread(threadID: threadID) }
+    func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary { try await inner.startSideChat(threadID: threadID, prompt: prompt) }
     func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration { try await inner.updateComposerConfiguration(threadID: threadID, configuration: configuration) }
     func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry { try await inner.queueOutboxMessage(threadID: threadID, text: text, attachments: attachments) }
     func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem { try await inner.retryOutboxMessage(entryID: entryID) }
@@ -463,8 +469,8 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
         // Pause resolveDecision to test concurrent double-submit guard
         client.armPauseOnNextResolve()
-        // Allow initial load (1) + post-biometric revalidation load (2), fail post-mutation refresh (3)
-        client.failLoadThreadDetailAfterCount = 2
+        // Allow the initial load (1), fail the post-mutation refresh (2); thread approvals take no biometric step.
+        client.failLoadThreadDetailAfterCount = 1
 
         let first = Task { @MainActor in
             await vm.resolveInlineApproval(decisionID: "dec-1", action: .approve)
@@ -634,7 +640,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
     @MainActor
     func testP14OptimisticSendAppearsDuringLatencyAndDeduplicatesOnConfirmation() async {
-        let client = Wave7DControlledCoreClient()
+        let client = Wave7DControlledCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
         let initialCount = vm.messages.count
@@ -654,7 +660,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         XCTAssertEqual(vm.messages.last?.role, .user)
 
         client.resumePausedCall()
-        await sendTask.value
+        _ = await sendTask.value
 
         // Confirmed message replaces optimistic message cleanly with zero duplicates
         XCTAssertEqual(vm.messages.count, initialCount + 1)
@@ -669,7 +675,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
     @MainActor
     func testP14OptimisticSendRollsBackOnFailureAndAsyncAttachmentStagingCleansUp() async throws {
-        let client = Wave7DControlledCoreClient()
+        let client = Wave7DControlledCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
         let initialCount = vm.messages.count
@@ -815,7 +821,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
     @MainActor
     func testCGateP1ProductionStageImportedFileURLsRunsAsyncGatesSendAndUnlinksOnSendRetryCancel() async throws {
-        let client = Wave7DControlledCoreClient()
+        let client = Wave7DControlledCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
 
@@ -871,7 +877,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
     @MainActor
     func testCGateP1ConcurrentRefreshPreservesOptimisticSendAndRollbackLeavesZeroPhantomUnread() async {
-        let client = Wave7DControlledCoreClient()
+        let client = Wave7DControlledCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
 
@@ -894,7 +900,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         XCTAssertEqual(vm.scrollState.unreadWhileDetachedCount, 0, "User's own optimistic send must not inflate unread count")
 
         client.resumePausedCall()
-        await sendTask.value
+        _ = await sendTask.value
         XCTAssertTrue(vm.messages.contains(where: { $0.id == "msg-survives-refresh" }))
 
         // Now fail a send while detached -> zero phantom unread count left behind
@@ -993,7 +999,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
     @MainActor
     func testCGateR2P1SendConfirmDuringConcurrentExplicitLoadDoesNotStrandLoadingState() async {
-        let client = Wave7DControlledCoreClient()
+        let client = Wave7DControlledCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
         XCTAssertTrue(vm.isDetailLoaded)
@@ -1012,7 +1018,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
         // Confirm send while explicit load is still suspended
         client.resumePausedCall()
-        await sendTask.value
+        _ = await sendTask.value
 
         // Now let explicit load finish: MUST transition to .loaded with confirmed message visible (never stranded in .loading!)
         client.resumePausedLoad()

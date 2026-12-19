@@ -37,6 +37,8 @@ final class GoatNavigationTests: XCTestCase {
             ),
             onUnregisteredRoute: { recorder.unregistered.append($0.name) }
         )
+        // The test host registers no URL schemes; these links use the production cutover's.
+        navigator.linkSchemes = ["goat2"]
         return (navigator, recorder)
     }
 
@@ -97,8 +99,8 @@ final class GoatNavigationTests: XCTestCase {
         XCTAssertEqual(navigator.path, [.threadReview(ref)])
         XCTAssertTrue(navigator.navigate(.gitOverview(ref)))
         XCTAssertEqual(navigator.presentations.map(\.root), [.gitOverview(ref)])
-        XCTAssertTrue(navigator.navigate(.threadFiles(ref)))
-        XCTAssertEqual(navigator.presentations.first?.path, [.threadFiles(ref)], "A card opened from a sheet pushes inside it")
+        XCTAssertTrue(navigator.navigate(.threadFiles(GoatFilesContext(ref))))
+        XCTAssertEqual(navigator.presentations.first?.path, [.threadFiles(GoatFilesContext(ref))], "A card opened from a sheet pushes inside it")
         XCTAssertEqual(navigator.path, [.threadReview(ref)])
         navigator.navigate(.gitCommit(ref))
         XCTAssertEqual(navigator.presentations.count, 2, "A sheet opened from a sheet stacks a layer")
@@ -116,7 +118,7 @@ final class GoatNavigationTests: XCTestCase {
     func testUnregisteredRouteIsRefusedAndReported() {
         let (navigator, recorder) = makeNavigator()
         XCTAssertFalse(navigator.navigate(.goatBot()))
-        XCTAssertFalse(navigator.navigate(.pair))
+        XCTAssertFalse(navigator.navigate(.pair(.none)))
         XCTAssertFalse(navigator.selectSettingsTab())
         XCTAssertEqual(recorder.unregistered, [.goatBot, .pair, .settings])
         XCTAssertEqual(navigator.path, [])
@@ -255,12 +257,29 @@ final class GoatNavigationTests: XCTestCase {
     func testDeepLinksResolveLikeRNLinking() throws {
         func parse(_ string: String) -> GoatDeepLink? { GoatDeepLink.parse(URL(string: string)!) }
         XCTAssertEqual(parse("goat2://inbox"), .tab(.inbox))
-        XCTAssertEqual(parse("goat2-dev://Library"), .tab(.library))
+        XCTAssertEqual(parse("goat2-native-dev://Library"), .tab(.library))
         XCTAssertEqual(parse("goat2://threads"), .tab(.threads))
         XCTAssertEqual(parse("goat2://threads/mac-studio"), .tab(.threads), "An incomplete thread link lands on Threads")
         XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1"), .detail(.thread(.existing(ref))))
-        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/files"), .route(.threadFiles(ref)))
-        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/files/src/a.swift"), .route(.threadFile(ref, path: "src/a.swift")))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/files"), .route(.threadFiles(GoatFilesContext(ref))))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/files/src/a.swift"), .route(.threadFile(GoatFilesContext(ref), path: "src/a.swift")))
+        XCTAssertEqual(
+            parse("goat2://threads/mac-studio/thr-1/files/src/a.swift?line=12&cwd=%2Frepo%2Fwt&projectId=p1&projectName=goat"),
+            .route(.threadFile(
+                GoatFilesContext(environmentId: "mac-studio", threadId: "thr-1", projectId: "p1", cwd: "/repo/wt", projectName: "goat"),
+                path: "src/a.swift", line: 12
+            ))
+        )
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/files/a.md?line=0"), .route(.threadFile(GoatFilesContext(ref), path: "a.md")))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/review"), .route(.threadReview(ref)))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/review-comment"), .route(.threadReviewComment(ref)))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/git"), .route(.gitOverview(ref)))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/git/commit"), .route(.gitCommit(ref)))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/git/branches"), .route(.gitBranches(ref)))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/git-confirm?confirmAction=commit_push"), .route(.gitConfirm(ref, confirmAction: .commitPush)))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/git-confirm?confirmAction=commit_push_pr"), .route(.gitConfirm(ref, confirmAction: .commitPushPR)))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/git-confirm?confirmAction=rm"), .route(.gitConfirm(ref)))
+        XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/git-confirm"), .route(.gitConfirm(ref, confirmAction: nil)))
         XCTAssertEqual(parse("goat2://bot"), .detail(.goatBot()))
         XCTAssertEqual(
             parse("goat2://pull-requests/mac-studio/p1/goat/42"),
@@ -270,7 +289,7 @@ final class GoatNavigationTests: XCTestCase {
         XCTAssertEqual(parse("goat2://settings/usage"), .settingsPage(GoatRoute.settingsPageRoute(.settingsUsage)!))
         XCTAssertEqual(parse("goat2://settings/environments/mac-studio"), .settingsPage(.settingsEnvironmentDetail(environmentId: "mac-studio")))
         XCTAssertEqual(parse("goat2://settings/legal"), .route(.settingsLegal))
-        XCTAssertEqual(parse("goat2://pair"), .route(.pair))
+        XCTAssertEqual(parse("goat2://pair"), .route(.pair(GoatRouteParams(["intent": "add-server"]))))
         XCTAssertEqual(parse("goat2://new/project?defaultMachine=1"), .route(.newTaskProject(defaultMachine: true)))
         if case .draft(let draft, nil) = parse("goat2://new/draft?environmentId=mac-studio&projectId=p1&draftId=d7&branch=main") {
             XCTAssertEqual(draft.environmentId, "mac-studio")

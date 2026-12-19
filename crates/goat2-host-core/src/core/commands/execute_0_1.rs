@@ -154,7 +154,6 @@ pub(super) async fn execute_remote_start(host: &Host, frame: Command) -> Execute
         || bot_id.is_some()
         || parent.is_some()
         || side_chat_of.is_some()
-        || attachments.as_ref().is_some_and(|a| !a.is_empty())
         || mode.is_some()
     {
         return Err(
@@ -169,7 +168,6 @@ pub(super) async fn execute_remote_start(host: &Host, frame: Command) -> Execute
     {
         return Err(command_error(Reason::NotAllowed, "unsupported runtime mode").into());
     }
-    // Boxed: the peer dial and handshake would otherwise grow every command future (stack overflow in debug tests).
     Box::pin(crate::mcp::remote_dispatch::ui_start_remote(
         host,
         &machine,
@@ -183,6 +181,7 @@ pub(super) async fn execute_remote_start(host: &Host, frame: Command) -> Execute
             text,
             workspace_strategy,
             project_id,
+            attachments: attachments.filter(|a| !a.is_empty()),
         },
     ))
     .await

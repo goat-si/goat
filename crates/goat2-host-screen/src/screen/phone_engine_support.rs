@@ -221,6 +221,7 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "driver_busy"
         | "input_busy"
         | "window_offscreen_transition"
+        | "window_not_ready"
         | "uiautomation_connect_failed"
         | "deadline_exceeded"
         | "developer_mode_disabled" => code,
@@ -356,6 +357,8 @@ pub(super) fn map_receipt(
                         .detail
                         .get("code")
                         .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| goat2_phone::extract_embedded_policy_subcode(&receipt.detail))
                         .unwrap_or_default(),
                 ),
                 Some(code) => code,
@@ -434,6 +437,34 @@ pub(super) fn is_paused_denial_code(code: &str) -> bool {
     )
 }
 
+pub(super) fn summary_lock_is_paused(summary: &Value, device_id: &str) -> bool {
+    if summary
+        .get("lock")
+        .and_then(|l| l.get("paused"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
+    match summary.get("locks") {
+        Some(Value::Array(items)) => items.iter().any(|item| {
+            item.get("deviceId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(device_id))
+                && item.get("paused").and_then(Value::as_bool) == Some(true)
+        }),
+        Some(Value::Object(map)) => map.iter().any(|(key, entry)| {
+            let matches = key.eq_ignore_ascii_case(device_id)
+                || entry
+                    .get("deviceId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(device_id));
+            matches && entry.get("paused").and_then(Value::as_bool) == Some(true)
+        }),
+        _ => false,
+    }
+}
+
 pub(super) fn reconcile_describe_summary(
     summary: &mut Value,
     device_id: &str,
@@ -480,7 +511,12 @@ pub(super) fn reconcile_describe_summary(
             }
             Value::Object(map) => {
                 for (key, entry) in map.iter_mut() {
-                    if key.eq_ignore_ascii_case(device_id) {
+                    let matches = key.eq_ignore_ascii_case(device_id)
+                        || entry
+                            .get("deviceId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| id.eq_ignore_ascii_case(device_id));
+                    if matches {
                         clamp_entry(entry);
                     }
                 }

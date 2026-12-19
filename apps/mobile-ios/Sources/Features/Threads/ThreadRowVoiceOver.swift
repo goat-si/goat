@@ -1,0 +1,55 @@
+import Foundation
+
+/// The row's spoken label, status and title weight (RN `ThreadListV2Row`), kept apart from the view so tests can
+/// read them.
+enum ThreadRowVoiceOver {
+    /// RN `resolveThreadListRowStatus`: the host status, or Waiting while the runtime is idle or blocked on another
+    /// thread, which the lifecycle reports for a row the host still calls ready. A failed run the person has seen
+    /// reads as ready (`threadListPriority.ts:86-94`); unread stands in for RN's unseen failure.
+    static func status(_ row: ThreadListRowModel) -> ThreadListStatus {
+        switch row.thread.status {
+        case .ready where row.lifecycle.isWaiting: return .waiting
+        case .failed where row.thread.unreadCount == 0: return .ready
+        case let status: return status
+        }
+    }
+
+    /// RN `isUnread` (`thread-list-v2-items.tsx:481-482`): an unseen completion on a ready row only.
+    static func isUnread(_ row: ThreadListRowModel) -> Bool {
+        status(row) == .ready && row.thread.unreadCount > 0
+    }
+
+    /// RN `showsWoke` (`thread-list-v2-items.tsx:486`).
+    static func showsWoke(_ row: ThreadListRowModel) -> Bool {
+        status(row) == .ready && row.lifecycle.isWoke
+    }
+
+    /// RN `resolveThreadListV2ItemTimeLabel` (`threadListV2ListItems.ts:234-249`): a card row carries its relative time
+    /// only while ready, read and not woke; a slim row always. A snoozed row's wake label replaces it.
+    static func showsRelativeTime(_ row: ThreadListRowModel) -> Bool {
+        row.variant == .slim || (status(row) == .ready && !isUnread(row) && !showsWoke(row))
+    }
+
+    /// RN `threadListV2RowAccessibilityLabel` (`thread-list-v2-label.ts:6-21`) with the status word chosen at
+    /// `thread-list-v2-items.tsx:538-555`. `timeLabel` is the relative time; a snoozed row with a wake label speaks
+    /// that instead.
+    /// RN's provider name (only an unofficial ACP registry instance, `modelOptions.ts:23-34`), title regeneration and
+    /// worktree parts need fields `ThreadSummary` does not carry.
+    static func label(_ row: ThreadListRowModel, timeLabel: String, snoozeWakeLabel: String? = nil) -> String {
+        let word: String?
+        if showsWoke(row) {
+            word = "Woke"
+        } else if let presentation = ThreadRowStatusPresentation.presentation(for: status(row)) {
+            word = presentation.label
+        } else {
+            word = isUnread(row) ? "Unread" : nil
+        }
+        var label = row.thread.title
+        if let word { label += ", \(word)" }
+        let relative = showsRelativeTime(row) ? timeLabel : ""
+        let time = row.snoozed ? (snoozeWakeLabel ?? relative) : relative
+        if !time.isEmpty { label += ", \(time)" }
+        if row.lifecycle.hasQueuedSend { label += ", messages queued to send" }
+        return label
+    }
+}

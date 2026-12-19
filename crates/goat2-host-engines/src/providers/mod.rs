@@ -155,6 +155,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 mod auth;
 pub mod binary_identity;
+pub mod bot_api_confined;
 pub mod capability_manifest;
 pub mod catalog_cache;
 pub mod codex_hooks;
@@ -845,6 +846,12 @@ impl Providers {
     ) -> Option<goat2_contracts::ProviderCapabilities> {
         let instance = self.instance(instance_id)?;
         Some(self.factory_of(&instance)?.capabilities())
+    }
+
+    /// The driver factory of an instance, without preparing anything for a start (no folders,
+    /// permissions or secrets, unlike [Self::factory_for_start]): for capability questions only.
+    pub fn factory_of_instance(&self, instance_id: &str) -> Option<Arc<dyn EngineFactory>> {
+        self.factory_of(&self.instance(instance_id)?)
     }
 
     /// A saved provider instance, if any.

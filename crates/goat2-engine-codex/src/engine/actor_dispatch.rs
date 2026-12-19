@@ -84,6 +84,12 @@ impl Actor {
         } else {
             input
         };
+        // A confined session stays approval-required whatever the host's turn settings say.
+        let mut settings = settings;
+        if self.bot_api_confined {
+            settings.runtime_mode = RuntimeMode::ApprovalRequired;
+            settings.interaction_mode = goat2_contracts::ProviderInteractionMode::Default;
+        }
         // v1 endSessionApprovalsOnModeChange (CodexAdapterV2.ts:1150-1158): a mode change ends
         // every session allowance, so A -> B -> A does not bring A's allowances back.
         if settings.runtime_mode != self.runtime_mode {

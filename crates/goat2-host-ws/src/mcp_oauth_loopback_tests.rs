@@ -369,24 +369,29 @@ async fn a_server_gets_its_preferred_port_when_free_and_another_when_taken() {
     assert_eq!(preferred, preferred_port(MACHINE, SERVER));
     assert!(preferred >= 49152, "{preferred}");
     assert_ne!(preferred, preferred_port(MACHINE, "another-server"));
-    let listeners = LoopbackListeners::default();
-    match std::net::TcpListener::bind(("127.0.0.1", preferred)) {
-        Ok(blocker) => {
-            let taken = listeners.reserve(MACHINE, SERVER).await.unwrap();
-            assert_ne!(port_of(&taken), preferred);
-            drop(taken);
-            drop(blocker);
-            let free = listeners.reserve(MACHINE, SERVER).await.unwrap();
-            assert_eq!(port_of(&free), preferred);
-            assert!(is_loopback_callback_uri(&free.redirect_uri()));
-        }
-        // Another program on this machine holds it: the system picks a port.
-        Err(_) => {
-            let taken = listeners.reserve(MACHINE, SERVER).await.unwrap();
-            assert_ne!(port_of(&taken), preferred);
-            assert!(is_loopback_callback_uri(&taken.redirect_uri()));
-        }
+
+    // Bind-and-hold rather than bind-drop-rebind: a sibling test forking a child between drop and
+    // rebind would keep the dropped blocker's SOCK_CLOEXEC fd open until execve.
+    let first = LoopbackListeners::default();
+    let free = first.reserve(MACHINE, SERVER).await.unwrap();
+    assert!(is_loopback_callback_uri(&free.redirect_uri()));
+    let free_port = port_of(&free);
+    if free_port != preferred {
+        // Another program on this host already holds `preferred`; confirm it is actually occupied
+        // so a regression that stopped trying `preferred` cannot pass silently.
+        assert!(
+            std::net::TcpListener::bind(("127.0.0.1", preferred)).is_err(),
+            "preferred port {preferred} was free but reserve picked {free_port}"
+        );
     }
+
+    // While `free` (or the external holder) occupies `preferred`, a second independent registry
+    // must get another loopback port, never `preferred` and never `free_port`.
+    let second = LoopbackListeners::default();
+    let taken = second.reserve(MACHINE, SERVER).await.unwrap();
+    assert_ne!(port_of(&taken), preferred);
+    assert_ne!(port_of(&taken), free_port);
+    assert!(is_loopback_callback_uri(&taken.redirect_uri()));
 }
 
 /// Signing in again while a sign-in waits replaces it and gets the same port back every time, on a
@@ -401,16 +406,24 @@ async fn a_retried_sign_in_gets_the_same_port_back() {
     let listeners = LoopbackListeners::default();
     let owner = Owner::signs_in("linear");
     let first = armed(&listeners, MACHINE, SERVER, owner.clone()).await;
-    // Another program on this machine may hold the preferred port; the retries then get ports the
-    // system picks, and only the replacement itself is checked.
+    // Another program on this machine may hold the preferred port before or mid-loop (preferred
+    // ports overlap the Linux ephemeral range); if so, confirm an external process actually holds
+    // it and keep verifying replacement and open_count on every round.
+    let mut still_preferred = first == preferred;
     let mut waiting: Option<Reservation> = None;
     for round in 0..40 {
         let again = listeners.reserve(MACHINE, SERVER).await.unwrap();
         // The replaced live reservation going away now changes nothing for the newer one.
         drop(waiting.take());
-        if first == preferred {
-            assert_eq!(port_of(&again), preferred, "round {round}");
+        if still_preferred && port_of(&again) != preferred {
+            assert!(
+                std::net::TcpListener::bind(("127.0.0.1", preferred)).is_err(),
+                "round {round}: preferred port {preferred} was free after replacement, got {}",
+                port_of(&again)
+            );
+            still_preferred = false;
         }
+        assert!(is_loopback_callback_uri(&again.redirect_uri()));
         assert_eq!(listeners.open_count(), 1, "round {round}");
         if round % 2 == 0 {
             assert!(again.arm(STATE.into(), MAX_LISTENER_TTL, owner.clone()));
@@ -420,6 +433,65 @@ async fn a_retried_sign_in_gets_the_same_port_back() {
     }
     drop(waiting);
     assert!(owner.codes().is_empty());
+}
+
+/// When replacing our own listener that held `preferred`, a transient `AddrInUse` (e.g. a sibling
+/// thread's forked child holding a `SOCK_CLOEXEC` copy of the old listener fd until `execve()`)
+/// is retried within the bounded backoff window and reclaims `preferred`.
+#[tokio::test(start_paused = true)]
+async fn replaced_listener_retries_transient_addr_in_use_and_reclaims_preferred_port() {
+    let mut attempts = Vec::new();
+    let (port, ()) = bind_preferred_or_ephemeral(55252, true, |p| {
+        attempts.push(p);
+        if p == 55252 && attempts.len() < 4 {
+            Err(std::io::Error::from(std::io::ErrorKind::AddrInUse))
+        } else {
+            Ok((p, ()))
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(port, 55252);
+    assert_eq!(attempts, vec![55252, 55252, 55252, 55252]);
+}
+
+/// When no prior listener owned `preferred`, an occupied preferred port falls back immediately to
+/// an ephemeral port without waiting.
+#[tokio::test(start_paused = true)]
+async fn unreplaced_listener_falls_back_immediately_when_preferred_port_is_taken() {
+    let mut attempts = Vec::new();
+    let (port, ()) = bind_preferred_or_ephemeral(55252, false, |p| {
+        attempts.push(p);
+        if p == 55252 {
+            Err(std::io::Error::from(std::io::ErrorKind::AddrInUse))
+        } else {
+            Ok((41234, ()))
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(port, 41234);
+    assert_eq!(attempts, vec![55252, 0]);
+}
+
+/// If another process genuinely steals `preferred` and keeps it past the bounded reclaim window,
+/// replacement falls back cleanly to an ephemeral port instead of hanging or failing.
+#[tokio::test(start_paused = true)]
+async fn replaced_listener_falls_back_to_ephemeral_port_if_preferred_stays_taken() {
+    let mut attempts = Vec::new();
+    let (port, ()) = bind_preferred_or_ephemeral(55252, true, |p| {
+        attempts.push(p);
+        if p == 55252 {
+            Err(std::io::Error::from(std::io::ErrorKind::AddrInUse))
+        } else {
+            Ok((41235, ()))
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(port, 41235);
+    assert_eq!(attempts.last(), Some(&0));
+    assert_eq!(attempts.len(), PREFERRED_PORT_RECLAIM_BACKOFF_MS.len() + 2);
 }
 
 /// A missing, different or repeated `state`, and a request that is not the browser's navigation to

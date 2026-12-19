@@ -723,7 +723,14 @@ impl Runner {
         };
 
         let (tx, rx) = oneshot::channel();
-        if !host.send(&target_tid, Msg::Input(input, tx)) {
+        // B-14: a fresh-session task's later runs start a new provider session in its thread (its
+        // first run already has one in the thread it just made).
+        let msg = if task.fresh_session && !is_fresh_thread {
+            Msg::FreshSessionInput(input, tx)
+        } else {
+            Msg::Input(input, tx)
+        };
+        if !host.send(&target_tid, msg) {
             let err_msg = format!("thread '{}' actor unavailable", target_tid);
             let failed_run = LastRunRecord {
                 firing_id: firing_id.clone(),
@@ -760,7 +767,11 @@ impl Runner {
                     nothing_to_do: None,
                 };
                 self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
-                return Err(ScheduleError::PermissionDenied(err_msg));
+                return Err(if refusal.code == crate::api::Reason::ThreadRunning {
+                    ScheduleError::Conflict(err_msg)
+                } else {
+                    ScheduleError::PermissionDenied(err_msg)
+                });
             }
             Err(_) => {
                 let err_msg = "thread actor stopped before admitting scheduled input".to_owned();

@@ -1,3 +1,5 @@
+import { parseFenceOpenerLine } from "./fenceOpener.ts";
+
 function headingText(line: string): string | null {
   const heading = line.match(/^ {0,3}#{1,6}([ \t].*)?$/);
   if (!heading) return null;
@@ -9,7 +11,9 @@ export function proposedPlanTitle(planMarkdown: string): string | null {
   let fence = "";
   let comment = false;
   for (const line of planMarkdown.replace(/^\uFEFF/, "").split(/\r?\n/)) {
-    const [, marker = "", info = ""] = line.match(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/) ?? [];
+    const opener = parseFenceOpenerLine(line, { forbiddenInInfo: "\r\n" });
+    const marker = opener?.fence ?? "";
+    const info = opener?.info ?? "";
     if (fence) {
       if (marker[0] === fence[0] && marker.length >= fence.length && /^[ \t]*$/.test(info)) {
         fence = "";

@@ -1,0 +1,177 @@
+import SwiftUI
+
+/// RN `Connections` sheet "Environments" (`ConnectionsRouteScreen.tsx:17-84`): + opens Pair a machine over it, the
+/// environments sit in one card (`LocalEnvironmentList.tsx`), and a row opens to Reconnect and Remove
+/// (`ConnectionEnvironmentRow.tsx:241-364`). What the client cannot back yet is listed on `ConnectionsSheetModel`.
+public struct ConnectionsSheetView: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var model: ConnectionsSheetModel
+
+    public init(model: ConnectionsSheetModel) {
+        self.model = model
+    }
+
+    public var body: some View {
+        List {
+            switch model.phase {
+            case .loading:
+                Section { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
+            case .failed(let message):
+                Section {
+                    Text(message).font(.subheadline).foregroundStyle(palette.danger.color)
+                    Button("Try again") { Task { await model.load() } }
+                        .foregroundStyle(palette.foreground.color)
+                }
+                .listRowBackground(palette.groupedCard.color)
+            case .loaded where model.showsEmpty:
+                Section { ConnectionsEmptyCard().listRowBackground(palette.groupedCard.color) }
+            case .loaded:
+                Section {
+                    ForEach(model.records) { record in
+                        ConnectionsSheetRow(
+                            record: record,
+                            expanded: model.expandedID == record.id,
+                            onToggle: { model.toggle(record.id) },
+                            onReconnect: { Task { await model.reconnect(record.id) } },
+                            onRemove: { model.requestRemove(record.id) }
+                        )
+                        .listRowBackground(palette.groupedCard.color)
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(palette.sheet.color.ignoresSafeArea())
+        .navigationTitle(ConnectionsSheetModel.title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: model.add) { Image(systemName: "plus") }
+                    .accessibilityLabel(model.addTitle)
+            }
+        }
+        .task { if model.phase == .loading { await model.load() } }
+        .alert(model.removePrompt?.title ?? "", isPresented: removePresented, presenting: model.removePrompt) { prompt in
+            Button(prompt.cancelTitle, role: .cancel) { model.cancelRemove() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmRemove() } }
+        } message: { prompt in
+            Text(prompt.message)
+        }
+        .alert("Couldn't update environment", isPresented: errorPresented) {
+            Button("OK", role: .cancel) { model.dismissError() }
+        } message: {
+            Text(model.actionError ?? "")
+        }
+    }
+
+    /// The setter records nothing: Cancel and Remove are the only answers.
+    private var removePresented: Binding<Bool> {
+        Binding(get: { model.removePrompt != nil }, set: { _ in })
+    }
+
+    private var errorPresented: Binding<Bool> {
+        Binding(get: { model.actionError != nil }, set: { if !$0 { model.dismissError() } })
+    }
+}
+
+/// `LocalEnvironmentList.tsx:27-46`: no environment yet.
+struct ConnectionsEmptyCard: View {
+    @Environment(\.goatPalette) private var palette
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "point.3.connected.trianglepath.dotted")
+                .font(.system(size: 20))
+                .foregroundStyle(palette.iconMuted.color)
+                .frame(width: 48, height: 48)
+                .background(palette.sheet.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .accessibilityHidden(true)
+            Text(ConnectionsSheetModel.emptyLines.joined(separator: "\n"))
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(palette.foregroundMuted.color)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
+    }
+}
+
+/// One environment (`ConnectionEnvironmentRow.tsx:123-239`): status dot, label, address and status; the chevron turns
+/// when the row is open, and the open row shows Reconnect and Remove.
+struct ConnectionsSheetRow: View {
+    @Environment(\.goatPalette) private var palette
+    let record: SettingsMachineRecord
+    let expanded: Bool
+    let onToggle: () -> Void
+    let onReconnect: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button(action: onToggle) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill((record.isOnline ? palette.statusOnline : palette.iconMuted).color)
+                                .frame(width: 8, height: 8)
+                                .accessibilityHidden(true)
+                            Text(record.label)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(palette.foreground.color)
+                                .lineLimit(1)
+                        }
+                        if !record.hostAddress.trimmingCharacters(in: .whitespaces).isEmpty {
+                            Text(record.hostAddress).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                        }
+                        Text(record.statusText)
+                            .font(.caption)
+                            .foregroundStyle((record.status == .authExpired ? palette.danger : palette.foregroundMuted).color)
+                            .lineLimit(expanded ? nil : 1)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(expanded ? "Collapse" : "Expand") details for \(record.label)")
+            if expanded {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button(action: onReconnect) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.iconMuted.color)
+                            .frame(width: 42, height: 42)
+                            .background(palette.card.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Reconnect environment")
+                    Button(action: onRemove) {
+                        Image(systemName: "trash")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.danger.color)
+                            .frame(width: 42, height: 42)
+                            .background(palette.danger.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove environment")
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: expanded)
+    }
+}

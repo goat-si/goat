@@ -109,7 +109,6 @@ async fn a_dm_is_acked_only_after_the_host_commits_it() {
         )
         .await;
     assert_eq!(again, json!({ "settled": false }));
-
     // Slack redelivers an envelope it saw ACKed late: ACKed again, never handed off twice.
     h.mock.push(events_api(
         "env-1",
@@ -242,18 +241,35 @@ async fn channel_messages_route_by_mention_tracking_and_scope() {
         "Ev0102",
         channel("C0OPEN", "chatter", "1.000002", None),
     ));
+    let (id, envelope) = h.inbound().await;
+    assert_eq!(envelope["appEventKind"], "message");
+    assert_eq!(envelope["surface"], "channel");
+    assert_eq!(envelope["text"], "chatter");
+    h.ok(
+        "slack/inbound_result",
+        json!({ "handoffId": id, "ok": true }),
+    )
+    .await;
     assert_eq!(h.mock.next_ack().await["envelope_id"], "e2");
     let mut own = channel("C0OPEN", "my reply", "1.000003", None);
     own["user"] = json!("U0BOT");
     h.mock.push(events_api("e3", "Ev0103", own));
     assert_eq!(h.mock.next_ack().await["envelope_id"], "e3");
-
+    let mut bot_message = channel("C0OPEN", "bot echo", "1.0000031", None);
+    bot_message["bot_id"] = json!("B0BOT");
+    h.mock.push(events_api("e3b", "Ev01031", bot_message));
+    assert_eq!(h.mock.next_ack().await["envelope_id"], "e3b");
+    let mut external = channel("C0OPEN", "external", "1.0000032", None);
+    external["source_team"] = json!("T0OTHER");
+    h.mock.push(events_api("e3e", "Ev01032", external));
+    assert_eq!(h.mock.next_ack().await["envelope_id"], "e3e");
     let mention = json!({ "type": "app_mention", "channel": "C0OPEN", "user": "U0ALICE",
         "text": "<@U0BOT> build it", "ts": "1.000004" });
     h.mock.push(events_api("e4", "Ev0104", mention));
     let (id, envelope) = h.inbound().await;
     assert_eq!(envelope["surface"], "mention");
     assert_eq!(envelope["text"], "build it");
+    assert!(envelope.get("appEventKind").is_none());
     assert_eq!(envelope["replyAddress"]["threadTs"], "1.000004");
     h.ok(
         "slack/inbound_result",
@@ -261,6 +277,21 @@ async fn channel_messages_route_by_mention_tracking_and_scope() {
     )
     .await;
     assert_eq!(h.mock.next_ack().await["envelope_id"], "e4");
+    let reaction = json!({"type":"reaction_added","user":"U0ALICE","reaction":"thumbsup",
+        "item":{"type":"message","channel":"C0OPEN","ts":"1.000004"}});
+    h.mock.push(events_api("e4r", "Ev0104R", reaction));
+    let (id, envelope) = h.inbound().await;
+    assert_eq!(envelope["appEventKind"], "reaction_added");
+    assert_eq!(envelope["reaction"], "thumbsup");
+    assert_eq!(envelope["itemChannel"], "C0OPEN");
+    assert_eq!(envelope["itemTs"], "1.000004");
+    assert_eq!(envelope["dedup"]["userId"], "U0ALICE");
+    h.ok(
+        "slack/inbound_result",
+        json!({ "handoffId": id, "ok": true }),
+    )
+    .await;
+    assert_eq!(h.mock.next_ack().await["envelope_id"], "e4r");
 
     let tracked = h
         .ok(

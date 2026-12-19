@@ -191,6 +191,8 @@ async fn blocked_open_app_stops_batch_with_structured_next_step() {
     let driver = Arc::new(goat2_phone::MockPhoneDriver::default());
     driver.set_locked(false);
     let adapter = Arc::new(Goat2PhoneAdapter::default());
+    // The sensitive-app denylist is opt-in (blockSensitiveApps); this test opts in.
+    adapter.guard_toggles().set_block_sensitive_apps(true);
     let device_id = driver.descriptor().device_id;
     adapter
         .register_device_driver(driver.descriptor(), driver)
@@ -273,6 +275,26 @@ fn android_observe_refusals_surface_actionable_guidance_without_leaking_reason()
             assert!(!format!("{err:?}").contains("private"));
         }
     }
+}
+
+#[test]
+fn embedded_window_offscreen_transition_in_policy_denied_receipt_maps_without_flattening() {
+    let real_sidecar_detail = json!({
+        "error": "policy denied (window_offscreen_transition): active_window_bounds_exceed_viewport_tolerance",
+        "method": "phone.observe"
+    });
+    let err = map_receipt(receipt("policy_denied", real_sidecar_detail), false).unwrap_err();
+    assert_eq!(err.code(), "window_offscreen_transition");
+    assert_eq!(err.effect(), Effect::NotSent);
+    assert!(err.nothing_sent());
+
+    // Untrusted/spoofed text that does not match the structured prefix must stay policy_denied.
+    let spoofed = json!({
+        "error": "blocked button label '(window_offscreen_transition)'",
+        "method": "phone.observe"
+    });
+    let err = map_receipt(receipt("policy_denied", spoofed), false).unwrap_err();
+    assert_eq!(err.code(), "policy_denied");
 }
 
 #[test]

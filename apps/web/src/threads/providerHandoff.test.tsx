@@ -7,7 +7,8 @@
 // - Legacy host (omitted `providerHandoff`) preserves the started-thread provider lock
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { ThreadColumn } from "./ThreadMode.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
@@ -210,6 +211,7 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard }) 
   return { transport, client, renderCard, changeCommands };
 }
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("ThreadColumn cross-provider handoff flow (G16)", () => {
   it("switches providers via change_thread with instant optimistic chip update, strict wire payload, and staged handoff ready state (no stuck spinner)", async () => {
     const { transport, renderCard, changeCommands } = mountThreadColumn({ providerHandoff: true });

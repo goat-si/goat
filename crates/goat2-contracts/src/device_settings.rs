@@ -32,8 +32,8 @@ pub enum DeviceSettingsRequest {
         #[ts(optional)]
         update_tool: Option<DeviceSettingsTool>,
     },
-    /// Device support, agent device access, onboarding, sensitive apps and per-project agent
-    /// access (`POST /api/device/configure`).
+    /// Device support, agent device access, onboarding, sensitive apps, the Android `FLAG_SECURE`
+    /// privacy curtain and per-project agent access (`POST /api/device/configure`).
     Configure {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -47,6 +47,9 @@ pub enum DeviceSettingsRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         block_sensitive_apps: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        phone_secure_screen_curtain: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         project_agent_access: Option<BTreeMap<String, Option<bool>>>,

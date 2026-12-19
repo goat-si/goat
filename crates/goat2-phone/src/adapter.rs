@@ -15,8 +15,8 @@ use crate::cover::CoverRecheck;
 use crate::engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 use crate::guards::{
     ControlLockDenied, ControlLockLease, ControlLockState, DenylistPolicyGuard,
-    EmergencyStopReport, PixelGuard, PrivacyCurtainGate, ProtectedAppsConfig, UrlOpenPolicy,
-    WaitAuthChallenge, WaitAuthIssue,
+    EmergencyStopReport, PhoneGuardToggles, PrivacyCurtainGate, UrlOpenPolicy, WaitAuthChallenge,
+    WaitAuthIssue,
 };
 use crate::protocol::{
     ActionEffect, BatchActionReceipt, BatchActionRequest, ClipboardCapabilityScope, CommandReceipt,
@@ -32,6 +32,7 @@ use crate::swipe::{
     CachedObservationGuard, apply_cached_observation_to_describe, build_paced_swipe_events,
     parse_cached_observation, segment_intersects_box, swipe_error_code,
 };
+pub use config::Goat2PhoneConfig;
 
 type SnapshotGenMap = BTreeMap<String, Vec<(SnapshotId, u64)>>;
 
@@ -74,35 +75,6 @@ pub(super) struct AdapterTaint {
     pub pending_releases: Vec<PendingContactRelease>,
 }
 
-/// Configuration for [`Goat2PhoneAdapter`].
-#[derive(Default)]
-pub struct Goat2PhoneConfig {
-    pub sidecar: SidecarConfig,
-    pub pixel_guard: PixelGuard,
-    pub policy_guard: Option<Arc<dyn PolicyGuard>>,
-    pub secret_provider: Option<Arc<dyn SecretProvider>>,
-    pub privacy_curtain: Option<Arc<PrivacyCurtainGate>>,
-    pub url_policy: UrlOpenPolicy,
-    pub clipboard_scope: ClipboardCapabilityScope,
-    pub protected_apps: Option<ProtectedAppsConfig>,
-}
-
-impl fmt::Debug for Goat2PhoneConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Goat2PhoneConfig")
-            .field("sidecar", &self.sidecar)
-            .field(
-                "policy_guard",
-                &self.policy_guard.as_ref().map(|g| g.profile_name()),
-            )
-            .field(
-                "secret_provider",
-                &self.secret_provider.as_ref().map(|p| p.provider_id()),
-            )
-            .finish()
-    }
-}
-
 /// Alias matching the GOAT 2 Tier-1 runtime naming in PR-11 specs.
 pub type Goat2PhoneRuntime = Goat2PhoneAdapter;
 
@@ -134,6 +106,12 @@ pub struct Goat2PhoneAdapter {
     known_sidecar_devices: StdMutex<BTreeSet<String>>,
     /// Sidecar device IDs currently stopped via `emergency_stop_device` or `emergency_stop_all`.
     sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
+    /// Sidecar device IDs observed or explicitly placed in `paused` state (lowercase normalized)
+    /// so `is_device_stopped` and host UI overlays never disagree with the sidecar control lock.
+    sidecar_paused_devices: StdMutex<BTreeSet<String>>,
+    /// Optional host listener invoked when a device's pause/stop visibility changes so SSE
+    /// subscribers (such as `DeviceWorkspace`) refresh immediately without polling.
+    pause_state_listener: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Open `wait_auth` handoffs for sidecar devices (in-process devices keep theirs in the engine).
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
     /// Cached probe of capabilities bound to the live sidecar daemon instance identity.
@@ -146,7 +124,8 @@ pub struct Goat2PhoneAdapter {
     /// Bounded idempotency ledger enforcing payload fingerprint conflict detection and
     /// `ActionEffect::NotSent` non-consumption.
     idempotency: StdMutex<idempotency::IdempotencyLedger>,
-    /// Sensitive-app denylist used by secondary multi-window, Recents, and notification-shade guards.
+    /// Sensitive-app denylist used by secondary multi-window, Recents, and notification-shade guards
+    /// (only the immutable Tier-0 floor while `blockSensitiveApps` is off).
     sensitive_denylist: DenylistPolicyGuard,
 }
 
@@ -176,7 +155,8 @@ impl Goat2PhoneAdapter {
         let sensitive_denylist = match config.protected_apps {
             Some(owner_cfg) => DenylistPolicyGuard::with_owner_config(owner_cfg),
             None => DenylistPolicyGuard::default_sensitive(),
-        };
+        }
+        .gated_by(Arc::clone(&config.sidecar.guard_toggles));
         let policy_guard: Arc<dyn PolicyGuard> = config
             .policy_guard
             .unwrap_or_else(|| Arc::new(sensitive_denylist.clone()));
@@ -206,12 +186,63 @@ impl Goat2PhoneAdapter {
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_paused_devices: StdMutex::new(BTreeSet::new()),
+            pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
             idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
             sensitive_denylist,
+        }
+    }
+
+    /// Registers a listener invoked whenever engine or sidecar pause/stop visibility transitions.
+    pub fn set_pause_state_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .pause_state_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(listener);
+    }
+
+    pub(super) fn notify_pause_state_changed(&self) {
+        let listener = self
+            .pause_state_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = listener {
+            cb();
+        }
+    }
+
+    /// Monotonically latches a sidecar-observed pause onto `sidecar_paused_devices` so UI overlays
+    /// and `describe()` agree with the sidecar lock. Read-only observations must NEVER clear an
+    /// active pause; only explicit resume paths (`resume`, `clear_device_stopped_state`,
+    /// `resume_all`) may clear pause state.
+    pub(crate) fn latch_sidecar_paused(&self, device_id: &str) {
+        let key = device_id.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let was_stopped = self.is_device_stopped(device_id);
+        self.sidecar_paused_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+        if !was_stopped && self.is_device_stopped(device_id) {
+            self.notify_pause_state_changed();
+        }
+    }
+
+    pub(super) fn latch_sidecar_pause_receipt(&self, device_id: &str, receipt: &CommandReceipt) {
+        if receipt.verdict == CommandVerdict::Refused
+            && matches!(
+                receipt.error_code.as_deref(),
+                Some("control_paused" | "device_paused" | "emergency_stopped")
+            )
+        {
+            self.latch_sidecar_paused(device_id);
         }
     }
 
@@ -240,9 +271,13 @@ impl Goat2PhoneAdapter {
         self.sensitive_denylist.is_denied(bundle_id) || self.engine.is_protected_app(bundle_id)
     }
 
-    /// Requires the sidecar to explicitly advertise `capabilities.foregroundBinding: true` before
-    /// any mutating sidecar action is dispatched; fails closed with `foreground_binding_unsupported`
-    /// otherwise.
+    /// The person's Phone Use guard choices this adapter and its sidecar follow.
+    pub fn guard_toggles(&self) -> Arc<PhoneGuardToggles> {
+        self.sidecar.guard_toggles()
+    }
+
+    /// Requires the sidecar to advertise `capabilities.foregroundBinding: true` before any mutating
+    /// sidecar action is dispatched; fails closed with `foreground_binding_unsupported` otherwise.
     pub fn with_require_device_foreground_binding(mut self, required: bool) -> Self {
         self.require_device_foreground_binding = required;
         self
@@ -280,8 +315,12 @@ impl Goat2PhoneAdapter {
     pub fn with_mock(driver: Arc<MockPhoneDriver>) -> Self {
         let engine = CommandEngine::with_mock(driver);
         let privacy_curtain = engine.privacy_curtain();
-        let policy_guard: Arc<dyn PolicyGuard> = Arc::new(DenylistPolicyGuard::default_sensitive());
-        let sidecar = Arc::new(SidecarTransport::new(SidecarConfig::default()));
+        let config = SidecarConfig::default();
+        let sensitive_denylist =
+            DenylistPolicyGuard::default_sensitive().gated_by(Arc::clone(&config.guard_toggles));
+        engine.set_sensitive_denylist(sensitive_denylist.clone());
+        let policy_guard: Arc<dyn PolicyGuard> = Arc::new(sensitive_denylist.clone());
+        let sidecar = Arc::new(SidecarTransport::new(config));
         let ios_handle = PhysicalIosSidecarHandle::new(Arc::clone(&sidecar));
         Self {
             engine: Arc::new(engine),
@@ -297,12 +336,14 @@ impl Goat2PhoneAdapter {
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_paused_devices: StdMutex::new(BTreeSet::new()),
+            pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
             idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
-            sensitive_denylist: DenylistPolicyGuard::default_sensitive(),
+            sensitive_denylist,
         }
     }
 
@@ -500,6 +541,37 @@ impl Goat2PhoneAdapter {
             }
         };
         if use_sidecar && let Ok(mut val) = self.sidecar.describe(device_id).await {
+            if let Some(locks) = val.get("locks") {
+                match locks {
+                    Value::Array(items) => {
+                        for item in items {
+                            if item.get("paused").and_then(Value::as_bool) == Some(true)
+                                && let Some(id) = item.get("deviceId").and_then(Value::as_str)
+                            {
+                                self.latch_sidecar_paused(id);
+                            }
+                        }
+                    }
+                    Value::Object(map) => {
+                        for (key, entry) in map {
+                            if entry.get("paused").and_then(Value::as_bool) == Some(true) {
+                                let id = entry
+                                    .get("deviceId")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(key.as_str());
+                                self.latch_sidecar_paused(id);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(lock) = val.get("lock")
+                && lock.get("paused").and_then(Value::as_bool) == Some(true)
+                && let Some(id) = lock.get("deviceId").and_then(Value::as_str).or(device_id)
+            {
+                self.latch_sidecar_paused(id);
+            }
             let cached = self
                 .last_observed
                 .lock()
@@ -535,6 +607,7 @@ mod actions;
 mod actions_batch;
 mod actions_secret;
 mod actions_surface;
+mod config;
 mod foreground;
 mod gestures;
 mod home_escape;

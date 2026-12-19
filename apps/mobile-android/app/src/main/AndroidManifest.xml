@@ -4,6 +4,12 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- QR pairing camera (RN expo-camera plugin, apps/mobile/app.config.ts:405-409); asked only on Scan. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <!-- Pairing's "Turn on notifications" (RN requestAgentNotificationPermission). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Match apps/mobile/app.config.ts:354-357 Play Store permission hygiene. -->
     <uses-permission
@@ -44,5 +50,27 @@
                 <data android:scheme="${appScheme}" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".features.usage.widget.SubscriptionUsageWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_subscription_usage_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/subscription_usage_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".features.usage.widget.SubscriptionUsageExpiryReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="si.goat.mobile.action.SUBSCRIPTION_USAGE_WIDGET_EXPIRE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

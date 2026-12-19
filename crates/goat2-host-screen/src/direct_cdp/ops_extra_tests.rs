@@ -200,7 +200,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
     use serde_json::{Map, Value};
     use std::collections::{HashMap, HashSet};
     use std::sync::{
-        Arc,
+        Arc, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     };
     use std::time::Duration;
@@ -210,6 +210,28 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
     struct DialogMockTransport {
         fail_cookies: AtomicBool,
         fail_handle_dialog: AtomicBool,
+        /// The browser fed the events the fake page sends while a call is in flight.
+        browser: OnceLock<Weak<Browser>>,
+        /// A dialog the fake page opened is pending: like Chromium, page script calls wait.
+        page_paused: AtomicBool,
+        /// The next answered dialog chains into a prompt whose opening event lands first.
+        chain_on_answer: AtomicBool,
+        /// A page script call waited out its deadline behind a dialog.
+        call_ran_out: AtomicBool,
+    }
+    impl DialogMockTransport {
+        fn page_opens_dialog(&self, kind: &str) {
+            let browser = self.browser.get().and_then(Weak::upgrade).expect("browser");
+            self.page_paused.store(true, Ordering::SeqCst);
+            handle_transport_event(
+                &browser,
+                TransportEvent::Cdp {
+                    target: CdpTarget::chrome_tab(77, None),
+                    method: "Page.javascriptDialogOpening".to_owned(),
+                    params: json!({"type": kind, "message": "Next", "url": "https://top.example/next"}),
+                },
+            );
+        }
     }
     #[async_trait]
     impl CdpTransport for DialogMockTransport {
@@ -218,7 +240,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
             _target: &CdpTarget,
             method: &str,
             _params: Value,
-            _deadline: Instant,
+            deadline: Instant,
         ) -> Result<Value, CdpError> {
             match method {
                 "Network.getCookies" | "Storage.getCookies" => {
@@ -229,13 +251,24 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
                     }
                 }
                 "Page.createIsolatedWorld" => Ok(json!({"executionContextId": 9})),
-                "Runtime.callFunctionOn" => Ok(json!({
-                    "result": {"value": {"values": ["FreshPwSecret42"], "complete": true}}
-                })),
+                "Runtime.callFunctionOn" => {
+                    if self.page_paused.load(Ordering::SeqCst) {
+                        tokio::time::sleep_until(deadline).await;
+                        self.call_ran_out.store(true, Ordering::SeqCst);
+                        return Err(CdpError::Timeout);
+                    }
+                    Ok(json!({
+                        "result": {"value": {"values": ["FreshPwSecret42"], "complete": true}}
+                    }))
+                }
                 "Page.handleJavaScriptDialog" => {
                     if self.fail_handle_dialog.load(Ordering::SeqCst) {
                         Err(CdpError::Closed)
                     } else {
+                        self.page_paused.store(false, Ordering::SeqCst);
+                        if self.chain_on_answer.swap(false, Ordering::SeqCst) {
+                            self.page_opens_dialog("prompt");
+                        }
                         Ok(json!({}))
                     }
                 }
@@ -253,6 +286,10 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
     let transport = Arc::new(DialogMockTransport {
         fail_cookies: AtomicBool::new(false),
         fail_handle_dialog: AtomicBool::new(false),
+        browser: OnceLock::new(),
+        page_paused: AtomicBool::new(false),
+        chain_on_answer: AtomicBool::new(false),
+        call_ran_out: AtomicBool::new(false),
     });
     let lifecycle: Arc<dyn TabLifecycleAdapter> =
         Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
@@ -267,6 +304,10 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
         "chrome".to_owned(),
         (8, 32),
     );
+    transport
+        .browser
+        .set(Arc::downgrade(&browser))
+        .expect("browser set once");
     let proxy = EgressProxy::start(ProxyConfig {
         allow_loopback: false,
         authorize_loopback: None,
@@ -517,5 +558,49 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
         browser
             .with_tab("tab-dlg-1", |t| t.dialog.is_some())
             .unwrap_or(false)
+    );
+
+    // 6. One dialog chained into the next, as a confirm into a prompt (#6564): the prompt's opening
+    // event is recorded before the answer to the first dialog returns. Answering keeps the prompt
+    // pending, sends no page script into the paused page, and the next observe reports the prompt.
+    transport.fail_handle_dialog.store(false, Ordering::SeqCst);
+    transport.fail_cookies.store(false, Ordering::SeqCst);
+    let handle = TabHandle {
+        request_id: "req-dlg-2".to_owned(),
+        deadline: Instant::now() + Duration::from_secs(30),
+        ..handle
+    };
+    let answered_seq = browser
+        .with_tab("tab-dlg-1", |t| t.dialog.as_ref().map(|d| d.seq))
+        .flatten()
+        .expect("alert from step 5 still pending");
+    transport.chain_on_answer.store(true, Ordering::SeqCst);
+    let answered_chained = ops::dispatch(&handle, "dialog", &req, &[]).await;
+    assert_eq!(answered_chained["kind"], "ok", "{answered_chained}");
+    assert!(
+        answered_chained["value"].get("url").is_none(),
+        "no complete sweep while the prompt pauses the page: {answered_chained}"
+    );
+    assert_eq!(
+        browser
+            .with_tab("tab-dlg-1", |t| t
+                .dialog
+                .as_ref()
+                .map(|d| (d.seq, d.kind.clone())))
+            .flatten(),
+        Some((answered_seq + 1, "prompt".to_owned())),
+        "answering the confirm must not forget the prompt that opened after it"
+    );
+    assert!(!transport.call_ran_out.load(Ordering::SeqCst));
+    let obs_chained = ops::dispatch(&handle, "observe", &Map::new(), &[]).await;
+    assert_eq!(obs_chained["kind"], "ok", "{obs_chained}");
+    assert_eq!(
+        obs_chained["value"]["dialog"]["type"], "prompt",
+        "{obs_chained}"
+    );
+    assert_eq!(
+        obs_chained["value"]["dialog"]["seq"],
+        answered_seq + 1,
+        "{obs_chained}"
     );
 }

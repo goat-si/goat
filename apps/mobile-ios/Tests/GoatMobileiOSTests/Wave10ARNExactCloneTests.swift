@@ -84,11 +84,11 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
     func testThreadsTabUsesFlatBorderlessRowsAndCollapsibleHeaderSearch() throws {
         let tabSource = try readSource("Features/Threads/ThreadsTabView.swift")
-        let compSource = try readSource("Features/Threads/ThreadsComponents.swift")
+        let compSource = try readSource("Features/Threads/ThreadRowView.swift")
 
         XCTAssertTrue(tabSource.contains("WorkspaceCompactBrandTitle"), "Threads header must display RN CompactBrandTitle")
         XCTAssertTrue(tabSource.contains("viewModel.isSearchPresented ? \"xmark\" : \"magnifyingglass\""), "Threads trailing button must toggle magnifyingglass / xmark")
-        XCTAssertTrue(tabSource.contains("WorkspaceSearchField(\"Search threads\""), "Threads search opens inline WorkspaceSearchField only when tapped")
+        XCTAssertTrue(tabSource.contains("ThreadsSearchField(text:"), "Threads search opens the inline search field only when tapped")
         XCTAssertFalse(tabSource.contains("Divider()"), "Threads tab must NOT render a full-width header divider")
 
         XCTAssertFalse(compSource.contains("GoatSearchField("), "Threads filter bar must NOT permanently show a giant search box")
@@ -106,17 +106,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertFalse(compSource.contains("\"Quick prompt\""), "Bot rows must NOT render giant grey Quick prompt buttons")
         XCTAssertFalse(compSource.contains("\"Shared\""), "Bot rows must NOT render Shared pill clutter")
         XCTAssertFalse(compSource.contains(".goatCardStyle("), "Bot rows must be flat RN BotRow items, never bordered dashboard cards")
-    }
-
-    func testLibraryTabUsesInsetGroupedListSectionsAndHeaderSearchToggle() throws {
-        let tabSource = try readSource("Features/Library/LibraryTabView.swift")
-
-        XCTAssertTrue(tabSource.contains("viewModel.isSearchPresented ? \"xmark\" : \"magnifyingglass\""), "Library header trailing button must toggle magnifyingglass / xmark")
-        XCTAssertTrue(tabSource.contains("LibrarySegment.allCases"), "Library must render RN 3-way Files | Memory | Artifacts segmented control")
-        XCTAssertTrue(tabSource.contains("viewModel.pathLabel(for: workspace.snapshot)"), "Library must render RN path and machine selector row")
-        XCTAssertTrue(tabSource.contains("RNInsetListSection"), "Library rows must sit inside RN inset-grouped list sections")
-        XCTAssertFalse(tabSource.contains(".goatCardStyle("), "Library rows must NOT be wrapped in separate floating white pill cards")
-        XCTAssertFalse(tabSource.contains("Divider()"), "Library tab must NOT render a full-width header divider")
     }
 
     // MARK: - 3a. Founder fix: J avatar opens RN AccountMenuPopover; Settings lives there, never in Library
@@ -144,7 +133,11 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertTrue(shellSource.contains("AccountMenuPopover("), "Shell must mount the RN AccountMenuPopover overlay")
         XCTAssertTrue(shellSource.contains("viewModel.isAccountMenuPresented"), "Shell must drive the popover from isAccountMenuPresented")
 
-        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
+        let fleetSuite = "Wave10ARNExactCloneTests.\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: fleetSuite) }
+        let workspace = WorkspaceViewModel(
+            client: PreviewGoatCoreClient(), identity: .preview, fleetUI: FleetUIStore(defaults: UserDefaults(suiteName: fleetSuite)!)
+        )
         await workspace.refresh()
         XCTAssertFalse(workspace.isAccountMenuPresented)
         workspace.presentAccountMenu()
@@ -167,7 +160,8 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         )
         XCTAssertEqual(workspace.accountMenuItems.map(\.group), [.primary, .primary, .primary, .primary, .primary, .secondary, .secondary])
         XCTAssertEqual(workspace.accountMenuTitle, "GOAT")
-        XCTAssertEqual(workspace.accountMenuSubtitle, "2 of 3 paired hosts online")
+        // Two online hosts and the degraded relay: RN counts every connected host (use-fleet-machine-counts.ts:122).
+        XCTAssertEqual(workspace.accountMenuSubtitle, "3 of 3 paired hosts online")
         XCTAssertEqual(workspace.accountMenuBadge(for: .pairedHosts), "3")
         XCTAssertNil(workspace.accountMenuBadge(for: .pullRequests), "RN passes no open PR count outside demo")
         XCTAssertNil(workspace.accountMenuBadge(for: .settings))
@@ -207,6 +201,8 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         // Media Studio: a machine chosen in Machines opens Media (badge: its name, since there are several machines).
         let active = try XCTUnwrap(workspace.snapshot?.activeMachine)
         XCTAssertNil(workspace.accountMenuBadge(for: .mediaStudio), "No machine chosen yet")
+        // A choice in Machines is the sheet's shared pick plus the focus switch (lane S1b, single writer).
+        workspace.fleetUI.recordPick(active.id, from: .threads)
         await workspace.selectMachine(id: active.id)
         XCTAssertEqual(workspace.accountMenuBadge(for: .mediaStudio), active.name)
         workspace.presentAccountMenu()
@@ -251,52 +247,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertTrue(destinationsSource.contains("register(.settings)"), "The Settings route is registered so the account menu shows Settings")
         XCTAssertTrue(destinationsSource.contains("SettingsTabRootView("), "The Settings tab draws the RN Settings list")
         XCTAssertFalse(shellSource.contains("PullRequestsSheet("), "Pull requests is RN's pushed PullRequests route, not a sheet")
-
-        // Saved device settings load with the shell, so a saved appearance applies without visiting Library.
-        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
-        await workspace.refresh()
-        await workspace.loadDeviceSettings()
-        XCTAssertNotNil(workspace.deviceSettings.settings)
-        XCTAssertEqual(workspace.appearancePreference, workspace.deviceSettings.appearance)
-    }
-
-    @MainActor
-    func testLibraryRendersOnlyRNFilesMemoryAndArtifactsRows() async throws {
-        XCTAssertEqual(LibrarySegment.allCases.map(\.rawValue), ["Files", "Memory", "Artifacts"])
-
-        // Memory: RN draws MEMORY_TAXONOMY_ROWS only in demo mode. Live RN lists the host's memory, or shows
-        // "Memory is managed on <machine>" when the phone cannot browse it. Native has no memory client yet,
-        // so it shows that card and never a static folder list with nothing behind it.
-        let librarySourceForMemory = try readSource("Features/Library/LibraryTabView.swift")
-        XCTAssertTrue(librarySourceForMemory.contains("Memory is managed on \\(machineLabel)"))
-        XCTAssertTrue(librarySourceForMemory.contains("GoatCardActionButton(\"Browse files\""))
-        for demoOnlyRow in ["People & Orgs", "Work & Projects", "External Sources", "MEMORY_TAXONOMY_ROWS"] {
-            XCTAssertFalse(librarySourceForMemory.contains(demoOnlyRow), "RN demo-only memory row \(demoOnlyRow) must not ship as a live segment")
-            XCTAssertFalse(try readSource("Features/Library/LibraryViewModel.swift").contains(demoOnlyRow))
-        }
-        let libraryVM = LibraryViewModel()
-
-        // Files: live root of the workspace tree (folders first as the host returns them), never settings or tools.
-        let client = PreviewGoatCoreClient()
-        await libraryVM.loadFilesRoot(using: client, threadID: nil)
-        let fileRows = libraryVM.filteredFileRows()
-        XCTAssertEqual(fileRows.map(\.name), ["apps", "crates", "assets", "fixtures", "README.md"])
-        XCTAssertTrue(fileRows.allSatisfy { $0.depth == 0 }, "Files segment lists the workspace root only")
-        XCTAssertEqual(LibraryViewModel.fileRowSymbol(for: fileRows[0]), "folder.fill")
-        XCTAssertEqual(LibraryViewModel.fileRowSymbol(for: fileRows[4]), "doc.text")
-        libraryVM.searchQuery = "read"
-        XCTAssertEqual(libraryVM.filteredFileRows().map(\.name), ["README.md"])
-        libraryVM.searchQuery = ""
-
-        // Artifacts: only the artifacts section, never Pull Requests / Archive / Notes.
-        let artifactRows = libraryVM.artifactSections(from: PreviewGoatCoreFixtures.sampleLibrarySections)
-        XCTAssertEqual(artifactRows.map(\.id), ["artifacts"])
-
-        let librarySource = try readSource("Features/Library/LibraryTabView.swift")
-        XCTAssertTrue(librarySource.contains("FilesBrowserView("), "Tapping a Files row opens the existing files browser")
-        XCTAssertTrue(librarySource.contains("loadFilesRoot(using: workspace.client, threadID: nil)"), "Library lists the workspace root, independent of whichever thread is open")
-        XCTAssertFalse(librarySource.contains("workspace.selectedThreadID"), "Library Files must not follow the open thread")
-        XCTAssertTrue(librarySource.contains("workspace.isMachinePickerPresented = true"), "Machine pill opens MachineSwitcherSheetView")
     }
 
     func testInboxDisabledSendPillKeepsAccessibleOpaqueContrastInLightAndDark() throws {
@@ -324,7 +274,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertTrue(tabSource.contains(".background(palette.primary.color)"), "Inbox header count badge must use bg-primary capsule")
         XCTAssertTrue(tabSource.contains("InboxViewMode.allCases"), "Inbox must render RN Grouped | Focus view mode toggle")
         XCTAssertTrue(tabSource.contains("InboxKindFilter.allCases"), "Inbox must render RN request-kind filter control")
-        XCTAssertTrue(tabSource.contains("Inbox machine filter"), "Inbox must render RN machine filter control")
+        XCTAssertTrue(tabSource.contains("WorkspaceMachinePill("), "Inbox must render the RN machine pill (shared native pill)")
         XCTAssertFalse(tabSource.contains("Divider()"), "Inbox tab must NOT render a full-width header divider")
         XCTAssertTrue(compSource.contains(".rnInboxCardStyle(palette, radius: 20)"), "Inbox decision cards must use 20pt rounded cardAlt surface")
         XCTAssertTrue(compSource.contains(".textFieldStyle(.plain)"), "Inbox custom answer TextField must use plain style")
@@ -339,25 +289,27 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         await workspace.refresh()
 
-        let threadsVM = ThreadsViewModel()
+        let threadsVM = ThreadListFixtures.viewModel()
         XCTAssertFalse(threadsVM.isSearchPresented)
-        threadsVM.toggleSearch()
+        threadsVM.openSearch(entryOffset: 320)
         XCTAssertTrue(threadsVM.isSearchPresented)
         threadsVM.searchQuery = "Keychain"
-        threadsVM.toggleSearch()
+        XCTAssertEqual(threadsVM.cancelSearch(), 320, "Cancel returns the pre-search offset")
         XCTAssertFalse(threadsVM.isSearchPresented)
         XCTAssertEqual(threadsVM.searchQuery, "", "Closing search must clear active query")
 
         let allThreads = workspace.snapshot?.threads ?? []
-        let projects = threadsVM.availableProjects(from: allThreads)
-        XCTAssertEqual(projects, ["goat", "pen-node"])
-        threadsVM.selectedProjectName = "pen-node"
-        let penThreads = threadsVM.filteredThreads(from: allThreads)
-        XCTAssertTrue(penThreads.allSatisfy { $0.projectName == "pen-node" })
-        XCTAssertTrue(threadsVM.hasActiveFilters)
-        threadsVM.clearAllFilters()
+        XCTAssertEqual(threadsVM.projectOptions(from: allThreads).map(\.label), ["goat", "pen-node"])
+        // The filter keys a project by its option key (`<machine>:<project id>`), never by its label.
+        let penKey = threadsVM.projectOptions(from: allThreads).first { $0.label == "pen-node" }?.key
+        threadsVM.selectProject(penKey)
+        let penRows = threadsVM.layout(threads: allThreads, selectedThreadID: nil).rows
+        XCTAssertFalse(penRows.isEmpty)
+        XCTAssertTrue(penRows.allSatisfy { $0.thread.projectKey == penKey || $0.thread.runState == .running || $0.thread.runState == .needsApproval })
+        XCTAssertTrue(threadsVM.showsResetFilters)
+        threadsVM.resetFilters()
         XCTAssertNil(threadsVM.selectedProjectName)
-        XCTAssertFalse(threadsVM.hasActiveFilters)
+        XCTAssertFalse(threadsVM.showsResetFilters)
 
         // Dock composer (WorkspaceMuseDock.tsx:154-170): Message GOAT opens GoatBot, New thread starts a new task.
         workspace.navigator.registry.register(.goatBot) { _ in Text("GOAT Bot") }
@@ -382,44 +334,23 @@ final class Wave10ARNExactCloneTests: XCTestCase {
     }
 
     @MainActor
-    func testBotsPinnedGridAndFlatUnpinnedSplitAndLibrarySearch() async {
+    func testBotsPinnedGridAndFlatUnpinnedSplit() async {
+        let suite = "wave10.bots." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
         let bots = PreviewGoatCoreFixtures.sampleBots
-        let botsVM = BotsViewModel()
+        let botsVM = BotsViewModel(pinStore: UserDefaultsBotPinStore(defaults: defaults), computerID: "mac-studio")
+        let sections = botsVM.sections(for: bots)
+        XCTAssertEqual(sections.pinned.map(\.id), ["bot-main", "bot-review", "bot-ci-shared"])
+        XCTAssertEqual(sections.unpinned.map(\.id), ["bot-builder", "bot-triage", "bot-scribe", "bot-watch"],
+                       "Roster order stays put; needs-you does not reorder rows")
+        botsVM.unpin(botID: "bot-review", in: bots)
+        XCTAssertEqual(botsVM.sections(for: bots).pinned.map(\.id), ["bot-main", "bot-ci-shared"])
+        XCTAssertEqual(botsVM.sections(for: bots).unpinned.map(\.id), ["bot-review", "bot-builder", "bot-triage", "bot-scribe", "bot-watch"])
+        botsVM.unpin(botID: "bot-main", in: bots)
+        XCTAssertEqual(botsVM.sections(for: bots).pinned.first?.id, "bot-main")
 
-        let pinned = botsVM.pinnedBots(from: bots)
-        let unpinned = botsVM.unpinnedBots(from: bots)
-        XCTAssertEqual(pinned.map(\.id), ["bot-main"])
-        XCTAssertEqual(unpinned.map(\.id), ["bot-ci-shared", "bot-review"], "Needs-attention bots must sort first in unpinned flat list")
-
-        botsVM.togglePin(botID: "bot-review", in: bots)
-        XCTAssertEqual(botsVM.pinnedBots(from: bots).map(\.id), ["bot-main", "bot-review"])
-        XCTAssertEqual(botsVM.unpinnedBots(from: bots).map(\.id), ["bot-ci-shared"])
-
-        // Main bot cannot be unpinned
-        botsVM.togglePin(botID: "bot-main", in: bots)
-        XCTAssertEqual(botsVM.pinnedBots(from: bots).first?.id, "bot-main")
-
-        // Library search toggle & filtering + RN segments & path label (dropped GOAT 1 Notes excluded)
-        let libraryVM = LibraryViewModel()
-        let unfilteredLibrary = libraryVM.filteredSections(from: PreviewGoatCoreFixtures.sampleLibrarySections)
-        XCTAssertFalse(unfilteredLibrary.contains(where: { $0.id == "notes" }), "Shipping RN Library dropped legacy GOAT 1 Notes row")
-        XCTAssertFalse(libraryVM.isSearchPresented)
-        libraryVM.toggleSearch()
-        XCTAssertTrue(libraryVM.isSearchPresented)
-        libraryVM.searchQuery = "Pull"
-        let matched = libraryVM.filteredSections(from: PreviewGoatCoreFixtures.sampleLibrarySections)
-        XCTAssertEqual(matched.map(\.id), ["pull-requests"])
-        libraryVM.toggleSearch()
-        XCTAssertFalse(libraryVM.isSearchPresented)
-        XCTAssertEqual(libraryVM.searchQuery, "")
-
-        let snapshot = PreviewGoatCoreFixtures.sampleSnapshot
-        XCTAssertEqual(libraryVM.selectedSegment, .files)
-        XCTAssertEqual(libraryVM.pathLabel(for: snapshot), "~/Developer/goat · mac-studio")
-        libraryVM.selectedSegment = .memory
-        XCTAssertEqual(libraryVM.pathLabel(for: snapshot), "~/.goat2/memory · mac-studio")
-        libraryVM.selectedSegment = .artifacts
-        XCTAssertEqual(libraryVM.pathLabel(for: snapshot), "Artifacts · mac-studio")
     }
 
     @MainActor
@@ -436,30 +367,23 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertEqual(workspace.selectedTab, .threads)
         XCTAssertEqual(workspace.navigator.path, [draft])
 
-        // 2. Message GOAT targets main GOAT bot only — NEVER falls back to Reviewer when GOAT is absent
+        // 2. Message GOAT opens GoatBot with a nil id, never a member such as Reviewer.
         await workspace.selectMachine(id: "macbookpro2")
-        let botsVM = BotsViewModel()
-        XCTAssertEqual(botsVM.resolveMainBot(in: workspace.snapshot)?.id, "bot-main")
-
-        let snapshotWithoutMainBot = WorkspaceSnapshot(
-            accountInitials: "J",
-            activeMachine: workspace.snapshot?.activeMachine,
-            machines: workspace.snapshot?.machines ?? [],
-            bots: PreviewGoatCoreFixtures.sampleBots.filter { $0.id != "bot-main" },
-            threads: workspace.snapshot?.threads ?? [],
-            inboxItems: [],
-            librarySections: []
-        )
-        XCTAssertNil(botsVM.resolveMainBot(in: snapshotWithoutMainBot), "Message GOAT must return nil rather than silently targeting Reviewer")
-
-        // Duplicate bot IDs from aggregated rosters must never trap
+        XCTAssertNil(BotsDockRoute.goatBotID)
         let duplicatedBots = PreviewGoatCoreFixtures.sampleBots + [PreviewGoatCoreFixtures.sampleBots[0]]
-        XCTAssertEqual(botsVM.pinnedBots(from: duplicatedBots).map(\.id), ["bot-main"])
+        let duplicated = BotRosterSections.resolve(
+            entries: BotRosterEntry.entries(from: duplicatedBots),
+            customPinnedIds: nil,
+            showAll: false
+        )
+        XCTAssertEqual(duplicated.pinned.map(\.id), ["bot-main", "bot-review", "bot-ci-shared"])
 
-        // 3. Library machine switch routes against active workspace machine and scopes pathLabel to that machine's project
-        let libraryVM = LibraryViewModel()
-        libraryVM.selectedSegment = .files
-        XCTAssertEqual(libraryVM.pathLabel(for: workspace.snapshot), "~/Developer/pen-node · macbookpro2")
+        // 3. Library follows the shared machine selection (RN LibraryTabScreen.tsx:154-185)
+        let libraryModel = LibraryTabModel(store: InMemoryLibraryMachineStore())
+        XCTAssertEqual(
+            libraryModel.activeMachine(in: workspace.snapshot?.machines ?? [], sharedID: workspace.snapshot?.activeMachine?.id)?.id,
+            "macbookpro2"
+        )
 
         // 4. Inbox RN controls: Grouped/Focus mode, exact canonical machineID filter (no substring conflation!), kind filter
         let inboxVM = InboxViewModel()
@@ -467,11 +391,11 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         let items = snapshot?.inboxItems ?? PreviewGoatCoreFixtures.sampleInboxItems
         XCTAssertEqual(inboxVM.viewMode, .grouped)
         inboxVM.viewMode = .focus
-        let firstFocus = inboxVM.focusedItem(in: items, snapshot: snapshot)
+        let firstFocus = inboxVM.focusedItem(in: items)
         XCTAssertEqual(firstFocus?.position, 1)
         XCTAssertEqual(firstFocus?.total, 5)
-        inboxVM.advanceFocus(in: items, snapshot: snapshot)
-        XCTAssertEqual(inboxVM.focusedItem(in: items, snapshot: snapshot)?.position, 2)
+        inboxVM.advanceFocus(in: items)
+        XCTAssertEqual(inboxVM.focusedItem(in: items)?.position, 2)
 
         // Substring "mac" MUST NOT conflate "mac-studio" and "macbookpro2"
         inboxVM.selectedMachineID = "mac"
@@ -479,170 +403,37 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
         // Exact machineID "macbookpro2" matches only its own item
         inboxVM.selectedMachineID = "macbookpro2"
-        XCTAssertEqual(inboxVM.filteredItems(from: items, in: snapshot).map(\.id), ["dec-done-4"])
+        XCTAssertEqual(inboxVM.filteredItems(from: items, in: snapshot).map(\.id), ["dec-handoff-4", "dec-secret-5"])
 
         inboxVM.selectedMachineID = nil
-        inboxVM.kindFilter = .question
+        inboxVM.kindFilter = .userInput
         XCTAssertEqual(inboxVM.filteredItems(from: items, in: snapshot).map(\.id), ["dec-ask-2"])
         inboxVM.clearFilters()
         XCTAssertEqual(inboxVM.filteredItems(from: items, in: snapshot).count, 5)
     }
 
+    /// L8-10: a request names its machine by id (RN DecisionItem.ref.environmentId, InboxTabScreen.tsx:601-608), so a
+    /// thread id shared by two hosts, or two machines with one name, never move it to another machine.
     @MainActor
-    func testCGateR3Fix_InboxDuplicateThreadIDAcrossHostsIsOrderIndependentAndGuardsAmbiguity() {
-        let base = PreviewGoatCoreFixtures.sampleSnapshot
-        let threadOnMacBook = ThreadSummary(
-            id: "thr-dup-shared",
-            title: "Shared ID on macbookpro2",
-            projectName: "pen-node",
-            machineName: "macbookpro2",
-            previewText: "MacBook run",
-            updatedRelativeLabel: "2m",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "macbookpro2"
-        )
-        let threadOnMacStudio = ThreadSummary(
-            id: "thr-dup-shared",
-            title: "Shared ID on mac-studio",
-            projectName: "goat",
-            machineName: "mac-studio",
-            previewText: "Studio run",
-            updatedRelativeLabel: "1m",
-            runState: .needsApproval,
-            unreadCount: 1,
-            isPinned: false,
-            machineID: "mac-studio"
-        )
-        let studioApproval = InboxDecisionItem(
-            id: "dec-dup-studio",
-            threadID: "thr-dup-shared",
-            kind: .approval,
-            title: "Approve signing on Studio",
-            summary: "Confirm key",
-            sourceLabel: "GOAT · mac-studio",
-            ageLabel: "1m",
-            requiresBiometricApproval: true,
-            bucket: .needsYou
-        )
-        let ambiguousItem = InboxDecisionItem(
-            id: "dec-dup-ambig",
-            threadID: "thr-dup-shared",
-            kind: .approval,
-            title: "Ambiguous host approval",
-            summary: "No machine in source",
-            sourceLabel: "GOAT",
-            ageLabel: "2m",
-            requiresBiometricApproval: false,
-            bucket: .needsYou
-        )
-
-        let orderA = WorkspaceSnapshot(
-            accountInitials: base.accountInitials,
-            activeMachine: base.activeMachine,
-            machines: base.machines,
-            bots: base.bots,
-            threads: [threadOnMacBook, threadOnMacStudio],
-            inboxItems: [studioApproval, ambiguousItem],
-            librarySections: []
-        )
-        let orderB = WorkspaceSnapshot(
-            accountInitials: base.accountInitials,
-            activeMachine: base.activeMachine,
-            machines: base.machines,
-            bots: base.bots,
-            threads: [threadOnMacStudio, threadOnMacBook],
-            inboxItems: [studioApproval, ambiguousItem],
-            librarySections: []
-        )
-
-        let inboxVM = InboxViewModel()
-        for snap in [orderA, orderB] {
-            XCTAssertEqual(
-                inboxVM.resolvedMachineID(for: studioApproval, in: snap),
-                "mac-studio",
-                "Duplicate threadID must disambiguate to mac-studio regardless of thread array order"
-            )
-            XCTAssertEqual(
-                inboxVM.resolveThreadOpen(for: studioApproval, in: snap),
-                .resolved(threadID: "thr-dup-shared", machineID: "mac-studio")
-            )
-
-            inboxVM.selectedMachineID = "macbookpro2"
-            XCTAssertEqual(
-                inboxVM.filteredItems(from: [studioApproval], in: snap),
-                [],
-                "mac-studio approval must NOT appear under macbookpro2 in either thread order"
-            )
-            inboxVM.selectedMachineID = "mac-studio"
-            XCTAssertEqual(
-                inboxVM.filteredItems(from: [studioApproval], in: snap).map(\.id),
-                ["dec-dup-studio"]
-            )
-            inboxVM.selectedMachineID = nil
-
-            // Ambiguous duplicate threadID with no host in sourceLabel MUST fail closed (nil / .ambiguous)
-            XCTAssertNil(inboxVM.resolvedMachineID(for: ambiguousItem, in: snap))
-            if case .ambiguous(let msg) = inboxVM.resolveThreadOpen(for: ambiguousItem, in: snap) {
-                XCTAssertTrue(msg.contains("multiple machines"))
-            } else {
-                XCTFail("Ambiguous duplicate threadID must not guess host by array order")
-            }
-        }
-
-        // Duplicate machine display names ("Studio" on IDs A and B) + disjoint third machine ("Third", ID C)
+    func testCGateR3Fix_InboxDuplicateThreadIDAcrossHostsUsesTheItemsMachine() {
         let machineA = MachineSummary(id: "env-a", name: "Studio", transportLabel: "Direct LAN", status: .online, activeThreadCount: 1)
         let machineB = MachineSummary(id: "env-b", name: "Studio", transportLabel: "Tailscale Direct", status: .online, activeThreadCount: 1)
-        let machineC = MachineSummary(id: "env-c", name: "Third", transportLabel: "Pen Relay", status: .online, activeThreadCount: 0)
-        let threadA = ThreadSummary(id: "thr-ab", title: "A", projectName: "goat", machineName: "Studio", previewText: "", updatedRelativeLabel: "1m", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a")
-        let threadB = ThreadSummary(id: "thr-ab", title: "B", projectName: "goat", machineName: "Studio", previewText: "", updatedRelativeLabel: "1m", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-b")
-        let sameNameItem = InboxDecisionItem(id: "dec-same-name", threadID: "thr-ab", kind: .approval, title: "Studio approval", summary: "Verify", sourceLabel: "GOAT · Studio", ageLabel: "1m", requiresBiometricApproval: false, bucket: .needsYou)
-        let disjointSourceItem = InboxDecisionItem(id: "dec-disjoint", threadID: "thr-ab", kind: .approval, title: "Third approval", summary: "Verify", sourceLabel: "GOAT · Third", ageLabel: "1m", requiresBiometricApproval: false, bucket: .needsYou)
-
-        let machinesAB = WorkspaceSnapshot(accountInitials: "J", activeMachine: machineA, machines: [machineA, machineB, machineC], bots: [], threads: [threadA, threadB], inboxItems: [sameNameItem, disjointSourceItem], librarySections: [])
-        let machinesBA = WorkspaceSnapshot(accountInitials: "J", activeMachine: machineB, machines: [machineB, machineA, machineC], bots: [], threads: [threadA, threadB], inboxItems: [sameNameItem, disjointSourceItem], librarySections: [])
-
-        for snap in [machinesAB, machinesBA] {
-            // Same display name across A/B must fail closed identically in BOTH machine orders
-            XCTAssertNil(inboxVM.resolvedMachineID(for: sameNameItem, in: snap))
-            if case .ambiguous = inboxVM.resolveThreadOpen(for: sameNameItem, in: snap) {} else {
-                XCTFail("Duplicate machine display name 'Studio' across IDs A/B must be ambiguous in both machine orders")
-            }
+        let threadA = ThreadSummary(id: "thr-ab", title: "A", projectName: "goat", machineName: "Studio", previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a")
+        let threadB = ThreadSummary(id: "thr-ab", title: "B", projectName: "goat", machineName: "Studio", previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-b")
+        let onB = InboxDecisionItem(id: "dec-b", threadID: "thr-ab", kind: .approval, title: "Approve on B", summary: "", requiresBiometricApproval: false, machineID: "env-b")
+        let inboxVM = InboxViewModel()
+        for threads in [[threadA, threadB], [threadB, threadA]] {
+            let snap = WorkspaceSnapshot(accountInitials: "J", activeMachine: machineA, machines: [machineA, machineB], bots: [], threads: threads, inboxItems: [onB], librarySections: [])
+            XCTAssertEqual(inboxVM.resolvedMachineID(for: onB, in: snap), "env-b")
+            XCTAssertEqual(inboxVM.resolveThreadOpen(for: onB, in: snap), .resolved(threadID: "thr-ab", machineID: "env-b"))
             inboxVM.selectedMachineID = "env-a"
-            XCTAssertEqual(inboxVM.filteredItems(from: [sameNameItem], in: snap), [])
+            XCTAssertEqual(inboxVM.filteredItems(from: [onB], in: snap), [])
             inboxVM.selectedMachineID = "env-b"
-            XCTAssertEqual(inboxVM.filteredItems(from: [sameNameItem], in: snap), [])
+            XCTAssertEqual(inboxVM.filteredItems(from: [onB], in: snap).map(\.id), ["dec-b"])
             inboxVM.selectedMachineID = nil
-
-            // Disjoint source "Third" (env-c) against linked {env-a, env-b} must fail closed rather than resolve env-c
-            XCTAssertNil(inboxVM.resolvedMachineID(for: disjointSourceItem, in: snap))
-            if case .ambiguous = inboxVM.resolveThreadOpen(for: disjointSourceItem, in: snap) {} else {
-                XCTFail("Disjoint source 'Third' against linked hosts {env-a, env-b} must be ambiguous")
-            }
         }
-
-        // Mixed ID + display-name collision: id="mac-studio" (name="mac-studio") vs id="paired-mac-studio" (name="mac-studio")
-        let studioPrimary = MachineSummary(id: "mac-studio", name: "mac-studio", transportLabel: "Direct LAN", status: .online, activeThreadCount: 1)
-        let studioPaired = MachineSummary(id: "paired-mac-studio", name: "mac-studio", transportLabel: "Pen Relay", status: .online, activeThreadCount: 1)
-        let tPrimary = ThreadSummary(id: "thr-mixed", title: "P", projectName: "goat", machineName: "mac-studio", previewText: "", updatedRelativeLabel: "1m", runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-studio")
-        let tPaired = ThreadSummary(id: "thr-mixed", title: "Q", projectName: "goat", machineName: "mac-studio", previewText: "", updatedRelativeLabel: "1m", runState: .idle, unreadCount: 0, isPinned: false, machineID: "paired-mac-studio")
-        let mixedItem = InboxDecisionItem(id: "dec-mixed", threadID: "thr-mixed", kind: .approval, title: "Mixed collision", summary: "Verify", sourceLabel: "GOAT · mac-studio", ageLabel: "1m", requiresBiometricApproval: false, bucket: .needsYou)
-
-        for machinesOrder in [[studioPrimary, studioPaired], [studioPaired, studioPrimary]] {
-            for threadsOrder in [[tPrimary, tPaired], [tPaired, tPrimary]] {
-                let snap = WorkspaceSnapshot(accountInitials: "J", activeMachine: machinesOrder[0], machines: machinesOrder, bots: [], threads: threadsOrder, inboxItems: [mixedItem], librarySections: [])
-                XCTAssertNil(inboxVM.resolvedMachineID(for: mixedItem, in: snap), "Mixed ID+name collision must be ambiguous across all 4 permutations")
-                if case .ambiguous = inboxVM.resolveThreadOpen(for: mixedItem, in: snap) {} else {
-                    XCTFail("Mixed ID+name collision must return .ambiguous across all 4 permutations")
-                }
-                inboxVM.selectedMachineID = "mac-studio"
-                XCTAssertEqual(inboxVM.filteredItems(from: [mixedItem], in: snap), [])
-                inboxVM.selectedMachineID = "paired-mac-studio"
-                XCTAssertEqual(inboxVM.filteredItems(from: [mixedItem], in: snap), [])
-                inboxVM.selectedMachineID = nil
-            }
-        }
+        XCTAssertEqual(inboxMachineKey(for: onB, machines: [machineA, machineB]).label, "Studio")
+        XCTAssertEqual(inboxMachineKey(for: onB, machines: []).label, "env-b", "an unknown machine reads as its id, as in RN")
     }
 
     // MARK: - 4. Visual Verification Snapshot Generator (8 PNGs: 4 Tabs x Light/Dark @ 393x852pt 2x)

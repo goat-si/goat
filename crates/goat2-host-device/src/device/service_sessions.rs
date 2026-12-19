@@ -177,6 +177,13 @@ impl DeviceService {
             let ready = self.readiness_if_supported(retry_host_id).await?;
             if let Some(ready) = ready {
                 self.refresh(&ready).await?;
+            } else {
+                let summary = self.host.summary().await;
+                self.publish(false, |state, _| {
+                    let mut next = state.clone();
+                    next.hosts = vec![summary];
+                    next
+                });
             }
             Ok(())
         }
@@ -259,9 +266,7 @@ impl DeviceService {
             if let Some(v) = input.onboarding_completed {
                 next_cfg.onboarding_completed = v;
             }
-            if let Some(v) = input.block_sensitive_apps {
-                next_cfg.block_sensitive_apps = v;
-            }
+            service_phone_guards::apply_guard_input(&mut next_cfg, &input);
             if let Some(overrides) = input.project_agent_access {
                 for (pid, val) in overrides {
                     match val {
@@ -340,8 +345,7 @@ impl DeviceService {
             let enabled = next_cfg.enable_device_support;
             let agent = next_cfg.enable_agent_device_access;
             let onboarded = next_cfg.onboarding_completed;
-            let block_sensitive = next_cfg.block_sensitive_apps;
-            self.set_block_sensitive_apps(block_sensitive);
+            let (block_sensitive, curtain) = self.apply_phone_guards(&next_cfg);
             let project_overrides = (!next_cfg.project_agent_access.is_empty())
                 .then(|| next_cfg.project_agent_access.clone());
             self.publish(!enabled, |state, _| {
@@ -360,6 +364,7 @@ impl DeviceService {
                 }
                 next.agent_access_enabled = agent;
                 next.block_sensitive_apps = block_sensitive;
+                next.phone_secure_screen_curtain = curtain;
                 next.project_agent_access = project_overrides.clone();
                 next.onboarding_completed = onboarded;
                 next
@@ -449,6 +454,17 @@ impl DeviceService {
                     .unwrap_or_else(|| "Platform toolchain missing.".to_owned()),
             ));
         }
+        // Every adb client (adb, the hub, the phone sidecar) must reach one server: a setting GOAT cannot follow
+        // refuses Android here instead of letting one of them fall back to another server (#6553).
+        if input.platform == DevicePlatform::Android
+            && let Err(message) = super::android_env::adb_server_addr()
+        {
+            return Err(DeviceError::platform_unavailable(
+                host,
+                input.platform,
+                message,
+            ));
+        }
 
         let ready = self.readiness(Some(host)).await?;
         let state = self.refresh(&ready).await?;
@@ -468,8 +484,10 @@ impl DeviceService {
                 thread_id: input.thread_id.clone(),
             };
             self.set_booting_device(host, &device.id, Some(booting));
-            let boot_res =
-                operations::boot_device(self.host.http(), &ready.origin, host, &device).await;
+            let boot_res = self
+                .host
+                .boot_device(&ready.origin, host, &device, &state.devices)
+                .await;
             self.set_booting_device(host, &device.id, None);
             let booted_id = boot_res?;
             if !device.physical {

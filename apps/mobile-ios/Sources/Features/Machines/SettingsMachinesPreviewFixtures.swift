@@ -36,8 +36,8 @@ private final class SettingsMachinesPreviewExecution: SettingsHostExecutionMachi
 }
 
 public enum SettingsMachinesPreviewFixtures {
-    public static let studio = SettingsMachineRecord(id: "studio", label: "Mac Studio", hostAddress: "studio.local", status: .online)
-    public static let mini = SettingsMachineRecord(id: "mini", label: "Mac mini", hostAddress: "mini.local", status: .offline)
+    public static let studio = SettingsMachineRecord(id: "studio", label: "Mac Studio", hostAddress: "studio.local", status: .online, routeKind: .directLAN)
+    public static let mini = SettingsMachineRecord(id: "mini", label: "Mac mini", hostAddress: "mini.local", status: .offline, routeKind: .tailscaleDirect)
 
     @MainActor
     public static func populatedModel() async -> SettingsMachinesViewModel {
@@ -45,7 +45,10 @@ public enum SettingsMachinesPreviewFixtures {
             client: SettingsMachinesPreviewClient([studio, mini]),
             hostExecution: SettingsMachinesPreviewExecution(),
             pullRequestRouting: SettingsMachinesPreviewRouting(),
+            // As on the trunk today: Add Environment (pairing lane) is not registered, so pairing controls hide.
+            canOpen: { $0 != .settingsEnvironmentNew },
             onOpen: { _ in },
+            // The app mounts the pairing lane's fleet sheet, so the pill shows its chevron.
             onOpenFleet: {}
         )
         await model.load()
@@ -54,7 +57,9 @@ public enum SettingsMachinesPreviewFixtures {
 
     @MainActor
     public static func emptyModel() async -> SettingsMachinesViewModel {
-        let model = SettingsMachinesViewModel(client: SettingsMachinesPreviewClient([]), onOpen: { _ in })
+        let model = SettingsMachinesViewModel(
+            client: SettingsMachinesPreviewClient([]), canOpen: { $0 != .settingsEnvironmentNew }, onOpen: { _ in }
+        )
         await model.load()
         return model
     }

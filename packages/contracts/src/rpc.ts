@@ -458,11 +458,18 @@ import {
   ScheduledTaskListResult,
   ScheduledTaskRunNowInput,
   ScheduledTaskRotateWebhookTokenInput,
+  ScheduledTaskRotateWebhookSecretResult,
   ScheduledTaskListWebhookDeliveriesInput,
   ScheduledTaskListWebhookDeliveriesResult,
   ScheduledTaskGetWebhookDeliveryInput,
   ScheduledTaskGetWebhookDeliveryResult,
   ScheduledTaskRunNowResult,
+  ScheduledTaskListAppEventCatalogInput,
+  ScheduledTaskListAppEventCatalogResult,
+  ScheduledTaskListAppEventAttemptsInput,
+  ScheduledTaskListAppEventAttemptsResult,
+  ScheduledTaskTestAppEventInput,
+  ScheduledTaskTestAppEventResult,
   ScheduledTaskTestWebhookInput,
   ScheduledTaskReplayWebhookDeliveryInput,
   ScheduledTaskWebhookQueuedDeliveryResult,
@@ -703,12 +710,16 @@ export const WS_METHODS = {
   scheduledTasksDelete: "scheduledTasks.delete",
   scheduledTasksRunNow: "scheduledTasks.runNow",
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
+  scheduledTasksRotateWebhookSecret: "scheduledTasks.rotateWebhookSecret",
   secretsAnswerRequest: "secrets.answerRequest",
   handoffsOpen: "handoffs.open",
   handoffsRespond: "handoffs.respond",
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
+  scheduledTasksListAppEventCatalog: "scheduledTasks.listAppEventCatalog",
+  scheduledTasksListAppEventAttempts: "scheduledTasks.listAppEventAttempts",
+  scheduledTasksTestAppEvent: "scheduledTasks.testAppEvent",
   scheduledTasksTestWebhook: "scheduledTasks.testWebhook",
   scheduledTasksReplayWebhookDelivery: "scheduledTasks.replayWebhookDelivery",
 
@@ -2253,6 +2264,16 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
+/** A signed webhook routine's new signing secret, shown once (W2-B09). */
+const WsScheduledTasksRotateWebhookSecretRpc = Rpc.make(
+  WS_METHODS.scheduledTasksRotateWebhookSecret,
+  {
+    payload: ScheduledTaskRotateWebhookTokenInput,
+    success: ScheduledTaskRotateWebhookSecretResult,
+    error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsHandoffsOpenRpc = Rpc.make(WS_METHODS.handoffsOpen, {
   payload: HandoffReadInput,
   success: HandoffOpenResult,
@@ -2389,6 +2410,28 @@ const WsScheduledTasksGetWebhookDeliveryRpc = Rpc.make(
   },
 );
 
+const WsScheduledTasksListAppEventCatalogRpc = Rpc.make(
+  WS_METHODS.scheduledTasksListAppEventCatalog,
+  {
+    payload: ScheduledTaskListAppEventCatalogInput,
+    success: ScheduledTaskListAppEventCatalogResult,
+    error: ScheduledTaskError,
+  },
+);
+const WsScheduledTasksListAppEventAttemptsRpc = Rpc.make(
+  WS_METHODS.scheduledTasksListAppEventAttempts,
+  {
+    payload: ScheduledTaskListAppEventAttemptsInput,
+    success: ScheduledTaskListAppEventAttemptsResult,
+    error: ScheduledTaskError,
+  },
+);
+const WsScheduledTasksTestAppEventRpc = Rpc.make(WS_METHODS.scheduledTasksTestAppEvent, {
+  payload: ScheduledTaskTestAppEventInput,
+  success: ScheduledTaskTestAppEventResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksTestWebhookRpc = Rpc.make(WS_METHODS.scheduledTasksTestWebhook, {
   payload: ScheduledTaskTestWebhookInput,
   success: ScheduledTaskWebhookQueuedDeliveryResult,
@@ -2524,11 +2567,15 @@ export const WsCoreServerRpcGroup = RpcGroup.make(
   WsScheduledTasksDeleteRpc,
   WsScheduledTasksRunNowRpc,
   WsScheduledTasksRotateWebhookTokenRpc,
+  WsScheduledTasksRotateWebhookSecretRpc,
   WsSecretsAnswerRequestRpc,
   WsHandoffsOpenRpc,
   WsHandoffsRespondRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
+  WsScheduledTasksListAppEventCatalogRpc,
+  WsScheduledTasksListAppEventAttemptsRpc,
+  WsScheduledTasksTestAppEventRpc,
   WsScheduledTasksTestWebhookRpc,
   WsScheduledTasksReplayWebhookDeliveryRpc,
   WsCloudMachinesListRpc,

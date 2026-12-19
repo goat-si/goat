@@ -44,7 +44,7 @@ pub struct BoundWindow {
     pub explicit_window_id: bool,
     pub app_id: String,
     pub bundle_id: Option<String>,
-    /// Set from the person's strict-guards setting before each input; None means strict.
+    /// Set from the person's strict-guards setting before each input; None means relaxed (default).
     pub strict_input_guards: Option<bool>,
     /// The computer use control the window was bound under (v1 controlId).
     pub control_id: String,
@@ -164,15 +164,14 @@ impl BoundWindow {
         self.window_id == 0
     }
 
-    /// Updates this bound window's `strict_input_guards` policy (`None` or `Some(true)` = strict,
-    /// `Some(false)` = relaxed) (`DF-411`).
+    /// Updates this bound window's `strict_input_guards` policy (`Some(true)` = strict, else relaxed).
     pub fn set_strict_input_guards(&mut self, strict: Option<bool>) {
         self.strict_input_guards = strict;
     }
 
     /// Whether strict input guards (paste, chat send, table-cell edit) are active on this window.
     pub fn strict_input_guards_enabled(&self) -> bool {
-        self.strict_input_guards != Some(false)
+        self.strict_input_guards == Some(true)
     }
 
     /// Applies the host's strict-input-guards setting before planning an input (`DF-411`).
@@ -669,9 +668,9 @@ mod tests {
             7,
             "com.apple.TextEdit".into(),
         );
-        assert!(bound.strict_input_guards_enabled());
-
-        // Strict (default) refuses paste shortcut.
+        assert!(!bound.strict_input_guards_enabled(), "relaxed by default");
+        // Opted in (`Some(true)`): strict refuses the paste shortcut.
+        bound.apply_input_guard_policy(Some(true));
         let paste = json!({"key": "v", "modifiers": ["cmd"]});
         let err = prepare_desktop_input(
             "press_key",

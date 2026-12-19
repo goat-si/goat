@@ -669,7 +669,7 @@ describe("Settings > Computer use", () => {
     expect(container.querySelector('[data-cua-helper-card=""]')?.textContent).toContain("Ready");
   });
 
-  it("turns strict input guards off on the host from their own card", async () => {
+  it("turns opt-in strict input guards on on the host from their own card", async () => {
     const { client, fake } = makeFakeClient((f) =>
       f.enableComputerUsePermissionsScene({ ...BASE_PERMISSIONS, enabled: true }),
     );
@@ -678,15 +678,15 @@ describe("Settings > Computer use", () => {
     const guards = card?.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Strict input guards"]',
     );
-    expect(guards?.getAttribute("aria-checked")).toBe("true");
+    expect(guards?.getAttribute("aria-checked")).toBe("false");
     await act(async () => {
       guards!.click();
     });
     await flush(30);
     expect(fake.received).toContainEqual(
-      expect.objectContaining({ type: "update_settings", cuaStrictInputGuards: false }),
+      expect.objectContaining({ type: "update_settings", cuaStrictInputGuards: true }),
     );
-    expect(guards?.getAttribute("aria-checked")).toBe("false");
+    expect(guards?.getAttribute("aria-checked")).toBe("true");
   });
 
   it("rolls back optimistic toggle on updateSettings failure and reflects permissions.enabled=false when settings feed is refused", async () => {

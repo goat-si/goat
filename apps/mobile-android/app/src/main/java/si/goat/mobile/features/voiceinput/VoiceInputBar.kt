@@ -1,0 +1,424 @@
+package si.goat.mobile.features.voiceinput
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.resolve
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+
+/**
+ * Recessed Precision monochrome voice dictation bar aligned with iOS `VoiceInputBarView.swift`
+ * and RN `ComposerDictationControl.tsx` + `ThreadComposer.tsx:1152-1178`.
+ *
+ * Labels follow ComposerDictationControl.tsx & ThreadComposer.tsx: mic "Start dictation" (hidden
+ * when unavailable, ComposerDictationControl.tsx:446), or "Open microphone settings" when the
+ * error action is SETTINGS (cancel, then ACTION_APPLICATION_DETAILS_SETTINGS). Cancel is
+ * "Cancel dictation". Confirm is "Finish dictation" when it can commit, otherwise the status
+ * label. While recording with a send action, "Stop and send" is the primary trailing action.
+ */
+@Composable
+fun VoiceInputBar(
+    viewModel: VoiceInputViewModel,
+    onSend: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    isAvailable: Boolean? = null,
+    showIdleSend: Boolean = onSend != null,
+    disabled: Boolean = false,
+    ownerKey: String? = null,
+    isFocused: Boolean = true,
+    registry: GlobalVoiceInputRegistry = GlobalVoiceInputRegistry.Default,
+) {
+    val state by viewModel.state.collectAsState()
+    val globalSnapshot by registry.snapshot.collectAsState()
+    val effectiveAvailable = isAvailable ?: run {
+        @Suppress("UNUSED_VARIABLE")
+        val observeGlobalOwner = globalSnapshot.activeOwnerId
+        viewModel.isAvailable
+    }
+    val presentation = voicePresentation(
+        state = state,
+        isAvailable = effectiveAvailable,
+        canStopAndSend = onSend != null && !disabled,
+    )
+    val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(viewModel, ownerKey, isFocused) {
+        viewModel.setOwnerFocused(focused = isFocused, ownerKey = ownerKey)
+        onDispose { viewModel.setOwnerFocused(focused = false, ownerKey = ownerKey) }
+    }
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.onAppBackground()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (state.phase == VoicePhase.IDLE && !presentation.showMic && !(showIdleSend && onSend != null)) {
+        return
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        color = colors.card,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            when (state.phase) {
+                VoicePhase.IDLE -> IdleVoiceRow(
+                    showMic = presentation.showMic,
+                    showSend = showIdleSend && presentation.showSend && onSend != null,
+                    disabled = disabled,
+                    onSend = onSend,
+                    onStart = viewModel::start,
+                )
+                VoicePhase.PREPARING -> {
+                    val statusText = presentation.resolveStatus()
+                    ActiveStatusVoiceRow(
+                        label = statusText ?: stringResource(R.string.w11f_voice_preparing),
+                        confirmLabel = statusText ?: stringResource(R.string.w11f_voice_preparing_voice_input),
+                        onCancel = viewModel::cancel,
+                        onConfirm = viewModel::stopAndCommit,
+                    )
+                }
+                VoicePhase.RECORDING -> RecordingVoiceRow(
+                    state = state,
+                    presentation = presentation,
+                    onCancel = viewModel::cancel,
+                    onConfirm = viewModel::stopAndCommit,
+                    onStopAndSend = if (presentation.showStopAndSend && onSend != null) {
+                        { viewModel.stopAndSend(onSend) }
+                    } else {
+                        null
+                    },
+                )
+                VoicePhase.TRANSCRIBING -> {
+                    val statusText = presentation.resolveStatus()
+                    ActiveStatusVoiceRow(
+                        label = statusText ?: stringResource(R.string.w11f_voice_transcribing),
+                        confirmLabel = statusText ?: stringResource(R.string.w11f_voice_preparing_voice_input),
+                        onCancel = viewModel::cancel,
+                        onConfirm = viewModel::stopAndCommit,
+                    )
+                }
+                VoicePhase.ERROR -> ErrorVoiceRow(
+                    state = state,
+                    presentation = presentation,
+                    showSend = showIdleSend && presentation.showSend && onSend != null,
+                    onSend = onSend,
+                    onRetry = viewModel::start,
+                    onOpenSettings = {
+                        viewModel.cancel()
+                        openApplicationDetailsSettings(context)
+                    },
+                    onDismiss = viewModel::cancel,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IdleVoiceRow(
+    showMic: Boolean,
+    showSend: Boolean,
+    disabled: Boolean,
+    onSend: (() -> Unit)?,
+    onStart: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(modifier = Modifier.weight(1f))
+        if (showSend && onSend != null) {
+            FlatTonalActionButton(
+                title = stringResource(R.string.w11f_voice_send),
+                onClick = onSend,
+            )
+        }
+        if (showMic) {
+            VoiceIconButton(
+                onClick = onStart,
+                icon = Icons.Rounded.Mic,
+                contentDescription = stringResource(R.string.w11f_voice_start_dictation),
+                variant = VoiceButtonVariant.PRIMARY,
+                enabled = !disabled,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecordingVoiceRow(
+    state: VoiceInputState,
+    presentation: VoicePresentation,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+    onStopAndSend: (() -> Unit)?,
+) {
+    val colors = GoatTheme.colors
+    val destination = presentation.destination?.resolve()
+    val statusDescription = presentation.resolveStatus()
+    val hasStopAndSend = presentation.showStopAndSend && onStopAndSend != null
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        VoiceIconButton(
+            onClick = onCancel,
+            icon = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.w11f_voice_cancel_dictation),
+            variant = VoiceButtonVariant.PLAIN,
+        )
+        VoiceLevelMeter(
+            level = state.level,
+            modifier = Modifier.weight(1f),
+        )
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+            modifier = Modifier
+                .widthIn(max = 120.dp)
+                .semantics(mergeDescendants = true) {
+                    if (statusDescription != null) {
+                        contentDescription = statusDescription
+                    }
+                },
+        ) {
+            Text(
+                text = formatVoiceRecordingTime(state.elapsedSeconds),
+                style = VoiceCaptionStyle.copy(fontFeatureSettings = GoatTokens.TabularFontFeature),
+                color = colors.foreground,
+                maxLines = 1,
+                softWrap = false,
+            )
+            if (destination != null) {
+                Text(
+                    text = destination,
+                    style = VoiceBadgeStyle,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        VoiceIconButton(
+            onClick = onConfirm,
+            icon = Icons.Rounded.Check,
+            contentDescription = if (presentation.confirmEnabled) {
+                stringResource(R.string.w11f_voice_finish_dictation)
+            } else {
+                statusDescription ?: stringResource(R.string.w11f_voice_preparing_voice_input)
+            },
+            variant = if (hasStopAndSend) VoiceButtonVariant.SUBTLE else VoiceButtonVariant.PRIMARY,
+            enabled = presentation.confirmEnabled,
+        )
+        if (hasStopAndSend && onStopAndSend != null) {
+            VoiceIconButton(
+                onClick = onStopAndSend,
+                icon = Icons.Rounded.ArrowUpward,
+                contentDescription = stringResource(R.string.w11f_voice_stop_and_send),
+                variant = VoiceButtonVariant.PRIMARY,
+                enabled = presentation.confirmEnabled,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveStatusVoiceRow(
+    label: String,
+    confirmLabel: String,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        VoiceIconButton(
+            onClick = onCancel,
+            icon = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.w11f_voice_cancel_dictation),
+            variant = VoiceButtonVariant.PLAIN,
+        )
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = colors.primary,
+            )
+            Text(
+                text = label,
+                style = VoiceCaptionStyle,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        VoiceIconButton(
+            onClick = onConfirm,
+            icon = Icons.Rounded.Check,
+            contentDescription = confirmLabel,
+            variant = VoiceButtonVariant.SUBTLE,
+            enabled = false,
+        )
+    }
+}
+
+@Composable
+private fun ErrorVoiceRow(
+    state: VoiceInputState,
+    presentation: VoicePresentation,
+    showSend: Boolean,
+    onSend: (() -> Unit)?,
+    onRetry: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val openSettings = state.errorAction == VoiceErrorAction.SETTINGS
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = if (openSettings) Icons.Rounded.MicOff else Icons.Rounded.ErrorOutline,
+            contentDescription = null,
+            tint = if (openSettings) colors.warning else colors.danger,
+            modifier = Modifier
+                .padding(start = 4.dp)
+                .size(18.dp),
+        )
+        if (openSettings) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.w11f_voice_microphone_access),
+                    style = VoicePillStyle,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = (presentation.status ?: VoiceInputMessages.MIC_REQUIRED).resolve(),
+                    style = VoiceCaptionStyle,
+                    color = colors.foregroundMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            FlatTonalActionButton(
+                title = stringResource(R.string.w11f_voice_settings),
+                contentDescription = stringResource(R.string.w11f_voice_open_mic_settings),
+                onClick = onOpenSettings,
+            )
+        } else {
+            val errorText = presentation.status?.resolve()
+            if (errorText != null) {
+                Text(
+                    text = errorText,
+                    style = VoiceCaptionStyle,
+                    color = colors.danger,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            } else {
+                Box(modifier = Modifier.weight(1f))
+            }
+            if (state.errorAction == VoiceErrorAction.RETRY && presentation.showMic) {
+                FlatTonalActionButton(
+                    title = stringResource(R.string.w11f_voice_retry),
+                    contentDescription = stringResource(R.string.w11f_voice_start_dictation),
+                    onClick = onRetry,
+                )
+            } else if (presentation.showMic) {
+                VoiceIconButton(
+                    onClick = onRetry,
+                    icon = Icons.Rounded.Mic,
+                    contentDescription = stringResource(R.string.w11f_voice_start_dictation),
+                    variant = VoiceButtonVariant.SUBTLE,
+                )
+            }
+        }
+        if (showSend && onSend != null) {
+            FlatTonalActionButton(
+                title = stringResource(R.string.w11f_voice_send),
+                onClick = onSend,
+            )
+        }
+        VoiceIconButton(
+            onClick = onDismiss,
+            icon = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.w11f_voice_dismiss_error),
+            variant = VoiceButtonVariant.PLAIN,
+        )
+    }
+}

@@ -16,12 +16,8 @@ public struct SettingsArchivedThreadsPage: View {
         List {
             if let errorTitle = model.errorTitle {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(errorTitle).font(.body.weight(.bold)).foregroundStyle(palette.danger.color)
-                        if let message = model.errorMessage {
-                            Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                        }
-                        Button("Try again") { Task { await model.refresh() } }
+                    SettingsArchiveErrorRow(title: errorTitle, message: model.errorMessage) {
+                        Task { await model.refresh() }
                     }
                     .listRowBackground(palette.groupedCard.color)
                 }
@@ -102,4 +98,23 @@ public struct SettingsArchivedThreadsPage: View {
         .task { await model.load() }
     }
 
+}
+
+/// The archive load error with Try again (RN ArchivedThreadsScreen.tsx error state).
+struct SettingsArchiveErrorRow: View {
+    @Environment(\.goatPalette) private var palette
+    let title: String
+    let message: String?
+    let retry: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.body.weight(.bold)).foregroundStyle(palette.danger.color)
+            if let message {
+                Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+            }
+            Button("Try again", action: retry)
+        }
+        // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
+        .buttonStyle(.settingsRowAction)
+    }
 }

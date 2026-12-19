@@ -1,4 +1,8 @@
 {
+  "settings.notifications.agentsAll": "すべてのエージェント",
+  "settings.notifications.agentsDescription": "自分のエージェントのみ: 自分のスレッドとボットの通知だけを受け取ります。",
+  "settings.notifications.agentsOwned": "自分のエージェントのみ",
+  "settings.notifications.agentsTitle": "エージェント",
   "settings.notifications.allowAction": "通知を許可",
   "settings.notifications.allowDescription": "バナーは、GOAT の通知を許可した後にのみ表示されます。",
   "settings.notifications.allowTitle": "通知を許可",

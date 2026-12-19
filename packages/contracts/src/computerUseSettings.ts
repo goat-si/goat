@@ -7,8 +7,8 @@ export type CuaMovePointer = typeof CuaMovePointer.Type;
 
 /** Computer use fields of `ServerSettings`. */
 export const CuaSettingsFields = {
-  /** On unless a person turns it off, as on the GOAT 2 host (crates/goat2-contracts/src/settings.rs). */
-  cuaStrictInputGuards: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Off unless a person turns it on, as on the GOAT 2 host (crates/goat2-contracts/src/settings.rs). */
+  cuaStrictInputGuards: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   enableCua: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
    * Built-in skills the person switched off; every other one loads with its capability. Plain

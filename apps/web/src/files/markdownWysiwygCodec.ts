@@ -3,6 +3,7 @@
 // reference definitions, inline images, and original line endings byte-for-byte verbatim while
 // letting headings, prose, formatting, links, lists, task checklists, quotes, and code blocks edit live.
 import type { JSONContent } from "@tiptap/core";
+import { parseFenceOpenerLine } from "@goat2/client/fence-opener";
 
 export type RawMarkdownBlockKind = "table" | "mermaid" | "html" | "math" | "callout" | "raw";
 
@@ -173,12 +174,12 @@ export function markdownBodyToWysiwygHtml(body: string): string {
     }
 
     // Fenced code block (``` or ~~~), including info strings with metadata (e.g. ```ts title="app.ts").
-    const fenceMatch = /^(`{3,}|~{3,})([^\n]*)$/.exec(line.trimStart());
-    if (fenceMatch && !(fenceMatch[1]?.startsWith("`") && (fenceMatch[2] ?? "").includes("`"))) {
-      const fence = fenceMatch[1] ?? "```";
+    const fenceMatch = parseFenceOpenerLine(line.trimStart(), { indent: "none", forbiddenInInfo: "\n" });
+    if (fenceMatch && !(fenceMatch.marker === "`" && fenceMatch.info.includes("`"))) {
+      const fence = fenceMatch.fence;
       const fenceChar = fence[0] ?? "`";
       const fenceLen = fence.length;
-      const infoString = (fenceMatch[2] ?? "").trim();
+      const infoString = fenceMatch.info.trim();
       const lang = infoString.split(/\s+/)[0] ?? "";
       const hasMetadata = infoString.length > lang.length;
       const rawLines = [line];

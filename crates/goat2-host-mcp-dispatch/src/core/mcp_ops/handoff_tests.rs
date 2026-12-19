@@ -184,6 +184,99 @@ async fn screen_images_attach_when_named_or_as_the_latest_capture() {
     );
 }
 
+/// Regression test for #6581: when a cell takes multiple screenshots and drops unselected ones
+/// (only-latest fallback, named subset, or incomplete cell), the cell result must explicitly
+/// report the exact dropped count, dropped imageRefs, and actionable hint — never silent loss.
+#[tokio::test]
+async fn screen_cell_result_reports_exact_dropped_screenshot_count_and_refs() {
+    use crate::screen::app_port::{AppImage, AppMethod, Effect, fake::FakeApp};
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    let image = |r: &str| AppImage {
+        image_ref: r.into(),
+        mime_type: "image/png",
+        bytes: vec![0x89, b'P', b'N', b'G', 7, 7, 7],
+    };
+    for shot in ["s1", "s2", "s3", "s4", "s5", "s6", "s7"] {
+        app.reply_with_image(
+            AppMethod::ListApps,
+            serde_json::json!({"imageRef": shot, "width": 2}),
+            image(shot),
+            Effect::NotSent,
+        );
+    }
+    let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
+    let run = |code: &'static str| {
+        let host = host.clone();
+        let caller = caller.clone();
+        async move {
+            host.mcp()
+                .screen_run(
+                    &caller,
+                    serde_json::from_value(serde_json::json!({ "code": code })).unwrap(),
+                    true,
+                )
+                .await
+        }
+    };
+
+    // 1. Completed cell takes 3 screenshots without naming any -> latest (s3) kept, 2 dropped.
+    let unnamed = run(
+        "await screen.list_apps(); await screen.list_apps(); await screen.list_apps(); return 'done'",
+    )
+    .await;
+    let SurfaceResult::Ok { value, images, .. } = &unnamed else {
+        panic!("{unnamed:?}")
+    };
+    assert_eq!(images.as_slice(), [image("s3")]);
+    assert_eq!(value["screenshotsDropped"], serde_json::json!(2), "{value}");
+    assert_eq!(
+        value["droppedImageRefs"],
+        serde_json::json!(["s1", "s2"]),
+        "{value}"
+    );
+    assert!(
+        value["screenshotHint"]
+            .as_str()
+            .is_some_and(|h| h.contains("2 of 3") && h.contains("screen.emitImage")),
+        "hint must state exact dropped count and emitImage guidance: {value}"
+    );
+
+    // 2. Completed cell emits both screenshots -> 0 dropped, no hint/dropped fields.
+    let all_emitted = run(
+        "const a = await screen.list_apps(); screen.emitImage(a); const b = await screen.list_apps(); screen.emitImage(b); return 'ok'",
+    )
+    .await;
+    let SurfaceResult::Ok { value, images, .. } = &all_emitted else {
+        panic!("{all_emitted:?}")
+    };
+    assert_eq!(images.as_slice(), [image("s4"), image("s5")]);
+    assert!(value.get("screenshotsDropped").is_none(), "{value}");
+    assert!(value.get("droppedImageRefs").is_none(), "{value}");
+    assert!(value.get("screenshotHint").is_none(), "{value}");
+
+    // 3. Failed cell took 2 screenshots -> both dropped and explicitly reported.
+    let failed =
+        run("await screen.list_apps(); await screen.list_apps(); throw new Error('boom')").await;
+    let SurfaceResult::Ok { value, images, .. } = &failed else {
+        panic!("{failed:?}")
+    };
+    assert_eq!(value["status"], "failed", "{value}");
+    assert!(images.is_empty());
+    assert_eq!(value["screenshotsDropped"], serde_json::json!(2), "{value}");
+    assert_eq!(
+        value["droppedImageRefs"],
+        serde_json::json!(["s6", "s7"]),
+        "{value}"
+    );
+    assert!(
+        value["screenshotHint"]
+            .as_str()
+            .is_some_and(|h| h.contains("2 of 2") && h.contains("did not complete")),
+        "incomplete cell dropping screenshots must report exact count and reason: {value}"
+    );
+}
+
 fn png(width: u32, height: u32, tag: u8) -> Vec<u8> {
     let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
     bytes.extend_from_slice(b"IHDR");

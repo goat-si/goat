@@ -8,6 +8,20 @@ private struct ThreadTestBiometricAuthorizer: BiometricApprovalAuthorizer {
 }
 
 final class ThreadDetailComposerTests: XCTestCase {
+    @MainActor
+    func testP8B104OpenThreadUsesChangedSettings() throws {
+        let suite = "P8B104-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsPreferences(storage: UserDefaultsPreferenceStorage(defaults: defaults))
+        let vm = ThreadDetailViewModel(threadID: "t", client: PreviewGoatCoreClient(), settingsPreferences: settings)
+        XCTAssertEqual(vm.effectiveFollowUp, .steer)
+        XCTAssertEqual(ComposerReturnKeyDecision.decide(enterBehavior: vm.preferences.enterBehavior, modifiers: []), .send(alternate: false))
+        settings.update { $0.followUpBehavior = .queue; $0.composerEnterBehavior = .newline }
+        XCTAssertEqual(vm.effectiveFollowUp, .queue)
+        XCTAssertEqual(ComposerReturnKeyDecision.decide(enterBehavior: vm.preferences.enterBehavior, modifiers: []), .newline)
+    }
+
     func testMarkdownBlockParserExtractsHeadingsCodeBulletsQuotesAndParagraphs() {
         let sample = """
         ## Summary
@@ -71,25 +85,17 @@ final class ThreadDetailComposerTests: XCTestCase {
         await vm.answerInlineAsk(decisionID: "dec-ask-2", answer: "Grouped by project")
         XCTAssertEqual(vm.messages.last?.askRequest?.answeredText, "Grouped by project")
 
-        // @mention & /slash autocomplete
-        vm.draftText = "Please inspect @rev"
-        XCTAssertEqual(vm.activeAutocompleteToken?.trigger, .mention)
-        XCTAssertEqual(vm.autocompleteSuggestions.map(\.title), ["@reviewer"])
-        vm.applyAutocompleteItem(vm.autocompleteSuggestions[0])
-        XCTAssertEqual(vm.draftText, "Please inspect @reviewer ")
-
-        vm.draftText = "/pl"
+        // /slash autocomplete from the RN catalog (TICKET-09); @ rows belong to lane 12B
+        vm.draftText = "/mo"
         XCTAssertEqual(vm.activeAutocompleteToken?.trigger, .slash)
-        XCTAssertEqual(vm.autocompleteSuggestions.map(\.title), ["/plan"])
-        vm.applyAutocompleteItem(vm.autocompleteSuggestions[0])
-        XCTAssertEqual(vm.draftText, "/plan ")
+        XCTAssertEqual(vm.autocompleteSuggestions.first?.title, "/model")
 
         // Model / effort / mode picker persistence
         let nextConfig = ComposerConfiguration(
             modelID: "gpt-6-3-astra",
             modelLabel: "GPT-6.3 Astra",
             effort: .max,
-            mode: .plan
+            runtimeMode: .approvalRequired
         )
         await vm.updateComposerConfiguration(nextConfig)
         XCTAssertEqual(vm.composerConfig, nextConfig)
@@ -128,11 +134,12 @@ final class ThreadDetailComposerTests: XCTestCase {
     }
 
     @MainActor
-    func testOfflineOutboxPreventsDoubleEnqueuePreservesNewerDraftAndEnforcesInlineBiometricApproval() async {
-        let client = PreviewGoatCoreClient()
+    func testOfflineOutboxPreventsDoubleEnqueuePreservesNewerDraftAndResolvesApprovalsWithoutBiometrics() async {
+        let client = PreviewGoatCoreClient().settlingPendingQuestions()
         client.simulateOfflineForThreadIDs.insert("thr-keychain")
 
-        // Fail-closed authorizer blocks biometric inline approval AND unknown decision IDs fail closed
+        // Unknown decision IDs fail closed; a known thread approval resolves with no biometric prompt, as in RN
+        // (use-selected-thread-requests.ts:335-362), even with an authorizer that would deny.
         let failClosedVM = ThreadDetailViewModel(
             threadID: "thr-keychain",
             machineID: "mac-studio",
@@ -147,8 +154,8 @@ final class ThreadDetailComposerTests: XCTestCase {
         XCTAssertTrue(failClosedVM.isMachineOffline)
 
         await failClosedVM.resolveInlineApproval(decisionID: "dec-1", action: .approve)
-        XCTAssertNil(failClosedVM.messages.first?.inlineApproval?.resolutionLabel)
-        XCTAssertEqual(failClosedVM.sendErrorMessage, "Biometric check failed")
+        XCTAssertEqual(failClosedVM.messages.first?.inlineApproval?.resolutionLabel, "Approved")
+        XCTAssertNotEqual(failClosedVM.sendErrorMessage, "Biometric check failed")
 
         // Offline queueing clears draft before suspension and prevents concurrent double-send
         failClosedVM.draftText = "Offline queued reply 1"
@@ -206,7 +213,7 @@ final class ThreadDetailComposerTests: XCTestCase {
         await vm.sendDraft() // Must be ignored because isSending == true
 
         client.resumePausedSend()
-        await firstEnqueue.value
+        _ = await firstEnqueue.value
 
         // Exactly 1 outbox entry created and newer draft text survived untouched!
         XCTAssertEqual(vm.outboxEntries.count, 1)

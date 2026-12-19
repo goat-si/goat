@@ -66,8 +66,7 @@ export const ScheduledTaskWebhookSignatureScheme = Schema.Literals([
   "slack",
   "standard_webhooks",
 ]);
-export type ScheduledTaskWebhookSignatureScheme =
-  typeof ScheduledTaskWebhookSignatureScheme.Type;
+export type ScheduledTaskWebhookSignatureScheme = typeof ScheduledTaskWebhookSignatureScheme.Type;
 
 export const ScheduledTaskWebhookSignature = Schema.Struct({
   ...ScheduledTaskWebhookSignatureFields,
@@ -193,6 +192,83 @@ const ScheduledTaskUpsertWebhookSchedule = Schema.Struct({
     "Run per webhook request. Prompt can use {{body.path}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}.",
 });
 
+const AppEventConfigString = Schema.String.check(Schema.isMaxLength(256));
+const AppEventConfigList = Schema.Array(AppEventConfigString).check(Schema.isMaxLength(32));
+export const AppEventProvider = Schema.Literals([
+  "email",
+  "slack",
+  "discord",
+  "telegram",
+  "github",
+  "sidecar",
+  "connector",
+]);
+export type AppEventProvider = typeof AppEventProvider.Type;
+export const AppEventTransport = Schema.Literals(["push", "poll"]);
+export type AppEventTransport = typeof AppEventTransport.Type;
+export const AppEventSourceConfig = Schema.Struct({
+  allowedSenders: Schema.optional(AppEventConfigList),
+  recipientFilter: Schema.optional(AppEventConfigString),
+  subjectContains: Schema.optional(AppEventConfigString),
+  selfAddress: Schema.optional(AppEventConfigString),
+  requireVerifiedAuth: Schema.optional(Schema.Boolean),
+  channelIds: Schema.optional(AppEventConfigList),
+  keywords: Schema.optional(AppEventConfigList),
+  emoji: Schema.optional(AppEventConfigList),
+  repositories: Schema.optional(AppEventConfigList),
+  branches: Schema.optional(AppEventConfigList),
+  transport: Schema.optional(AppEventTransport),
+});
+export type AppEventSourceConfig = typeof AppEventSourceConfig.Type;
+export const ScheduledTaskAppEventSchedule = Schema.Struct({
+  type: Schema.Literal("app_event"),
+  provider: AppEventProvider,
+  connectionId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  accountId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  eventType: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  config: AppEventSourceConfig,
+  filters: Schema.optional(ScheduledTaskWebhookFilters),
+  coalesceWindowSeconds: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(3600)),
+  ),
+  sameConversation: Schema.Boolean,
+});
+export type ScheduledTaskAppEventSchedule = typeof ScheduledTaskAppEventSchedule.Type;
+export const AppEventCatalogItem = Schema.Struct({
+  provider: AppEventProvider,
+  connectionId: Schema.String,
+  accountId: Schema.optional(Schema.String),
+  label: Schema.String,
+  eventTypes: Schema.Array(Schema.String),
+  transport: AppEventTransport,
+  available: Schema.Boolean,
+  unavailableReason: Schema.optional(Schema.String),
+});
+export type AppEventCatalogItem = typeof AppEventCatalogItem.Type;
+export const AppEventAttemptOutcome = Schema.Literals([
+  "started",
+  "joined",
+  "filtered",
+  "duplicate",
+  "skipped",
+  "rejected",
+  "failed",
+]);
+export type AppEventAttemptOutcome = typeof AppEventAttemptOutcome.Type;
+export const AppEventAttempt = Schema.Struct({
+  id: Schema.String,
+  taskId: Schema.String,
+  provider: AppEventProvider,
+  eventType: Schema.String,
+  receivedAt: Schema.String,
+  outcome: AppEventAttemptOutcome,
+  reason: Schema.optional(Schema.String),
+  firingId: Schema.optional(Schema.String),
+  summary: Schema.optional(Schema.String),
+});
+export type AppEventAttempt = typeof AppEventAttempt.Type;
+
+// Mobile narrows the legacy view union; app events use the web routines raw frames.
 /** Accept legacy sub-minute schedules so users can still manage them. */
 export const ScheduledTaskSchedule = Schema.Union([
   ScheduledTaskIntervalSchedule,
@@ -212,6 +288,7 @@ export const ScheduledTaskUpsertSchedule = Schema.Union([
   }),
   ScheduledTaskFixedTimeSchedule,
   ScheduledTaskUpsertWebhookSchedule,
+  ScheduledTaskAppEventSchedule,
 ]);
 export type ScheduledTaskUpsertSchedule = typeof ScheduledTaskUpsertSchedule.Type;
 
@@ -361,6 +438,11 @@ export type ScheduledTaskListResult = typeof ScheduledTaskListResult.Type;
 
 const ScheduledTaskUpsertInputFields = Schema.Struct({
   routineMode: Schema.optional(RoutineMode),
+  /**
+   * The task as the editor loaded it. A GOAT 2 host's edit sends only the fields the person changed
+   * against it, so a stale editor never restores an older prompt or re-enables a paused task.
+   */
+  baselineTask: Schema.optional(ScheduledTask),
   id: Schema.optional(ScheduledTaskId),
   requireExisting: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -523,6 +605,21 @@ export const ScheduledTaskMutationResult = Schema.Struct({
 });
 export type ScheduledTaskMutationResult = typeof ScheduledTaskMutationResult.Type;
 
+/**
+ * A signed webhook routine's new signing secret (`scheduledTasks.rotateWebhookSecret`, host frame
+ * `rotate_scheduled_task_webhook_token`; the URL token is rotated by
+ * `scheduledTasks.rotateWebhookToken`). webhookSecretOnce is present only in the reply to the
+ * request that minted it; a repeat of that request answers secretAlreadyRevealed: true without it.
+ * Clients show it once and never store it.
+ */
+export const ScheduledTaskRotateWebhookSecretResult = Schema.Struct({
+  task: ScheduledTask,
+  webhookSecretOnce: Schema.optional(Schema.String),
+  secretAlreadyRevealed: Schema.Boolean,
+});
+export type ScheduledTaskRotateWebhookSecretResult =
+  typeof ScheduledTaskRotateWebhookSecretResult.Type;
+
 export const ScheduledTaskDeleteResult = Schema.Struct({
   id: ScheduledTaskId,
 });
@@ -541,3 +638,28 @@ export class ScheduledTaskError extends Schema.TaggedError<ScheduledTaskError>()
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}
+
+export const ScheduledTaskListAppEventCatalogInput = Schema.Struct({});
+export const ScheduledTaskListAppEventCatalogResult = Schema.Struct({
+  catalog: Schema.Array(AppEventCatalogItem),
+});
+export const ScheduledTaskListAppEventAttemptsInput = Schema.Struct({ id: ScheduledTaskId });
+export const ScheduledTaskListAppEventAttemptsResult = Schema.Struct({
+  attempts: Schema.Array(AppEventAttempt),
+});
+export const ScheduledTaskTestAppEventInput = Schema.Struct({
+  id: ScheduledTaskId,
+  text: Schema.optional(Schema.String),
+});
+export const ScheduledTaskTestAppEventResult = Schema.Struct({ attempt: AppEventAttempt });
+
+export type ScheduledTaskListAppEventCatalogInput =
+  typeof ScheduledTaskListAppEventCatalogInput.Type;
+export type ScheduledTaskListAppEventCatalogResult =
+  typeof ScheduledTaskListAppEventCatalogResult.Type;
+export type ScheduledTaskListAppEventAttemptsInput =
+  typeof ScheduledTaskListAppEventAttemptsInput.Type;
+export type ScheduledTaskListAppEventAttemptsResult =
+  typeof ScheduledTaskListAppEventAttemptsResult.Type;
+export type ScheduledTaskTestAppEventInput = typeof ScheduledTaskTestAppEventInput.Type;
+export type ScheduledTaskTestAppEventResult = typeof ScheduledTaskTestAppEventResult.Type;

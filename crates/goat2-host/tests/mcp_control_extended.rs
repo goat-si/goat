@@ -72,7 +72,7 @@ const AGENT_WRITABLE_SETTINGS: [&str; 21] = [
     "automaticGitFetchInterval",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 36] = [
+const PERSON_ONLY_SETTINGS: [&str; 37] = [
     "defaultExecutionMachine",
     "enableComputerScreenCapture",
     "githubAccountChoices",
@@ -108,6 +108,7 @@ const PERSON_ONLY_SETTINGS: [&str; 36] = [
     "cliProxyEndpoint",
     "providerOrder",
     "modelFavorites",
+    "penImpl",
     "remoteLiveAccess",
 ];
 
@@ -685,9 +686,10 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     // = 54 total (21 agent-writable, 33 person-only, including pullRequestWatchPolicy).
     // + enableComputerScreenCapture (Part 90 G-01, person only) + defaultExecutionMachine (#6216) = 56 (35 person-only).
     // + modelFavorites (#6330, person only) = 57 (36 person-only).
-    assert_eq!(all["value"]["total"], 57);
+    // + penImpl (Phase 4a-1, #6514, person only) = 58 (37 person-only).
+    assert_eq!(all["value"]["total"], 58);
     assert_eq!(all["value"]["agentWritableCount"], 21);
-    assert_eq!(all["value"]["personOnlyCount"], 36);
+    assert_eq!(all["value"]["personOnlyCount"], 37);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries
@@ -2384,4 +2386,44 @@ async fn native_channel_tools_follow_the_host_switch_and_reject_other_scopes_ove
         );
         env.shutdown().await;
     }
+}
+
+/// Regression guard for the #6416 stack overflow: `bot.create` over MCP is the deepest command
+/// chain in this file (MCP handler, command admission, bot roster edit, the bot's first thread).
+/// It runs on a thread with an explicit 2 MiB stack, the default test-thread size, so a frame on
+/// that chain that grows past it fails here even where `RUST_MIN_STACK` raises the default.
+#[test]
+fn bot_create_over_mcp_fits_a_two_mib_stack() {
+    std::thread::Builder::new()
+        .name("bot-create-2mib".into())
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(async {
+                    let env = TestEnv::start().await;
+                    let (tid, token) = env
+                        .start_thread("stack-guard", RuntimeMode::FullAccess)
+                        .await;
+                    let (_, created) = goat_call_with_bot_write_approval(
+                        &env,
+                        &tid,
+                        &token,
+                        "bot.create",
+                        json!({
+                            "name": "Stack Guard Bot",
+                            "purpose": "Stack guard",
+                            "clientRequestId": "stack-guard-bot"
+                        }),
+                    )
+                    .await;
+                    assert_eq!(created["status"], "ok", "{created}");
+                    env.shutdown().await;
+                });
+        })
+        .expect("spawn the 2 MiB thread")
+        .join()
+        .expect("bot.create over MCP failed on a 2 MiB stack");
 }

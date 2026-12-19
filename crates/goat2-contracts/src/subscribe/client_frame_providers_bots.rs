@@ -319,6 +319,18 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// B-08 external bot HTTP API settings (`gbak_` keys, owner grant, call audit).
+            BotApi {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// B-08 Settings > Bots > API: this computer's bots only. `enable` and
+                /// `rotate_key` answer the new key once: never log, cache or persist the answer.
+                request: crate::bot_api::BotApiOp,
+            },
             /// Proactive Bot Activity Memory, Morning Briefing, Contextual Nudge, and human-confirmed
             /// channel Draft Reply operations. Authenticated owner UI / paired-phone sessions only.
             ProactiveAction {
@@ -427,6 +439,18 @@ macro_rules! client_frame_providers_bots {
                 #[ts(optional, as = "Option<crate::ExpectedPoolOwner>")]
                 #[schemars(with = "crate::ExpectedPoolOwner")]
                 expected_pool_owner: Option<Box<crate::ExpectedPoolOwner>>,
+                /// Replaces `BotProfile.fastRouting` (B-13) when present; absent leaves it. Sent only to
+                /// a host whose `host_status.botTurnEconomy` is true; checked with
+                /// [crate::BotFastRoutingConfig::validate].
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                fast_routing: Option<crate::BotFastRoutingConfig>,
+                /// Replaces `BotProfile.cachePolicy` (B-13) when present; absent leaves it. Sent only to
+                /// a host whose `host_status.botTurnEconomy` is true; checked with
+                /// [crate::BotCachePolicyConfig::validate].
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                cache_policy: Option<crate::BotCachePolicyConfig>,
             },
             /// Archive a member bot: stops active runs, pauses bound scheduled tasks, and keeps its
             /// session thread read-only. The main bot cannot be archived. Reversible via `restore_bot`.

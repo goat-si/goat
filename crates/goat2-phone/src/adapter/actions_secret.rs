@@ -150,6 +150,7 @@ impl Goat2PhoneAdapter {
             }
         };
         drop(secret);
+        self.latch_sidecar_pause_receipt(device_id, &receipt);
         receipt
     }
 }

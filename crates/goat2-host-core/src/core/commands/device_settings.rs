@@ -9,9 +9,8 @@ use crate::core::Host;
 use crate::device::toolchain::DeviceToolKind;
 use crate::device::{DeviceConfigureInput, DeviceError};
 
-/// A phone relay refusal keeps the device service's reason (`device_locked`,
-/// `secure_screen_active`, `input_unavailable`, `invalid_input`, ...) so the asking window can
-/// latch its secure-screen state on it.
+/// A relay refusal keeps the device service's reason (`device_locked`, `secure_screen_active`,
+/// `input_unavailable`, `invalid_input`, ...) so the asking window latches its secure-screen state.
 fn relay_error(err: DeviceError) -> CommandError {
     let reason = if err.code == "invalid_input" {
         Reason::InvalidRequest
@@ -62,21 +61,12 @@ pub(crate) async fn run(
             .map_err(|e| unavailable(e.to_string()))?;
             as_json(state).map_err(internal)
         }
-        DeviceSettingsRequest::Configure {
-            enable_device_support,
-            enable_agent_device_access,
-            onboarding_completed,
-            block_sensitive_apps,
-            project_agent_access,
-        } => {
+        DeviceSettingsRequest::Configure { .. } => {
+            let Some(input) = DeviceConfigureInput::from_settings_request(request) else {
+                return Err(internal("configure request did not convert".to_owned()));
+            };
             let state = devices
-                .configure(DeviceConfigureInput {
-                    enabled: *enable_device_support,
-                    agent_access_enabled: *enable_agent_device_access,
-                    onboarding_completed: *onboarding_completed,
-                    block_sensitive_apps: *block_sensitive_apps,
-                    project_agent_access: project_agent_access.clone(),
-                })
+                .configure(input)
                 .await
                 .map_err(|e| unavailable(e.to_string()))?;
             as_json(state).map_err(internal)

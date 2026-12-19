@@ -242,6 +242,7 @@ fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_swi
 #[tokio::test]
 async fn screenshot_cache_isolates_callers_and_evicts_on_pause_lock_curtain_and_protected_app() {
     let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    adapter.guard_toggles().set_block_sensitive_apps(true); // Tier A is opt-in (blockSensitiveApps).
     driver.set_locked(false);
     driver.set_foreground_bundle(Some("com.apple.mobilesafari".to_owned()));
     let device_id = adapter.default_device_id().await.unwrap();

@@ -465,6 +465,14 @@ codexHooks?: boolean,
  */
 boardWs?: boolean,
 /**
+ * This host lets a paired owner phone create, edit and delete scheduled tasks and
+ * rotate a webhook routine's token (`create_scheduled_task`, `update_scheduled_task`
+ * beyond `enabled`, `delete_scheduled_task`, `rotate_scheduled_task_webhook_token`
+ * with `orchestration:operate` and `settings:write`). Phones offer those controls only
+ * when this is true. Omitted when false, which is also what a host before it sends.
+ */
+mobileRoutineCrud?: boolean,
+/**
  * This host accepts v2 board subscriptions with channel updates.
  */
 boardWsV2?: boolean,
@@ -632,6 +640,24 @@ accountJoinApprovals?: Array<AccountJoinApprovalRequest>,
  * `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
  */
 botTools?: boolean,
+/**
+ * True when this host keeps a bot's `tools.skills` as `{"except": [...]}` (every skill
+ * but the named ones, B-14). An older host refuses that shape, so the bot Tools
+ * editor offers it only then. Omitted when false.
+ */
+botSkillsDenylist?: boolean,
+/**
+ * True when this host keeps `BotProfile.fastRouting` and `BotProfile.cachePolicy` from
+ * `update_bot` (B-13) and serves `ThreadCard.cacheKeepWarm`. The Fast Replies & Cache
+ * settings show only then: an older host drops the fields. Omitted when false.
+ */
+botTurnEconomy?: boolean,
+/**
+ * True when an engine of this host can send a cache-only keepwarm request and an
+ * expiry compaction (B-13 `EngineFactory::supports_cache_keepwarm`): the bot cache
+ * settings show only then. Omitted when false.
+ */
+botCacheKeepwarm?: boolean,
 /**
  * Applied auto Hub and its roster on the owner and secondaries. Clients must
  * check phase and bind actions to this generation and roster revision.

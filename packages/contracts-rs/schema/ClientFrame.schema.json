@@ -5,12 +5,176 @@
       "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
       "type": "string"
     },
+    "AgentNotificationScope": {
+      "description": "Which agents may produce notifications.",
+      "enum": [
+        "all_agents",
+        "owned_agents_only"
+      ],
+      "type": "string"
+    },
     "AgentToolListing": {
       "description": "What `tools/list` shows agents (v1 `AgentToolListing`, `agentSurface/listing.ts:7-8`).",
       "enum": [
         "core",
         "full",
         "core_eval"
+      ],
+      "type": "string"
+    },
+    "AppEventProvider": {
+      "description": "Where an app event comes from.",
+      "oneOf": [
+        {
+          "enum": [
+            "slack",
+            "discord",
+            "telegram"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "Inbound email through a gateway webhook endpoint (an email relay).",
+          "type": "string"
+        },
+        {
+          "const": "github",
+          "description": "Repository events through a gateway webhook endpoint (instant).",
+          "type": "string"
+        },
+        {
+          "const": "sidecar",
+          "description": "An external bot sidecar slot on this host.",
+          "type": "string"
+        },
+        {
+          "const": "connector",
+          "description": "A connected app connector.",
+          "type": "string"
+        }
+      ]
+    },
+    "AppEventSourceConfig": {
+      "additionalProperties": false,
+      "description": "Provider-specific filters of an app event trigger. Every field is optional; a field that does\nnot apply to the provider is refused when the routine is saved.",
+      "properties": {
+        "allowedSenders": {
+          "description": "Email: senders allowed to trigger (`alice@example.com` or `@example.com`). Empty or\nomitted: the routine's rule file under the data folder is used; no rule rejects every email.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "branches": {
+          "description": "GitHub: only these branches (push and pull request base).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "channelIds": {
+          "description": "Chat: only these channel or chat ids. Omitted: every channel the connection may read.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "emoji": {
+          "description": "Chat: only reactions with one of these emoji names.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "keywords": {
+          "description": "Chat: only messages containing one of these words (case-insensitive).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recipientFilter": {
+          "description": "Email: only mail sent to this address.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repositories": {
+          "description": "GitHub: only these `owner/repo` repositories.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "requireVerifiedAuth": {
+          "description": "Email: only mail whose sender authentication the relay attested inside a signed request.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "selfAddress": {
+          "description": "Email: the bot's own address; mail from it never triggers.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subjectContains": {
+          "description": "Email: only subjects containing this text (case-insensitive).",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppEventTransport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "GitHub: `push` (gateway webhook, instant). Omitted: push."
+        }
+      },
+      "type": "object"
+    },
+    "AppEventTransport": {
+      "description": "How events reach this host. Hosts offer `push` (events arrive as they happen); `poll` is\nreserved for polled sources and is refused on save until a host offers one.",
+      "enum": [
+        "push",
+        "poll"
       ],
       "type": "string"
     },
@@ -968,6 +1132,135 @@
         }
       ]
     },
+    "BotApiOp": {
+      "description": "`ClientFrame::BotApi`: Settings > Bots > API. Reads may come from a paired phone; every write\nstays on this computer.",
+      "oneOf": [
+        {
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "list_attempts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn the API on with a new key (shown once). Owner grant off.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "enable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replace the key (shown once); the old one stops at once. Owner grant off.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "rotate_key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn the API off; the key stops at once.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "disable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Let API turns run as the owner, or stop that.",
+          "properties": {
+            "actsAsOwner": {
+              "type": "boolean"
+            },
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "set_acts_as_owner",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId",
+            "actsAsOwner"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BotCachePolicyConfig": {
+      "description": "`BotProfile.cachePolicy`: the 1-hour prompt-cache policy of a bot's own chats. Absent (the\ndefault) = off. Applies only to subscription sign-ins with the 1-hour cache; a metered API key\nwith the 5-minute cache is never pinged.",
+      "properties": {
+        "expiryCompactionEnabled": {
+          "description": "When a large conversation (200k tokens or more) goes quiet, compact it once at 90% of the\ncache's 1-hour lifetime so the next reply does not pay for the whole context again.",
+          "type": "boolean"
+        },
+        "keepwarmWindowMinutes": {
+          "description": "How long after the bot's last reply the host keeps the prompt cache warm (one small cached\nrequest about every 50 minutes, never with the person's text or tools). Absent = off;\n1..=1440 minutes.",
+          "format": "uint16",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "BotChannelOp": {
       "description": "Unified bot channel operation carried by `ClientFrame::BotChannel`.",
       "oneOf": [
@@ -1645,6 +1938,29 @@
       ],
       "type": "object"
     },
+    "BotFastRoutingConfig": {
+      "description": "`BotProfile.fastRouting`: opt-in fast replies. When [Self::enabled] is true, a person's quick\nmessage (one the fast-tier classifier already marks as a quick message) may run on a faster\nsibling model of the **same provider instance**, or on a lower reasoning effort of the bot's\nown model. Absent or `enabled: false` (the default) keeps every reply on the bot's model.",
+      "properties": {
+        "allowEffortDowngrade": {
+          "description": "When no fast sibling model fits, a quick message may run on the bot's own model at a lower\nreasoning effort (`low`, else `none`) when that model offers one. Default false.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "fastModel": {
+          "description": "The fast model the person picked, a slug of the bot's own provider instance. Absent = the\nhost picks the first fast-looking sibling model of that instance's catalog.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "BotId": {
       "description": "A bot. Each bot owns one `bot` thread.",
       "type": "string"
@@ -1691,9 +2007,28 @@
             "type": "string"
           },
           "type": "array"
+        },
+        {
+          "$ref": "#/$defs/BotToolDenyList"
         }
       ],
-      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
+      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both). GOAT 2 adds every one except the named ones\n(`{\"except\": [...]}`, skills only; B-14), which neither of v1's shapes can be read as. A host\nthat keeps it says `botSkillsDenylist` in `host_status`."
+    },
+    "BotToolDenyList": {
+      "additionalProperties": false,
+      "description": "The names a [BotToolAllowlist::Except] keeps out: `{\"except\": [\"name\", ...]}` (B-14).",
+      "properties": {
+        "except": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "except"
+      ],
+      "type": "object"
     },
     "BotTools": {
       "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",
@@ -1864,6 +2199,38 @@
         "listed"
       ],
       "type": "string"
+    },
+    "ChatApprovalTargetBinding": {
+      "description": "The approval card a person saw when they typed a short approval (\"yes\", \"승인\") or denial\n(\"no\", \"거절\") into the composer (`send_chat_approval`). The host compares every field with\nits own open request inside the thread's actor and refuses on any difference, so a card that\nchanged, was replaced or expired between render and send is never answered from chat.\n\n- `approvalContentHash`: `\"sha256:\"` + lowercase hex SHA-256 of the UTF-8 JSON array\n  `[requestId, kind, summary, context ?? \"\", itemId ?? \"\", expiresAt ?? \"\"]` (compact JSON,\n  as `JSON.stringify` writes it).\n- `cardRevision`: the request's `openedAt` in Unix milliseconds (floor).\n- `expiresAtMs`: `expiresAt` in Unix milliseconds, or `openedAt` plus\n  [CHAT_APPROVAL_WINDOW_MS] when the request has none.",
+      "properties": {
+        "approvalContentHash": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cardRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "requestId",
+        "approvalContentHash",
+        "cardRevision",
+        "expiresAtMs"
+      ],
+      "type": "object"
     },
     "ChatAttachment": {
       "description": "v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.",
@@ -2586,7 +2953,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Device support, agent device access, onboarding, sensitive apps and per-project agent\naccess (`POST /api/device/configure`).",
+          "description": "Device support, agent device access, onboarding, sensitive apps, the Android `FLAG_SECURE`\nprivacy curtain and per-project agent access (`POST /api/device/configure`).",
           "properties": {
             "blockSensitiveApps": {
               "type": [
@@ -2611,6 +2978,12 @@
               "type": "string"
             },
             "onboardingCompleted": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "phoneSecureScreenCurtain": {
               "type": [
                 "boolean",
                 "null"
@@ -3228,6 +3601,17 @@
     "HostNotificationSettings": {
       "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
       "properties": {
+        "agentScope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentNotificationScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scope of agent notifications; absent keeps the existing all-agents behavior."
+        },
         "awayAfterSecs": {
           "default": 60,
           "description": "Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).",
@@ -7271,6 +7655,76 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Runs when an event happens in a connected app (email, chat, repository, sidecar,\nconnector). The event reaches the prompt only inside a nonce-delimited untrusted frame.",
+          "properties": {
+            "accountId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "coalesceWindowSeconds": {
+              "description": "Collect events for this many seconds into one run (at most 20 events). Omitted or 0:\nrun per event.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "config": {
+              "$ref": "#/$defs/AppEventSourceConfig",
+              "default": {}
+            },
+            "connectionId": {
+              "description": "The connection the event comes from: a chat connection, a gateway webhook endpoint\n(email, GitHub push), a sidecar slot or a connector id. See `list_app_event_catalog`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "eventType": {
+              "description": "Event type, such as `message`, `app_mention`, `pull_request` or `*` for every type.",
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "filters": {
+              "description": "JSON-path filters over the event payload (`body.<path>`), all must match.",
+              "items": {
+                "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+              },
+              "maxItems": 16,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "provider": {
+              "$ref": "#/$defs/AppEventProvider"
+            },
+            "sameConversation": {
+              "default": false,
+              "description": "Keep one chat per source conversation instead of one per run.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "app_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "provider",
+            "connectionId",
+            "eventType"
           ],
           "type": "object"
         }
@@ -11904,6 +12358,36 @@
       "type": "object"
     },
     {
+      "description": "B-08 external bot HTTP API settings (`gbak_` keys, owner grant, call audit).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/BotApiOp",
+          "description": "B-08 Settings > Bots > API: this computer's bots only. `enable` and\n`rotate_key` answer the new key once: never log, cache or persist the answer."
+        },
+        "type": {
+          "const": "bot_api",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Proactive Bot Activity Memory, Morning Briefing, Contextual Nudge, and human-confirmed\nchannel Draft Reply operations. Authenticated owner UI / paired-phone sessions only.",
       "properties": {
         "action": {
@@ -11946,6 +12430,17 @@
         },
         "botId": {
           "$ref": "#/$defs/BotId"
+        },
+        "cachePolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotCachePolicyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replaces `BotProfile.cachePolicy` (B-13) when present; absent leaves it. Sent only to\na host whose `host_status.botTurnEconomy` is true; checked with\n[crate::BotCachePolicyConfig::validate]."
         },
         "capabilities": {
           "anyOf": [
@@ -12011,6 +12506,17 @@
               "type": "null"
             }
           ]
+        },
+        "fastRouting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotFastRoutingConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replaces `BotProfile.fastRouting` (B-13) when present; absent leaves it. Sent only to\na host whose `host_status.botTurnEconomy` is true; checked with\n[crate::BotFastRoutingConfig::validate]."
         },
         "finalConfirm": {
           "description": "Sets `BotProfile.finalConfirm` (absent leaves it unchanged).",
@@ -17571,6 +18077,44 @@
       "type": "object"
     },
     {
+      "description": "A person's short chat reply to the one approval card they see (\"yes\", \"y\", \"approve\",\n\"승인\", \"허용\", \"응\", \"ㅇㅇ\" accept; \"no\", \"n\", \"deny\", \"reject\", \"거절\", \"취소\" decline),\nsent instead of `send_input` only when the composer shows exactly one card that is\neligible for a chat answer. The host answers that card once (`accept` or\n`decline`), starts no turn and grants nothing beyond this request. Refusals:\n`invalid_request` (\"Approval card changed; tap the card to review.\") when the\nbinding no longer matches the thread's single open request or that request cannot\nbe answered from chat; `not_allowed` for any caller other than the owner's local\napp or a listed owner phone; `invalid_params` for text that is not exactly one of\nthe words above (send it with `send_input` as a normal message).",
+      "properties": {
+        "chatApprovalBinding": {
+          "$ref": "#/$defs/ChatApprovalTargetBinding"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "send_chat_approval",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "text",
+        "chatApprovalBinding"
+      ],
+      "type": "object"
+    },
+    {
       "additionalProperties": false,
       "description": "Retry without typing a new message: a workspace_preparation failure, or a run the host\nstopped because its provider did not recover (the card's providerWait is exhausted): that\nrun's messages are sent again as follow-ups (once per run and message, so a repeated Retry\nsends nothing more) and the wait leaves the card. When supported, a thread outside those\nstates is refused as failed_precondition / not_retryable.",
       "properties": {
@@ -20734,6 +21278,38 @@
     },
     {
       "additionalProperties": false,
+      "description": "Mint a new signing secret for a signed webhook scheduled task on this host (capability\n`HostStatus.mobileRoutineCrud`; the URL token rotates with `rotate_webhook_token`). The\nlive ingress gateway takes the new secret before the routine stores its digest. The\nreply's `webhookSecretOnce` holds the new secret once; a repeat of the same\nclientRequestId answers without it.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "rotate_scheduled_task_webhook_token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "List a webhook routine's recorded requests (newest first). With `deliveryId`: that one\nrequest with its redacted headers, query, body and rendered prompt.",
       "properties": {
         "clientRequestId": {
@@ -20870,6 +21446,103 @@
         },
         "type": {
           "const": "rotate_webhook_token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List the connections on this host that can trigger app event routines.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_app_event_catalog",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Send an app event routine a test event through the same intake as a real one\n(filters, deduplication and framing apply). `text` defaults to a sample.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 8000,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "test_app_event_task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List an app event routine's recent attempts (newest first, at most 200).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_app_event_attempts",
           "type": "string"
         }
       },

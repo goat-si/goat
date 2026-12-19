@@ -68,6 +68,9 @@ struct GoatOtherCoresTests {
       "conversations.sqlite",
       "conversations.sqlite-wal",
       "conversations.sqlite-shm",
+      "shell-store.sqlite",
+      "shell-store.sqlite-wal",
+      "shell-store.sqlite-shm",
     ])
   }
 }

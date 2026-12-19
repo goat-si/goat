@@ -197,8 +197,9 @@ public enum PRReviewRules {
     }
 
     /// RN sheet subtitle (PullRequestReviewSheet.tsx:148).
-    public static func reviewSubtitle(number: Int, headSHA: String?) -> String {
-        if let headSHA, !headSHA.isEmpty { return "#\(number) · reviewing \(headSHA.prefix(7))" }
+    public static func reviewSubtitle(number: Int, headSHA: String?, repository: String? = nil) -> String {
+        if let headSHA, !headSHA.isEmpty { return "#\(number) \u{00B7} reviewing \(headSHA.prefix(7))" }
+        if let repository, !repository.isEmpty { return "#\(number) \u{00B7} \(repository)" }
         return "#\(number)"
     }
 

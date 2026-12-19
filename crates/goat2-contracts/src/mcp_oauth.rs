@@ -280,7 +280,7 @@ pub struct McpOAuthLoginRequest {
     #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
     #[ts(optional, as = "Option<bool>")]
     pub return_to_mobile_app: bool,
-    /// Registered mobile build scheme (`goat2`, `goat2-dev`, `goat2-preview`) when returning to mobile.
+    /// Registered mobile build scheme (`goat2`, `goat2-dev`, `goat2-preview`, `goat2-native`, `goat2-native-dev`) when returning to mobile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mobile_scheme: Option<String>,

@@ -2280,11 +2280,8 @@ async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_rel
     assert!(cfg_path2.exists());
     f.service
         .configure(super::DeviceConfigureInput {
-            enabled: None,
             agent_access_enabled: Some(false),
-            project_agent_access: None,
-            onboarding_completed: None,
-            block_sensitive_apps: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -2342,10 +2339,7 @@ async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_rel
     f.service
         .configure(super::DeviceConfigureInput {
             enabled: Some(false),
-            agent_access_enabled: None,
-            project_agent_access: None,
-            onboarding_completed: None,
-            block_sensitive_apps: None,
+            ..Default::default()
         })
         .await
         .unwrap();

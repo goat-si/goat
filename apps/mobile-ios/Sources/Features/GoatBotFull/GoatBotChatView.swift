@@ -1,13 +1,16 @@
 import SwiftUI
 
 /// The native GOAT Bot chat (RN GoatBotScreen.tsx): header, chat tabs, proactive briefing, feed, live status,
-/// approvals pinned above the composer, and the composer.
+/// approvals above the composer, and the composer.
 public struct GoatBotChatView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: GoatBotFullViewModel
     /// Non-scrolling, non-interactive composition for headless renders.
     let staticLayout: Bool
     @State private var feedWidth: CGFloat = 390
+    /// The briefing's and the approvals' own heights, measured; each caps its scroll so it never takes more than it needs.
+    @State private var briefingHeight: CGFloat = 0
+    @State private var approvalsHeight: CGFloat = 0
 
     public init(viewModel: GoatBotFullViewModel) {
         self.init(viewModel: viewModel, staticLayout: false)
@@ -19,22 +22,12 @@ public struct GoatBotChatView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            GoatBotChatHeader(viewModel: viewModel)
-            if viewModel.showsChatSwitcher {
-                GoatBotChatTabs(viewModel: viewModel, staticLayout: staticLayout)
+        Group {
+            if staticLayout {
+                staticColumn
+            } else {
+                liveColumn
             }
-            if let briefing = viewModel.briefing {
-                GoatBotBriefingCardView(briefing: briefing, viewModel: viewModel)
-            }
-            feedArea
-            if let banner = viewModel.banner {
-                bannerView(banner)
-            }
-            if !viewModel.approvals.isEmpty {
-                approvalsArea
-            }
-            GoatBotComposerBar(viewModel: viewModel, staticLayout: staticLayout)
         }
         .background(palette.screen.color.ignoresSafeArea())
         .task {
@@ -71,9 +64,104 @@ public struct GoatBotChatView: View {
         }
     }
 
+    /// The live screen keeps the composer, and the / and @ menu inside it, above the keyboard. RN lifts the whole column
+    /// with KeyboardAvoidingView (GoatBotScreen.tsx:282-289, 949-954), pins the briefing above the feed at its own
+    /// height (up to three items until Show all, MobileProactiveBriefingCard.tsx:98), shows approvals in the feed, and
+    /// lets the feed (`flex: 1`) shrink to nothing. Here only the header, chat tabs and composer keep their height;
+    /// the feed gives way first, then the briefing and the approvals (RN's 240 pt cap, ChildThreadApprovals.tsx:117)
+    /// share what is left, each never taller than itself. RN needs no such give because its header and chat tabs sit in
+    /// the native navigation bar, while here they take about 100 pt of the screen (a Native look deviation).
+    private var liveColumn: some View {
+        VStack(spacing: 0) {
+            chromeTop
+            if let briefing = viewModel.briefing {
+                ScrollView(.vertical) {
+                    GoatBotBriefingCardView(briefing: briefing, viewModel: viewModel)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { briefingHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: briefingHeight > 0 ? briefingHeight : nil)
+                .layoutPriority(1)
+            }
+            feedArea
+                .frame(maxHeight: .infinity)
+            if let banner = viewModel.banner {
+                bannerView(banner)
+            }
+            if !viewModel.approvals.isEmpty {
+                ScrollView(.vertical) {
+                    approvalCards
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { approvalsHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight, approvalsHeight > 0 ? approvalsHeight : .infinity))
+                .layoutPriority(1)
+            }
+            if viewModel.showsChatChrome {
+                GoatBotComposerBar(viewModel: viewModel, staticLayout: false)
+                    .layoutPriority(2)
+            }
+        }
+    }
+
+    /// Headless renders: one stack, nothing scrolls.
+    private var staticColumn: some View {
+        VStack(spacing: 0) {
+            chromeTop
+            if let briefing = viewModel.briefing {
+                GoatBotBriefingCardView(briefing: briefing, viewModel: viewModel)
+            }
+            feedArea
+            if let banner = viewModel.banner {
+                bannerView(banner)
+            }
+            if !viewModel.approvals.isEmpty {
+                approvalCards
+            }
+            if viewModel.showsChatChrome {
+                GoatBotComposerBar(viewModel: viewModel, staticLayout: true)
+                    .layoutPriority(1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var chromeTop: some View {
+        if viewModel.showsChatChrome {
+            GoatBotChatHeader(viewModel: viewModel)
+        }
+        if viewModel.showsChatChrome, viewModel.showsChatSwitcher {
+            GoatBotChatTabs(viewModel: viewModel, staticLayout: staticLayout)
+        }
+    }
+
     @ViewBuilder
     private var feedArea: some View {
         switch viewModel.loadPhase {
+        case .loaded where viewModel.botUnavailable:
+            Text(GoatBotChatCopy.botUnavailable)
+                .font(.callout)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .failed where viewModel.showsRosterRetry:
+            // RN GoatBotRouteScreen.tsx:267-286: the syncing line and a Try again pill.
+            VStack(spacing: 12) {
+                Text(GoatBotChatCopy.rosterSyncing)
+                    .font(.callout)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
+                Button(GoatBotChatCopy.tryAgain) { viewModel.retry() }
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.rowSelected.color, in: Capsule())
+            }
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message) where viewModel.rows.isEmpty:
             Button(message) { viewModel.retry() }
                 .font(.callout)
@@ -109,8 +197,9 @@ public struct GoatBotChatView: View {
     }
 
     @ViewBuilder
-    private var approvalsArea: some View {
-        let cards = VStack(spacing: 0) {
+    /// The approval cards; the live column scrolls them inside its cap.
+    private var approvalCards: some View {
+        VStack(spacing: 0) {
             ForEach(viewModel.approvals) { approval in
                 GoatBotApprovalCard(
                     approval: approval,
@@ -121,14 +210,6 @@ public struct GoatBotChatView: View {
                     Task { await viewModel.respond(to: approval, decision: decision) }
                 }
             }
-        }
-        if staticLayout {
-            cards
-        } else {
-            ScrollView { cards }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: GoatBotFullMetrics.approvalsMaxHeight)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

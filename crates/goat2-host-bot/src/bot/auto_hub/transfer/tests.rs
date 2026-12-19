@@ -242,11 +242,79 @@ async fn auto_hub_writer_waits_out_exclusive_seal_then_rechecks_authority() {
     host.shutdown().await;
 }
 
-pub(in crate::bot::auto_hub) async fn blocked_receiver(owner: &Host, receiver: &Host) {
+async fn wait_receivers_caught_up(owner: &Host, receivers: &[&Host]) {
+    let owner_node = owner.control_plane().node().unwrap();
+    let target = owner_node
+        .raft()
+        .wait(Some(std::time::Duration::ZERO))
+        .metrics(|_| true, "leader log")
+        .await
+        .expect("leader metrics")
+        .last_log_index
+        .unwrap_or(0);
+    let ids: Vec<u64> = receivers
+        .iter()
+        .map(|r| r.control_plane().node().unwrap().id())
+        .collect();
+    owner_node
+        .raft()
+        .wait(Some(std::time::Duration::from_secs(10)))
+        .metrics(
+            |m| {
+                ids.iter().all(|id| {
+                    m.replication
+                        .as_ref()
+                        .and_then(|r| r.get(id))
+                        .copied()
+                        .flatten()
+                        .is_some_and(|log| log.index() >= target)
+                })
+            },
+            "owner sees receivers caught up",
+        )
+        .await
+        .expect("receivers matched leader log");
+    for receiver in receivers {
+        let node = receiver.control_plane().node().unwrap();
+        node.raft()
+            .wait(Some(std::time::Duration::from_secs(10)))
+            .metrics(
+                |m| m.last_applied.is_some_and(|log| log.index() >= target),
+                "receiver applied leader log",
+            )
+            .await
+            .expect("receiver applied leader log");
+    }
+}
+
+fn receiver_gates(receivers: &[&Host]) -> Vec<Arc<Gates>> {
+    receivers.iter().map(|r| gates(r).unwrap()).collect()
+}
+
+async fn lock_gates(all_gates: &[Arc<Gates>]) -> Vec<tokio::sync::MutexGuard<'_, ()>> {
+    let mut guards = Vec::with_capacity(all_gates.len());
+    for g in all_gates {
+        let guard = g.incoming.lock().await;
+        // Drain any stale permit left over from an earlier offer on this gate.
+        let _ = futures_util::poll!(std::pin::pin!(g.offered.notified()));
+        guards.push(guard);
+    }
+    guards
+}
+
+async fn wait_any_offered(all_gates: &[Arc<Gates>]) {
+    let waiters: Vec<_> = all_gates
+        .iter()
+        .map(|g| Box::pin(g.offered.notified()))
+        .collect();
+    let _ = futures_util::future::select_all(waiters).await;
+}
+
+pub(in crate::bot::auto_hub) async fn blocked_receiver(owner: &Host, receivers: &[&Host]) {
     use std::time::Duration;
     use tokio::time::timeout;
-    let g = gates(receiver).unwrap();
-    let blocked = g.incoming.lock().await;
+    let all_gates = receiver_gates(receivers);
+    let blocked = lock_gates(&all_gates).await;
     let first = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
     let peer = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
     peer.finish(owner).await.expect("overlapping local write");
@@ -254,13 +322,14 @@ pub(in crate::bot::auto_hub) async fn blocked_receiver(owner: &Host, receiver: &
         .await
         .expect("local completion waited for a receiver")
         .unwrap();
+    wait_receivers_caught_up(owner, receivers).await;
     let v = View::read(owner).await.unwrap();
     assert!(v.hub.clean.is_none());
     let copying = tick(owner);
     tokio::pin!(copying);
     tokio::select! {
         result = &mut copying => panic!("copy finished despite blocked receiver: {result:?}"),
-        result = timeout(Duration::from_secs(15), g.offered.notified()) => result.expect("immutable sender snapshot"),
+        result = timeout(Duration::from_secs(15), wait_any_offered(&all_gates)) => result.expect("immutable sender snapshot"),
     }
     let next = timeout(
         Duration::from_secs(5),
@@ -279,7 +348,7 @@ pub(in crate::bot::auto_hub) async fn blocked_receiver(owner: &Host, receiver: &
     assert!(receipt.revision >= pending.hub.revision);
 }
 
-pub(in crate::bot::auto_hub) async fn timer_admission(owner: &Host, receiver: &Host) {
+pub(in crate::bot::auto_hub) async fn timer_admission(owner: &Host, receivers: &[&Host]) {
     let turn = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
     let mut claims = 0;
     let result = owner
@@ -292,8 +361,9 @@ pub(in crate::bot::auto_hub) async fn timer_admission(owner: &Host, receiver: &H
         "must not advance a timer under another active turn"
     );
     turn.finish(owner).await.unwrap();
-    let g = gates(receiver).unwrap();
-    let blocked = g.incoming.lock().await;
+    wait_receivers_caught_up(owner, receivers).await;
+    let all_gates = receiver_gates(receivers);
+    let blocked = lock_gates(&all_gates).await;
     {
         let mut claim = || claims += 1;
         let mut release = |error: &str| panic!("a sealed claim was released: {error}");
@@ -303,7 +373,7 @@ pub(in crate::bot::auto_hub) async fn timer_admission(owner: &Host, receiver: &H
         tokio::pin!(sealing);
         tokio::select! {
             result = &mut sealing => panic!("timer sealed despite blocked receiver: {result:?}"),
-            result = tokio::time::timeout(std::time::Duration::from_secs(15), g.offered.notified()) => result.unwrap(),
+            result = tokio::time::timeout(std::time::Duration::from_secs(15), wait_any_offered(&all_gates)) => result.unwrap(),
         }
         // A later writer could supersede this claim and lose its firing.
         assert!(gates(owner).unwrap().writes.try_read().is_err());
@@ -340,4 +410,30 @@ fn hub_write_and_copy_futures_stay_small_for_debug_stacks() {
             "{name} future is {bytes} bytes, over {BUDGET}"
         );
     }
+}
+
+pub(in crate::bot::auto_hub) async fn race_idle_copy(owner: &Host, learner: &Host) {
+    wait_receivers_caught_up(owner, &[learner]).await;
+    let g = gates(owner).unwrap();
+    // Suspend reserve_write after it has read the revision, before its peer probe.
+    let writer = g.writes.read().await;
+    let admission = g.admission.lock().await;
+    let v = View::read(owner).await.unwrap();
+    assert_eq!(v.me, v.leader);
+    assert_eq!(v.me, v.hub.owner);
+    assert!(v.hub.ready() && v.fence.is_some());
+    assert!(v.hub.clean.is_none() && v.hub.dirty.is_none());
+    assert!(v.online.contains("second"));
+
+    let idle = tick(owner).await;
+    reserve(owner, &v, None)
+        .await
+        .unwrap_or_else(|e| panic!("first write refused: {e}, idle copy: {idle:?}"))
+        .expect("committed reservation");
+    idle.unwrap();
+    drop(admission);
+    drop(writer);
+    let receipt = super::super::tests::clean(owner).await;
+    assert_eq!(receipt.replica, "second");
+    assert_eq!(receipt.revision, v.hub.revision + 1);
 }

@@ -32,7 +32,6 @@ fn scroll_until_visible_requires_target_text_or_ref_id() {
         matches!(role_only.validate(), Err(PhoneError::InvalidArgument(_))),
         "targetRole alone must be rejected without targetText or targetRefId"
     );
-
     let with_text = ScrollUntilVisibleOptions {
         target_text: Some("Continue".to_owned()),
         ..ScrollUntilVisibleOptions::default()
@@ -294,7 +293,6 @@ async fn scroll_fallback_aggregates_post_first_swipe_error_and_uses_distinct_ste
 async fn unattested_probe_foreground_falls_back_to_observe_and_catches_split_screen_leak() {
     let observe_calls = Arc::new(AtomicUsize::new(0));
     let obs_ref = Arc::clone(&observe_calls);
-
     let (_dir, sock_path, server) = spawn_sidecar(move |method, _params| match method {
         "status" => json!({
             "ok": true,
@@ -346,6 +344,7 @@ async fn unattested_probe_foreground_falls_back_to_observe_and_catches_split_scr
     .await;
 
     let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    adapter.guard_toggles().set_block_sensitive_apps(true);
     let target = CommandTarget::with_epoch("dev-1", 1);
     let receipt = adapter
         .act(

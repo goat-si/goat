@@ -1,99 +1,15 @@
 import Foundation
 import Observation
 
-/// Presentation ViewModel for the RN Library tab (`Files | Memory | Artifacts`) and for the device
-/// settings opened from the account menu (`safe_generic` notification privacy, appearance,
-/// volatile cache clearing, diagnostics / cutover inspection).
+/// Device settings opened from the account menu (`safe_generic` notification privacy, appearance,
+/// volatile cache clearing, diagnostics / cutover inspection), and the pull request diff resolver.
+/// The Library tab itself is `LibraryTabModel`.
 @Observable
 @MainActor
 public final class LibraryViewModel {
     public private(set) var settingsState: LibrarySettingsLoadState = .idle
     public private(set) var cacheClearState: VolatileCacheClearState = .idle
     public private(set) var actionErrorMessage: String?
-    public private(set) var filesRootState: LibraryFilesRootState = .idle
-    public var isSearchPresented: Bool = false
-    public var searchQuery: String = ""
-    public var selectedSegment: LibrarySegment = .files
-
-    private var trimmedQuery: String {
-        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// Loads the workspace root through the existing files client (the same tree `FilesBrowserView` opens).
-    public func loadFilesRoot(using client: any GoatCoreClientProtocol, threadID: String?) async {
-        filesRootState = .loading
-        do {
-            let snapshot = try await client.loadFilesSnapshot(threadID: threadID, dirPath: "")
-            filesRootState = .loaded(snapshot.visibleEntries.filter { $0.depth == 0 })
-        } catch is CancellationError {
-            filesRootState = .idle
-        } catch {
-            filesRootState = .failed(error.localizedDescription)
-        }
-    }
-
-    public func filteredFileRows() -> [FileTreeEntryItem] {
-        guard case .loaded(let entries) = filesRootState else { return [] }
-        let query = trimmedQuery
-        guard !query.isEmpty else { return entries }
-        return entries.filter { $0.name.localizedCaseInsensitiveContains(query) }
-    }
-
-    /// RN Files rows: `folder.fill` for folders, `doc.text` for files.
-    public static func fileRowSymbol(for entry: FileTreeEntryItem) -> String {
-        entry.kind == .directory ? "folder.fill" : "doc.text"
-    }
-
-    /// Artifacts segment rows: only the host's artifacts section (never Pull requests, Archive or Notes).
-    public func artifactSections(from sections: [LibrarySectionSummary]) -> [LibrarySectionSummary] {
-        filteredSections(from: sections).filter { $0.id == "artifacts" }
-    }
-
-    public func resolvedMachine(from snapshot: WorkspaceSnapshot?) -> MachineSummary? {
-        guard let snapshot else { return nil }
-        return snapshot.activeMachine ?? snapshot.machines.first
-    }
-
-    public func pathLabel(for snapshot: WorkspaceSnapshot?) -> String {
-        let machine = resolvedMachine(from: snapshot)
-        let machineLabel = machine?.name ?? "No machine"
-        switch selectedSegment {
-        case .files:
-            let machineThreads = snapshot?.threads.filter { thread in
-                guard let machine else { return true }
-                return thread.machineID == machine.id || thread.machineName == machine.name
-            } ?? []
-            let primaryProject = machineThreads.first(where: { !$0.projectName.isEmpty })?.projectName
-            let root = primaryProject.map { "~/Developer/\($0)" } ?? "Workspace"
-            return "\(root) · \(machineLabel)"
-        case .memory:
-            return "~/.goat2/memory · \(machineLabel)"
-        case .artifacts:
-            return "Artifacts · \(machineLabel)"
-        }
-    }
-
-    public func toggleSearch() {
-        if isSearchPresented {
-            isSearchPresented = false
-            if !searchQuery.isEmpty {
-                searchQuery = ""
-            }
-        } else {
-            isSearchPresented = true
-        }
-    }
-
-    public func filteredSections(from sections: [LibrarySectionSummary]) -> [LibrarySectionSummary] {
-        // Shipping RN LibraryTabScreen dropped legacy GOAT 1 Notes in favor of Files | Memory | Artifacts.
-        let rnActiveSections = sections.filter { $0.id.lowercased() != "notes" }
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return rnActiveSections }
-        return rnActiveSections.filter {
-            $0.title.localizedCaseInsensitiveContains(trimmed)
-                || $0.subtitle.localizedCaseInsensitiveContains(trimmed)
-        }
-    }
 
     private var privacyWriteGeneration: UInt64 = 0
     private var pendingPrivacyWrite: NotificationPrivacyMode?

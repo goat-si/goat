@@ -1,0 +1,545 @@
+import Foundation
+import Observation
+
+/// Detail tab selection on `PullRequestDetailView`.
+/// Held strictly in memory (never persisted across launches, closing RN U5-26).
+public enum PullRequestDetailTab: String, CaseIterable, Identifiable, Sendable, Hashable {
+    case overview
+    case guide
+    case activity
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .overview: return "Overview"
+        case .guide: return "Guide"
+        case .activity: return "Activity"
+        }
+    }
+
+    public static func initialTab(for navigationUrl: String?) -> PullRequestDetailTab {
+        guard let url = navigationUrl?.lowercased() else { return .overview }
+        return (url.contains("#timeline") || url.contains("#commits")) ? .activity : .overview
+    }
+}
+
+/// Confirmation prompt state for destructive or high-impact PR mutations.
+public struct PullRequestActionConfirmation: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let message: String
+    public let confirmTitle: String
+    public let isDestructive: Bool
+    public let action: PullRequestMutationAction
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        message: String,
+        confirmTitle: String,
+        isDestructive: Bool,
+        action: PullRequestMutationAction
+    ) {
+        self.id = id
+        self.title = title
+        self.message = message
+        self.confirmTitle = confirmTitle
+        self.isDestructive = isDestructive
+        self.action = action
+    }
+}
+
+/// ViewModel coordinating detail, activity, diff, review guide, stack, and actions for one pull request.
+@Observable
+@MainActor
+public final class PullRequestDetailViewModel {
+    public let target: GoatPullRequestTarget
+    public let coordinator: PullRequestCoordinatorStore
+
+    public var selectedTab: PullRequestDetailTab
+    public var activityKind: PullRequestActivityKindFilter = .all
+    public var newestFirst: Bool = true
+    public var pendingConfirmation: PullRequestActionConfirmation?
+
+    public private(set) var detail: PullRequestDetailRecord?
+    public private(set) var activity: PullRequestActivityRecord?
+    public private(set) var diffPage: PullRequestDiffPage?
+    public private(set) var diffFiles: [DiffFileDetail] = []
+    public private(set) var nextDiffCursor: String?
+    public private(set) var viewedPaths: Set<String> = []
+    public private(set) var changeBreakdown: [PullRequestChangeBreakdownItem] = []
+    public private(set) var stack: PullRequestStackRecord?
+    public private(set) var isStackLoaded = false
+    public private(set) var stackLoadError: String?
+    public private(set) var linkedThreads: [PullRequestLinkedThread] = []
+    public private(set) var guideEnvelope: PullRequestReviewGuideEnvelope?
+
+    public private(set) var isLoading = false
+    public private(set) var isRefreshing = false
+    public private(set) var isLoadingMoreDiff = false
+    public private(set) var isPerformingAction = false
+    public private(set) var isGuideBusy = false
+    public private(set) var isReloadingStack = false
+
+    public private(set) var loadErrorMessage: String?
+    public private(set) var guideErrorMessage: String?
+    public private(set) var feedbackMessage: String?
+    public private(set) var feedbackIsError = false
+
+    private var loadGeneration: UInt64 = 0
+    private var checksGeneration: UInt64 = 0
+    private var stackGeneration: UInt64 = 0
+
+    public init(
+        target: GoatPullRequestTarget,
+        coordinator: PullRequestCoordinatorStore,
+        selectedTab: PullRequestDetailTab? = nil,
+        detail: PullRequestDetailRecord? = nil,
+        activity: PullRequestActivityRecord? = nil,
+        diffPage: PullRequestDiffPage? = nil,
+        viewedPaths: Set<String> = [],
+        changeBreakdown: [PullRequestChangeBreakdownItem] = [],
+        stack: PullRequestStackRecord? = nil,
+        linkedThreads: [PullRequestLinkedThread] = [],
+        guideEnvelope: PullRequestReviewGuideEnvelope? = nil
+    ) {
+        self.target = target
+        self.coordinator = coordinator
+        self.selectedTab = selectedTab ?? PullRequestDetailTab.initialTab(for: target.navigationUrl)
+        self.detail = detail
+        self.activity = activity
+        self.diffPage = diffPage
+        self.diffFiles = diffPage?.files ?? []
+        self.nextDiffCursor = diffPage?.nextCursor
+        self.viewedPaths = viewedPaths
+        self.changeBreakdown = changeBreakdown
+        self.stack = stack
+        self.isStackLoaded = (detail != nil || stack != nil)
+        self.linkedThreads = linkedThreads
+        self.guideEnvelope = guideEnvelope
+    }
+
+    // MARK: - Derived State
+
+    public var showGuideTab: Bool { guideEnvelope?.enabled ?? detail?.capabilities.reviewGuidesEnabled ?? false }
+    public var availableTabs: [PullRequestDetailTab] { showGuideTab ? [.overview, .guide, .activity] : [.overview, .activity] }
+    public var hideTestFiles: Bool { coordinator.preferences.hideTestFiles }
+    public var pendingReviewCommentCount: Int { coordinator.draft(for: target).comments.count }
+    public var isConnected: Bool { detail?.isConnected ?? true }
+    public var canWrite: Bool { isConnected && (detail?.capabilities.canWrite ?? false) && (detail?.entry.canWrite ?? false) }
+
+    public var activityVisibility: PullRequestActivityVisibility {
+        get { coordinator.preferences.activityVisibility }
+        set { coordinator.preferences.setActivityVisibility(newValue) }
+    }
+
+    public var preferredMergeMethod: PrMergeMethod {
+        let allowed = detail?.capabilities.allowedMergeMethods ?? [.squash, .merge, .rebase]
+        if let saved = coordinator.preferences.mergeMethod, allowed.contains(saved) { return saved }
+        return allowed.first ?? .squash
+    }
+
+    public var visibleDiffFiles: [DiffFileDetail] {
+        hideTestFiles ? diffFiles.filter { !PullRequestFilterRules.isTestOrMockFile($0.summary.path) } : diffFiles
+    }
+
+    public var hiddenTestFilesCount: Int { max(0, diffFiles.count - visibleDiffFiles.count) }
+
+    public var filteredActivity: (rows: [PullRequestTimelineRow], hiddenCount: Int) {
+        guard let activity else { return ([], 0) }
+        return PullRequestActivityFilterRules.rows(
+            from: activity,
+            kind: activityKind,
+            visibility: activityVisibility,
+            newestFirst: newestFirst
+        )
+    }
+
+    // MARK: - Loading & Refresh
+
+    public func loadAll() async {
+        loadGeneration &+= 1
+        stackGeneration &+= 1
+        let generation = loadGeneration
+        let stackGen = stackGeneration
+        if detail == nil { isLoading = true }
+        loadErrorMessage = nil
+        let client = coordinator.client
+        let target = self.target
+
+        async let detailRes = Self.captureResult { try await client.loadPullRequestDetailV2(target: target) }
+        async let activityRes = Self.captureResult { try await client.loadPullRequestActivity(target: target) }
+        async let diffRes = Self.captureResult { try await client.loadPullRequestDiff(target: target, commit: nil, cursor: nil) }
+        async let viewedRes = Self.captureResult { try await client.loadPullRequestFilesViewed(target: target) }
+        async let breakdownRes = Self.captureResult { try await client.loadPullRequestChangeBreakdown(target: target) }
+        async let stackRes = Self.captureResult { try await client.loadPullRequestStack(target: target) }
+        async let threadsRes = Self.captureResult { try await client.loadPullRequestLinkedThreads(target: target) }
+        async let guideRes = Self.captureResult { try await client.loadPullRequestReviewGuide(target: target) }
+
+        let detailResult = await detailRes
+        let activityResult = await activityRes
+        let diffResult = await diffRes
+        let viewedResult = await viewedRes
+        let breakdownResult = await breakdownRes
+        let stackResult = await stackRes
+        let threadsResult = await threadsRes
+        let guideResult = await guideRes
+        guard generation == loadGeneration else { return }
+
+        switch detailResult {
+        case .success(let loaded): detail = loaded; loadErrorMessage = nil
+        case .failure(let error):
+            if detail == nil { loadErrorMessage = Self.errorMessage(error, fallback: "Couldn't load this pull request.") }
+        }
+        if case .success(let loaded) = activityResult { activity = loaded }
+        if case .success(let loaded) = diffResult {
+            diffPage = loaded
+            diffFiles = loaded.files
+            nextDiffCursor = loaded.nextCursor
+        }
+        if case .success(let loaded) = viewedResult { viewedPaths = loaded }
+        if case .success(let loaded) = breakdownResult { changeBreakdown = loaded }
+        if stackGen == stackGeneration {
+            switch stackResult {
+            case .success(let loaded): stack = loaded; isStackLoaded = true; stackLoadError = nil
+            case .failure(let error): isStackLoaded = false; stackLoadError = Self.errorMessage(error, fallback: "Couldn't check stack membership.")
+            }
+        }
+        if case .success(let loaded) = threadsResult { linkedThreads = loaded }
+        switch guideResult {
+        case .success(let loaded): guideEnvelope = loaded; guideErrorMessage = nil
+        case .failure(let error): guideErrorMessage = Self.errorMessage(error, fallback: "Couldn't load the review guide.")
+        }
+
+        if selectedTab == .guide && !showGuideTab { selectedTab = .overview }
+        isLoading = false
+        if let current = detail, current.entry.state == .open || current.entry.state == .draft {
+            await refreshLiveChecks()
+        }
+    }
+
+    /// Retries stack membership lookup after a failed load (RN `PullRequestMergeControls.tsx:279-281`).
+    public func reloadStack() async {
+        guard !isReloadingStack else { return }
+        isReloadingStack = true
+        stackGeneration &+= 1
+        let generation = stackGeneration
+        defer { isReloadingStack = false }
+        do {
+            let loaded = try await coordinator.client.loadPullRequestStack(target: target)
+            guard generation == stackGeneration else { return }
+            stack = loaded
+            isStackLoaded = true
+            stackLoadError = nil
+        } catch {
+            guard generation == stackGeneration else { return }
+            isStackLoaded = false
+            stackLoadError = Self.errorMessage(error, fallback: "Couldn't check stack membership.")
+        }
+    }
+
+    /// Refreshes live check runs for an open pull request (RN `usePullRequestLiveChecks.ts:17-37`).
+    /// Guards generation and merges fresh checks into the latest `detail` after awaiting.
+    public func refreshLiveChecks() async {
+        guard detail != nil else { return }
+        checksGeneration &+= 1
+        let generation = checksGeneration
+        let loadGen = loadGeneration
+        guard let freshChecks = try? await coordinator.client.loadPullRequestChecks(target: target),
+              generation == checksGeneration,
+              loadGen == loadGeneration,
+              let latest = detail else { return }
+        detail = PullRequestDetailRecord(
+            entry: latest.entry, body: latest.body, checks: freshChecks, checksUrl: latest.checksUrl,
+            reviewers: latest.reviewers, maintainerCanModify: latest.maintainerCanModify,
+            autoMergeMethod: latest.autoMergeMethod, mergeBlockedReason: latest.mergeBlockedReason,
+            behindBy: latest.behindBy, reactions: latest.reactions, capabilities: latest.capabilities,
+            isConnected: latest.isConnected
+        )
+    }
+
+    public func refresh() async {
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let ref = PullRequestReference(projectId: target.projectId, repository: target.repository, number: target.number, host: target.host)
+        _ = try? await coordinator.client.invalidatePullRequests(environmentID: target.environmentId, reference: ref)
+        await loadAll()
+    }
+
+    public func loadGuide() async {
+        isGuideBusy = true
+        guideErrorMessage = nil
+        defer { isGuideBusy = false }
+        do {
+            guideEnvelope = try await coordinator.client.loadPullRequestReviewGuide(target: target)
+        } catch {
+            guideErrorMessage = Self.errorMessage(error, fallback: "Couldn't load the review guide.")
+        }
+    }
+
+    public func generateGuide() async {
+        isGuideBusy = true
+        guideErrorMessage = nil
+        defer { isGuideBusy = false }
+        do {
+            guideEnvelope = try await coordinator.client.generatePullRequestReviewGuide(target: target)
+        } catch {
+            guideErrorMessage = Self.errorMessage(error, fallback: "Couldn't generate the review guide.")
+        }
+    }
+
+    // MARK: - Activity & Diff Controls
+
+    public func toggleBotComments() {
+        var next = activityVisibility
+        next.bots.toggle()
+        activityVisibility = next
+    }
+
+    public func toggleResolvedActivity() {
+        var next = activityVisibility
+        next.resolved.toggle()
+        activityVisibility = next
+    }
+
+    public func toggleHideTestFiles() { coordinator.preferences.setHideTestFiles(!hideTestFiles) }
+    public func selectMergeMethod(_ method: PrMergeMethod) { coordinator.preferences.setMergeMethod(method) }
+
+    public func loadMoreDiffFiles() async {
+        guard !isLoadingMoreDiff, let cursor = nextDiffCursor else { return }
+        isLoadingMoreDiff = true
+        defer { isLoadingMoreDiff = false }
+        do {
+            let page = try await coordinator.client.loadPullRequestDiff(target: target, commit: nil, cursor: cursor)
+            let existing = Set(diffFiles.map(\.summary.path))
+            diffFiles.append(contentsOf: page.files.filter { !existing.contains($0.summary.path) })
+            nextDiffCursor = page.nextCursor
+            diffPage = page
+        } catch {
+            showFeedback(Self.errorMessage(error, fallback: "Couldn't load more files."), isError: true)
+        }
+    }
+
+    public func toggleFileViewed(path: String) async {
+        guard detail?.capabilities.canToggleFilesViewed == true else { return }
+        let nextViewed = !viewedPaths.contains(path)
+        let previous = viewedPaths
+        if nextViewed { viewedPaths.insert(path) } else { viewedPaths.remove(path) }
+        do {
+            viewedPaths = try await coordinator.client.setPullRequestFilesViewed(target: target, updates: [path: nextViewed])
+        } catch {
+            viewedPaths = previous
+            showFeedback(Self.errorMessage(error, fallback: "Couldn't update viewed status."), isError: true)
+        }
+    }
+
+    // MARK: - Mutations & Confirmation
+
+    public func requestConfirmation(for action: PullRequestMutationAction) {
+        let singular = detail?.entry.changeRequestSingular ?? "pull request"
+        let num = "#\(target.number)"
+        switch action {
+        case .merge(let method):
+            pendingConfirmation = PullRequestActionConfirmation(
+                title: "Merge \(num)?", message: "Merge this \(singular) using \(method.rawValue.lowercased()).",
+                confirmTitle: "Merge (\(method.rawValue))", isDestructive: false, action: action
+            )
+        case .mergeStack(_, let method, let expectedHeads):
+            let layersText = expectedHeads.map { "#\($0.number)" }.joined(separator: " → ")
+            let base = stack?.baseBranch ?? detail?.entry.baseBranch ?? "base"
+            let title = expectedHeads.count > 1 ? "Merge \(expectedHeads.count) stack layers?" : "Merge \(num)?"
+            let msg = "Merge \(layersText) into \(base) using \(method.rawValue.lowercased()). Layers above \(num) stay open."
+            let confirm = expectedHeads.count > 1 ? "\(method.rawValue) stack (\(expectedHeads.count))" : "Merge (\(method.rawValue))"
+            pendingConfirmation = PullRequestActionConfirmation(
+                title: title, message: msg, confirmTitle: confirm, isDestructive: false, action: action
+            )
+        case .enableAutoMerge(let method):
+            pendingConfirmation = PullRequestActionConfirmation(
+                title: "Enable auto-merge?", message: "Automatically merge \(num) with \(method.rawValue.lowercased()) once checks pass.",
+                confirmTitle: "Enable auto-merge", isDestructive: false, action: action
+            )
+        case .disableAutoMerge:
+            pendingConfirmation = PullRequestActionConfirmation(
+                title: "Disable auto-merge?", message: "Stop automatic merging for \(num).",
+                confirmTitle: "Disable auto-merge", isDestructive: false, action: action
+            )
+        case .close:
+            pendingConfirmation = PullRequestActionConfirmation(
+                title: "Close \(singular)?", message: "Close \(num) without merging.",
+                confirmTitle: "Close \(singular)", isDestructive: true, action: action
+            )
+        case .reopen:
+            pendingConfirmation = PullRequestActionConfirmation(
+                title: "Reopen \(singular)?", message: "Reopen \(num) for review and merging.",
+                confirmTitle: "Reopen \(singular)", isDestructive: false, action: action
+            )
+        case .revert:
+            pendingConfirmation = PullRequestActionConfirmation(
+                title: "Revert \(singular)?", message: "Create a revert \(singular) for \(num).",
+                confirmTitle: "Revert", isDestructive: true, action: action
+            )
+        case .deleteBranch:
+            let branch = detail?.entry.headBranch ?? "head branch"
+            pendingConfirmation = PullRequestActionConfirmation(
+                title: "Delete branch?", message: "Delete \(branch) on the remote repository.",
+                confirmTitle: "Delete branch", isDestructive: true, action: action
+            )
+        case .approveWorkflows:
+            let count = detail?.capabilities.waitingWorkflowsCount ?? 0
+            pendingConfirmation = PullRequestActionConfirmation(
+                title: "Approve waiting workflows?",
+                message: count > 0 ? "Allow \(count) waiting workflow run(s) to execute on \(num)." : "Allow waiting workflow runs to execute on \(num).",
+                confirmTitle: "Approve workflows", isDestructive: false, action: action
+            )
+        case .ready, .draft, .updateBranch:
+            Task { await runAction(action) }
+        }
+    }
+
+    public func confirmPendingAction() async {
+        guard let pending = pendingConfirmation else { return }
+        pendingConfirmation = nil
+        await runAction(pending.action)
+    }
+
+    public func runAction(_ action: PullRequestMutationAction) async {
+        guard !isPerformingAction else { return }
+        isPerformingAction = true
+        defer { isPerformingAction = false }
+        do {
+            detail = try await coordinator.client.runPullRequestAction(target: target, action: action)
+            coordinator.bumpRefresh(for: target)
+            let singular = detail?.entry.changeRequestSingular ?? "pull request"
+            showFeedback(Self.actionSuccessMessage(for: action, singular: singular), isError: false)
+        } catch {
+            showFeedback(Self.errorMessage(error, fallback: "The provider couldn't complete this action."), isError: true)
+            if case .mergeStack = action {
+                await loadAll()
+            }
+        }
+    }
+
+    public func toggleMaintainerEdits() async {
+        guard let detail, detail.capabilities.canEditMaintainerEdits, !isPerformingAction else { return }
+        isPerformingAction = true
+        defer { isPerformingAction = false }
+        let next = !detail.maintainerCanModify
+        do {
+            self.detail = try await coordinator.client.updatePullRequest(target: target, update: PullRequestFieldUpdate(maintainerCanModify: next))
+            coordinator.bumpRefresh(for: target)
+            showFeedback(next ? "Maintainer edits enabled." : "Maintainer edits disabled.", isError: false)
+        } catch {
+            showFeedback(Self.errorMessage(error, fallback: "Couldn't update maintainer edit setting."), isError: true)
+        }
+    }
+
+    public func toggleTaskItem(lineIndex: Int) async {
+        guard let detail, detail.capabilities.canEditChangeRequest, canWrite, !isPerformingAction else { return }
+        var lines = detail.body.components(separatedBy: "\n")
+        guard lines.indices.contains(lineIndex) else { return }
+        let line = lines[lineIndex]
+        if let range = line.range(of: "- [ ] ") {
+            lines[lineIndex] = line.replacingCharacters(in: range, with: "- [x] ")
+        } else if let range = line.range(of: "- [x] ") ?? line.range(of: "- [X] ") {
+            lines[lineIndex] = line.replacingCharacters(in: range, with: "- [ ] ")
+        } else {
+            return
+        }
+        isPerformingAction = true
+        defer { isPerformingAction = false }
+        do {
+            self.detail = try await coordinator.client.updatePullRequest(target: target, update: PullRequestFieldUpdate(body: lines.joined(separator: "\n")))
+            coordinator.bumpRefresh(for: target)
+        } catch {
+            showFeedback(Self.errorMessage(error, fallback: "Couldn't update checklist item."), isError: true)
+        }
+    }
+
+    public func toggleReaction(subjectID: String?, content: PullRequestReactionKind, reacted: Bool) async {
+        guard detail?.capabilities.canReact == true, isConnected else { return }
+        do {
+            try await coordinator.client.setPullRequestReaction(target: target, subjectID: subjectID, content: content, reacted: reacted)
+            applyReactionLocally(subjectID: subjectID, content: content, reacted: reacted)
+        } catch {
+            showFeedback(Self.errorMessage(error, fallback: "Couldn't update reaction."), isError: true)
+        }
+    }
+
+    public func showFeedback(_ message: String, isError: Bool) { feedbackMessage = message; feedbackIsError = isError }
+    public func clearFeedback() { feedbackMessage = nil; feedbackIsError = false }
+
+    // MARK: - Private Helpers
+
+    private func applyReactionLocally(subjectID: String?, content: PullRequestReactionKind, reacted: Bool) {
+        if subjectID == nil, let current = detail {
+            detail = PullRequestDetailRecord(
+                entry: current.entry, body: current.body, checks: current.checks, checksUrl: current.checksUrl,
+                reviewers: current.reviewers, maintainerCanModify: current.maintainerCanModify,
+                autoMergeMethod: current.autoMergeMethod, mergeBlockedReason: current.mergeBlockedReason,
+                behindBy: current.behindBy, reactions: Self.toggledReactions(current.reactions, content: content, reacted: reacted),
+                capabilities: current.capabilities, isConnected: current.isConnected
+            )
+        } else if let subjectID, let currentActivity = activity {
+            let nextComments = currentActivity.comments.map { comment -> PullRequestActivityComment in
+                guard comment.id == subjectID else { return comment }
+                var copy = comment
+                copy.reactions = Self.toggledReactions(comment.reactions, content: content, reacted: reacted)
+                return copy
+            }
+            activity = PullRequestActivityRecord(
+                comments: nextComments, discussions: currentActivity.discussions, commits: currentActivity.commits,
+                prReactions: currentActivity.prReactions, truncated: currentActivity.truncated
+            )
+        }
+    }
+
+    private static func toggledReactions(
+        _ list: [PullRequestReactionSummary],
+        content: PullRequestReactionKind,
+        reacted: Bool
+    ) -> [PullRequestReactionSummary] {
+        var next = list
+        if let idx = next.firstIndex(where: { $0.content == content }) {
+            let delta = reacted ? (next[idx].viewerHasReacted ? 0 : 1) : (next[idx].viewerHasReacted ? -1 : 0)
+            let count = max(0, next[idx].count + delta)
+            if count == 0 { next.remove(at: idx) } else { next[idx] = PullRequestReactionSummary(content: content, count: count, viewerHasReacted: reacted) }
+        } else if reacted {
+            next.append(PullRequestReactionSummary(content: content, count: 1, viewerHasReacted: true))
+        }
+        return next
+    }
+
+    private nonisolated static func captureResult<T: Sendable>(
+        _ operation: @Sendable () async throws -> T
+    ) async -> Result<T, any Error> {
+        do { return .success(try await operation()) } catch { return .failure(error) }
+    }
+
+    public static func actionSuccessMessage(
+        for action: PullRequestMutationAction,
+        singular: String = "pull request"
+    ) -> String {
+        let capitalized = singular.prefix(1).uppercased() + singular.dropFirst()
+        switch action {
+        case .merge: return "\(capitalized) merged."
+        case .mergeStack: return "Stack merged."
+        case .enableAutoMerge: return "Auto-merge enabled."
+        case .disableAutoMerge: return "Auto-merge disabled."
+        case .close: return "\(capitalized) closed."
+        case .reopen: return "\(capitalized) reopened."
+        case .ready: return "Marked ready for review."
+        case .draft: return "Converted to draft."
+        case .revert: return "Revert \(singular) created."
+        case .deleteBranch: return "Branch deleted."
+        case .approveWorkflows: return "Waiting workflows approved."
+        case .updateBranch: return "Branch updated."
+        }
+    }
+
+    private static func errorMessage(_ error: any Error, fallback: String) -> String {
+        let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? fallback : raw
+    }
+}

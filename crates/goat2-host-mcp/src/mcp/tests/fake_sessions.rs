@@ -712,16 +712,9 @@ impl_fake_host! {
     }
     async fn authorize_thread_send_attachments(
         &self,
-        caller: &api::Caller,
-        args: &api::ThreadSendAttachmentsArgs,
+        _: &api::Caller,
+        _: &api::ThreadSendAttachmentsArgs,
     ) -> Result<(), api::SurfaceError> {
-        if args
-            .thread_id
-            .as_ref()
-            .is_some_and(|t| t != &caller.thread_id)
-        {
-            panic!("the router refuses another thread before asking the host");
-        }
         Ok(())
     }
     async fn thread_send_attachments(

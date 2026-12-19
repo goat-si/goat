@@ -8,6 +8,8 @@
 //! files are git renames and their `crate::...` paths and test names stay the same.
 
 pub mod account_http;
+pub mod bot_api_http;
+pub mod bot_api_ws;
 pub mod bot_avatar_http;
 pub mod channel_oauth_http;
 pub mod chrome_bridge_http;

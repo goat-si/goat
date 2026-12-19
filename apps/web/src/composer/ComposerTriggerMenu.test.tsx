@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GlobalSkillEntry, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { openGoat2BrowserTab, useGoat2BrowserTabsStore } from "../previewStateStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
@@ -167,6 +167,7 @@ function typeIntoComposer(handle: ComposerEditorHandle | null, text: string): vo
   });
 }
 
+beforeAll(() => import("../providers/deferredModelPicker.ts").then((m) => m.ModelPicker.preload())); // The picker panel is its own chunk, loaded first.
 describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () => {
   it("portals floating menu into [data-v1][data-v1-portal], prioritizes Arrow/Tab/Enter/Escape over history & send, and inserts readable chips", async () => {
     vi.useFakeTimers();

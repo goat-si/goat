@@ -1,6 +1,8 @@
 use super::*;
 
 mod auto;
+mod auto_view;
+pub use auto_view::{VOTER_STANDBY_KEY, encode_voter_standby_machines, voter_standby_machines};
 
 impl ControlNode {
     /// "Make this machine the new Home" (PRD home.md, person-confirmed, only when the old record
@@ -438,5 +440,7 @@ impl ControlNode {
     }
 }
 
+#[cfg(test)]
+mod explicit_tests;
 #[cfg(test)]
 mod tests;

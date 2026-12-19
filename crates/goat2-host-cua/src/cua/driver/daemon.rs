@@ -150,10 +150,10 @@ pub(super) fn prepare_unix_daemon_endpoint_with_env_locked(
     state_dir: &Path,
     xdg_runtime_dir: Option<&Path>,
     tmpdir: Option<&Path>,
-) -> std::io::Result<(String, Option<std::fs::File>)> {
+) -> std::io::Result<(String, Option<super::unix_socket_guard::PrivateDirFlock>)> {
     use super::unix_socket_guard::{
-        acquire_private_dir_flock_bounded, create_and_verify_private_dir, verify_ancestor_chain,
-        verify_existing_private_dir,
+        PrivateDirFlock, acquire_private_dir_flock_bounded, create_and_verify_private_dir,
+        verify_ancestor_chain, verify_existing_private_dir,
     };
     use sha2::{Digest, Sha256};
     use std::os::unix::ffi::OsStrExt;
@@ -161,7 +161,7 @@ pub(super) fn prepare_unix_daemon_endpoint_with_env_locked(
 
     verify_private_dir(state_dir)?;
     let primary = state_dir.join(DAEMON_SOCKET_FILE);
-    let mut dir_lock: Option<std::fs::File> = None;
+    let mut dir_lock: Option<PrivateDirFlock> = None;
     let sock_path = if primary.as_os_str().as_bytes().len() < UNIX_SUN_PATH_LIMIT {
         primary
     } else {
@@ -243,12 +243,17 @@ pub(super) fn prepare_unix_daemon_endpoint_with_env_locked(
     Ok((endpoint, dir_lock))
 }
 
+#[cfg(unix)]
+pub(super) type DirLock = super::unix_socket_guard::PrivateDirFlock;
+#[cfg(not(unix))]
+pub(super) type DirLock = std::fs::File;
+
 /// Computes and prepares the private embedded daemon IPC endpoint for `state_dir`, returning any
 /// held fallback-directory `flock` handle so the caller keeps it locked across daemon spawn and
 /// socket binding.
 pub(super) fn prepare_daemon_endpoint_locked(
     state_dir: &Path,
-) -> std::io::Result<(String, Option<std::fs::File>)> {
+) -> std::io::Result<(String, Option<DirLock>)> {
     #[cfg(unix)]
     {
         let xdg_rt = std::env::var_os("XDG_RUNTIME_DIR")

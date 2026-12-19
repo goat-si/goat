@@ -174,8 +174,18 @@ pub fn spawn_device_event_watcher(
     devices: &Arc<DeviceService>,
     engine: &Arc<dyn PhoneEngine>,
 ) -> Option<tokio::task::JoinHandle<()>> {
+    // The person's Phone Use guard choices (Settings > Devices) reach the engine and its sidecar.
+    if let Some(sink) = engine.phone_guard_sink() {
+        devices.attach_phone_guard_sink(sink);
+    }
     devices.attach_phone_bridge(Arc::new(DevicePhoneBridge {
         engine: Arc::downgrade(engine),
+    }));
+    let weak_devices_for_notifier = Arc::downgrade(devices);
+    engine.attach_state_change_notifier(Arc::new(move || {
+        if let Some(devices) = weak_devices_for_notifier.upgrade() {
+            devices.notify_state_changed();
+        }
     }));
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return None;
@@ -197,6 +207,9 @@ pub fn spawn_device_event_watcher(
                     match rev {
                         Ok(()) => {
                             let _ = engine.emergency_stop_all().await;
+                            if let Some(devices) = weak_devices.upgrade() {
+                                devices.notify_state_changed();
+                            }
                         }
                         Err(_) => break,
                     }
@@ -242,7 +255,7 @@ async fn sync_state_to_engine(
     for device in &state.devices {
         if device.paused == Some(true) {
             next_paused.insert(device.id.clone());
-            if !prev.paused_ids.contains(&device.id) {
+            if !prev.paused_ids.contains(&device.id) && !engine.is_device_stopped(&device.id) {
                 engine.pause_device(&device.id).await;
             }
         } else {

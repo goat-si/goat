@@ -1,7 +1,7 @@
 import { HostErrorText } from "../i18n/HostErrorText";
 // Settings > Computer use > one boolean host setting card: strict input guards (cuaStrictInputGuards)
-// or screen capture (enableComputerScreenCapture, Part 90 G-01). Both are host default ON
-// (crates/goat2-contracts/src/settings.rs). Kept apart from the page's enable card.
+// (host default OFF, opt-in) or screen capture (enableComputerScreenCapture, Part 90 G-01; host
+// default ON) (crates/goat2-contracts/src/settings.rs). Kept apart from the page's enable card.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { HostSettingsWithCursor } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
@@ -40,9 +40,9 @@ export interface ComputerUseInputGuardsCardProps {
   readonly cardStyle: CSSProperties;
 }
 
-/** The host's value; a host that does not report the key runs with guards on. */
+/** The host's value; a host that does not report the key runs with guards off (opt-in). */
 export function resolveStrictInputGuards(settings: HostSettingsWithCursor | null): boolean {
-  return settings?.cuaStrictInputGuards ?? true;
+  return settings?.cuaStrictInputGuards ?? false;
 }
 
 /** The host's value; a host that does not report the key runs with screen capture on. */

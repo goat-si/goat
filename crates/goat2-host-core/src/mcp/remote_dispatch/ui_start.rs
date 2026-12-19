@@ -234,7 +234,7 @@ pub(crate) async fn ui_start_remote(
     machine: &MachineRef,
     request: UiStartRequest,
 ) -> Result<crate::api::CommandValue, crate::core::commands::Refused> {
-    use crate::api::{Reason, command_error};
+    use crate::api::Reason;
     use crate::core::commands::Refused;
     let svc = &host.inner.mesh.remote_dispatch();
     let dialer = svc.current_dialer().ok_or_else(|| {
@@ -256,7 +256,7 @@ pub(crate) async fn ui_start_remote(
                 "That machine is cordoned or draining: new threads are paused there",
             )
         })?;
-    let client = open_and_handshake_peer_rpc(svc, &node).await.map_err(|e| {
+    let mut client = open_and_handshake_peer_rpc(svc, &node).await.map_err(|e| {
         let detail = match e {
             SurfaceResult::Error { error } => error.message,
             _ => "no answer".to_owned(),
@@ -310,8 +310,35 @@ pub(crate) async fn ui_start_remote(
         ));
     }
     let peer_name = client.peer_name.clone();
+    let supports_start_attachments =
+        client.supports(goat2_host_peer::peer::MESH_CAP_UI_START_ATTACHMENTS);
     if let Some(ended) = caller_authority_ended() {
         return Err(ended.into());
+    }
+    let had_attachments = request.attachments.as_ref().is_some_and(|a| !a.is_empty());
+    Box::pin(
+        crate::mcp::remote_attachments::forward_ui_start_attachments(
+            host,
+            &mut client,
+            machine,
+            &peer_name,
+            supports_start_attachments,
+            &mut request,
+        ),
+    )
+    .await
+    .map_err(|(err, passing)| {
+        if passing {
+            Refused::passing_error(err)
+        } else {
+            err.into()
+        }
+    })?;
+    if had_attachments {
+        client.deadline = tokio::time::Instant::now() + svc.rpc_timeout();
+        if let Some(ended) = caller_authority_ended() {
+            return Err(ended.into());
+        }
     }
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiStartThread { request })
         .await
@@ -331,42 +358,13 @@ pub(crate) async fn ui_start_remote(
         svc.record_card_hold(host, &machine.node_id);
         return Ok(value);
     }
-    let Some(error) = response.error else {
-        return Err(Refused::passing(
-            Reason::UnknownOutcome,
-            "missing remote receipt",
-        ));
-    };
-    match error.reason.as_str() {
-        "idempotency_conflict" | "idempotency_mismatch" => {
-            Err(command_error(Reason::IdempotencyConflict, error.message).into())
-        }
-        "unknown_outcome" | "outcome_unknown" => {
-            Err(Refused::passing(Reason::UnknownOutcome, error.message))
-        }
-        "not_available" | "placement_cordoned" | "too_many_requests" => {
-            Err(Refused::passing(Reason::NotAvailable, error.message))
-        }
-        // The receiver's project lookup names only an id; say which machine lost it and what to do.
-        "project_not_found" | "project_archived" => Err(crate::api::CommandError {
-            code: error.code,
-            reason: error.reason,
-            message: format!(
-                "{peer_name} no longer has that project (it was removed or archived there); choose another project"
-            ),
-            retryable: false,
-            details: None,
-        }
-        .into()),
-        _ => Err(crate::api::CommandError {
-            code: error.code,
-            reason: error.reason,
-            message: error.message,
-            retryable: error.retryable,
-            details: None,
-        }
-        .into()),
-    }
+    let (err, passing) =
+        crate::mcp::remote_attachments::map_ui_start_remote_error(&peer_name, response.error);
+    Err(if passing {
+        Refused::passing_error(err)
+    } else {
+        err.into()
+    })
 }
 
 pub(super) fn normalized_launcher_title(raw: &str) -> Option<String> {

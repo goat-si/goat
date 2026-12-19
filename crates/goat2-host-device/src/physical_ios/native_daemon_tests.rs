@@ -3368,15 +3368,13 @@ async fn supervisor_early_exit_with_glibc_loader_stderr_classifies_as_host_abi()
 #[test]
 fn build_serve_args_forwards_adb_addr_when_present() {
     use super::native_daemon::build_serve_args;
-
     let sock = Path::new("/tmp/g2p-test/d.sock");
     let tok = Path::new("/tmp/g2p-test/ws.token");
     let dex = Path::new("/tmp/g2p-test/classes.dex");
-
-    let without = build_serve_args(sock, tok, Some(dex), None);
+    let guards = goat2_phone::PhoneGuardToggles::new(true, false).serve_args();
+    let without = build_serve_args(sock, tok, Some(dex), None, &guards);
     assert!(!without.iter().any(|a| a == "--adb-addr"));
-
-    let with_addr = build_serve_args(sock, tok, Some(dex), Some("127.0.0.1:5039"));
+    let with_addr = build_serve_args(sock, tok, Some(dex), Some("127.0.0.1:5039"), &guards);
     let pos = with_addr
         .iter()
         .position(|a| a == "--adb-addr")

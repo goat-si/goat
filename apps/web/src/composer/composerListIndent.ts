@@ -1,6 +1,7 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
+import { DOT_LINE_TERMINATORS, parseFenceOpenerLine } from "@goat2/client/fence-opener";
 
 const INDENT_SPACES = "  ";
 const SKIP_BLOCK_NODE_NAMES: ReadonlySet<string> = new Set([
@@ -10,7 +11,6 @@ const SKIP_BLOCK_NODE_NAMES: ReadonlySet<string> = new Set([
   "codeBlock",
 ]);
 const MARKDOWN_LIST_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)])\s/;
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 interface LogicalLine {
   readonly start: number;
@@ -77,10 +77,10 @@ function collectLogicalLines(doc: ProseMirrorNode): LogicalLine[] {
   const lines: LogicalLine[] = [];
   for (const line of rawLines) {
     if (openFence === null) {
-      const openMatch = FENCE_OPEN_RE.exec(line.text);
+      const openMatch = parseFenceOpenerLine(line.text, { forbiddenInInfo: DOT_LINE_TERMINATORS });
       if (openMatch) {
-        const marker = openMatch[1] ?? "";
-        const info = openMatch[2] ?? "";
+        const marker = openMatch.fence;
+        const info = openMatch.info;
         const char = marker[0] === "~" ? "~" : "`";
         // CommonMark: backtick fence info strings cannot contain backticks.
         if (char === "~" || !info.includes("`")) {

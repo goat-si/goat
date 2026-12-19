@@ -141,4 +141,3 @@ if [ -n "$UP" ]; then
 	GOAT_PEN_IMPL=rust exec "$HOME/.local/bin/$BIN" up $relay_flags $NO_SERVICE
 fi
 echo "Next: GOAT_PEN_IMPL=rust $pen up$relay_flags (start a new mesh on this machine). To join a mesh or sign in, use install.sh (Go goat2-pen)."
-

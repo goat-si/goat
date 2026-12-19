@@ -17,6 +17,43 @@ use super::{FakeCall, FakeEngine, FakeSession, wait_for_release};
 
 #[async_trait]
 impl EngineFactory for FakeEngine {
+    fn supports_cache_keepwarm(&self) -> bool {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cache_keepwarm
+    }
+    async fn cache_keepwarm_ping(
+        &self,
+        _engine_ref: &goat2_contracts::EngineRef,
+    ) -> Result<crate::engine::CacheKeepwarmUsage, EngineError> {
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !shared.cache_keepwarm {
+            return Err(EngineError::Unsupported("cache keepwarm ping".into()));
+        }
+        shared.cache_requests.0 += 1;
+        Ok(crate::engine::CacheKeepwarmUsage {
+            cache_read_tokens: 100_000,
+            ..Default::default()
+        })
+    }
+    async fn cache_expiry_compact(
+        &self,
+        _engine_ref: &goat2_contracts::EngineRef,
+    ) -> Result<(), EngineError> {
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !shared.cache_keepwarm {
+            return Err(EngineError::Unsupported("cache expiry compaction".into()));
+        }
+        shared.cache_requests.1 += 1;
+        Ok(())
+    }
     fn supports_plan_mode(&self, _: &goat2_contracts::ProviderProbeResult) -> bool {
         self.shared.lock().expect("fake").supports_plan_mode
     }
@@ -290,8 +327,48 @@ impl EngineFactory for FakeEngine {
         self.start_gated(spec, None).await
     }
 
+    fn supports_bot_api_confinement(&self) -> bool {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .bot_api_confinement
+    }
+
+    /// Records what the host handed the confined launch, then starts like any fake session.
+    async fn start_bot_api_confined(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        {
+            let mut shared = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !shared.bot_api_confinement {
+                return Err(EngineError::Unsupported("bot_api_confined".into()));
+            }
+            shared.confined_starts.push(super::FakeConfinedStart {
+                thread_id: spec.thread_id.clone(),
+                runtime_mode: spec.engine.runtime_mode.clone(),
+                cwd: spec.engine.cwd.clone(),
+                external_mcp_servers: spec.external_mcp_servers.len(),
+                skills_empty: spec.skills == crate::engine::SessionSkills::default(),
+                native_subagent_limit: spec.native_subagent_limit,
+                instructions: spec
+                    .instructions
+                    .as_ref()
+                    .and_then(|i| i.append_system_prompt.clone()),
+                resume: spec.resume.is_some(),
+            });
+        }
+        self.start_gated(spec, None).await
+    }
+
     fn send_gate_support(&self) -> bool {
         true
+    }
+
+    fn enforces_skill_scope(&self) -> bool {
+        self.shared
+            .lock()
+            .is_ok_and(|shared| shared.enforces_skill_scope)
     }
 
     /// Like a real driver: the gate is passed right before the session's instructions are

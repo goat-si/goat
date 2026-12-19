@@ -180,7 +180,7 @@ computerUseEnabled?: boolean,
 enableComputerScreenCapture?: boolean,
 /**
  * Whether strict computer-use input guards (paste block, chat send confirmation, table-cell
- * edit guard) are enforced on this host (default true; persisted in settings.json) (`DF-411`).
+ * edit guard) are enforced on this host (opt-in, default false; persisted in settings.json).
  */
 cuaStrictInputGuards?: boolean,
 /**

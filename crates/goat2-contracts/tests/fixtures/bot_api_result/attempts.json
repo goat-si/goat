@@ -1,0 +1,24 @@
+{
+  "kind": "attempts",
+  "botId": "bot_main",
+  "attempts": [
+    {
+      "at": "2026-12-18T10:05:00Z",
+      "firstAt": "2026-12-18T10:01:00Z",
+      "status": 401,
+      "code": "unauthorized",
+      "asOwner": false,
+      "count": 3
+    },
+    {
+      "at": "2026-12-18T10:06:00Z",
+      "firstAt": "2026-12-18T10:06:00Z",
+      "status": 200,
+      "code": "ok",
+      "asOwner": true,
+      "thread": "thr_api",
+      "preview": "What is on my calendar?",
+      "count": 1
+    }
+  ]
+}
