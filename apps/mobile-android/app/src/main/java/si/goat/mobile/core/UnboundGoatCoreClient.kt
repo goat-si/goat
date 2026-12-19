@@ -44,9 +44,12 @@ class UnboundGoatCoreClient(
     override val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
 
     private val emptyThread = MutableStateFlow<ThreadDetailSnapshot?>(null).asStateFlow()
+    private val emptyThreadChrome = MutableStateFlow<ThreadChromeSnapshot?>(null).asStateFlow()
     private val emptyDelta = MutableStateFlow("").asStateFlow()
 
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = emptyThread
+
+    override fun observeThreadChrome(threadId: String): StateFlow<ThreadChromeSnapshot?> = emptyThreadChrome
 
     override fun observeStreamingDelta(threadId: String): StateFlow<String> = emptyDelta
 

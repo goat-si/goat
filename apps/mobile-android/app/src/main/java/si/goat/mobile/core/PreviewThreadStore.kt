@@ -20,6 +20,7 @@ internal class PreviewThreadStore(
     private val markThreadStoppedInWorkspace: (String) -> Unit,
 ) {
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
+    private val chromeFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadChromeSnapshot?>>()
     private val streamingFlows = ConcurrentHashMap<String, MutableStateFlow<String>>()
 
     init {
@@ -31,6 +32,21 @@ internal class PreviewThreadStore(
 
     fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         getOrCreateFlow(threadId).asStateFlow()
+
+    fun observeThreadChrome(threadId: String): StateFlow<ThreadChromeSnapshot?> =
+        chromeFlows.computeIfAbsent(threadId) {
+            MutableStateFlow(
+                PreviewThreadChromeFixtures.snapshot(
+                    threadId = threadId,
+                    summary = findThreadSummary(threadId),
+                    activeEnvironment = activeEnvironmentProvider(),
+                ),
+            )
+        }.asStateFlow()
+
+    fun updateThreadChrome(threadId: String, snapshot: ThreadChromeSnapshot?) {
+        chromeFlows.computeIfAbsent(threadId) { MutableStateFlow(snapshot) }.value = snapshot
+    }
 
     fun observeStreamingDelta(threadId: String): StateFlow<String> =
         streamingFlows.computeIfAbsent(threadId) { MutableStateFlow("") }.asStateFlow()

@@ -91,6 +91,12 @@ class PreviewGoatCoreClient(
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         threadStore.observeThread(threadId)
 
+    override fun observeThreadChrome(threadId: String): StateFlow<ThreadChromeSnapshot?> =
+        threadStore.observeThreadChrome(threadId)
+
+    fun updateThreadChrome(threadId: String, snapshot: ThreadChromeSnapshot?) =
+        threadStore.updateThreadChrome(threadId, snapshot)
+
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
         threadStore.observeStreamingDelta(threadId)
 
