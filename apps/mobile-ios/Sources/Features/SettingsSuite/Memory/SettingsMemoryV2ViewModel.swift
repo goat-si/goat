@@ -32,6 +32,7 @@ public final class SettingsMemoryV2ViewModel {
     public private(set) var selectedPath: String?
     public private(set) var historyFile: SettingsMemoryV2FileItem?
     public private(set) var historyError: String?
+    private var loadedHistoryKey: String?
     private var historyGeneration: Int = 0
     public var entityFilter: String = "all"
 
@@ -104,6 +105,7 @@ public final class SettingsMemoryV2ViewModel {
         dreamConsent: SettingsMemoryV2DreamConsent?,
         settingsAccess: SettingsMemoryV2SettingsAccess
     ) async {
+        let previousFileKey = selectedFileKey
         self.deviceLabel = deviceLabel
         self.online = online
         self.actions = actions
@@ -121,6 +123,17 @@ public final class SettingsMemoryV2ViewModel {
             self.snapshot = snapshot
             if selectedPath == nil || !snapshot.files.contains(where: { $0.path == selectedPath }) {
                 selectedPath = snapshot.files.first?.path
+            }
+        }
+        let nextFileKey = selectedFileKey
+        if nextFileKey != previousFileKey || (loadedHistoryKey != nil && loadedHistoryKey != nextFileKey) {
+            // MemoryV2Screen.tsx:717-740: clear stale history whenever path or timestamp changes.
+            historyGeneration += 1
+            historyFile = nil
+            loadedHistoryKey = nil
+            historyError = nil
+            if nextFileKey != nil && actions.onLoadFileHistory != nil {
+                await loadSelectedFileHistory()
             }
         }
         await reconcileQueuedUndoIfNeeded()
@@ -199,8 +212,16 @@ public final class SettingsMemoryV2ViewModel {
         visibleFiles.first(where: { $0.path == selectedPath }) ?? visibleFiles.first
     }
 
+    public var selectedFileKey: String? {
+        selectedFileBase.map { "\($0.path):\($0.updatedAt)" }
+    }
+
     public var selectedFile: SettingsMemoryV2FileItem? {
-        if let historyFile, historyFile.path == selectedFileBase?.path { return historyFile }
+        if let historyFile, let base = selectedFileBase,
+           historyFile.path == base.path,
+           loadedHistoryKey == selectedFileKey {
+            return historyFile
+        }
         return selectedFileBase
     }
 
@@ -256,16 +277,31 @@ public final class SettingsMemoryV2ViewModel {
         await loadSelectedFileHistory()
     }
 
+    public func syncSelectedFileHistory() async {
+        guard let currentKey = selectedFileKey else {
+            historyGeneration += 1
+            historyFile = nil
+            loadedHistoryKey = nil
+            historyError = nil
+            return
+        }
+        if loadedHistoryKey == currentKey, historyFile != nil { return }
+        await loadSelectedFileHistory()
+    }
+
     public func loadSelectedFileHistory() async {
         historyGeneration += 1
         let gen = historyGeneration
+        let requestedKey = selectedFileKey
         historyFile = nil
+        loadedHistoryKey = nil
         historyError = nil
-        guard let base = selectedFileBase, let loader = actions.onLoadFileHistory else { return }
+        guard let base = selectedFileBase, let requestedKey, let loader = actions.onLoadFileHistory else { return }
         do {
             let loaded = try await loader(base.path)
-            guard gen == historyGeneration else { return }
+            guard gen == historyGeneration, selectedFileKey == requestedKey else { return }
             historyFile = loaded
+            loadedHistoryKey = requestedKey
             historyError = nil
         } catch {
             guard gen == historyGeneration else { return }

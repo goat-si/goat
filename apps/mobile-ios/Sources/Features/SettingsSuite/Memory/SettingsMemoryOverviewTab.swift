@@ -10,10 +10,8 @@ struct SettingsMemoryOverviewTab: View {
         searchSection
         fileListSections
         selectedFileSection
-            .task(id: model.selectedFileBase.map { "\($0.path):\($0.updatedAt)" }) {
-                if model.selectedFile?.contentLoaded != true {
-                    await model.loadSelectedFileHistory()
-                }
+            .task(id: model.selectedFileKey) {
+                await model.syncSelectedFileHistory()
             }
         effectivePromptSection
     }
