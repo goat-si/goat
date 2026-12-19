@@ -405,4 +405,14 @@
     <string name="goat_bot_routine_delete_title">删除例程？</string>
     <string name="goat_bot_routine_delete_failed">无法删除此例程：%1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">可在“编辑”中轮换签名密钥。</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">准备中</string>
+    <string name="genui_dismissed">已关闭</string>
+    <string name="genui_restore">恢复</string>
+    <string name="genui_dismiss">忽略</string>
+    <string name="genui_copied">已复制</string>
+    <string name="genui_copy">复制</string>
+    <string name="genui_reset">重置</string>
+    <string name="genui_show">显示</string>
+    <string name="genui_hide">隐藏</string>
 </resources>

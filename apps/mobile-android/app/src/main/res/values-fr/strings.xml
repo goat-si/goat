@@ -405,4 +405,14 @@
     <string name="goat_bot_routine_delete_title">Supprimer la routine ?</string>
     <string name="goat_bot_routine_delete_failed">Impossible de supprimer cette routine : %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">Renouvelez son secret de signature depuis Modifier.</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">Préparation</string>
+    <string name="genui_dismissed">Ignorée</string>
+    <string name="genui_restore">Restaurer</string>
+    <string name="genui_dismiss">Masquer</string>
+    <string name="genui_copied">Copié</string>
+    <string name="genui_copy">Copier</string>
+    <string name="genui_reset">Réinitialiser</string>
+    <string name="genui_show">Afficher</string>
+    <string name="genui_hide">Masquer</string>
 </resources>

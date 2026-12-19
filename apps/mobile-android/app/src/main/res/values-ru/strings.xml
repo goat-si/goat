@@ -405,4 +405,14 @@
     <string name="goat_bot_routine_delete_title">Удалить процедуру?</string>
     <string name="goat_bot_routine_delete_failed">Не удалось удалить эту процедуру: %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">Смените секрет подписи в разделе «Изменить».</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">Подготовка</string>
+    <string name="genui_dismissed">Закрыто</string>
+    <string name="genui_restore">Восстановить</string>
+    <string name="genui_dismiss">Скрыть</string>
+    <string name="genui_copied">Скопировано</string>
+    <string name="genui_copy">Копировать</string>
+    <string name="genui_reset">Сбросить</string>
+    <string name="genui_show">Показать</string>
+    <string name="genui_hide">Скрыть</string>
 </resources>
