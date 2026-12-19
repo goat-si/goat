@@ -34,6 +34,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var maxSeqByScopedThread: [String: UInt64] = [:]
     var cachedBotsRawJSONByEnv: [String: String] = [:]
     var composerConfigByScopedThread: [String: ComposerConfiguration] = [:]
+    var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
     var outboxScopeByEntryID: [String: (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)] = [:]
     var newThreadEnqueuedByMessageID: [String: GoatThreadRef] = [:]
     var uploadedAttachmentsByKey: [String: UploadedAttachmentWireMetadata] = [:]

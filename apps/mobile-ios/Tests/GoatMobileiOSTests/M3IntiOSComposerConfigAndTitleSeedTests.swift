@@ -1,0 +1,456 @@
+import Foundation
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// Regression tests for live thread composer configuration (`card.engine`, `availableModels`,
+/// `optionDescriptors`, `change_thread`, New thread config retention) and `start_thread`
+/// `titleSeed` derivation matching RN `packages/client-runtime/src/operations/threadTitle.ts`.
+final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
+
+    private func makeConnectedLiveClient() async throws -> (LiveGoatCoreClient, FakeNativeClientBridge, String) {
+        let bridge = FakeNativeClientBridge()
+        let keychain = InMemoryKeychainForRealHub()
+        let store = NativePairedMachineStore(keychain: keychain, service: "test.composer.config")
+        let machine = PersistedPairedMachineRecord(
+            environmentID: "env-dev",
+            nodeID: "env-dev",
+            label: "Demo Mac",
+            relayURLs: ["wss://relay.goat.si"],
+            directAddresses: [],
+            phoneDeviceID: "phone-1",
+            phoneKeyRef: "phone-key-1"
+        )
+        XCTAssertTrue(store.savePairedMachine(machine))
+        XCTAssertTrue(store.savePhoneIdentity(
+            PenPhoneIdentityRecord(noiseKeyB64: "noise-key", noisePubB64: "noise-pub", signPubB64: "sign-pub"),
+            ref: "phone-key-1"
+        ))
+
+        let client = LiveGoatCoreClient(
+            bridge: bridge,
+            identity: .dev,
+            machineStore: store,
+            enableNetworkMonitor: false
+        )
+        _ = try await client.loadWorkspaceSnapshot()
+        let socketID = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        bridge.emitInboundFrame(
+            environmentID: "env-dev",
+            socketID: socketID,
+            rawJSON: #"{"type":"phone_hello","protocolVersion":2,"hostLabel":"Demo Mac","scopes":["threads:read","threads:write","approvals:decide"]}"#
+        )
+        return (client, bridge, socketID)
+    }
+
+    private func emitProvidersFixture(bridge: FakeNativeClientBridge, socketID: String) {
+        let providersFrame = """
+        {
+          "type": "providers",
+          "providers": [
+            {
+              "instanceId": "replay",
+              "driver": "replay",
+              "displayName": "Replay",
+              "enabled": true,
+              "showInteractionModeToggle": false,
+              "capabilityManifest": { "supportedRuntimeModes": ["full-access", "approval-required"] },
+              "probe": {
+                "models": [
+                  {
+                    "slug": "replay",
+                    "name": "Replay (dev)",
+                    "isDefault": true,
+                    "capabilities": { "supportsReasoning": false }
+                  }
+                ]
+              }
+            },
+            {
+              "instanceId": "claude-main",
+              "driver": "claudeAgent",
+              "displayName": "Claude",
+              "enabled": true,
+              "showInteractionModeToggle": true,
+              "capabilityManifest": { "supportedRuntimeModes": ["approval-required", "auto-accept-edits", "auto", "full-access"] },
+              "probe": {
+                "models": [
+                  {
+                    "slug": "claude-opus-4-6",
+                    "name": "Claude Opus 4.6",
+                    "isDefault": false,
+                    "capabilities": {
+                      "supportsReasoning": true,
+                      "optionDescriptors": [
+                        {
+                          "id": "reasoningEffort",
+                          "label": "Reasoning effort",
+                          "type": "select",
+                          "role": "reasoning",
+                          "currentValue": "medium",
+                          "options": [
+                            { "id": "low", "label": "Low" },
+                            { "id": "medium", "label": "Medium", "isDefault": true },
+                            { "id": "high", "label": "High" }
+                          ]
+                        },
+                        {
+                          "id": "fastMode",
+                          "label": "Fast mode",
+                          "type": "boolean",
+                          "currentValue": false
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """
+        bridge.emitInboundFrame(environmentID: "env-dev", socketID: socketID, rawJSON: providersFrame)
+    }
+
+    func testLoadThreadDetailProjectsCardEngineAndAvailableModelsWithOptionDescriptors() async throws {
+        let (client, bridge, socketID) = try await makeConnectedLiveClient()
+        emitProvidersFixture(bridge: bridge, socketID: socketID)
+
+        let cardFrame = """
+        {
+          "type": "cards_changed",
+          "cards": [
+            {
+              "id": "thr-1",
+              "kind": "user",
+              "title": "Existing thread",
+              "status": "idle",
+              "updatedAt": "2026-12-19T12:00:00Z",
+              "interactionMode": "plan",
+              "engine": {
+                "providerInstanceId": "claude-main",
+                "runtimeMode": "auto-accept-edits",
+                "interactionMode": "default",
+                "cwd": "/tmp/repo",
+                "modelSelection": {
+                  "instanceId": "claude-main",
+                  "model": "claude-opus-4-6",
+                  "options": [
+                    { "id": "reasoningEffort", "value": "medium" },
+                    { "id": "fastMode", "value": true }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+        """
+        bridge.emitInboundFrame(environmentID: "env-dev", socketID: socketID, rawJSON: cardFrame)
+
+        bridge.rpcResponder = { method, _ in
+            if method == "read_page" {
+                return (true, #"{"lines":[],"hasMore":false,"nextBeforeSeq":null}"#, nil)
+            }
+            return (true, "{}", nil)
+        }
+
+        let detail = try await client.loadThreadDetail(threadID: "env-dev::thr-1")
+        XCTAssertEqual(detail.availableModels.map(\.id), ["replay", "claude-opus-4-6"])
+        let claude = try XCTUnwrap(detail.availableModels.first(where: { $0.id == "claude-opus-4-6" }))
+        XCTAssertTrue(claude.supportsReasoningEffort)
+        XCTAssertEqual(claude.optionDescriptors.map(\.id), ["reasoningEffort", "fastMode"])
+        let replay = try XCTUnwrap(detail.availableModels.first(where: { $0.id == "replay" }))
+        XCTAssertFalse(replay.supportsReasoningEffort)
+
+        XCTAssertEqual(detail.composerConfig.modelID, "claude-opus-4-6")
+        XCTAssertEqual(detail.composerConfig.modelLabel, "Claude Opus 4.6")
+        XCTAssertEqual(detail.activeModelLabel, "Claude Opus 4.6")
+        XCTAssertEqual(detail.composerConfig.effort, .medium)
+        XCTAssertEqual(detail.composerConfig.runtimeMode, .autoAcceptEdits)
+        XCTAssertEqual(detail.composerConfig.interactionMode, .plan, "Top-level ThreadCard.interactionMode wins over engine.interactionMode")
+        XCTAssertEqual(detail.composerConfig.optionSelections, [
+            ProviderOptionSelection(id: "reasoningEffort", value: .string("medium")),
+            ProviderOptionSelection(id: "fastMode", value: .bool(true)),
+        ])
+    }
+
+    func testNewThreadRecordsComposerConfigAndSendsTitleSeed() async throws {
+        let (client, bridge, socketID) = try await makeConnectedLiveClient()
+        emitProvidersFixture(bridge: bridge, socketID: socketID)
+
+        bridge.rpcResponder = { method, _ in
+            switch method {
+            case "start_thread":
+                return (true, #"{"threadId":"thr-new-1"}"#, nil)
+            case "read_page":
+                return (true, #"{"lines":[],"hasMore":false,"nextBeforeSeq":null}"#, nil)
+            default:
+                return (true, "{}", nil)
+            }
+        }
+
+        let replayConfig = ComposerConfiguration(
+            modelID: "replay",
+            modelLabel: "replay",
+            effort: .high,
+            runtimeMode: .fullAccess,
+            interactionMode: .build
+        )
+        let ref = try await client.enqueueNewThread(NewTaskEnqueueRequest(
+            environmentId: "env-dev",
+            projectId: "proj-1",
+            threadId: "local-draft-1",
+            messageId: "msg-1",
+            cwd: "/tmp/repo",
+            workspace: NewTaskWorkspaceSelection(mode: .local),
+            configuration: replayConfig,
+            text: "  Check [App.swift](src/App.swift)   please  ",
+            uploadedAttachments: []
+        ))
+        XCTAssertEqual(ref, GoatThreadRef(environmentId: "env-dev", threadId: "thr-new-1"))
+
+        let startRPC = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "start_thread" }))
+        let startParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(startRPC.paramsJSON))
+        XCTAssertEqual(startParams["titleSeed"] as? String, "Check App.swift please")
+
+        // Before host broadcasts card_changed, loadThreadDetail must already show Replay (dev), not "Default".
+        let beforeCard = try await client.loadThreadDetail(threadID: "env-dev::thr-new-1")
+        XCTAssertEqual(beforeCard.composerConfig.modelID, "replay")
+        XCTAssertEqual(beforeCard.composerConfig.modelLabel, "Replay (dev)")
+        XCTAssertEqual(beforeCard.activeModelLabel, "Replay (dev)")
+        XCTAssertFalse(try XCTUnwrap(beforeCard.availableModels.first(where: { $0.id == "replay" })).supportsReasoningEffort)
+
+        // Once host sends authoritative card_changed, loadThreadDetail adopts card.engine.
+        bridge.emitInboundFrame(
+            environmentID: "env-dev",
+            socketID: socketID,
+            rawJSON: """
+            {
+              "type": "card_changed",
+              "card": {
+                "id": "thr-new-1",
+                "kind": "user",
+                "title": "Check App.swift please",
+                "status": "idle",
+                "updatedAt": "2026-12-19T12:01:00Z",
+                "engine": {
+                  "providerInstanceId": "claude-main",
+                  "runtimeMode": "approval-required",
+                  "cwd": "/tmp/repo",
+                  "modelSelection": { "instanceId": "claude-main", "model": "claude-opus-4-6", "options": [{"id":"reasoningEffort","value":"low"}] }
+                }
+              }
+            }
+            """
+        )
+        let afterCard = try await client.loadThreadDetail(threadID: "env-dev::thr-new-1")
+        XCTAssertEqual(afterCard.composerConfig.modelID, "claude-opus-4-6")
+        XCTAssertEqual(afterCard.composerConfig.modelLabel, "Claude Opus 4.6")
+        XCTAssertEqual(afterCard.composerConfig.effort, .low)
+        XCTAssertEqual(afterCard.composerConfig.runtimeMode, .approvalRequired)
+    }
+
+    func testUpdateComposerConfigurationDispatchesChangeThreadPropagatesErrorAndYieldsToNewerCard() async throws {
+        let (client, bridge, socketID) = try await makeConnectedLiveClient()
+        emitProvidersFixture(bridge: bridge, socketID: socketID)
+
+        bridge.emitInboundFrame(
+            environmentID: "env-dev",
+            socketID: socketID,
+            rawJSON: """
+            {
+              "type": "card_changed",
+              "card": {
+                "id": "thr-2",
+                "kind": "user",
+                "title": "Switch test",
+                "status": "idle",
+                "updatedAt": "2026-12-19T12:00:00Z",
+                "engine": {
+                  "providerInstanceId": "replay",
+                  "runtimeMode": "full-access",
+                  "cwd": "/tmp/repo",
+                  "modelSelection": { "instanceId": "replay", "model": "replay" }
+                }
+              }
+            }
+            """
+        )
+
+        bridge.rpcResponder = { method, _ in
+            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false,"nextBeforeSeq":null}"#, nil) }
+            if method == "change_thread" { return (true, #"{"ok":true}"#, nil) }
+            return (true, "{}", nil)
+        }
+
+        // 1. Update to non-reasoning Replay model -> must NOT inject bogus reasoningEffort option.
+        let replayUpdate = ComposerConfiguration(
+            modelID: "replay",
+            modelLabel: "replay",
+            effort: .high,
+            runtimeMode: .approvalRequired,
+            interactionMode: .build
+        )
+        let savedReplay = try await client.updateComposerConfiguration(threadID: "env-dev::thr-2", configuration: replayUpdate)
+        XCTAssertEqual(savedReplay.modelLabel, "Replay (dev)")
+        let replayRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
+        let replayParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(replayRPC.paramsJSON))
+        XCTAssertEqual(replayParams["threadId"] as? String, "thr-2")
+        XCTAssertEqual(replayParams["runtimeMode"] as? String, "approval-required")
+        XCTAssertEqual(replayParams["interactionMode"] as? String, "default")
+        let replaySel = try XCTUnwrap(replayParams["modelSelection"] as? [String: Any])
+        XCTAssertEqual(replaySel["instanceId"] as? String, "replay")
+        XCTAssertEqual(replaySel["model"] as? String, "replay")
+        XCTAssertNil(replaySel["options"], "Non-reasoning model must not synthesize reasoningEffort option")
+
+        // 2. Update to reasoning-capable Claude model -> includes reasoningEffort option and shows immediately before card_changed.
+        let claudeUpdate = ComposerConfiguration(
+            modelID: "claude-opus-4-6",
+            modelLabel: "claude-opus-4-6",
+            effort: .max,
+            runtimeMode: .auto,
+            interactionMode: .plan
+        )
+        let savedClaude = try await client.updateComposerConfiguration(threadID: "env-dev::thr-2", configuration: claudeUpdate)
+        XCTAssertEqual(savedClaude.modelLabel, "Claude Opus 4.6")
+        let claudeRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
+        let claudeParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(claudeRPC.paramsJSON))
+        let claudeSel = try XCTUnwrap(claudeParams["modelSelection"] as? [String: Any])
+        let claudeOpts = try XCTUnwrap(claudeSel["options"] as? [[String: Any]])
+        XCTAssertEqual(claudeOpts.first?["id"] as? String, "reasoningEffort")
+        XCTAssertEqual(claudeOpts.first?["value"] as? String, "max")
+
+        let detailBeforeHostBroadcast = try await client.loadThreadDetail(threadID: "env-dev::thr-2")
+        XCTAssertEqual(detailBeforeHostBroadcast.composerConfig.modelID, "claude-opus-4-6")
+        XCTAssertEqual(detailBeforeHostBroadcast.composerConfig.effort, .max)
+
+        // 3. Host rejects next change_thread -> error propagates and stored config stays unchanged.
+        bridge.rpcResponder = { method, _ in
+            if method == "change_thread" { return (false, nil, "Model not allowed") }
+            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false,"nextBeforeSeq":null}"#, nil) }
+            return (true, "{}", nil)
+        }
+        do {
+            _ = try await client.updateComposerConfiguration(threadID: "env-dev::thr-2", configuration: replayUpdate)
+            XCTFail("Expected change_thread failure to propagate")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Model not allowed"))
+        }
+        let detailAfterRejected = try await client.loadThreadDetail(threadID: "env-dev::thr-2")
+        XCTAssertEqual(detailAfterRejected.composerConfig.modelID, "claude-opus-4-6")
+
+        // 4. Newer host card_changed supersedes local stored config.
+        bridge.emitInboundFrame(
+            environmentID: "env-dev",
+            socketID: socketID,
+            rawJSON: """
+            {
+              "type": "card_changed",
+              "card": {
+                "id": "thr-2",
+                "kind": "user",
+                "title": "Switch test",
+                "status": "idle",
+                "updatedAt": "2026-12-19T12:02:00Z",
+                "engine": {
+                  "providerInstanceId": "replay",
+                  "runtimeMode": "auto-accept-edits",
+                  "cwd": "/tmp/repo",
+                  "modelSelection": { "instanceId": "replay", "model": "replay" }
+                }
+              }
+            }
+            """
+        )
+        let detailAfterHostUpdate = try await client.loadThreadDetail(threadID: "env-dev::thr-2")
+        XCTAssertEqual(detailAfterHostUpdate.composerConfig.modelID, "replay")
+        XCTAssertEqual(detailAfterHostUpdate.composerConfig.runtimeMode, .autoAcceptEdits)
+    }
+
+    func testTitleSeedMatchesRNThreadTitleDerivationRules() async throws {
+        // Plain prose + whitespace collapse + NFC normalization (e + combining acute -> é).
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(text: "  Cafe\u{0301}   build\n  fix  ", attachments: []),
+            "Caf\u{00E9} build fix"
+        )
+        // Truncation at 50 unicode scalars with trailing whitespace trimmed before "...".
+        let longText = "This is a deliberately long thread title seed that exceeds fifty characters easily"
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(text: longText, attachments: []),
+            "This is a deliberately long thread title seed that..."
+        )
+        // Inline composer file links -> basename when label matches basename; external URLs preserved.
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(text: "Fix [App.swift](apps/ios/App.swift) and [docs](https://example.com)", attachments: []),
+            "Fix App.swift and [docs](https://example.com)"
+        )
+        // Context image references vs non-image context references.
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(text: "![shot](goat-context://v1/image/img_1)", attachments: []),
+            "Attached image"
+        )
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(text: "![a](goat-context://v1/image/img_1) ![b](goat-context://v1/image/img_2)", attachments: []),
+            "Attached images"
+        )
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(text: "Review [PR #42](goat-context://v1/pull-request/pr_42)", attachments: []),
+            "Review PR #42"
+        )
+        // Assistant citation prefers comment, else text.
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(
+                text: "[Assistant quote](goat-citation://v1/m1?comment=Check+this&text=Old+quote)",
+                attachments: []
+            ),
+            "Check this"
+        )
+        // Attachment-only fallbacks.
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(text: "   ", attachments: [.init(type: "image", name: "photo.png")]),
+            "Attached image"
+        )
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(text: "", attachments: [
+                .init(type: "image", name: "a.png"),
+                .init(type: "image", name: "b.jpg"),
+            ]),
+            "Attached images"
+        )
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(text: "", attachments: [.init(type: "file", name: "  report.pdf  ")]),
+            "File: report.pdf"
+        )
+        XCTAssertEqual(
+            LiveThreadTitleSeed.derive(text: "   ", attachments: []),
+            "New thread"
+        )
+
+        // End-to-end start_thread with image-only attachment sends titleSeed = "Attached image".
+        let (client, bridge, _) = try await makeConnectedLiveClient()
+        bridge.rpcResponder = { method, _ in
+            if method == "start_thread" { return (true, #"{"threadId":"thr-img-1"}"#, nil) }
+            return (true, "{}", nil)
+        }
+        _ = try await client.enqueueNewThread(NewTaskEnqueueRequest(
+            environmentId: "env-dev",
+            projectId: "proj-1",
+            threadId: "local-img-1",
+            messageId: "msg-img-1",
+            cwd: "/tmp/repo",
+            workspace: NewTaskWorkspaceSelection(mode: .local),
+            configuration: ComposerConfiguration(),
+            text: "",
+            uploadedAttachments: [
+                NewTaskUploadedAttachment(
+                    uploadedAttachmentId: "att-1",
+                    fileName: "screenshot.png",
+                    mimeType: "image/png",
+                    transportEnvironmentId: "env-dev"
+                ),
+            ]
+        ))
+        let startRPC = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "start_thread" }))
+        let startParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(startRPC.paramsJSON))
+        XCTAssertEqual(startParams["titleSeed"] as? String, "Attached image")
+    }
+}

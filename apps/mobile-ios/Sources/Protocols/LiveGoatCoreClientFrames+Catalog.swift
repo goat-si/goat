@@ -120,9 +120,10 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 guard let slug = Self.nonEmpty(rawModel["slug"]) ?? Self.nonEmpty(rawModel["id"]) else { continue }
                 let displayName = Self.nonEmpty(rawModel["name"]) ?? Self.nonEmpty(rawModel["displayName"]) ?? slug
                 let caps = rawModel["capabilities"] as? [String: Any]
+                let optionDescriptors = LiveThreadEngineConfig.parseOptionDescriptors(from: caps)
                 let supportsReasoning = (caps?["supportsReasoning"] as? Bool)
                     ?? (rawModel["supportsReasoningEffort"] as? Bool)
-                    ?? false
+                    ?? optionDescriptors.contains(where: { $0.role == .reasoning })
                 let isDefault = (rawModel["isDefault"] as? Bool) ?? false
 
                 if !instanceID.isEmpty, instanceMap[slug] == nil {
@@ -134,7 +135,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                         displayName: displayName,
                         providerLabel: providerLabel,
                         supportsReasoningEffort: supportsReasoning,
-                        optionDescriptors: [],
+                        optionDescriptors: optionDescriptors,
                         supportedRuntimeModes: supportedModes,
                         showsInteractionModeToggle: showsToggle,
                         isDefault: isDefault
