@@ -52,6 +52,24 @@ struct SettingsMemoryPermissionsTests {
 
 @Suite("Settings Memory Preview access feed")
 struct SettingsMemoryPreviewAccessTests {
+    @Test func revocationClosesExistingLegacyChangeStream() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let stream = try await client.subscribeLegacyMemoryChanges(environmentID: environment,
+            memorySpaceID: "00000000-0000-4000-8000-000000000001")
+        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
+            snapshot: .init(authenticated: true, permissions: [], proxiedByHub: false, isGoat2Pen: false))
+        let closed = try await withThrowingTaskGroup(of: Bool.self) { group in
+            group.addTask { var iterator = stream.makeAsyncIterator(); return try await iterator.next() == nil }
+            // discipline-allow: test-fixed-sleep Bounds an in-process stream wait; no child process is started.
+            group.addTask { try await Task.sleep(for: .seconds(15)); return false }
+            let value = try await group.next() ?? false
+            group.cancelAll()
+            return value
+        }
+        #expect(closed)
+    }
+
     @Test func readOnlyAndProxiedPreviewSessionsCannotMutateOrRead() async throws {
         let client = PreviewGoatCoreClient()
         let environment = "synthetic-selected-tunnel"
