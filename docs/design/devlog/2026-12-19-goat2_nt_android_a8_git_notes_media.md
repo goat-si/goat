@@ -49,6 +49,9 @@ through a lock. The lead switched from Antigravity Claude to Codex `claude-opus-
   `ThreadViewModel.kt` (`addAttachments`, send-time limit), `core/ThreadModels.kt` (uri, mime, size on
   `ComposerAttachment`).
 - Shared test harness: `ContactSheetWalk.kt` step 4 expects the RN menu, `DemoContactSheetTest.kt` pauses the Choreographer.
+- Trunk merges: lane A4's restyle of the invented Memory editor and M4B factory, and the trunk tests for the invented
+  Media Studio and Memory (`M4BMediaStudioTests`, `MemoryRestyleRenderTest`, `Wave7GM4BDomainSurfacesQualityTest`),
+  were removed with those screens (U5-26).
 
 ## Reviews
 
@@ -63,15 +66,16 @@ through a lock. The lead switched from Antigravity Claude to Codex `claude-opus-
 
 ## Results
 
-Observed at head `e700ba2223` (trunk `b592a305e5` merged), one fresh run of
-`:app:testDebugUnitTest :app:assemblePreviewDebug` (`BUILD SUCCESSFUL`, exit 0):
+Observed at head `22821c4384` (trunk `4721053ba2` merged), one fresh run of
+`:app:testDebugUnitTest :app:assemblePreviewDebug` (`BUILD SUCCESSFUL`, exit 0). This devlog commit follows it
+and changes no code.
 
 | Task | Classes | Tests | Failed | Skipped |
 |---|---|---|---|---|
-| `testDevDebugUnitTest` | 103 | 759 | 0 | 1 |
-| `testProductionDebugUnitTest` | 103 | 759 | 0 | 1 |
-| `testPreviewDebugUnitTest` | 103 | 759 | 0 | 1 |
-| `contactSheetPreviewDebug` (headless renders, demo walk) | 13 | 13 | 0 | 0 |
+| `testDevDebugUnitTest` | 118 | 815 | 0 | 1 |
+| `testProductionDebugUnitTest` | 118 | 815 | 0 | 1 |
+| `testPreviewDebugUnitTest` | 118 | 815 | 0 | 1 |
+| `contactSheetPreviewDebug` (headless renders, demo walk) | 19 | 19 | 0 | 0 |
 
 - `:app:assemblePreviewDebug` built the preview APK. `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`: 0 findings.
 - Evidence: headless Robolectric renders, Light and Dark, under `app/build/outputs/a8-evidence/{git,notes,media,composerattach}`
