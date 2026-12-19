@@ -257,3 +257,26 @@ exited 0 and the filtered suites ran 79 tests with 0 failures. The NOT RUN items
 - Round 2 on `243a6cb1012`: PASS, no P0 or P1. Its P2s are fixed before the PR opens: an app's teardown request and a crash restart act
   only on the document that raised them; the retained-task test asserts all five answers arrived.
 - A simulator pass of the demo app (relay, navigation, confirmations in WebKit) is NOT RUN: this Mac's load average was about 90.
+## Independent review (antigravity gemini-4-neon, xhigh, read-only) on `3f9941858d`: FAIL, 1 P0 and 6 P1
+
+Trunk merged first (`f55e60f2768`, trunk `5c9f9d827f7`). Every finding was checked against source and RN, and every one holds:
+
+| Finding | Fix | Proof |
+|---|---|---|
+| P0 link preview left on | `allowsLinkPreview = false`, no script pop-ups (`77b1a35a0ed`) | `testTheAppWebViewHasNoLinkPreviewAndCannotOpenWindows` red first (both asserts failed); simulator: long press on a link only selects text |
+| P1-1 dead web view reused | `ThreadMcpAppWebContainer` swaps the web view per document; view keyed by document (`2becf6b4e93`) | `testANewDocumentReplacesTheWebViewInPlace` (red = missing API); simulator: a killed WebContent restarts with a fresh document |
+| P1-2 download hangs | the answer reaches the app from the sheet's `onDismiss`; the share presenter skips a dismissing sheet (`2becf6b4e93`) | `testADownloadReachesTheShareSheetOnlyAfterTheConfirmationIsGone`, `testAnAnswerResolvesOnlyAfterTheSheetIsGone`; simulator: Save shows the share sheet, dismissing it answers the app |
+| P1-3 `machine` on the wire | no frame carries `machine`; `environmentID` picks the connection; `GoatMcpAppWire` builds the params (`417e5dc96b0`) | `GoatMcpAppWireTests` |
+| P1-4 load errors unhandled | HTTP >= 400 and unshowable responses cancel and fail, main-frame errors fail, the frame shows loading until it loads, an app that never initializes fails after 20 s; Reload on every failure (`2becf6b4e93`) | `testAFailedAssetResponseIsCancelledAndReported`, `testAFailedLoadOffersReload`, `testAnAppThatNeverInitializesFailsAfterTheTimeout`; simulator: unreachable asset shows "Unable to load the Preview app." with Reload |
+| P1-5 oversize and teardown flood | the relay sends JSON text and checks 256 KiB in the page; request-teardown counts once (`8eb12351459`, `2becf6b4e93`) | `testATeardownRequestFloodAsksTheScreenOnce` red first (500 calls); `testTheRelayEnvelope`, `testARelayRejectionAnswersTheRequest`; simulator: 300 KB request answered "Message too large." |
+| P1-6 no WebKit tests, no iOS build | coordinator relay entry, navigation policy, response policy and container tested on macOS WebKit; iOS Debug app built | the tests above; `xcodebuild -scheme GOAT2NativeDev -destination 'platform=iOS Simulator,name=GOAT Dev iPhone' SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build` BUILD SUCCEEDED |
+
+Simulator pass (`GOAT Dev iPhone`, Debug, `-goat-preview-demo`, Phone Use): frame relay both ways (initialize reply shown), tool
+confirmation declined ("Declined by the user.") then allowed, link confirmation declined, message confirmation sent, save
+confirmation then share sheet then dismissal (`isError: true`), 300 KB request refused, navigation away and a link tap refused, forged
+relay blocked (`SecurityError`), WebContent killed once (fresh restart) and twice ("The app stopped unexpectedly." then Reload), and
+`-goat-preview-mcp-unreachable` showing the failed load with Reload.
+
+Open, not in the findings: RN asks with a system alert (`Dialog.alert`, `McpAppWebView.tsx:173-185`); native uses a full sheet,
+because an alert's button runs before the alert has gone and would reopen P1-2. NOT RUN: a live host pass (the live client does not
+conform to `GoatCoreMcpAppClient` yet).
