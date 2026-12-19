@@ -43,7 +43,7 @@ public enum NewTaskFilesRouteSupport {
               let project = flow.project(for: record) else {
             return nil
         }
-        let cwd = project.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cwd = (record.workspace.worktreePath ?? project.workspaceRoot).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cwd.isEmpty else { return nil }
         return GoatFilesContext(
             environmentId: project.environmentId,

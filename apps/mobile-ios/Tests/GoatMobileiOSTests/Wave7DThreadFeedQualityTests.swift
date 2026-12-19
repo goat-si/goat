@@ -44,6 +44,12 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
         }
     }
 
+    /// Sends need the thread's preview questions settled (a pending question hides the composer).
+    func settlingPendingQuestions() -> Wave7DControlledCoreClient {
+        inner.settlingPendingQuestions()
+        return self
+    }
+
     func armPauseOnNextResolve() { lock.withLock { pauseNextResolve = true } }
     func armPauseOnNextAnswer() { lock.withLock { pauseNextAnswer = true } }
     func armPauseOnNextSend() { lock.withLock { pauseNextSend = true } }
@@ -634,7 +640,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
     @MainActor
     func testP14OptimisticSendAppearsDuringLatencyAndDeduplicatesOnConfirmation() async {
-        let client = Wave7DControlledCoreClient()
+        let client = Wave7DControlledCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
         let initialCount = vm.messages.count
@@ -669,7 +675,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
     @MainActor
     func testP14OptimisticSendRollsBackOnFailureAndAsyncAttachmentStagingCleansUp() async throws {
-        let client = Wave7DControlledCoreClient()
+        let client = Wave7DControlledCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
         let initialCount = vm.messages.count
@@ -815,7 +821,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
     @MainActor
     func testCGateP1ProductionStageImportedFileURLsRunsAsyncGatesSendAndUnlinksOnSendRetryCancel() async throws {
-        let client = Wave7DControlledCoreClient()
+        let client = Wave7DControlledCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
 
@@ -871,7 +877,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
     @MainActor
     func testCGateP1ConcurrentRefreshPreservesOptimisticSendAndRollbackLeavesZeroPhantomUnread() async {
-        let client = Wave7DControlledCoreClient()
+        let client = Wave7DControlledCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
 
@@ -993,7 +999,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
     @MainActor
     func testCGateR2P1SendConfirmDuringConcurrentExplicitLoadDoesNotStrandLoadingState() async {
-        let client = Wave7DControlledCoreClient()
+        let client = Wave7DControlledCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
         XCTAssertTrue(vm.isDetailLoaded)

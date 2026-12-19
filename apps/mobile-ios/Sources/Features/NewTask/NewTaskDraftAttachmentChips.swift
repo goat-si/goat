@@ -6,6 +6,7 @@ struct NewTaskDraftAttachmentChips: View {
     @Environment(\.goatPalette) private var palette
     let attachments: [NewTaskDraftAttachment]
     let isLocked: Bool
+    let onOpen: (String) -> Void
     let onRetry: (String) -> Void
     let onRemove: (String) -> Void
 
@@ -16,6 +17,7 @@ struct NewTaskDraftAttachmentChips: View {
                     NewTaskDraftAttachmentChip(
                         attachment: attachment,
                         isLocked: isLocked,
+                        onOpen: { onOpen(attachment.id) },
                         onRetry: { onRetry(attachment.id) },
                         onRemove: { onRemove(attachment.id) }
                     )
@@ -35,6 +37,7 @@ private struct NewTaskDraftAttachmentChip: View {
     @Environment(\.goatPalette) private var palette
     let attachment: NewTaskDraftAttachment
     let isLocked: Bool
+    let onOpen: () -> Void
     let onRetry: () -> Void
     let onRemove: () -> Void
 
@@ -46,18 +49,27 @@ private struct NewTaskDraftAttachmentChip: View {
         let model = NewTaskDraftPresentation.attachmentChip(attachment)
 
         HStack(spacing: 4) {
-            Image(systemName: iconName)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(model.isFailed ? palette.danger.color : palette.iconMuted.color)
-                .accessibilityHidden(true)
+            Button(action: onOpen) {
+                HStack(spacing: 4) {
+                    Image(systemName: iconName)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(model.isFailed ? palette.danger.color : palette.iconMuted.color)
+                        .accessibilityHidden(true)
 
-            NewTaskMaxWidthLayout(maxWidth: 96) {
-                Text(attachment.item.fileName)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    NewTaskMaxWidthLayout(maxWidth: 96) {
+                        Text(attachment.item.fileName)
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.foreground.color)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(GoatPlainChromeButtonStyle())
+            .disabled(isLocked)
+            .accessibilityLabel(model.openAccessibilityLabel)
 
             if model.isUploading, let status = model.statusText {
                 HStack(spacing: 3) {

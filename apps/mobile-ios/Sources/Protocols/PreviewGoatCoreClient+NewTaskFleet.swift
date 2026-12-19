@@ -26,6 +26,7 @@ private final class PreviewNewTaskFleetBacking: @unchecked Sendable {
     var recordedStarts: [NewTaskFleetStartRequest] = []
     var uploadHandler: (@Sendable (String, ComposerAttachmentItem, @escaping @Sendable (Double) -> Void) async throws -> NewTaskUploadedAttachment)?
     var startHandler: (@Sendable (NewTaskFleetStartRequest) async throws -> GoatThreadRef)?
+    var openHandler: (@Sendable (String) async throws -> [NewTaskProjectOption])?
 }
 
 private final class PreviewNewTaskFleetRegistry: @unchecked Sendable {
@@ -105,6 +106,27 @@ extension PreviewGoatCoreClient: GoatCoreNewTaskFleetClient {
     }
 
     // MARK: - Test spies & controls
+
+    /// Opening a fleet machine returns its projects from the new-task snapshot, unless a test sets `fleetOpenHandler`.
+    public func openFleetMachine(environmentId: String) async throws -> [NewTaskProjectOption] {
+        let backing = fleetBacking
+        if let handler = backing.lock.withLock({ backing.openHandler }) {
+            return try await handler(environmentId)
+        }
+        return newTaskContext.projects.filter { $0.environmentId == environmentId }
+    }
+
+    /// Test hook: what opening a fleet machine returns (its projects), or throws.
+    public var fleetOpenHandler: (@Sendable (String) async throws -> [NewTaskProjectOption])? {
+        get {
+            let backing = fleetBacking
+            return backing.lock.withLock { backing.openHandler }
+        }
+        set {
+            let backing = fleetBacking
+            backing.lock.withLock { backing.openHandler = newValue }
+        }
+    }
 
     public var fleetTargetsByEnvironmentID: [String: NewTaskFleetTarget] {
         get {
