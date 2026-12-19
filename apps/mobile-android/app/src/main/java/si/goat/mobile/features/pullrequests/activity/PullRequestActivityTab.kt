@@ -1,6 +1,7 @@
 package si.goat.mobile.features.pullrequests.activity
 
 import androidx.compose.foundation.clickable
+import si.goat.mobile.features.pullrequests.ui.PullRequestToolbarClearance
 import si.goat.mobile.features.pullrequests.ui.rememberRetained
 import si.goat.mobile.features.pullrequests.ui.retainedKey
 import androidx.compose.foundation.layout.Arrangement
@@ -121,7 +122,7 @@ internal fun PullRequestActivityTabContent(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = PullRequestToolbarClearance),
     ) {
         // Overview puts 20dp between its header and the first section; match it.
         item(key = "tab-header") { Box(Modifier.padding(bottom = 20.dp)) { header() } }

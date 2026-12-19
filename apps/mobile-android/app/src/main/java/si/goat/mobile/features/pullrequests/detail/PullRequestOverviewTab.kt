@@ -28,6 +28,7 @@ import si.goat.mobile.features.pullrequests.data.PullRequestMergeMethod
 import si.goat.mobile.features.pullrequests.data.PullRequestReactionContent
 import si.goat.mobile.features.pullrequests.data.PullRequestUpdateMethod
 import si.goat.mobile.features.pullrequests.ui.PullRequestCardGroup
+import si.goat.mobile.features.pullrequests.ui.PullRequestToolbarClearance
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -110,7 +111,7 @@ internal fun OverviewTabContent(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = PullRequestToolbarClearance),
     ) {
         item(key = "header") {
             DetailTabHeader(

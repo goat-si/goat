@@ -61,6 +61,12 @@ import si.goat.mobile.ui.theme.GoatTokens
  * AndroidAnchoredMenu in apps/mobile/src/components/ui).
  */
 
+/**
+ * Bottom room every pull request tab list leaves so its last row clears the floating action toolbar
+ * (RN PullRequestRouteScreen.tsx:692, 780-785: toolbar height plus 24).
+ */
+val PullRequestToolbarClearance = 104.dp
+
 /** One row of an anchored overflow menu (RN AndroidAnchoredMenu / Toolbar.Menu items). */
 data class PullRequestMenuItem(
     val id: String,
