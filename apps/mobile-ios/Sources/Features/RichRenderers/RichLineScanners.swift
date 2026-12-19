@@ -102,4 +102,3 @@ enum RichLineScanners {
         return nil
     }
 }
-

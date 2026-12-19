@@ -216,4 +216,3 @@ enum LiveHtmlTagStripper {
         return removing(removed, from: scalars)
     }
 }
-

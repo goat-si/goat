@@ -129,4 +129,3 @@ onward).
   stack-limited and is a scan now (row 10); the rest are linear and within ICU's limits; the parser was timed end to end.
 - The `<details>` fold: the native feed draws no folds (the tags stay text), so there is no fold scan to check.
 - P19G-04 (lazy `.*?</...>` strips in `LiveHtmlSecurityPolicy.swift:142-151`) is row 4.
-
