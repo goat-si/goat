@@ -58,6 +58,10 @@ class DecisionsContactSheetTest {
                 canvas.restore()
             }
             ui.writePng(bitmap, File("build/outputs/a2-inbox/decisions-${if (dark) "dark" else "light"}.png"))
+            val beforeReorder = client.inboxQueue.value
+            client.setPreviewInboxQueue(beforeReorder.copy(items = beforeReorder.items.drop(1) + beforeReorder.items.first()))
+            ui.settle()
+            ui.assertShows("Run the release verification command.")
             ui.click("Skip")
             ui.assertShows("Which channel?")
             ui.click("Preview")

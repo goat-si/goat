@@ -242,3 +242,13 @@ that the Decisions header needed system insets, these are diagnostic results,
 not final-head proof. The heading now follows `DecisionsRouteScreen.tsx:352-355`
 and the header/body apply system insets. NOT RUN: the stable-head gate and
 reinspection after those changes.
+
+The shared Android trunk reference advanced; merged `18763bf0ab` cleanly as
+`94a81b28da`. The preview client was kept under 600 lines in `592156b9a2`.
+RN `useDecisionInbox.ts:221-227,475-480` retains the selected request when
+the queue changes and explicitly selects the next request on Skip. A headless
+regression now reorders the queue and expects the displayed approval to remain;
+the post-merge contact-sheet run failed at the assertion after reordering
+(`DecisionsContactSheetTest.kt:64`). The screen now retains the selected ID
+while the request exists and selects the next item on Skip. NOT RUN: that
+regression's green result, final-head gate, and final-head image inspection.

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,7 +57,12 @@ internal fun GoatDestinationRegistry.registerInboxDestinations(client: GoatCoreC
 private class DecisionsSession(client: InboxQueueClient?) : ViewModel() {
     val actions = client?.let { InboxQueueViewModel(it, viewModelScope) }
     var skipped by mutableStateOf<List<String>>(emptyList())
-    fun skip(item: InboxQueueItem) { skipped = skipped.filterNot { it == item.id } + item.id }
+    var selectedId by mutableStateOf<String?>(null)
+    fun skip(item: InboxQueueItem, items: List<InboxQueueItem>) {
+        skipped = skipped.filterNot { it == item.id } + item.id
+        selectedId = (items.filterNot { it.id in skipped } + skipped.mapNotNull { id -> items.find { it.id == id } })
+            .firstOrNull()?.id
+    }
 }
 
 /** RN features/decisions/DecisionsRouteScreen.tsx:44-302; session survives a covering route. */
@@ -77,7 +83,10 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
     val actionState by (session.actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val ordered = queue.items.filterNot { it.id in session.skipped } +
         session.skipped.mapNotNull { id -> queue.items.find { it.id == id } }
-    val item = queue.checkingItem?.takeUnless { it.id in session.skipped } ?: ordered.firstOrNull()
+    val item = queue.checkingItem?.takeUnless { it.id in session.skipped }
+        ?: session.selectedId?.let { id -> ordered.find { it.id == id } }
+        ?: ordered.firstOrNull()
+    LaunchedEffect(item?.id) { session.selectedId = item?.id }
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.statusBars)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -124,7 +133,7 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
                         onApprove = { actions.approve(item, it, grouped = false) }, onOpenThread = null, decisionsRoute = true)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GoatInboxActionPill(stringResource(R.string.decisions_route_skip), false, item.id !in actionState.busy && !item.responding) { session.skip(item) }
+                    GoatInboxActionPill(stringResource(R.string.decisions_route_skip), false, item.id !in actionState.busy && !item.responding) { session.skip(item, queue.items) }
                     if (navigator.canOpen(GoatRouteName.Thread) && !item.environmentId.isNullOrBlank() && item.threadId.isNotBlank()) {
                         GoatInboxActionPill(stringResource(R.string.decisions_route_thread), false, true) {
                             navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(item.environmentId, item.threadId))))
