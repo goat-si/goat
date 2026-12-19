@@ -1,6 +1,5 @@
 package si.goat.mobile.contactsheet
 
-import androidx.compose.ui.text.AnnotatedString
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color

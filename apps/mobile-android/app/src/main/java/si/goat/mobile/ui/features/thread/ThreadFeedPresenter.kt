@@ -163,7 +163,10 @@ object ThreadFeedPresenter {
         }
         if (visible.isEmpty()) return
         val id = "work-group:${group.id}"
-        val live = working && visible.any { it.lifecycle == ThreadFeedLifecycle.IN_PROGRESS && it.runId == activeRun }
+        val active = visible.lastOrNull {
+            working && it.lifecycle == ThreadFeedLifecycle.IN_PROGRESS && it.runId == activeRun
+        }
+        val live = active != null
         if (visible.size == 1 && visible[0].kind != ThreadFeedItemKind.REASONING) {
             result.add(ThreadFeedRow.WorkRow(
                 "work-toggle:$id", visible[0], id, live, expanded = visible[0].id in disclosure.rows,
@@ -172,7 +175,7 @@ object ThreadFeedPresenter {
         }
         val expanded = id in disclosure.groups
         val summary = if (live) {
-            val last = visible.last()
+            val last = active ?: visible.last()
             last.liveLabel ?: if (last.kind == ThreadFeedItemKind.REASONING) "Thinking" else last.label
         } else {
             summarizeThreadWork(visible).summary
@@ -185,7 +188,8 @@ object ThreadFeedPresenter {
         }
         result.add(ThreadFeedRow.WorkGroup(
             "work-toggle:$id", id, visible, summary, expanded, live,
-            visible.any { it.outcome == ThreadFeedActivityOutcome.FAILURE }, thought, lineCounts,
+            visible.lastOrNull { it.kind.isToolLike }?.outcome == ThreadFeedActivityOutcome.FAILURE,
+            thought, lineCounts,
             threadWorkGlyph(visible),
         ))
         if (expanded) {
