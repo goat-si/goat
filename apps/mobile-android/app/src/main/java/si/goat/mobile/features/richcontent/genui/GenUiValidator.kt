@@ -10,14 +10,17 @@ import si.goat.mobile.features.richcontent.livehtml.utf8ByteCountUpTo
  * RN matches the contract.
  *
  * ## Where RN differs, Kotlin follows the Rust contract
- * 1. **ASCII-only lowercasing & protocol-relative URL scan (N16-201, N16-206)**:
- *    - Contract (`validate.rs:70,79-110,125,157`): lowercases ASCII only (`to_ascii_lowercase`),
- *      checks ASCII boundaries `' '`, `'\t'`, `'\n'`, `'\r'`, `'('`, `'"'`, `'\''`, `'='` before `//`,
- *      scans ASCII host chars (`[a-z0-9.\[\]:-]`), and rejects on any delimiter after the host
- *      (including spaces, e.g. `"See //evil.example for details"`, and `"//localhost\u0130"` /
- *      `"//localhost\u212A"`).
- *    - RN (`validate.ts:130,137`): uses Unicode `toLowerCase()` (letting `//localhost\u0130` and
- *      `//localhost\u212A` slip through) and a regex with Unicode `\s` and trailing `(?:[:/]|$)`.
+ * 1. **ASCII-only lowercasing & protocol-relative URL scan (N16-201, N16-206, goat2 #6768)**:
+ *    - Contract (goat2 6c9e189b4f, `validate.rs:69,79-133,148,157`): lowercases ASCII only
+ *      (`to_ascii_lowercase`) and scans Unicode scalars. A `//` counts at the start of the text or
+ *      after a boundary: any of the 25 Unicode White_Space scalars (`char::is_whitespace`), U+FEFF,
+ *      or `( " ' =`. The ASCII host token (`[a-z0-9.\[\]:-]`) is refused when it contains `.`, is
+ *      `localhost`, or starts with `localhost:` or `[::1]` (so `"See //evil.example for details"`,
+ *      `"//localhost\u0130"` and `"//localhost\u212A"` are refused). The wider token that also takes
+ *      non-ASCII scalars up to White_Space is refused when it has a non-ASCII scalar and a dot
+ *      (`.`, U+3002, U+FF0E or U+FF61). There is no IDNA mapping.
+ *    - The shared vectors in `text_vectors.json` (SHA-256 pinned in `GenUiContractTextVectorsTest`)
+ *      fix this behaviour for Kotlin, Rust and TypeScript alike.
  * 2. **Explicit `null` for `initialState`, `bindings`, `intents` (N16-203)**:
  *    - Contract (`mod.rs:64-69`): non-`Option` `BTreeMap`/`Vec` with `#[serde(default)]`, so absent
  *      is empty and explicit `null` is rejected.
@@ -47,17 +50,17 @@ import si.goat.mobile.features.richcontent.livehtml.utf8ByteCountUpTo
  *      and `open_file.line` are `u32`/`u8` and reject float syntax (`1.0`, `2e0`).
  *    - RN (`validate.ts:252,380,426,671`): JS `Number.isInteger` accepts `1.0` and `2e0`.
  * 5. **`validateGenUiRelativePath` rules (N16-206)**:
- *    - Contract (`validate.rs:144-197`): 1..=512 UTF-8 bytes (RN counts UTF-16 units), control bytes
- *      `< 0x20` or `0x7f`, `\` -> `/`, leading `/` or `//`, `file:` (ASCII lowercase), `%2e`/`%2f`/`%5c`
- *      (ASCII lowercase), leading `~`, ASCII drive letter `^[A-Za-z]:`, and no empty/`.`/`..` segments.
- *    - General RFC 3986 URI schemes beyond `file:` and single-letter drives (e.g. `"src:main.rs"`,
- *      `"mailto:x"`) are accepted (RN `validate.ts:181` rejects them).
+ *    - Contract (goat2 6c9e189b4f, `validate.rs:166-241`): 1..=512 UTF-8 bytes (RN counts UTF-16
+ *      units), control bytes `< 0x20` or `0x7f`, `\` -> `/`, leading `/` or `//`, `file:` (ASCII
+ *      lowercase), any leading URI scheme `[a-z][a-z0-9+.-]*:` with U+212A counted as `k` (so
+ *      `"src:main.rs"` and `"mailto:x"` are refused, as RN does), `%2e`/`%2f`/`%5c` (ASCII
+ *      lowercase), leading `~`, ASCII drive letter `^[A-Za-z]:`, and no empty/`.`/`..` segments.
  * 6. **String length unit (`MAX_STRING_CHARS = 4_096`, N16-206)**:
- *    - Contract (`validate.rs:113`): counts Unicode scalar values (`value.chars().count()`), ported
+ *    - Contract (goat2 6c9e189b4f, `validate.rs:136`): counts Unicode scalar values (`value.chars().count()`), ported
  *      with `value.codePointCount(0, value.length)`.
  *    - RN (`validate.ts:135`): counts UTF-16 code units (`value.length`).
  * 7. **`submit_form.fields` > 128 error code (N16-206)**:
- *    - Contract (`validate.rs:615`): returns `"collection_too_large"`.
+ *    - Contract (goat2 6c9e189b4f, `validate.rs:660-663`): returns `"collection_too_large"`.
  *    - RN (`validate.ts:228`): returns `"invalid_intent"`.
  * 8. **Card UTF-8 byte ceiling (`MAX_CARD_BYTES = 65_536`)**:
  *    - Both contract (`mod.rs:19` `MAX_GENUI_CARD_BYTES`) and RN (`validate.ts:650`) agree on 65,536
@@ -180,42 +183,68 @@ internal val GENUI_WHITE_SPACE_SCALARS: List<Int> =
     listOf(0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x85, 0xA0, 0x1680) + (0x2000..0x200A).toList() +
         listOf(0x2028, 0x2029, 0x202F, 0x205F, 0x3000)
 
+private val WHITE_SPACE_SCALAR_SET: Set<Int> = GENUI_WHITE_SPACE_SCALARS.toHashSet()
+
+private fun isWhiteSpaceScalar(cp: Int) = cp in WHITE_SPACE_SCALAR_SET
+
+/** validate.rs is_protocol_relative_boundary: White_Space, U+FEFF and ( " ' =. */
+private fun isProtocolRelativeBoundary(cp: Int) =
+    isWhiteSpaceScalar(cp) || cp == 0xFEFF || cp == '('.code || cp == '"'.code || cp == '\''.code || cp == '='.code
+
+/** validate.rs is_ascii_host_char. */
+private fun isAsciiHostChar(cp: Int) =
+    cp in 'a'.code..'z'.code || cp in 'A'.code..'Z'.code || cp in '0'.code..'9'.code ||
+        cp == '.'.code || cp == '-'.code || cp == '['.code || cp == ']'.code || cp == ':'.code
+
+/** validate.rs is_host_dot: '.', U+3002, U+FF0E, U+FF61. */
+private fun isHostDot(cp: Int) = cp == '.'.code || cp == 0x3002 || cp == 0xFF0E || cp == 0xFF61
+
 /**
- * Exact port of Rust `has_protocol_relative_url` (`crates/goat2-contracts/src/genui/validate.rs:79-110`):
- * expects ASCII-lowercased [lower]; blocks protocol-relative URLs after ASCII boundaries while
- * preserving `// code comments`.
+ * Port of Rust has_protocol_relative_url (validate.rs, goat2 6c9e189b4f) over Unicode scalars of ASCII-lowercased
+ * [lower]: after a boundary //, the ASCII host token is refused when it has a dot or is localhost, starts with
+ * localhost: or [::1]; the wider token that also takes non-ASCII scalars (up to White_Space) is refused when it has a
+ * non-ASCII scalar and a dot. No IDNA mapping.
  */
 private fun hasProtocolRelativeUrl(lower: String): Boolean {
-    val len = lower.length
-    var i = 0
-    while (i + 2 < len) {
-        if (lower[i] == '/' && lower[i + 1] == '/') {
-            val boundary = i == 0 || when (lower[i - 1]) {
-                ' ', '\t', '\n', '\r', '(', '"', '\'', '=' -> true
-                else -> false
-            }
-            if (boundary) {
-                var end = i + 2
-                while (end < len) {
-                    val ch = lower[end]
-                    val hostChar = (ch in 'a'..'z') || (ch in '0'..'9') ||
-                        ch == '.' || ch == '-' || ch == '[' || ch == ']' || ch == ':'
-                    if (!hostChar) break
-                    end += 1
-                }
-                if (end > i + 2) {
-                    val host = lower.substring(i + 2, end)
-                    if (host.contains('.') ||
-                        host == "localhost" ||
-                        host.startsWith("localhost:") ||
-                        host.startsWith("[::1]")
-                    ) {
-                        return true
-                    }
-                }
+    val cps = lower.codePoints().toArray()
+    for (i in cps.indices) {
+        if (cps[i] != '/'.code || i + 1 >= cps.size || cps[i + 1] != '/'.code) continue
+        if (i > 0 && !isProtocolRelativeBoundary(cps[i - 1])) continue
+        val start = i + 2
+        var end = start
+        while (end < cps.size && isAsciiHostChar(cps[end])) end++
+        if (end > start) {
+            val host = String(cps, start, end - start)
+            if (host.contains('.') || host == "localhost" || host.startsWith("localhost:") || host.startsWith("[::1]")) {
+                return true
             }
         }
-        i += 1
+        var nonAscii = false
+        var dot = false
+        var k = start
+        while (k < cps.size && (isAsciiHostChar(cps[k]) || (cps[k] >= 0x80 && !isWhiteSpaceScalar(cps[k])))) {
+            nonAscii = nonAscii || cps[k] >= 0x80
+            dot = dot || isHostDot(cps[k])
+            k++
+        }
+        if (nonAscii && dot) return true
+    }
+    return false
+}
+
+/**
+ * Port of Rust has_uri_scheme (validate.rs, goat2 6c9e189b4f): [lower] starts with [a-z][a-z0-9+.-]*: where U+212A
+ * (Kelvin sign) counts as k.
+ */
+private fun hasUriScheme(lower: String): Boolean {
+    val cps = lower.codePoints().toArray()
+    if (cps.isEmpty() || !(cps[0] == 0x212A || cps[0] in 'a'.code..'z'.code || cps[0] in 'A'.code..'Z'.code)) return false
+    for (k in 1 until cps.size) {
+        val c = cps[k]
+        if (c == ':'.code) return true
+        val schemeChar = c == 0x212A || c in 'a'.code..'z'.code || c in 'A'.code..'Z'.code || c in '0'.code..'9'.code ||
+            c == '+'.code || c == '.'.code || c == '-'.code
+        if (!schemeChar) return false
     }
     return false
 }
@@ -263,7 +292,7 @@ internal fun <T> optionalEnum(field: String, raw: GenUiJsonValue?, parser: (Stri
 /**
  * Validates that a workspace-relative path for `open_file` has no traversal, home prefix,
  * `file:` prefix, drive letter, percent-encoded separator, or control character.
- * Exact port of Rust `validate_genui_relative_path` (`crates/goat2-contracts/src/genui/validate.rs:144-197`),
+ * Exact port of Rust `validate_genui_relative_path` (`crates/goat2-contracts/src/genui/validate.rs:189-241`, goat2 6c9e189b4f),
  * returning the slash-normalized relative path.
  */
 fun validateGenUiRelativePath(raw: String): String {
@@ -281,6 +310,7 @@ fun validateGenUiRelativePath(raw: String): String {
     if (normalized.startsWith("/") ||
         normalized.startsWith("//") ||
         lower.startsWith("file:") ||
+        hasUriScheme(lower) ||
         lower.contains("%2e") ||
         lower.contains("%2f") ||
         lower.contains("%5c")
