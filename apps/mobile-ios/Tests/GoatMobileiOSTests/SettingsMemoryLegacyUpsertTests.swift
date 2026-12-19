@@ -29,5 +29,9 @@ struct SettingsMemoryLegacyUpsertTests {
             operationId: "00000000-0000-4000-8000-000000000012", memoryId: input.memoryId, expectedHeads: [revision])
         let forgotten = try await client.forgetLegacyMemory(environmentID: environment, input: current)
         #expect(forgotten.outcome == "deleted")
+        do {
+            _ = try await client.upsertLegacyMemory(environmentID: environment, input: input)
+            Issue.record("A replay must not restore forgotten content")
+        } catch { }
     }
 }
