@@ -158,8 +158,12 @@ final class SettingsBotChannelsModel {
                 }
                 guard actionRevision == revision else { return }
                 guard case let .connection(connection) = result else {
+                    // RN refreshes, then reports the missing connection (useMobileBotChannels.ts:362-368). The refresh
+                    // clears action errors, so the sentence is set after it.
                     await refresh(preservingSnapshotOnFailure: true)
-                    throw SettingsChannelConnectFailure(message: "The computer finished OAuth without returning the connection.")
+                    actionError = "The computer finished OAuth without returning the connection."
+                    errorsByAction[key] = actionError
+                    return
                 }
                 applyConnection(connection)
                 actionFeedback = "Connected \(connection.name)."
