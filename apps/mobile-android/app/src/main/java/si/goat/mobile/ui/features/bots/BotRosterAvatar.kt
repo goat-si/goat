@@ -41,6 +41,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 internal fun BotRosterAvatar(bot: BotRosterEntry, size: Dp, needsYou: Boolean, working: Boolean,
     client: GoatBotRosterClient? = null, environmentId: String? = null) {
     val loaded by produceState<Result<android.graphics.Bitmap>?>(null, client, environmentId, bot.avatarImageUrl) {
+        value = null
         val url = bot.avatarImageUrl
         if (client != null && environmentId != null && url != null) {
             value = withContext(Dispatchers.IO) {
