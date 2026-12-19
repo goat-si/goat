@@ -42,13 +42,75 @@ sealed interface LiveVisualBlockSegment {
         val isFinal: Boolean,
         override val sourceOffset: Int,
     ) : LiveVisualBlockSegment
+
+    data class GenUi(
+        val code: String,
+        val language: String,
+        val title: String? = null,
+        val closed: Boolean,
+        val isFinal: Boolean,
+        override val sourceOffset: Int,
+    ) : LiveVisualBlockSegment
+}
+
+const val MAX_GENUI_CARDS_PER_MESSAGE: Int = 8
+const val MAX_GENUI_SOURCE_BYTES_PER_MESSAGE: Int = 262_144
+
+/** GenUI cards (and UTF-8 source bytes) a message may still render; the rest stay code blocks. */
+data class GenUiBudget(
+    val cards: Int,
+    val bytes: Int,
+)
+
+/** A whole message's GenUI budget. */
+val GENUI_MESSAGE_BUDGET: GenUiBudget = GenUiBudget(
+    cards = MAX_GENUI_CARDS_PER_MESSAGE,
+    bytes = MAX_GENUI_SOURCE_BYTES_PER_MESSAGE,
+)
+
+private fun utf8ByteCount(text: String): Int = text.encodeToByteArray().size
+
+/**
+ * The budget left after [markdown]'s GenUI cards. Mirrors RN `liveVisualBlocks.ts:genUiBudgetAfter`.
+ */
+fun genUiBudgetAfter(
+    markdown: String,
+    budget: GenUiBudget,
+    streaming: Boolean = false,
+): GenUiBudget {
+    var cards = budget.cards
+    var bytes = budget.bytes
+    for (segment in splitLiveVisualBlocks(markdown, streaming, budget)) {
+        if (segment !is LiveVisualBlockSegment.GenUi) continue
+        cards -= 1
+        bytes -= utf8ByteCount(segment.code)
+    }
+    return GenUiBudget(cards = cards, bytes = bytes)
+}
+
+private val BACKTICK_RUN_REGEX = Regex("`+")
+private val FENCE_INFO_STRIP_REGEX = Regex("[`\\r\\n]")
+
+/**
+ * A fenced code block that [code] cannot close early: the fence is longer than any backtick run
+ * inside it, and backticks/CR/LF are stripped from [language].
+ * Mirrors RN `liveVisualBlocks.ts:fencedCodeBlock`.
+ */
+fun fencedCodeBlock(language: String, code: String): String {
+    var longest = 0
+    for (match in BACKTICK_RUN_REGEX.findAll(code)) {
+        if (match.value.length > longest) longest = match.value.length
+    }
+    val fence = "`".repeat(maxOf(3, longest + 1))
+    val info = language.replace(FENCE_INFO_STRIP_REGEX, "")
+    return "$fence$info\n$code\n$fence"
 }
 
 private val WIDE_META_REGEX = Regex("""(?:^|\s)(?:mode=)?wide(?=\s|$)""", RegexOption.IGNORE_CASE)
 private val COMPACT_META_REGEX = Regex("""(?:^|\s)(?:density=)?compact(?=\s|$)""", RegexOption.IGNORE_CASE)
 private val TITLE_META_REGEX = Regex("""(?:^|\s)title=(?:"([^"]*)"|'([^']*)'|(\S+))""", RegexOption.IGNORE_CASE)
 
-private val LIVE_VISUAL_QUICK_CHECK = Regex("""live-html|chart-json""", RegexOption.IGNORE_CASE)
+private val LIVE_VISUAL_QUICK_CHECK = Regex("""live-html|chart-json|genui|interactive-card""", RegexOption.IGNORE_CASE)
 private val FENCE_OPEN_REGEX = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
 private val WHITESPACE_REGEX = Regex("""\s""")
 private val TRAILING_NEWLINE_REGEX = Regex("""\r?\n$""")
@@ -100,13 +162,15 @@ private fun isClosingFenceLine(line: String, fenceChar: Char, minLen: Int): Bool
 }
 
 /**
- * Extracts fenced `live-html` and `chart-json` blocks (both streaming/unclosed and closed)
- * ahead of Markdown rendering while respecting outer code fences and preserving exact
- * `sourceOffset`s. Mirrors `apps/mobile/src/features/threads/liveVisualBlocks.ts:splitLiveVisualBlocks`.
+ * Extracts fenced `live-html`, `chart-json`, `genui`, and `interactive-card` blocks
+ * (both streaming/unclosed and closed) ahead of Markdown rendering while respecting outer
+ * code fences, enforcing per-message GenUI budgets, and preserving exact `sourceOffset`s.
+ * Mirrors `apps/mobile/src/features/threads/liveVisualBlocks.ts:splitLiveVisualBlocks`.
  */
 fun splitLiveVisualBlocks(
     markdown: String,
     streaming: Boolean = false,
+    budget: GenUiBudget = GENUI_MESSAGE_BUDGET,
 ): List<LiveVisualBlockSegment> {
     if (!LIVE_VISUAL_QUICK_CHECK.containsMatchIn(markdown)) {
         return listOf(LiveVisualBlockSegment.Markdown(markdown = markdown, sourceOffset = 0))
@@ -117,6 +181,8 @@ fun splitLiveVisualBlocks(
     var markdownStart = 0
     var outerFenceChar: Char? = null
     var outerFenceLen = 0
+    var genUiCardCount = 0
+    var genUiSourceBytes = 0L
 
     while (cursor < markdown.length) {
         val lineStart = cursor
@@ -154,7 +220,7 @@ fun splitLiveVisualBlocks(
         val firstSpaceMatch = WHITESPACE_REGEX.find(info)
         val firstSpace = firstSpaceMatch?.range?.first ?: -1
         val lang = (if (firstSpace == -1) info else info.substring(0, firstSpace)).lowercase()
-        if (lang != "live-html" && lang != "chart-json") {
+        if (lang != "live-html" && lang != "chart-json" && lang != "genui" && lang != "interactive-card") {
             outerFenceChar = fenceChar
             outerFenceLen = fence.length
             cursor = nextCursor
@@ -195,7 +261,31 @@ fun splitLiveVisualBlocks(
 
         val body = markdown.substring(bodyStart, bodyEnd).replace(TRAILING_NEWLINE_REGEX, "")
         val isFinal = closed || !streaming
-        if (lang == "chart-json") {
+        if (lang == "genui" || lang == "interactive-card") {
+            val sourceBytes = utf8ByteCount(body)
+            val capped = genUiCardCount >= budget.cards || genUiSourceBytes + sourceBytes.toLong() > budget.bytes.toLong()
+            if (capped) {
+                segments.add(
+                    LiveVisualBlockSegment.Markdown(
+                        markdown = markdown.substring(lineStart, scan),
+                        sourceOffset = lineStart,
+                    ),
+                )
+            } else {
+                genUiCardCount += 1
+                genUiSourceBytes += sourceBytes.toLong()
+                segments.add(
+                    LiveVisualBlockSegment.GenUi(
+                        code = body,
+                        language = lang,
+                        title = parsedMeta.title,
+                        closed = closed,
+                        isFinal = isFinal,
+                        sourceOffset = lineStart,
+                    ),
+                )
+            }
+        } else if (lang == "chart-json") {
             segments.add(
                 LiveVisualBlockSegment.ChartJson(
                     rawJson = body,
