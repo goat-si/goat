@@ -402,6 +402,138 @@ it("accepts only known policy writes and keeps future policies on task reads", (
   );
 });
 
+describe("mcp_event schedules", () => {
+  const accepted = {
+    type: "mcp_event",
+    server: " github.tools:prod ",
+    eventKind: "resources_updated",
+    filter: {
+      method: " notifications/resources/updated ",
+      uriPrefix: "goat://files/",
+      payload: [
+        { path: "state", op: "equals", value: "crashed" },
+        { path: "attempt", op: "notEquals", value: 3 },
+        { path: "nested.name", op: "startsWith", value: "build-" },
+        { path: "items[].id", op: "in", value: ["a", 2, true] },
+        { path: "flag", op: "exists", value: false },
+      ],
+    },
+  };
+
+  it("accepts a server, event kind, and payload predicates on upsert", () => {
+    expect(decodeUpsertSchedule(accepted)).toMatchObject({
+      type: "mcp_event",
+      server: "github.tools:prod",
+      eventKind: "resources_updated",
+    });
+    expect(decodeUpsertSchedule({ type: "mcp_event", server: "github", eventKind: "notification" })).toEqual({
+      type: "mcp_event",
+      server: "github",
+      eventKind: "notification",
+    });
+  });
+
+  it("accepts filter null on upsert to clear the stored filter", () => {
+    expect(decodeUpsertSchedule({ type: "mcp_event", server: "github", eventKind: "notification", filter: null })).toEqual({
+      type: "mcp_event",
+      server: "github",
+      eventKind: "notification",
+      filter: null,
+    });
+  });
+
+  it("stays out of the app task schedule until the routine screens can show it", () => {
+    expect(() => decodeSchedule(accepted)).toThrow();
+  });
+
+  it("rejects a bad server, unknown kind, and payload predicates that do not fit", () => {
+    const rejects = (schedule: unknown) => {
+      expect(() => decodeUpsertSchedule(schedule)).toThrow();
+    };
+    rejects({ type: "mcp_event", eventKind: "notification" });
+    rejects({ type: "mcp_event", server: "a..b", eventKind: "notification" });
+    rejects({ type: "mcp_event", server: ".", eventKind: "notification" });
+    rejects({ type: "mcp_event", server: "with space", eventKind: "notification" });
+    rejects({ type: "mcp_event", server: "s".repeat(129), eventKind: "notification" });
+    rejects({ type: "mcp_event", server: "github", eventKind: "nope" });
+    rejects({
+      type: "mcp_event",
+      server: "github",
+      eventKind: "notification",
+      filter: { method: " " },
+    });
+    rejects({
+      type: "mcp_event",
+      server: "github",
+      eventKind: "notification",
+      filter: { payload: [{ path: "a..b", op: "exists" }] },
+    });
+    rejects({
+      type: "mcp_event",
+      server: "github",
+      eventKind: "notification",
+      filter: { payload: [{ path: "state", op: "in", value: [null] }] },
+    });
+    rejects({
+      type: "mcp_event",
+      server: "github",
+      eventKind: "notification",
+      filter: { payload: [{ path: "state", op: "equals", value: null }] },
+    });
+    rejects({
+      type: "mcp_event",
+      server: "github",
+      eventKind: "notification",
+      filter: {
+        payload: Array.from({ length: 17 }, (_, index) => ({ path: `k${index}`, op: "exists" })),
+      },
+    });
+  });
+});
+
+describe("thread_event schedules", () => {
+  const accepted = {
+    type: "thread_event",
+    eventKind: "thread.completed",
+    filter: { payload: [{ path: "outcome", op: "equals", value: "completed" }] },
+  };
+
+  it("accepts every thread event kind on upsert and clears the filter with null", () => {
+    for (const eventKind of [
+      "thread.completed",
+      "thread.needs_input",
+      "thread.failed",
+      "approval.requested",
+      "pr.updated",
+    ]) {
+      expect(decodeUpsertSchedule({ type: "thread_event", eventKind })).toEqual({
+        type: "thread_event",
+        eventKind,
+      });
+    }
+    expect(decodeUpsertSchedule(accepted)).toEqual(accepted);
+    expect(decodeUpsertSchedule({ ...accepted, filter: null })).toMatchObject({ filter: null });
+  });
+
+  it("rejects unknown kinds, MCP-only fields and oversized filters", () => {
+    for (const bad of [
+      { type: "thread_event", eventKind: "notification" },
+      { type: "thread_event" },
+      {
+        type: "thread_event",
+        eventKind: "pr.updated",
+        filter: { payload: Array.from({ length: 17 }, (_, i) => ({ path: "k" + i, op: "exists" })) },
+      },
+    ]) {
+      expect(() => decodeUpsertSchedule(bad)).toThrow();
+    }
+  });
+
+  it("stays out of the app task schedule until the routine screens can show it", () => {
+    expect(() => decodeSchedule(accepted)).toThrow();
+  });
+});
+
 describe("webhook auth, capture, and queued deliveries", () => {
   const task = {
     id: "task",

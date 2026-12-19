@@ -377,7 +377,7 @@ impl Host {
             None
         };
 
-        let trigger = schedule_update_trigger(args.schedule.as_ref());
+        let trigger = schedule_update_trigger(args.schedule.as_ref(), &existing.schedule);
         let req = crate::scheduled_tasks::UpdateTaskRequest {
             id: args.scheduled_task_id,
             caller_project_id: Some(caller_project_id),

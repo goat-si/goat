@@ -548,6 +548,10 @@ pub fn validate_ws_schedule(
         ScheduledTaskSchedule::Webhook { signature, .. } => {
             super::ws_webhooks::validate_signature(signature.as_ref())
         }
+        // mcp_event and thread_event are checked in full by StoredSchedule::validate_and_normalize.
+        ScheduledTaskSchedule::McpEvent { .. } | ScheduledTaskSchedule::ThreadEvent { .. } => {
+            Ok(())
+        }
     }
 }
 

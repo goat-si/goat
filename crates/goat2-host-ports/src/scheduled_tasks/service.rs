@@ -32,6 +32,11 @@ use crate::scheduled_tasks::{
 };
 use goat2_host_gateway::gateway::store::PendingWebhook;
 
+/// Called when a write leaves a `thread_event` routine enabled, after the write is stored and before
+/// it returns (B-15: the thread event watcher subscribes before the routine is acknowledged, so no
+/// thread change after that point is missed). Never called with the store lock held.
+pub type ThreadEventOptInHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Host-owned scheduled task registry, persistence facade, and shared runner state.
 pub struct ScheduledTaskService {
     store: Arc<Mutex<ScheduleStore>>,
@@ -42,6 +47,7 @@ pub struct ScheduledTaskService {
     running: Arc<AtomicBool>,
     active_runs: Arc<Mutex<HashMap<String, ActiveScheduledRun>>>,
     scheduled_descendants: Arc<Mutex<HashSet<ThreadId>>>,
+    thread_event_hooks: Mutex<Vec<ThreadEventOptInHook>>,
     /// The installed webhook event classifier (B-06); `None` = the host's provider-backed default.
     event_classifier: Mutex<Option<Arc<dyn EventClassifier>>>,
     /// The ingress gateway's view of webhook routines, installed by the host.
@@ -202,6 +208,7 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
+            thread_event_hooks: Mutex::new(Vec::new()),
             event_classifier: Mutex::new(None),
             webhook_sync: std::sync::OnceLock::new(),
             webhook_writes: Mutex::new(()),
@@ -222,6 +229,7 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
+            thread_event_hooks: Mutex::new(Vec::new()),
             event_classifier: Mutex::new(None),
             webhook_sync: std::sync::OnceLock::new(),
             webhook_writes: Mutex::new(()),
@@ -338,6 +346,29 @@ impl ScheduledTaskService {
         self.wake.notify_one();
     }
 
+    /// Registers a [ThreadEventOptInHook].
+    pub fn add_thread_event_hook(&self, hook: ThreadEventOptInHook) {
+        self.thread_event_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(hook);
+    }
+
+    /// Runs the [ThreadEventOptInHook]s when `opted_in` (a write left a `thread_event` routine on).
+    fn thread_event_opt_in(&self, opted_in: bool) {
+        if !opted_in {
+            return;
+        }
+        let hooks = self
+            .thread_event_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        for hook in hooks {
+            hook();
+        }
+    }
+
     /// Serializes routine writes with their gateway sync ([Self::webhook_writes]).
     fn webhook_write_guard(&self) -> std::sync::MutexGuard<'_, ()> {
         self.webhook_writes
@@ -400,6 +431,7 @@ impl ScheduledTaskService {
                 ScheduleError::NotFound(format!("scheduled task '{}' not found", record.id))
             });
         }
+        self.thread_event_opt_in(view.enabled && view.schedule.is_thread_event());
         Ok(view)
     }
 
@@ -408,6 +440,17 @@ impl ScheduledTaskService {
         let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         let rows = store.list_tasks(project_id)?;
         rows.iter().map(|row| Self::view_of(&store, row)).collect()
+    }
+
+    /// The tasks app clients list over WebSocket (`list_scheduled_tasks`): every kind but the event
+    /// kinds `mcp_event` and `thread_event`. B-15 ships behind this switch: the web, mobile and
+    /// desktop routine screens cannot show them yet, and an older client fails to decode a whole
+    /// list holding an unknown schedule kind. Agents list every kind through MCP `schedule.list`
+    /// ([Self::list_tasks]). Drop the filter once the routine screens support the kinds.
+    pub fn list_app_tasks(&self, project_id: Option<&str>) -> Result<Vec<TaskView>, ScheduleError> {
+        let mut tasks = self.list_tasks(project_id)?;
+        tasks.retain(|task| !task.schedule.is_mcp_event() && !task.schedule.is_thread_event());
+        Ok(tasks)
     }
 
     /// Fetch the full persisted `TaskRecord` by ID.
@@ -478,6 +521,7 @@ impl ScheduledTaskService {
                 new_secret.as_deref(),
             )?;
         }
+        self.thread_event_opt_in(view.enabled && view.schedule.is_thread_event());
         Ok(view)
     }
 
@@ -630,7 +674,7 @@ impl ScheduledTaskService {
                 )));
             }
             task.timing = timing;
-            if task.enabled && !task.schedule.is_webhook() {
+            if task.enabled && !task.schedule.is_event_triggered() {
                 task.next_run_at_ms =
                     compute_next_run_for(&task.id, &task.schedule, &task.timing, now_ms);
             }
@@ -741,9 +785,10 @@ impl ScheduledTaskService {
     ) -> Result<Vec<String>, ScheduleError> {
         let _writes = self.webhook_write_guard();
         let now_ms = self.now_ms();
-        let resumed = {
+        let (resumed, opted_in) = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
             let mut resumed = Vec::new();
+            let mut opted_in = false;
             for id in task_ids {
                 let Some(mut task) = store.get_task(id)? else {
                     continue;
@@ -755,21 +800,23 @@ impl ScheduledTaskService {
                     continue;
                 }
                 task.enabled = true;
-                task.next_run_at_ms = if task.schedule.is_webhook() {
+                task.next_run_at_ms = if task.schedule.is_event_triggered() {
                     None
                 } else {
                     compute_next_run_for(&task.id, &task.schedule, &task.timing, now_ms)
                 };
                 task.updated_at_ms = now_ms;
                 store.update_task(&task)?;
+                opted_in |= task.schedule.is_thread_event();
                 resumed.push(task.id);
             }
-            resumed
+            (resumed, opted_in)
         };
         if !resumed.is_empty() {
             self.poke();
             self.sync_webhook_endpoints_logged(&resumed);
         }
+        self.thread_event_opt_in(opted_in);
         Ok(resumed)
     }
 
