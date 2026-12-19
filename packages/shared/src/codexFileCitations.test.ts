@@ -2,6 +2,49 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { codexFileCitationMarkdown, resolveCodexFileCitationLink } from "./codexFileCitations.ts";
 import { extractMarkdownLinkHrefs, resolveMarkdownFileLinkTarget } from "./markdownLinks.ts";
+import { trimEndChars } from "@goat2/client/linear-text";
+import { seededTextCases } from "./linearTextTestUtils.ts";
+
+const ORIGINAL_TRAILING_SLASHES = /\/+$/;
+
+function originalCitationLabel(path: string): string {
+  const normalized = path.replaceAll("\\", "/").replace(ORIGINAL_TRAILING_SLASHES, "");
+  return normalized.slice(normalized.lastIndexOf("/") + 1) || normalized || "File";
+}
+
+describe("linear Codex citation path trimming", () => {
+  it("matches the original regex and label on fixed and seeded paths", () => {
+    const fixed = [
+      "",
+      "/",
+      "////",
+      "src/file.ts/",
+      "C:\\src\\file.ts\\",
+      "\\\\server\\share\\file.ts\\",
+      "문서/🌐.md///",
+    ];
+    const random = seededTextCases(0x89ab1234, ["a", "/", "\\", ".", "é", "🌐"]);
+    for (const path of [...fixed, ...random]) {
+      const normalized = path.replaceAll("\\", "/");
+      expect(trimEndChars(normalized, "/"), JSON.stringify(path)).toBe(
+        normalized.replace(ORIGINAL_TRAILING_SLASHES, ""),
+      );
+      if (path.length > 0) {
+        expect(resolveCodexFileCitationLink({ path })?.label, JSON.stringify(path)).toBe(
+          originalCitationLabel(path),
+        );
+      }
+    }
+  });
+
+  it("bounds trailing-slash work on 65,000-character hostile inputs", () => {
+    for (const hostile of ["/".repeat(65_000), "/".repeat(65_000) + "\u0001"]) {
+      const meter = { steps: 0 };
+      trimEndChars(hostile, "/", meter);
+      expect(meter.steps).toBeLessThanOrEqual(hostile.length + 1);
+    }
+  });
+});
 
 describe("resolveCodexFileCitationLink", () => {
   it("resolves the attributes emitted by Codex", () => {
