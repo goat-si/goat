@@ -51,6 +51,13 @@ public struct ConnectionsSheetView: View {
                         .listRowBackground(palette.groupedCard.color)
                     }
                 }
+                if let routing = model.pullRequestRouting {
+                    SettingsPullRequestRoutingSection(
+                        routing: routing,
+                        toggle: { model.toggleRouting($0) },
+                        select: { id, permission in Task { await model.selectRouting(environmentID: id, permission: permission) } }
+                    )
+                }
             }
         }
         .scrollContentBackground(.hidden)
@@ -70,6 +77,12 @@ public struct ConnectionsSheetView: View {
             }
         }
         .task { if model.phase == .loading { await model.load() } }
+        .task(id: model.records.map(\.id)) { await model.refreshRouting() }
+        .alert(model.routingSaveAlert?.title ?? "", isPresented: routingAlertPresented) {
+            Button("OK", role: .cancel) { model.dismissRoutingAlert() }
+        } message: {
+            Text(model.routingSaveAlert?.message ?? "")
+        }
         .alert(model.removePrompt?.title ?? "", isPresented: removePresented, presenting: model.removePrompt) { prompt in
             Button(prompt.cancelTitle, role: .cancel) { model.cancelRemove() }
             Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmRemove() } }
@@ -90,6 +103,10 @@ public struct ConnectionsSheetView: View {
 
     private var errorPresented: Binding<Bool> {
         Binding(get: { model.actionError != nil }, set: { if !$0 { model.dismissError() } })
+    }
+
+    private var routingAlertPresented: Binding<Bool> {
+        Binding(get: { model.routingSaveAlert != nil }, set: { if !$0 { model.dismissRoutingAlert() } })
     }
 }
 

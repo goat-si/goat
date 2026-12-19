@@ -138,7 +138,10 @@ extension SettingsPageDestinations {
                     openFleet = { fleet.open() }
                 }
                 let model = SettingsMachinesViewModel(
-                    client: GoatCoreMachinesClient(client: context.client), canOpen: context.canOpenExternal,
+                    client: GoatCoreMachinesClient(client: context.client),
+                    // The routing choice is a device preference shared with the Environments sheet (lane S1b).
+                    pullRequestRouting: DevicePullRequestRoutingStore { try await context.client.loadWorkspaceSnapshot().machines },
+                    canOpen: context.canOpenExternal,
                     onOpen: open, onOpenFleet: openFleet
                 )
                 return SettingsMachinesPageState(model: model, fleet: fleet)

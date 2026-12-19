@@ -287,6 +287,7 @@ public enum GoatAppDestinations {
     static func connectionsModel(workspace: WorkspaceViewModel) -> ConnectionsSheetModel {
         let model = ConnectionsSheetModel(
             client: GoatCoreMachinesClient(client: workspace.client),
+            routing: DevicePullRequestRoutingStore { [weak workspace] in workspace?.snapshot?.machines ?? [] },
             onRemoved: { [weak workspace] in await workspace?.refresh() },
             onAdd: { [weak workspace] in workspace?.navigator.navigate(.connectionsNew(.none)) }
         )
