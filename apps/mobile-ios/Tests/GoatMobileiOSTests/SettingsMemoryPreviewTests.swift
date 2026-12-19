@@ -3,6 +3,22 @@ import Testing
 
 @Suite("Settings Memory preview")
 struct SettingsMemoryPreviewTests {
+    @Test func previewResetBotMemoryRemovesOnlyThatBotAndItsHistory() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let path = "bots/ops-bot/MEMORY.md"
+        let created = try await client.writeMemoryFile(environmentID: environment, path: path, content: "Bot preview note", baseRevision: "")
+        _ = try await client.writeMemoryFile(environmentID: environment, path: path, content: "Changed bot note", baseRevision: created.revision)
+        let result = try await client.resetBotMemory(environmentID: environment, botID: "ops-bot")
+        #expect(result.removedFiles == [path])
+        #expect(result.removedCount == 1 && result.scrubbedHistoryEntries == 1)
+        let files = try await client.listMemoryFiles(environmentID: environment, includeConflicts: true)
+        #expect(files.map(\.path) == ["USER.md"])
+        do {
+            _ = try await client.readMemoryFile(environmentID: environment, path: path, includeHistory: true)
+            Issue.record("Reset bot memory must not remain readable")
+        } catch { }
+    }
     @Test func previewProvidesGoat2SnapshotInputs() async throws {
         let client = PreviewGoatCoreClient()
         let environment = "synthetic-selected-tunnel"
