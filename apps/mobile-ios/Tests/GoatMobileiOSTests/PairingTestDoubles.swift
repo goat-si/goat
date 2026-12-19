@@ -52,6 +52,9 @@ final class SpyPenPairingService: PenPairingService {
     private var holdingWaiters: [CheckedContinuation<Void, Never>] = []
     private var cancelWaiters: [CheckedContinuation<Void, Never>] = []
     private var cancelled = false
+    /// When set, `cancelActivePairing` does not return until `releaseCancel()`.
+    var holdCancel = false
+    private var cancelGate: CheckedContinuation<Void, Never>?
 
     init(
         script: [PenPairingView] = [],
@@ -93,6 +96,15 @@ final class SpyPenPairingService: PenPairingService {
         cancelled = true
         cancelWaiters.forEach { $0.resume() }
         cancelWaiters.removeAll()
+        if holdCancel {
+            await withCheckedContinuation { cancelGate = $0 }
+        }
+    }
+
+    func releaseCancel() {
+        holdCancel = false
+        cancelGate?.resume()
+        cancelGate = nil
     }
 
     func discardPending(nodeId: String?) async {}
