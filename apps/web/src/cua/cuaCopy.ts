@@ -96,8 +96,6 @@ export interface CuaCopyCatalog {
     readonly showAgentCursorDescription: string;
     readonly nameLabelTitle: string;
     readonly nameLabelDescription: string;
-    readonly nameLabelMinimal: string;
-    readonly nameLabelAlways: string;
     readonly windowBorderTitle: string;
     readonly windowBorderDescription: string;
     readonly reduceMotionTitle: string;
@@ -218,8 +216,6 @@ function buildCuaCopy(locale: CuaLocale): CuaCopyCatalog {
       showAgentCursorDescription: tr("cua.cursorSettings.showAgentCursorDescription"),
       nameLabelTitle: tr("cua.cursorSettings.nameLabelTitle"),
       nameLabelDescription: tr("cua.cursorSettings.nameLabelDescription"),
-      nameLabelMinimal: tr("cua.cursorSettings.nameLabelMinimal"),
-      nameLabelAlways: tr("cua.cursorSettings.nameLabelAlways"),
       windowBorderTitle: tr("cua.cursorSettings.windowBorderTitle"),
       windowBorderDescription: tr("cua.cursorSettings.windowBorderDescription"),
       reduceMotionTitle: tr("cua.cursorSettings.reduceMotionTitle"),

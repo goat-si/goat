@@ -662,6 +662,30 @@ html.dark .ms-capsule {
   color: var(--fg-primary);
 }
 
+/* An option the model offers no choices for keeps its chip, dimmed and inert (still focusable for its hint). */
+.ms-chip[aria-disabled="true"],
+.ms-pill[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.ms-chip[aria-disabled="true"]:hover,
+.ms-pill[aria-disabled="true"]:hover {
+  background: transparent;
+  color: var(--fg-muted);
+}
+
+.ms-chip[aria-disabled="true"]:active,
+.ms-pill[aria-disabled="true"]:active {
+  transform: none;
+}
+
+.ms-option-note {
+  align-self: center;
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
 .ms-generate {
   align-items: center;
   background: var(--fg-primary);
@@ -1459,6 +1483,9 @@ html.wco .ms-lb-side {
 /* ---------- Route grouping & right-side Providers panel (DESIGN.md neutral tokens) ---------- */
 
 .ms-body {
+  /* The providers pane sizes against this box, not the window: it narrows with the studio, and when a side-by-side
+     pane would leave the stage too little room it takes the studio's place until it is closed. */
+  container-type: inline-size;
   display: flex;
   flex: 1 1 0%;
   min-height: 0;
@@ -1516,13 +1543,28 @@ html.wco .ms-lb-side {
   animation: ms-providers-enter 160ms var(--goat-motion-ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
   background: var(--surface-sidebar);
   border-left: 1px solid var(--border-subtle);
+  box-sizing: border-box;
   display: flex;
-  flex: 0 0 288px;
+  flex: 0 0 clamp(240px, 30cqi, 288px);
   flex-direction: column;
   gap: 12px;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
   padding: 14px 12px 24px;
+}
+
+@container (max-width: 720px) {
+  /* Replacing the stage (display: none) also takes its prompt bar and menus out of the focus order, so nothing
+     sits half hidden under the pane. */
+  .ms-body:has(> .ms-providers-pane) > .ms-stage {
+    display: none;
+  }
+
+  .ms-providers-pane {
+    border-left: 0;
+    flex: 1 1 auto;
+  }
 }
 
 .ms-providers-head {

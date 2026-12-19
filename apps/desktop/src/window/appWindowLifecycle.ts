@@ -70,9 +70,19 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
   }
   if (deps.platform === "darwin") {
     // Full screen skips the sync (its traffic lights are hidden): a zoom made meanwhile shows when it ends (GOAT 1
-    // DesktopWindow.ts re-syncs on leave-full-screen).
+    // DesktopWindow.ts re-syncs on leave-full-screen; AppKit can also reset the buttons when full screen ends).
+    // The page hears every change (preload getWindowFullscreenState / onWindowFullscreenStateChange) and, while
+    // the traffic lights are hidden, gives their space back to its top-left controls; a reload asks again on load.
+    const sendFullscreen = (fullscreen: boolean) => {
+      if (!win.isDestroyed()) contents.send(IPC_CHANNELS.WINDOW_FULLSCREEN, fullscreen);
+    };
+    win.on("enter-full-screen", () => sendFullscreen(true));
     win.on("leave-full-screen", () => {
       if (!win.isDestroyed()) syncMacosWindowButtons(win);
+      sendFullscreen(false);
+    });
+    contents.on("did-finish-load", () => {
+      if (!win.isDestroyed() && deps.isAppUrl(contents.getURL())) sendFullscreen(win.isFullScreen());
     });
   }
 }

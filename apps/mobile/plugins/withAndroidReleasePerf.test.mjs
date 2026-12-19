@@ -12,17 +12,23 @@ const { applyReleasePerfToAppBuildGradle, copyArtProfiles } = require("./withAnd
 
 const MOBILE_ROOT = NodePath.resolve(import.meta.dirname, "..");
 
-/** Java classes named by the JNIEXPORT Java_<package>_<Class>_<method> symbols in the native sources under modules/. */
+/** Java classes named by the JNIEXPORT Java_<package>_<Class>_<method> symbols in modules/ and shared native/android/libs/. */
 function jniExportedClasses() {
-  const modulesRoot = NodePath.join(MOBILE_ROOT, "modules");
+  const roots = [
+    NodePath.join(MOBILE_ROOT, "modules"),
+    NodePath.resolve(MOBILE_ROOT, "../../native/android/libs"),
+  ];
   const classes = new Set();
-  for (const file of NodeFS.readdirSync(modulesRoot, { recursive: true })) {
-    if (!/\.(c|cc|cpp)$/.test(file) || /(^|\/)(node_modules|build|\.cxx)\//.test(file)) continue;
-    const source = NodeFS.readFileSync(NodePath.join(modulesRoot, file), "utf8");
-    for (const [, symbol] of source.matchAll(/\bJNIEXPORT\b[^;{(]*?\b(Java_\w+)\s*\(/g)) {
-      // JNI mangling: "_" separates names, "_1" is a literal underscore, "__" starts an overload signature.
-      const names = symbol.slice("Java_".length).split("__")[0].split(/_(?![0-9])/);
-      classes.add(names.slice(0, -1).join(".").replaceAll("_1", "_"));
+  for (const root of roots) {
+    if (!NodeFS.existsSync(root)) continue;
+    for (const file of NodeFS.readdirSync(root, { recursive: true })) {
+      if (!/\.(c|cc|cpp)$/.test(file) || /(^|\/)(node_modules|build|\.cxx)\//.test(file)) continue;
+      const source = NodeFS.readFileSync(NodePath.join(root, file), "utf8");
+      for (const [, symbol] of source.matchAll(/\bJNIEXPORT\b[^;{(]*?\b(Java_\w+)\s*\(/g)) {
+        // JNI mangling: "_" separates names, "_1" is a literal underscore, "__" starts an overload signature.
+        const names = symbol.slice("Java_".length).split("__")[0].split(/_(?![0-9])/);
+        classes.add(names.slice(0, -1).join(".").replaceAll("_1", "_"));
+      }
     }
   }
   return [...classes].sort();
@@ -195,7 +201,7 @@ describe("Android release performance plugin", () => {
     expect(out.appBuildGradle).toContain("goatReleaseApkAbiSplits");
     expect(out.gradleProperties).toMatch(/^android\.enableMinifyInReleaseBuilds=true$/m);
     expect(out.gradleProperties).toMatch(/^android\.enableShrinkResourcesInReleaseBuilds=true$/m);
-    expect(out.proguardRules).toContain("-keep class go.** { *; }");
+    expect(out.proguardRules).not.toContain("-keep class go.** { *; }");
     expect(out.proguardRules).toContain("-keep class * extends androidx.work.InputMerger { <init>(); }");
     expect(out.baselineProfile).toBeUndefined();
     expect(out.startupProfile).toBeUndefined();
@@ -212,7 +218,7 @@ describe("Android release performance plugin", () => {
     );
   });
 
-  it("keeps the existing R8 rules and adds keeps for the Go bindings and the terminal JNI bridge", () => {
+  it("keeps the existing R8 rules and the terminal JNI bridge, with no keeps for the deleted Go bindings", () => {
     const { exp } = getConfig(MOBILE_ROOT, { skipSDKVersionRequirement: true });
     const entry = exp.plugins.find((plugin) => Array.isArray(plugin) && plugin[0] === "expo-build-properties");
     const android = entry[1].android;
@@ -222,9 +228,9 @@ describe("Android release performance plugin", () => {
     const rules = android.extraProguardRules.split("\n");
     expect(rules).toContain("-dontwarn kotlin.MustUseReturnValues");
     expect(rules).toContain("-keep class * extends androidx.work.InputMerger { <init>(); }");
-    expect(rules).toContain("-keep class go.** { *; }");
-    expect(rules).toContain("-keep class mobile.** { *; }");
-    expect(rules).toContain("-keep class penbridge.** { *; }");
+    for (const goBinding of ["go", "mobile", "penbridge"]) {
+      expect(rules).not.toContain(`-keep class ${goBinding}.** { *; }`);
+    }
     expect(rules).toContain("-keep class expo.modules.goatterminal.GhosttyBridge { native <methods>; }");
     expect(exp.plugins).toContain("./plugins/withAndroidReleasePerf.cjs");
   });

@@ -1301,6 +1301,7 @@ async fn setup_managed_outbound_pair(
             .unwrap();
         let tid = ThreadId::new(m.suggested_thread_id.clone());
         match (m.platform, channel_body(&m)) {
+            (ChannelPlatform::Sidecar, _) => unreachable!("no sidecar traffic in this test"),
             (ChannelPlatform::Discord, _) => d_tid = Some(tid),
             (ChannelPlatform::Telegram, "general") => tg_gen_tid = Some(tid),
             (ChannelPlatform::Telegram, _) => tg_top_tid = Some(tid),

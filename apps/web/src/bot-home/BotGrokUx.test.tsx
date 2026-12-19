@@ -182,7 +182,7 @@ describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, 
     return { transport, host: mounted.host, onOpenWork, subId: threadSubId(transport) };
   }
 
-  it("shows the watchdog's stall notice as a quiet line, not a bot reply (goat2_p7_host_events S2)", async () => {
+  it("hides the watchdog's stall notice from the inline chat stream (BotStallDock handles active stalls above the composer)", async () => {
     const { transport, host, subId } = await openChat();
     const notice = '"Fix CI" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.';
     act(() => {
@@ -190,7 +190,7 @@ describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, 
       transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: 1 } });
     });
     await flush();
-    expect(host.textContent).toContain(notice);
+    expect(host.textContent).not.toContain("made no progress");
     const replies = [...host.querySelectorAll<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="assistant"]')];
     expect(replies.some((el) => el.textContent?.includes("made no progress"))).toBe(false);
   });

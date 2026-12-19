@@ -49,7 +49,7 @@ async fn peer_mux_status_includes_relay_telemetry() {
     let (tx, rx) = mpsc::channel(8);
     tokio::spawn(serve_peers(rx, peer_router(Arc::new(RelayHost(inner)), access, WsOptions::default())));
     let mut ws = dial(&tx, "p", crate::ws::peer::PEER_MUX_PATH).await.unwrap();
-    let request = crate::ws::peer::PeerMuxRequest { req_id: "1".into(), op: crate::ws::peer::PeerMuxOp::HostStatus };
+    let request = crate::ws::peer::PeerMuxRequest::new("1", crate::ws::peer::PeerMuxOp::HostStatus);
     ws.send(ClientMessage::Text(serde_json::to_string(&request).unwrap().into())).await.unwrap();
     let response = next_frame(&mut ws).await.unwrap();
     assert_eq!(response["status"]["relayTelemetry"]["bytesIn"], 42);

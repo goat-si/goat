@@ -1,5 +1,9 @@
 import {
   ORCHESTRATION_CACHE_SCHEMA_VERSION,
+  type CacheWriteSliceOptions,
+  appendRawJsonMembers,
+  makeCacheWriteSlicer,
+  makeCachedRowArrayEncoder,
   makeShellCacheRecord,
   shellFromCacheRecord,
   COMPACT_THREAD_CACHE_SCHEMA_VERSION,
@@ -19,7 +23,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
+import {
+  installCacheStorageMaintenance,
+  makeCacheStorageMaintenance,
+  type CacheStorageMaintenance,
+} from "./cache-storage-maintenance";
 import { ownedCacheWrite, resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { readHotShellSnapshotSync } from "../persistence/hot-shell-store";
@@ -31,7 +41,12 @@ import {
 import { appAtomRegistry } from "../state/atom-registry";
 import { threadOutboxManager } from "../state/thread-outbox";
 import { decodeStoredShellSnapshot, decodeStoredShellSnapshotValue } from "./shell-cache-decoding";
-import { assembleShellRows, planShellRowsWrite, type ShellRowsState } from "./shell-cache-rows";
+import {
+  assembleShellRows,
+  bindShellRowSources,
+  planShellRowsWrite,
+  type ShellRowsState,
+} from "./shell-cache-rows";
 
 const ShellMetaJson = Schema.fromJsonString(Persistence.ShellSnapshotMeta);
 const decodeShellMeta = Schema.decodeUnknownEffect(ShellMetaJson);
@@ -55,7 +70,37 @@ const StoredVcsRefs = Schema.Struct({
 const decodeStoredServerConfig = Schema.decodeUnknownEffect(
   Schema.fromJsonString(StoredServerConfig),
 );
-const encodeStoredServerConfig = Schema.encodeEffect(Schema.fromJsonString(StoredServerConfig));
+const encodeServerConfigSkeleton = Schema.encodeEffect(StoredServerConfig);
+// A server config (1.8 MB on a 20-machine phone) is mostly its provider list, re-sent whole on
+// every update: providers are encoded one by one and reused while the same objects come back.
+const encodeServerProviders = makeCachedRowArrayEncoder(ServerConfig.fields.providers);
+const serverConfigPayloads = new WeakMap<
+  object,
+  { readonly environmentId: EnvironmentId; readonly payload: string }
+>();
+
+const encodeStoredServerConfig = Effect.fnUntraced(function* (
+  environmentId: EnvironmentId,
+  config: ServerConfig,
+) {
+  const cached = serverConfigPayloads.get(config);
+  if (cached?.environmentId === environmentId) return cached.payload;
+  const slicer = makeCacheWriteSlicer();
+  yield* slicer.start;
+  const encoded = (yield* encodeServerConfigSkeleton({
+    schemaVersion: SERVER_CONFIG_CACHE_SCHEMA_VERSION,
+    environmentId,
+    config: { ...config, providers: [] },
+  })) as unknown as Record<string, unknown> & { readonly config: Record<string, unknown> };
+  const { config: encodedConfig, ...outer } = encoded;
+  const { providers: _providers, ...configRest } = encodedConfig;
+  const providers = yield* encodeServerProviders(config.providers, slicer, () => Effect.void);
+  const payload = appendRawJsonMembers(JSON.stringify(outer), [
+    ["config", appendRawJsonMembers(JSON.stringify(configRest), [["providers", providers]])],
+  ]);
+  serverConfigPayloads.set(config, { environmentId, payload });
+  return payload;
+});
 const decodeStoredVcsRefs = Schema.decodeUnknownEffect(Schema.fromJsonString(StoredVcsRefs));
 const encodeStoredVcsRefs = Schema.encodeEffect(Schema.fromJsonString(StoredVcsRefs));
 
@@ -112,9 +157,18 @@ function loadDecodedCache<A, B>(input: {
   );
 }
 
+export {
+  BACKGROUND_TRIM_FOLLOW_UP_MS,
+  BACKGROUND_TRIM_MIN_INTERVAL_MS,
+  HOT_SHELL_TRIM_AFTER_PRUNE_MIN_INTERVAL_MS,
+  installCacheStorageMaintenance,
+  makeCacheStorageMaintenance,
+  trimMobileCacheStorage,
+  type CacheStorageMaintenance,
+} from "./cache-storage-maintenance";
+
 export const DEFAULT_PRUNE_EVERY_WRITES = 25;
 export const DEFAULT_PRUNE_INTERVAL_MS = 60_000;
-
 export interface ProtectedThreadKeysProvider {
   readonly pinnedBotThreadKeys?: Iterable<string>;
   readonly needsYouThreadKeys?: Iterable<string>;
@@ -128,6 +182,10 @@ export interface MakeEnvironmentCacheStoreOptions {
   readonly maxThreads?: number;
   readonly now?: () => number;
   readonly getProtectedThreadKeys?: () => ProtectedThreadKeysProvider;
+  /** Storage maintenance shared with the background hook (one is made when absent). */
+  readonly maintenance?: CacheStorageMaintenance;
+  /** Time slicing of thread cache encoding (defaults: 2 ms slices, host timers, list scrolling). */
+  readonly threadEncoding?: Omit<CacheWriteSliceOptions, "isSuperseded">;
 }
 
 export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
@@ -136,6 +194,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
   const database = yield* MobileDatabase.MobileDatabase;
   attachProjectFaviconDatabase(database);
   const encodeStoredShellSnapshot = makeStoredShellSnapshotEncoder();
+  const maintenance = options?.maintenance ?? makeCacheStorageMaintenance(database);
 
   const pruneEveryWrites = Math.max(1, Math.floor(options?.pruneEveryWrites ?? DEFAULT_PRUNE_EVERY_WRITES));
   const pruneIntervalMs = Math.max(0, Math.floor(options?.pruneIntervalMs ?? DEFAULT_PRUNE_INTERVAL_MS));
@@ -149,6 +208,26 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
   // What the per-row shell cache holds for each environment, so a save writes only changed rows.
   // Unknown (first save of this process, or after a failed write) means replace every row.
   const shellRowsByEnv = new Map<EnvironmentId, ShellRowsState>();
+  // Environments whose shell is past SHELL_CACHE_MAX_ROWS_PER_ENVIRONMENT and already cleared.
+  const shellOverCap = new Set<EnvironmentId>();
+  // Latest write wins: each thread save takes a token that is never reused; a newer save, a
+  // removal or a clear of the same thread replaces or drops it, and an overtaken save stops
+  // encoding and never writes (or deletes) the row.
+  const threadWriteTokens = new Map<string, number>();
+  let nextThreadWriteToken = 0;
+  // Thread-row mutations (a save's write, an oversized save's delete, a removal, an environment
+  // clear) hold this until the database call has finished. expo-sqlite may run calls concurrently
+  // on the native side, so the order in which they were issued does not decide which lands last.
+  const threadRowLock = yield* Semaphore.make(1);
+  const invalidateThreadWrites = (environmentId: EnvironmentId, threadId?: string) => {
+    if (threadId !== undefined) {
+      threadWriteTokens.delete(`${environmentId}:${threadId}`);
+      return;
+    }
+    for (const key of threadWriteTokens.keys()) {
+      if (key.startsWith(`${environmentId}:`)) threadWriteTokens.delete(key);
+    }
+  };
 
   const discardShellRows = (environmentId: EnvironmentId, reason: string) => {
     shellRowsByEnv.delete(environmentId);
@@ -199,7 +278,8 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     );
     if (Option.isNone(decoded)) return Option.none();
     if (decoded.value.environmentId !== environmentId) return Option.none();
-    shellRowsByEnv.set(environmentId, assembled.state);
+    // The loaded rows now stand for the decoded objects the shell keeps by reference.
+    shellRowsByEnv.set(environmentId, bindShellRowSources(assembled.state, decoded.value.snapshot));
     return Option.some(shellFromCacheRecord(decoded.value));
   });
 
@@ -213,19 +293,41 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     const write = (previous: ShellRowsState | undefined) =>
       planShellRowsWrite(previous, environmentId, snapshot, origin).pipe(
         Effect.mapError((cause) => persistenceError("save-shell", cause)),
-        Effect.flatMap((planned) =>
-          epoch !== resumeEpoch(environmentId) ? Effect.succeed({ result: "retired", next: planned.next }) :
-          saveRows(planned.write).pipe(
+        Effect.flatMap((planned): Effect.Effect<
+          {
+            readonly result: MobileDatabase.ShellCacheRowsWriteResult | "retired" | "over-cap";
+            readonly next: ShellRowsState;
+          },
+          Persistence.ConnectionPersistenceError
+        > => {
+          if (epoch !== resumeEpoch(environmentId)) {
+            return Effect.succeed({ result: "retired", next: planned.next });
+          }
+          // An oversized shell is cleared once, then skipped until it fits again.
+          if (planned.overCap === true && shellOverCap.has(environmentId)) {
+            return Effect.succeed({ result: "over-cap", next: planned.next });
+          }
+          return saveRows(planned.write).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (planned.overCap === true) shellOverCap.add(environmentId);
+                else shellOverCap.delete(environmentId);
+              }),
+            ),
             Effect.tapError(() => Effect.sync(() => shellRowsByEnv.delete(environmentId))),
             Effect.mapError(mapDatabaseError("save-shell")),
             Effect.map((result) => ({ result, next: planned.next })),
-          ),
-        ),
+          );
+        }),
       );
     let saved = yield* write(shellRowsByEnv.get(environmentId));
     // The rows were cleared behind this store (Settings clears through MobileDatabase): rewrite all.
     if (saved.result === "stale") saved = yield* write(undefined);
-    if (epoch === resumeEpoch(environmentId)) shellRowsByEnv.set(environmentId, saved.next);
+    if (epoch === resumeEpoch(environmentId)) {
+      // No rows are stored for an oversized shell: the next save that fits replaces everything.
+      if (saved.next.size === 0) shellRowsByEnv.delete(environmentId);
+      else shellRowsByEnv.set(environmentId, saved.next);
+    }
   });
 
   const collectProtectedKeys = () => {
@@ -250,6 +352,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
 
   const maybePruneAfterWrite = Effect.fn("MobileEnvironmentCache.maybePruneAfterWrite")(
     function* () {
+      void maintenance.noteWrite();
       if (database.pruneLruCache === undefined) return;
       writesSincePrune += 1;
       const currentMs = now();
@@ -268,6 +371,9 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
         ...(options?.maxThreads !== undefined ? { maxThreads: options.maxThreads } : {}),
         ...protectedKeys,
       }).pipe(
+        // Evicted rows become free pages and WAL frames: hand them back now. Not awaited, so the
+        // write that triggered the prune does not wait for a checkpoint (or the one-time VACUUM).
+        Effect.tap(() => Effect.sync(() => void maintenance.afterPrune())),
         Effect.catch((cause) =>
           Effect.logWarning("Throttled mobile SQLite cache prune failed.", {
             cause: String(cause),
@@ -373,16 +479,67 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       if (resumeCacheBlocked(environmentId)) return;
       const epoch = resumeEpoch(environmentId);
       const threadId = snapshot.projection.thread.id;
-      const payload = yield* encodeStoredThreadSnapshot({
-        environmentId,
-        threadId,
-        snapshot,
-      }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
-      if (epoch !== resumeEpoch(environmentId)) return;
-      yield* database
-        .saveCache(environmentId, "thread", threadId, COMPACT_THREAD_CACHE_SCHEMA_VERSION, payload)
-        .pipe(Effect.mapError(mapDatabaseError("save-thread")));
       const scopedKey = `${environmentId}:${threadId}`;
+      nextThreadWriteToken += 1;
+      const token = nextThreadWriteToken;
+      threadWriteTokens.set(scopedKey, token);
+      const superseded = () => threadWriteTokens.get(scopedKey) !== token;
+      const releaseToken = Effect.sync(() => {
+        if (!superseded()) threadWriteTokens.delete(scopedKey);
+      });
+      const payload = yield* encodeStoredThreadSnapshot(
+        { environmentId, threadId, snapshot },
+        { ...options?.threadEncoding, isSuperseded: superseded },
+      ).pipe(
+        Effect.map(Option.some),
+        Effect.catchTag("CacheWriteSuperseded", () => Effect.succeedNone),
+        // Too large to be worth caching on a phone: drop the stale copy rather than keep it.
+        Effect.catchTag("ThreadCacheTooLarge", (tooLarge) =>
+          Effect.logWarning("Not caching an oversized thread.", {
+            environmentId,
+            threadId,
+            bytes: tooLarge.bytes,
+          }).pipe(
+            // A newer save of this thread may already have written a row that fits.
+            Effect.andThen(
+              threadRowLock.withPermit(
+                Effect.suspend(() =>
+                  superseded()
+                    ? Effect.void
+                    : database.removeCache(environmentId, "thread", threadId).pipe(Effect.ignore),
+                ),
+              ),
+            ),
+            Effect.as(Option.none<string>()),
+          ),
+        ),
+        Effect.mapError((cause) => persistenceError("save-thread", cause)),
+        Effect.tapError(() => releaseToken),
+      );
+      if (Option.isNone(payload)) {
+        yield* releaseToken;
+        return;
+      }
+      // Checked at commit, under the lock: a removal, clear or newer save that started meanwhile
+      // either finished before this check or waits until this write has landed.
+      const written = yield* threadRowLock
+        .withPermit(
+          Effect.suspend(() =>
+            superseded() || epoch !== resumeEpoch(environmentId)
+              ? Effect.succeed(false)
+              : database
+                  .saveCache(
+                    environmentId,
+                    "thread",
+                    threadId,
+                    COMPACT_THREAD_CACHE_SCHEMA_VERSION,
+                    payload.value,
+                  )
+                  .pipe(Effect.mapError(mapDatabaseError("save-thread")), Effect.as(true)),
+          ),
+        )
+        .pipe(Effect.ensuring(releaseToken));
+      if (!written) return;
       const hasPendingRequest = snapshot.projection.runtimeRequests.some(
         (request) => request.status === "pending",
       );
@@ -398,11 +555,14 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     }),
     removeThread: Effect.fn("MobileEnvironmentCache.removeThread")((environmentId, threadId) => {
       const scopedKey = `${environmentId}:${threadId}`;
+      // A save still encoding must not write the thread back after this removal.
+      invalidateThreadWrites(environmentId, threadId);
       pinnedKeysByEnv.get(environmentId)?.delete(scopedKey);
       needsYouKeysByEnv.get(environmentId)?.delete(scopedKey);
-      return database
-        .removeCache(environmentId, "thread", threadId)
-        .pipe(Effect.mapError(mapDatabaseError("remove-thread")));
+      // Once accepted, a removal finishes even if its caller is interrupted while it waits.
+      return Effect.uninterruptible(
+        threadRowLock.withPermit(database.removeCache(environmentId, "thread", threadId)),
+      ).pipe(Effect.mapError(mapDatabaseError("remove-thread")));
     }),
     loadServerConfig: Effect.fn("MobileEnvironmentCache.loadServerConfig")((environmentId) =>
       loadDecodedCache({
@@ -418,11 +578,9 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     ),
     saveServerConfig: Effect.fn("MobileEnvironmentCache.saveServerConfig")(
       function* (environmentId, config) {
-        const payload = yield* encodeStoredServerConfig({
-          schemaVersion: SERVER_CONFIG_CACHE_SCHEMA_VERSION,
-          environmentId,
-          config,
-        }).pipe(Effect.mapError((cause) => persistenceError("save-server-config", cause)));
+        const payload = yield* encodeStoredServerConfig(environmentId, config).pipe(
+          Effect.mapError((cause) => persistenceError("save-server-config", cause)),
+        );
         yield* database
           .saveCache(
             environmentId,
@@ -432,6 +590,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
             payload,
           )
           .pipe(Effect.mapError(mapDatabaseError("save-server-config")));
+        void maintenance.noteWrite();
       },
     ),
     loadVcsRefs: Effect.fn("MobileEnvironmentCache.loadVcsRefs")((environmentId, cwd) =>
@@ -472,11 +631,15 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
         .pipe(Effect.mapError(mapDatabaseError("clear-vcs-refs"))),
     ),
     clear: Effect.fn("MobileEnvironmentCache.clear")((environmentId) => {
+      invalidateThreadWrites(environmentId);
       pinnedKeysByEnv.delete(environmentId);
       needsYouKeysByEnv.delete(environmentId);
       shellRowsByEnv.delete(environmentId);
       return Effect.promise(() => projectFaviconDatabaseCache.clearEnvironment(environmentId)).pipe(
-        Effect.andThen(database.clearEnvironmentCache(environmentId)),
+        // A barrier for thread writes of this environment already in the database's hands.
+        Effect.andThen(
+          Effect.uninterruptible(threadRowLock.withPermit(database.clearEnvironmentCache(environmentId))),
+        ),
         Effect.mapError(mapDatabaseError("clear-environment")),
       );
     }),
@@ -615,8 +778,8 @@ export const hydrateCachedThreadTailPage = Effect.fn(
 });
 
 /**
- * Prunes the SQLite cache to <= 200 MiB and <= 500 threads while protecting pinned bots,
- * open needs_you items, and queued outbox entries.
+ * Prunes the SQLite cache to <= 48 MiB and <= 100 threads (and drops stale per-row shell caches)
+ * while protecting pinned bots, open needs_you items, and queued outbox entries.
  */
 export const pruneEnvironmentCache = Effect.fn("MobileEnvironmentCache.pruneEnvironmentCache")(
   function* (
@@ -699,5 +862,10 @@ export function collectDefaultProtectedThreadKeys(): ProtectedThreadKeysProvider
 
 export const layer = Layer.effect(
   Persistence.EnvironmentCacheStore,
-  make({ getProtectedThreadKeys: collectDefaultProtectedThreadKeys }),
+  Effect.gen(function* () {
+    const database = yield* MobileDatabase.MobileDatabase;
+    const maintenance = makeCacheStorageMaintenance(database);
+    yield* installCacheStorageMaintenance(maintenance);
+    return yield* make({ getProtectedThreadKeys: collectDefaultProtectedThreadKeys, maintenance });
+  }),
 );

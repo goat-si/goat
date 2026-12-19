@@ -2050,7 +2050,12 @@ async fn hub_deliver_pairs_cursor_on_single_host_clock_and_rejects_post_capture_
         "post-capture cursor must not pair: {second:?}"
     );
 
-    tokio::time::sleep(Duration::from_millis(520)).await;
+    // Frame 3 shows the same picture as frame 2 (no cursor either): wait past the identical-frame
+    // refresh period so the hub sends it again instead of skipping the repeat.
+    tokio::time::sleep(Duration::from_millis(
+        u64::from(limits::PREVIEW_FRAME_STALE_MS / 3) + 100,
+    ))
+    .await;
 
     // 3. Mismatched window_id cursor is omitted.
     let third_at = wall_ms();
@@ -2107,4 +2112,78 @@ async fn hub_shutdown_stops_the_source_and_closes_viewers() {
         .await
         .expect("viewer closed after hub shutdown");
     assert!(next.is_none(), "no frame after shutdown, got {next:?}");
+}
+
+/// The next event of `sub` within `wait_ms`, if any.
+async fn next_frame_within(
+    sub: &mut PreviewFrameSubscription,
+    wait_ms: u64,
+) -> Option<PreviewFrameEvent> {
+    tokio::time::timeout(Duration::from_millis(wait_ms), sub.next())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// A still window sends the same screenshot every capture tick: the hub fans a picture out once,
+/// skips the repeats its viewers already show (no new seq), still refreshes it before a viewer's
+/// "not updating" badge could show, and sends it to a viewer that joined since.
+#[tokio::test]
+async fn hub_skips_repeated_identical_frames_but_refreshes_and_serves_new_viewers() {
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal: LiveStateSignal::new(),
+    });
+    let source = MockSource::new();
+    let hub = LiveFramesHub::new(provider, source.clone());
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    let (frames_id, targets) = source.wait_calls(1).await;
+    let still = || HelperFrameMessage::Frame {
+        frames_id,
+        key: targets[0].key.clone(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    };
+    let started = tokio::time::Instant::now();
+
+    source.emit(still());
+    assert!(matches!(
+        next_frame_within(&mut sub, 2_000).await,
+        Some(PreviewFrameEvent::Frame { seq: 1, .. })
+    ));
+
+    // The same picture one capture interval later: nothing new to send.
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    source.emit(still());
+    assert_eq!(
+        next_frame_within(&mut sub, 250).await,
+        None,
+        "an identical frame is not re-sent"
+    );
+
+    // Past the refresh period it goes out again, with the next seq.
+    tokio::time::sleep_until(
+        started + Duration::from_millis(u64::from(limits::PREVIEW_FRAME_STALE_MS / 3) + 150),
+    )
+    .await;
+    source.emit(still());
+    assert!(matches!(
+        next_frame_within(&mut sub, 2_000).await,
+        Some(PreviewFrameEvent::Frame { seq: 2, .. })
+    ));
+
+    // A viewer that joined since gets the picture (and so does everyone, once).
+    let mut late = hub.subscribe(sample_watch(Some(480), Some(500)));
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    source.emit(still());
+    assert!(matches!(
+        next_frame_within(&mut late, 2_000).await,
+        Some(PreviewFrameEvent::Frame { seq: 3, .. })
+    ));
+    assert!(matches!(
+        next_frame_within(&mut sub, 2_000).await,
+        Some(PreviewFrameEvent::Frame { seq: 3, .. })
+    ));
 }

@@ -71,6 +71,13 @@ impl SchedulerPort for SchedulerDispatch {
             .purge_wakes(host, task_id, wakes)
             .await;
     }
+
+    fn list_team_routines(
+        &self,
+        host: &Host,
+    ) -> Result<goat2_contracts::TeamRoutinesListResult, ScheduleError> {
+        team_routines::list_team_routines_for_ui(&host.options().data_dir.join("team-routines"))
+    }
 }
 
 #[cfg(test)]
@@ -82,7 +89,10 @@ pub(crate) mod scheduled_tasks {
 #[cfg(test)]
 mod cadence_tests;
 #[cfg(test)]
+mod gateway_routine_tests;
 mod gateway_webhook_tests;
+#[cfg(test)]
+mod outbound_webhook_tests;
 #[cfg(test)]
 mod part8_autonomy_tests;
 #[cfg(test)]

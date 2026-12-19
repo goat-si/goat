@@ -357,7 +357,16 @@ func TestRelayServeWSTicketFlagDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("wsTicketAllowedOrigins = %v", cfgOverride.wsTicketAllowedOrigins)
 	}
 
-	for _, bad := range []string{"*", "https://a.example/path", "http://evil.example", "https://a.example,"} {
+	for _, bad := range []string{
+		"*",
+		"https://a.example/path",
+		"http://evil.example",
+		"https://a.example,",
+		"https://a[::1]:443",
+		"https://[[::1]",
+		"https://[::1][::2]",
+		"https://[1.2.3.4]",
+	} {
 		if _, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--ws-ticket-allowed-origins", bad}, io.Discard); err == nil {
 			t.Fatalf("parseServe accepted invalid --ws-ticket-allowed-origins=%q", bad)
 		}

@@ -137,6 +137,18 @@ pub(super) async fn flush(
     {
         return;
     }
+    if live.ts.is_none() {
+        // A reply that opens with a placeholder and an echoed prompt before its answer streams
+        // from its answer: the echo never reaches Slack (verifier finding on #6384).
+        live.sent = live
+            .sent
+            .max(goat2_host_kit::push::silence::stream_visible_start(
+                &live.text,
+            ));
+        if live.sent >= live.text.len() {
+            return;
+        }
+    }
     let Some(target) = rt.agent.target(thread_id) else {
         live.skip = true;
         return;
@@ -205,9 +217,11 @@ pub(super) async fn flush(
     live.record = match live.run_id.clone() {
         Some(run_id) => {
             let store = rt.conversations.clone();
-            let (id, text) = (thread_id.to_owned(), live.text.clone());
+            // What is skipped before the answer (an echoed prompt) counts as shown: the outbox
+            // never posts it either.
+            let (id, text, shown) = (thread_id.to_owned(), live.text.clone(), live.sent);
             tokio::task::spawn_blocking(move || {
-                store.begin_streamed(&id, &run_id, &text, 0, now_ms(), STREAMED_KEEP_MS)
+                store.begin_streamed(&id, &run_id, &text, shown, now_ms(), STREAMED_KEEP_MS)
             })
             .await
             .ok()

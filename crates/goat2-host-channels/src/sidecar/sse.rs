@@ -20,6 +20,9 @@ pub struct SseEvent {
     /// True when an explicit `id:` field was committed for or before this event
     /// (including an explicit empty `id:` which resets `Last-Event-ID` to `None`).
     pub id_updated: bool,
+    /// True only when this event's own frame carried an `id:` field (an id set by an earlier
+    /// id-only frame is the stream's resume point, not this event's identity).
+    pub id_in_frame: bool,
     pub event_type: String,
     pub data: String,
     pub retry_ms: Option<u64>,
@@ -249,6 +252,7 @@ impl SseDecoder {
         Some(SseEvent {
             id: self.last_event_id.clone(),
             id_updated,
+            id_in_frame: id_updated_in_frame,
             event_type: event_type.unwrap_or_else(|| "message".to_owned()),
             data,
             retry_ms,

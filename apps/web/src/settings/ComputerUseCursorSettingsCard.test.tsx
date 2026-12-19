@@ -147,24 +147,19 @@ describe("Settings > Computer use > Cursor", () => {
     await rerender();
     expect(showToggle?.getAttribute("aria-checked")).toBe("false");
 
-    // 2. Name label segmented control (Minimal -> Always)
-    const minimalRadio = container.querySelector<HTMLButtonElement>(
-      'button[data-cua-name-label-option="minimal"]',
+    // 2. Always show name switch (off = "minimal" -> on = "always")
+    const nameToggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Always show name"]',
     );
-    const alwaysRadio = container.querySelector<HTMLButtonElement>(
-      'button[data-cua-name-label-option="always"]',
-    );
-    expect(minimalRadio?.getAttribute("aria-checked")).toBe("true");
-    expect(alwaysRadio?.getAttribute("aria-checked")).toBe("false");
+    expect(nameToggle?.getAttribute("aria-checked")).toBe("false");
 
     await act(async () => {
-      alwaysRadio!.click();
+      nameToggle!.click();
     });
     await flush();
     expect(updateSpy).toHaveBeenNthCalledWith(2, { cursorNameLabel: "always" });
     await rerender();
-    expect(alwaysRadio?.getAttribute("aria-checked")).toBe("true");
-    expect(minimalRadio?.getAttribute("aria-checked")).toBe("false");
+    expect(nameToggle?.getAttribute("aria-checked")).toBe("true");
 
     // 3. Window border toggle (default ON -> OFF)
     const borderToggle = container.querySelector<HTMLButtonElement>(
@@ -258,9 +253,7 @@ describe("Settings > Computer use > Cursor", () => {
 
     expect(container.textContent).toContain("커서");
     expect(container.textContent).toContain("에이전트 커서 표시");
-    expect(container.textContent).toContain("이름 라벨");
-    expect(container.textContent).toContain("최소");
-    expect(container.textContent).toContain("항상");
+    expect(container.textContent).toContain("이름 항상 표시");
     expect(container.textContent).toContain("창 테두리");
     expect(container.textContent).toContain("동작 줄이기");
 
@@ -275,14 +268,11 @@ describe("Settings > Computer use > Cursor", () => {
 
     expect(reduceRow?.getAttribute("data-cua-reduce-motion")).toBe("reduced");
     expect(reduceRow?.textContent).toContain("OS 설정 따름 (켜짐)");
-    const reduceToggle = container.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="동작 줄이기"]',
-    );
-    expect(reduceToggle?.disabled).toBe(true);
-    expect(reduceToggle?.getAttribute("aria-checked")).toBe("true");
+    // Reduce motion follows the OS and cannot be edited here, so it shows its value as text with no disabled switch.
+    expect(container.querySelector('button[role="switch"][aria-label="동작 줄이기"]')).toBeNull();
   });
 
-  it("supports WCAG roving focus and arrow-key navigation on the Name label radiogroup", async () => {
+  it("uses one control grammar: three switches, no segmented radiogroup and no bordered status pill", async () => {
     const { client } = makeFakeClient();
     const updateSpy = vi.spyOn(client, "updateSettings").mockResolvedValue({
       type: "command_result",
@@ -290,7 +280,7 @@ describe("Settings > Computer use > Cursor", () => {
       ok: true,
       value: {},
     });
-    let currentSettings = makeBaseSettings({ cursorNameLabel: "minimal" });
+    let currentSettings = makeBaseSettings({ cursorNameLabel: "always" });
 
     const { container, root } = await renderWithHost(
       client,
@@ -321,32 +311,29 @@ describe("Settings > Computer use > Cursor", () => {
       });
     };
 
-    const minimalRadio = container.querySelector<HTMLButtonElement>(
-      'button[data-cua-name-label-option="minimal"]',
-    );
-    const alwaysRadio = container.querySelector<HTMLButtonElement>(
-      'button[data-cua-name-label-option="always"]',
-    );
-    expect(minimalRadio?.tabIndex).toBe(0);
-    expect(alwaysRadio?.tabIndex).toBe(-1);
+    expect(container.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(container.querySelector('[role="radio"]')).toBeNull();
+    const switches = [...container.querySelectorAll<HTMLButtonElement>('button[role="switch"]')];
+    expect(switches.map((el) => el.getAttribute("aria-label"))).toEqual([
+      "Show agent cursor",
+      "Always show name",
+      "Window border",
+    ]);
+    for (const status of container.querySelectorAll<HTMLElement>("[data-cua-cursor-status]")) {
+      expect(status.style.border).toBe("");
+      expect(status.style.borderRadius).toBe("");
+    }
 
-    minimalRadio?.focus();
+    // "always" reads as ON; turning it off writes "minimal".
+    const nameToggle = switches[1]!;
+    expect(nameToggle.getAttribute("aria-checked")).toBe("true");
     await act(async () => {
-      minimalRadio?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      nameToggle.click();
     });
     await flush();
-    expect(document.activeElement).toBe(alwaysRadio);
-    expect(updateSpy).toHaveBeenNthCalledWith(1, { cursorNameLabel: "always" });
+    expect(updateSpy).toHaveBeenNthCalledWith(1, { cursorNameLabel: "minimal" });
     await rerender();
-    expect(alwaysRadio?.tabIndex).toBe(0);
-    expect(minimalRadio?.tabIndex).toBe(-1);
-
-    await act(async () => {
-      alwaysRadio?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
-    });
-    await flush();
-    expect(document.activeElement).toBe(minimalRadio);
-    expect(updateSpy).toHaveBeenNthCalledWith(2, { cursorNameLabel: "minimal" });
+    expect(nameToggle.getAttribute("aria-checked")).toBe("false");
   });
 
   it("synchronizes local agentCursorSettings in real time on changes and rolls back on write error", async () => {

@@ -29,10 +29,28 @@ use super::types::{TokenCounts, UsageEvent, UsageProvider};
 const MAX_PROTO_DEPTH: usize = 16;
 /// Maximum protobuf fields accepted from a single message slice.
 const MAX_PROTO_FIELDS: usize = 8_192;
-/// Page size when scanning `gen_metadata` (rows can hold large context blobs).
-const GENERATION_PAGE_ROWS: i64 = 1;
+/// Page size when scanning `gen_metadata`. Rows can hold large context blobs, but each blob is
+/// decoded in place from SQLite's row buffer (never copied) and dropped before the next row, so a
+/// page costs one query, not one blob of memory per row.
+const GENERATION_PAGE_ROWS: i64 = 64;
 /// Page size when scanning `steps`.
 const STEP_PAGE_ROWS: i64 = 64;
+
+/// Fields `decode_row_metadata` reads from a `gen_metadata` root (the inner message).
+const GEN_ROOT_FIELDS: &[u32] = &[1];
+/// Fields it reads from a `gen_metadata` inner message: model id, usage, timestamp, retries
+/// and the two model names.
+const GEN_DATA_FIELDS: &[u32] = &[3, 4, 9, 17, 19, 21];
+/// Fields it reads from a `steps` row: timestamps, usage, model message and retries.
+const STEP_DATA_FIELDS: &[u32] = &[1, 8, 9, 24, 28];
+/// Fields it reads from a step's model message (field 24): model id and the two names.
+const STEP_MODEL_FIELDS: &[u32] = &[1, 8, 12];
+/// Fields of a `ModelUsageStats` message.
+const USAGE_FIELDS: &[u32] = &[1, 2, 3, 4, 5, 7, 9, 10, 11, 12];
+/// Fields of a timestamp message, and of a retry message (its usage is field 2).
+const PAIR_FIELDS: &[u32] = &[1, 2];
+/// Field 4 (the timestamp) of a `gen_metadata` field 9 message.
+const GEN_TIME_FIELDS: &[u32] = &[4];
 
 /// Offline fallback table mapping numeric Antigravity model enum IDs to canonical model slugs.
 pub fn lookup_antigravity_model_id(model_id: u64) -> Option<&'static str> {
@@ -266,7 +284,7 @@ impl DecodedModelUsage {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct DecodedRowMetadata {
     model: String,
     model_id: u64,
@@ -299,13 +317,33 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
 }
 
 fn decode_message_fields<'a>(buf: &'a [u8], depth: usize) -> Option<Vec<(u32, ProtoValue<'a>)>> {
+    decode_fields(buf, depth, None)
+}
+
+/// Decodes one message, validating every field exactly like [`decode_message_fields`] (the same
+/// depth, field-count and bounds limits decide `None`) but keeping only the `wanted` field
+/// numbers, in order. Skipped fields are stepped over without being collected.
+fn decode_wanted_fields<'a>(
+    buf: &'a [u8],
+    depth: usize,
+    wanted: &[u32],
+) -> Option<Vec<(u32, ProtoValue<'a>)>> {
+    decode_fields(buf, depth, Some(wanted))
+}
+
+fn decode_fields<'a>(
+    buf: &'a [u8],
+    depth: usize,
+    wanted: Option<&[u32]>,
+) -> Option<Vec<(u32, ProtoValue<'a>)>> {
     if depth > MAX_PROTO_DEPTH {
         return None;
     }
     let mut pos = 0usize;
     let mut out = Vec::new();
+    let mut seen = 0usize;
     while pos < buf.len() {
-        if out.len() >= MAX_PROTO_FIELDS {
+        if seen >= MAX_PROTO_FIELDS {
             return None;
         }
         let tag = read_varint(buf, &mut pos)?;
@@ -314,10 +352,14 @@ fn decode_message_fields<'a>(buf: &'a [u8], depth: usize) -> Option<Vec<(u32, Pr
         if field_num == 0 {
             return None;
         }
+        let keep = wanted.is_none_or(|wanted| wanted.contains(&field_num));
         match wire_type {
             0 => {
                 let val = read_varint(buf, &mut pos)?;
-                out.push((field_num, ProtoValue::Varint(val)));
+                seen += 1;
+                if keep {
+                    out.push((field_num, ProtoValue::Varint(val)));
+                }
             }
             1 => {
                 if pos.checked_add(8)? > buf.len() {
@@ -331,7 +373,10 @@ fn decode_message_fields<'a>(buf: &'a [u8], depth: usize) -> Option<Vec<(u32, Pr
                 if end > buf.len() {
                     return None;
                 }
-                out.push((field_num, ProtoValue::Bytes(&buf[pos..end])));
+                seen += 1;
+                if keep {
+                    out.push((field_num, ProtoValue::Bytes(&buf[pos..end])));
+                }
                 pos = end;
             }
             5 => {
@@ -356,7 +401,8 @@ fn first_varint(fields: &[(u32, ProtoValue<'_>)], key: u32) -> u64 {
         .unwrap_or(0)
 }
 
-fn first_bytes<'a>(fields: &'a [(u32, ProtoValue<'a>)], key: u32) -> Option<&'a [u8]> {
+/// The first length-delimited field `key`, borrowed from the decoded buffer (not from `fields`).
+fn first_bytes<'a>(fields: &[(u32, ProtoValue<'a>)], key: u32) -> Option<&'a [u8]> {
     fields.iter().find_map(|(num, val)| match val {
         ProtoValue::Bytes(b) if *num == key => Some(*b),
         _ => None,
@@ -370,7 +416,7 @@ fn first_string(fields: &[(u32, ProtoValue<'_>)], key: u32) -> Option<String> {
 }
 
 fn decode_timestamp(buf: &[u8], depth: usize) -> Option<DateTime<Utc>> {
-    let fields = decode_message_fields(buf, depth + 1)?;
+    let fields = decode_wanted_fields(buf, depth + 1, PAIR_FIELDS)?;
     let seconds = first_varint(&fields, 1) as i64;
     if seconds <= 0 {
         return None;
@@ -383,7 +429,7 @@ fn decode_timestamp(buf: &[u8], depth: usize) -> Option<DateTime<Utc>> {
 }
 
 fn decode_model_usage_stats(buf: &[u8], depth: usize) -> Option<DecodedModelUsage> {
-    let fields = decode_message_fields(buf, depth + 1)?;
+    let fields = decode_wanted_fields(buf, depth + 1, USAGE_FIELDS)?;
     let mut stats = DecodedModelUsage::default();
     for (num, val) in fields {
         match (num, val) {
@@ -444,20 +490,22 @@ fn pick_best_model_name(a: Option<String>, b: Option<String>) -> String {
 }
 
 fn decode_row_metadata(buf: &[u8], is_step: bool) -> Option<DecodedRowMetadata> {
-    let root = decode_message_fields(buf, 0)?;
     let data = if is_step {
-        root
+        decode_wanted_fields(buf, 0, STEP_DATA_FIELDS)?
     } else {
+        let root = decode_wanted_fields(buf, 0, GEN_ROOT_FIELDS)?;
         let inner = first_bytes(&root, 1)?;
-        decode_message_fields(inner, 1)?
+        decode_wanted_fields(inner, 1, GEN_DATA_FIELDS)?
     };
 
-    let model_fields = if is_step {
-        first_bytes(&data, 24)
-            .and_then(|b| decode_message_fields(b, 2))
-            .unwrap_or_default()
+    let step_model_fields;
+    let model_fields: &[(u32, ProtoValue<'_>)] = if is_step {
+        step_model_fields = first_bytes(&data, 24)
+            .and_then(|b| decode_wanted_fields(b, 2, STEP_MODEL_FIELDS))
+            .unwrap_or_default();
+        &step_model_fields
     } else {
-        data.clone()
+        &data
     };
 
     let primary_usage = first_bytes(&data, if is_step { 9 } else { 4 })
@@ -472,7 +520,7 @@ fn decode_row_metadata(buf: &[u8], is_step: bool) -> Option<DecodedRowMetadata> 
     for (num, val) in &data {
         if *num == retry_field_num
             && let ProtoValue::Bytes(retry_bytes) = val
-            && let Some(retry_fields) = decode_message_fields(retry_bytes, 2)
+            && let Some(retry_fields) = decode_wanted_fields(retry_bytes, 2, PAIR_FIELDS)
             && let Some(retry_usage_bytes) = first_bytes(&retry_fields, 2)
             && let Some(retry_usage) = decode_model_usage_stats(retry_usage_bytes, 3)
         {
@@ -482,18 +530,18 @@ fn decode_row_metadata(buf: &[u8], is_step: bool) -> Option<DecodedRowMetadata> 
 
     let (name_a, name_b) = if is_step {
         (
-            first_string(&model_fields, 12),
-            first_string(&model_fields, 8),
+            first_string(model_fields, 12),
+            first_string(model_fields, 8),
         )
     } else {
         (
-            first_string(&model_fields, 19),
-            first_string(&model_fields, 21),
+            first_string(model_fields, 19),
+            first_string(model_fields, 21),
         )
     };
     let model = pick_best_model_name(name_a, name_b);
 
-    let model_id_from_meta = first_varint(&model_fields, if is_step { 1 } else { 3 });
+    let model_id_from_meta = first_varint(model_fields, if is_step { 1 } else { 3 });
     let model_id = if model_id_from_meta > 0 {
         model_id_from_meta
     } else {
@@ -506,7 +554,7 @@ fn decode_row_metadata(buf: &[u8], is_step: bool) -> Option<DecodedRowMetadata> 
             .or_else(|| first_bytes(&data, 1).and_then(|b| decode_timestamp(b, 2)))
     } else {
         first_bytes(&data, 9)
-            .and_then(|b| decode_message_fields(b, 2))
+            .and_then(|b| decode_wanted_fields(b, 2, GEN_TIME_FIELDS))
             .and_then(|f9| first_bytes(&f9, 4).and_then(|b| decode_timestamp(b, 3)))
     };
 
@@ -620,6 +668,8 @@ fn read_metadata_table(
         .map_err(|e| format!("failed to prepare Antigravity query: {e}"))?;
 
     loop {
+        #[cfg(test)]
+        tests::note_page_query();
         let mut rows = stmt
             .query(rusqlite::params![after, page_rows])
             .map_err(|e| format!("failed to query Antigravity table: {e}"))?;
@@ -637,17 +687,13 @@ fn read_metadata_table(
                 Ok(v) => v,
                 Err(_) => continue,
             };
-            let blob_opt: Option<Vec<u8>> = match row.get(2) {
-                Ok(v) => v,
-                Err(_) => continue,
+            // Borrow the blob from SQLite's row buffer: only a BLOB carries metadata (NULL, text
+            // and numbers are skipped, as `Option<Vec<u8>>` did), and nothing is copied.
+            let blob = match row.get_ref(2) {
+                Ok(rusqlite::types::ValueRef::Blob(blob)) if !blob.is_empty() => blob,
+                _ => continue,
             };
-            let Some(blob) = blob_opt else {
-                continue;
-            };
-            if blob.is_empty() {
-                continue;
-            }
-            if let Some(decoded) = decode_row_metadata(&blob, is_step) {
+            if let Some(decoded) = decode_row_metadata(blob, is_step) {
                 entries.push((idx, decoded));
             }
         }
@@ -870,3 +916,7 @@ pub fn scan_antigravity_sqlite_db(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "antigravity_proto_tests.rs"]
+mod tests;

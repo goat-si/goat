@@ -16,6 +16,7 @@ fn task(id: &str, created_at_ms: i64) -> TaskRecord {
             dedupe: None,
             filters: None,
             allow_checks_without_pull_request: None,
+            capture_mode: None,
         },
         notification_policy: StoredNotificationPolicy::AllRuns,
         next_run_at_ms: None,
@@ -53,6 +54,7 @@ fn delivery(id: &str, task_id: &str) -> WebhookDeliveryRecord {
         firing_accepted: Some(false),
         missing_fields: Vec::new(),
         error: None,
+        request: None,
     }
 }
 
@@ -123,6 +125,7 @@ fn import_refuses_collision_and_gate_scripts_without_writing() {
         task: task("hook", 100),
         admissions: vec![],
         deliveries: vec![],
+        capture_armed_at_ms: None,
     };
     assert!(matches!(
         import_webhook_task(&dir, &snapshot),
@@ -143,6 +146,7 @@ fn import_refuses_collision_and_gate_scripts_without_writing() {
         task: gated,
         admissions: vec![],
         deliveries: vec![],
+        capture_armed_at_ms: None,
     };
     assert!(matches!(
         import_webhook_task(&dir, &snapshot),
@@ -160,6 +164,7 @@ fn rollback_deletes_only_the_imported_generation() {
         task: task("hook", 100),
         admissions: vec![],
         deliveries: vec![],
+        capture_armed_at_ms: None,
     };
     import_webhook_task(&dir, &snapshot).unwrap();
     rollback_imported_webhook_task(&dir, "hook", 999).unwrap();
@@ -167,4 +172,66 @@ fn rollback_deletes_only_the_imported_generation() {
     rollback_imported_webhook_task(&dir, "hook", 100).unwrap();
     rollback_imported_webhook_task(&dir, "hook", 100).unwrap();
     assert!(snapshot_webhook_task(&dir, "hook").unwrap().is_none());
+}
+
+/// W1-A state travels with the task: capture mode (in the schedule), the moment it was armed, and each delivery's
+/// stored request (redacted query and headers, body, rendered prompt); rollback removes the arm row too.
+#[test]
+fn capture_mode_and_stored_requests_survive_the_transfer() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_dir = temp.path().join("source");
+    let target_dir = temp.path().join("target");
+    let mut source = store(&source_dir);
+    let mut armed = task("hook", 100);
+    if let StoredSchedule::Webhook { capture_mode, .. } = &mut armed.schedule {
+        *capture_mode = Some(true);
+    }
+    source.insert_task(&armed).unwrap();
+    let armed_at = source.capture_armed_at("hook").unwrap();
+    assert!(armed_at.is_some());
+    let record = delivery("delivery-req", "hook");
+    source.intake_webhook(&record).unwrap();
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert("content-type".to_owned(), "application/json".to_owned());
+    let log = WebhookRequestLog {
+        query: "a=1".into(),
+        headers,
+        body: r#"{"k":"v"}"#.into(),
+        body_truncated: false,
+        rendered_prompt: Some("Handle a delivery".into()),
+    };
+    source.record_webhook_request("delivery-req", &log).unwrap();
+    source.finish_webhook("delivery-req", true, None).unwrap();
+
+    let snapshot = snapshot_webhook_task(&source_dir, "hook").unwrap().unwrap();
+    assert!(snapshot.task.schedule.capture_armed());
+    assert_eq!(snapshot.capture_armed_at_ms, armed_at);
+    assert_eq!(snapshot.deliveries[0].request.as_ref(), Some(&log));
+    let decoded: WebhookTaskSnapshot =
+        serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+    assert_eq!(decoded, snapshot);
+
+    let target = store(&target_dir);
+    import_webhook_task(&target_dir, &decoded).unwrap();
+    import_webhook_task(&target_dir, &decoded).expect("identical import is idempotent");
+    assert_eq!(target.capture_armed_at("hook").unwrap(), armed_at);
+    let imported = snapshot_webhook_task(&target_dir, "hook").unwrap().unwrap();
+    assert!(imported.task.schedule.capture_armed());
+    assert_eq!(imported.deliveries[0].request.as_ref(), Some(&log));
+    assert_eq!(
+        target
+            .get_delivery("hook", "delivery-req")
+            .unwrap()
+            .unwrap()
+            .request,
+        Some(log)
+    );
+
+    rollback_imported_webhook_task(&target_dir, "hook", 100).unwrap();
+    assert_eq!(target.capture_armed_at("hook").unwrap(), None);
+    assert!(
+        snapshot_webhook_task(&target_dir, "hook")
+            .unwrap()
+            .is_none()
+    );
 }

@@ -215,34 +215,25 @@ pub(super) fn inbox_frame(
 /// each queued frame shares it ([Outgoing::Inbox]): many subscriptions to a large inbox hold one
 /// copy of it, not one each.
 /// Projects open requests (`card.needs_you`) from reachable remote peers in `hub` into
-/// wire-clamped `DecisionItem`s with authoritative `machine` attribution (`B-F08`).
+/// wire-clamped `DecisionItem`s with authoritative `machine` attribution, using the
+/// hub's O(M + K) `inbox_snapshot()` index without cloning quiet cards across 100 peers.
 pub(super) fn remote_inbox_items_from_cards(
     hub: &RemoteCards,
 ) -> Vec<goat2_contracts::DecisionItem> {
-    let answer = hub.answer(None);
+    let machines = hub.inbox_snapshot();
     let mut out = Vec::new();
-    for machine_answer in answer.machines {
-        if !machine_answer.reachable {
-            continue;
-        }
-        let cards: Vec<&goat2_contracts::ThreadCard> = machine_answer
-            .changes
-            .iter()
-            .filter_map(|change| match change {
-                CardChange::Changed(card) => Some(card.as_ref()),
-                CardChange::Removed { .. } => None,
-            })
-            .collect();
-        let by_id: HashMap<&ThreadId, &goat2_contracts::ThreadCard> =
-            cards.iter().map(|card| (&card.id, *card)).collect();
-        let node_slug: String = machine_answer
+    for machine_inbox in machines {
+        let node_slug: String = machine_inbox
             .machine
             .node_id
             .chars()
             .map(|ch| if ch == ':' { '-' } else { ch })
             .take(64)
             .collect();
-        for card in cards {
+        for card in &machine_inbox.cards {
+            if card.fenced.is_some() {
+                continue;
+            }
             let Some(needs) = card.needs_you.as_ref() else {
                 continue;
             };
@@ -259,7 +250,7 @@ pub(super) fn remote_inbox_items_from_cards(
             let parent = card
                 .parent
                 .as_ref()
-                .and_then(|parent| by_id.get(&parent.thread_id).copied());
+                .and_then(|parent| machine_inbox.parents.get(&parent.thread_id));
             let at = card
                 .needs_you_at
                 .clone()
@@ -278,7 +269,7 @@ pub(super) fn remote_inbox_items_from_cards(
                     | goat2_contracts::RequestKind::Unknown(_)
             );
             let mut item = goat2_contracts::DecisionItem {
-                machine: Some((*machine_answer.machine).clone()),
+                machine: Some((*machine_inbox.machine).clone()),
                 kind: Some(needs.kind.clone()),
                 bot_id: card
                     .bot_id
@@ -372,9 +363,11 @@ pub(super) async fn inbox_with_remote(
     wires: Arc<InboxWires>,
 ) {
     let full = tx.unbounded();
-    // Subscribe to remote card events BEFORE reading the initial snapshot so no peer change is
-    // missed between initial merge and the select loop.
-    let mut remote_rx = remote_cards.as_ref().map(|hub| hub.subscribe());
+    // Watch remote inbox changes BEFORE reading the initial snapshot so no peer change is missed
+    // between initial merge and the select loop. Using a dedicated watch channel (instead of the
+    // full RemoteEvent broadcast) prevents lag drops under 100-machine bursts and avoids waking on
+    // non-inbox card churn.
+    let mut remote_rx = remote_cards.as_ref().map(|hub| hub.watch_inbox());
     let mut last: Option<crate::core::inbox_feed::InboxItems> = None;
     // The wire form of `last`, held (never read) so other subscriptions sending it share it
     // ([InboxWires]).
@@ -417,6 +410,9 @@ pub(super) async fn inbox_with_remote(
                 continue;
             }
         };
+        if let Some(remote) = remote_rx.as_mut() {
+            let _ = *remote.borrow_and_update();
+        }
         let items = merge_inbox_with_remote(&local_items, remote_cards.as_ref());
         if last
             .as_ref()
@@ -533,18 +529,9 @@ pub(super) async fn inbox_with_remote(
                             return;
                         }
                     }
-                    event = remote.recv() => {
-                        match event {
-                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                                // Coalesce any immediately queued remote card updates into one merge.
-                                while matches!(
-                                    remote.try_recv(),
-                                    Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_))
-                                ) {}
-                            }
-                            Err(broadcast::error::RecvError::Closed) => {
-                                remote_rx = None;
-                            }
+                    changed = remote.changed() => {
+                        if changed.is_err() {
+                            remote_rx = None;
                         }
                     }
                 }

@@ -7,10 +7,11 @@ import { useWebT } from "../i18n/index";
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
 import { BoardGlyph } from "../board/BoardGlyph.tsx";
 import { GalleryIcon } from "../media-gen/GalleryIcon.tsx";
-import type { SourceControlProviderKind } from "@goat2/contracts";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
+import { ProjectId, type SourceControlProviderKind } from "@goat2/contracts";
 import { pullRequestTabReference } from "./pullRequestTabReference";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import { useProjects, useServerConfigs, useThreadShells } from "~/state/entities";
+import { useProject, useServerConfig, useThreadShells } from "~/state/entities";
 import { visibleThreadPullRequests } from "../forge/visibleThreadPullRequests";
 import { isImeComposingEvent, type ImeKeyEventLike } from "../ui-state/ime.ts";
 import { threadPullRequestKeysEqual } from "@goat2/client-runtime/thread-pull-requests";
@@ -233,26 +234,25 @@ function PullRequestSurfaceIcon({
 }) {
   const resolvedEnvironmentId =
     (surface.environmentId as EnvironmentId | undefined) ?? environmentId;
-  const projects = useProjects();
-  const configs = useServerConfigs();
-  const capabilities =
-    resolvedEnvironmentId === null
-      ? undefined
-      : configs.get(resolvedEnvironmentId)?.environment.capabilities;
-  const threads = useThreadShells(capabilities?.threadPullRequests === true);
-  const project = projects.find(
-    (entry) => entry.environmentId === resolvedEnvironmentId && entry.id === surface.projectId,
+  const capabilities = useServerConfig(resolvedEnvironmentId, {
+    trackForgeLinking: false,
+  })?.environment.capabilities;
+  const threadPullRequestsEnabled = capabilities?.threadPullRequests === true;
+  const project = useProject(
+    threadPullRequestsEnabled && !surface.host && resolvedEnvironmentId !== null && surface.projectId
+      ? scopeProjectRef(resolvedEnvironmentId, ProjectId.make(surface.projectId))
+      : null,
   );
+  const threads = useThreadShells(threadPullRequestsEnabled);
   const identity = project?.repositoryIdentity;
   const host =
     surface.host ??
     (identity?.provider
       ? pullRequestHostOf(identity, identity.provider as SourceControlProviderKind)
       : null);
-  const linkedSnapshot =
-    capabilities?.threadPullRequests === true
-      ? (resolvePullRequestTabLink(threads, resolvedEnvironmentId, host, surface)?.snapshot ?? null)
-      : null;
+  const linkedSnapshot = threadPullRequestsEnabled
+    ? (resolvePullRequestTabLink(threads, resolvedEnvironmentId, host, surface)?.snapshot ?? null)
+    : null;
   const reference = pullRequestTabReference(surface);
   const sharedSummary = useSharedPullRequestSummary(resolvedEnvironmentId, reference, false);
   const status = linkedSnapshot ?? sharedSummary ?? seed ?? null;

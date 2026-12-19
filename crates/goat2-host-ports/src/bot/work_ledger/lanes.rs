@@ -256,6 +256,7 @@ impl WorkLedger {
             stall_alerted: false,
             stall_waited: false,
             silent_alerted: false,
+            waiting_until_ms: None,
             asks: BTreeMap::new(),
             asks_unread: false,
             waiting_usage_limit: false,

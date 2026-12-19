@@ -20,6 +20,8 @@ pub use page::{KeysetCursor, RemoteCardFilter, RemoteCardPage, RemoteCardRow, Re
 
 pub const MAX_TOMBSTONES_PER_MACHINE: i64 = 4096;
 const SCHEMA_VERSION: i64 = 1;
+/// How long a peer write waits for another connection's write lock.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
@@ -60,6 +62,8 @@ pub struct SavedRemoteCursor {
     pub last_synced_at_ms: i64,
     pub detached: bool,
     pub detached_at_ms: Option<i64>,
+    /// Cards evicted from SQLite by LRU/protected cap since the last full snapshot.
+    pub omitted_count: u64,
 }
 
 /// A cached machine and the source cursor stored with its cards.
@@ -78,16 +82,21 @@ pub struct ReplaceDiff {
 
 pub struct RemoteCardCache {
     conn: Connection,
+    writes: usize,
 }
 
 impl RemoteCardCache {
     /// Opens a dedicated cache file. A failed migration or unknown version leaves data intact.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let mut conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         // Check the schema before changing persistent journal mode, then repeat under the write lock.
         schema_version(&conn)?;
+        // Do not rewrite existing caches on startup: VACUUM can require unbounded time and disk.
+        // Existing NONE databases keep that mode until rebuilt; new files get incremental vacuum.
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        conn.pragma_update(None, "journal_size_limit", 33_554_432_i64)?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(CacheError::WalUnavailable);
@@ -99,7 +108,38 @@ impl RemoteCardCache {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         tx.commit()?;
-        Ok(Self { conn })
+        Ok(Self { conn, writes: 0 })
+    }
+
+    // Run on the caller's writer thread before a write, so failures cannot follow a commit. Best effort: a busy or
+    // failed pass never fails the peer change it runs before, it is retried on the next write.
+    fn maintain_periodically(&mut self) -> Result<()> {
+        self.writes += 1;
+        let interval = if cfg!(test) { 1 } else { 64 };
+        if self.writes >= interval {
+            self.writes = 0;
+            // incremental_vacuum frees one page per step: step it until it is done (at most 256 pages per pass).
+            let vacuumed = (|| -> rusqlite::Result<()> {
+                let mut stmt = self.conn.prepare("PRAGMA incremental_vacuum(256)")?;
+                let mut rows = stmt.query([])?;
+                while rows.next()?.is_some() {}
+                Ok(())
+            })();
+            // TRUNCATE without a busy handler: a reader holding WAL frames makes it report busy at once instead of
+            // stalling this peer write for the 5 s busy timeout.
+            self.conn.busy_timeout(Duration::ZERO)?;
+            let checkpoint = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    row.get::<_, i64>(0)
+                });
+            self.conn.busy_timeout(BUSY_TIMEOUT)?;
+            // A busy, interrupted or failed pass runs again on the next write.
+            if vacuumed.is_err() || !matches!(checkpoint, Ok(0)) {
+                self.writes = interval - 1;
+            }
+        }
+        Ok(())
     }
 
     pub fn load_machine_cursor(&self, node_id: &str) -> Result<Option<SavedRemoteCursor>> {
@@ -122,9 +162,10 @@ impl RemoteCardCache {
     pub fn list_machines(&self) -> Result<Vec<CachedMachine>> {
         let mut stmt = self.conn.prepare(
             "SELECT node_id, name, generation, remote_epoch, remote_seq, local_seq, \
-             last_synced_at_ms, detached, detached_at_ms FROM remote_machines ORDER BY node_id",
+             last_synced_at_ms, detached, detached_at_ms, counts_json FROM remote_machines ORDER BY node_id",
         )?;
         let rows = stmt.query_map([], |row| {
+            let counts_json: Option<String> = row.get(9)?;
             Ok(CachedMachine {
                 node_id: row.get(0)?,
                 name: row.get(1)?,
@@ -136,6 +177,7 @@ impl RemoteCardCache {
                     last_synced_at_ms: row.get(6)?,
                     detached: row.get(7)?,
                     detached_at_ms: row.get(8)?,
+                    omitted_count: parse_omitted_count(counts_json.as_deref()),
                 },
             })
         })?;
@@ -177,6 +219,59 @@ impl RemoteCardCache {
         cards: &[ThreadCard],
         removals: &[(ThreadId, u64)],
     ) -> Result<()> {
+        self.apply_delta_inner(
+            node_id,
+            generation,
+            remote_epoch,
+            remote_seq,
+            cards,
+            removals,
+            None,
+        )
+    }
+
+    /// Applies a peer delta, authenticated name and eviction atomically.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one peer change (node, generation, epoch, seq, cards, removals, name, eviction cap) commits as one unit"
+    )]
+    pub fn apply_peer_delta(
+        &mut self,
+        node_id: &str,
+        generation: &str,
+        remote_epoch: &str,
+        remote_seq: u64,
+        cards: &[ThreadCard],
+        removals: &[(ThreadId, u64)],
+        name: &str,
+        max_cards: usize,
+    ) -> Result<()> {
+        self.apply_delta_inner(
+            node_id,
+            generation,
+            remote_epoch,
+            remote_seq,
+            cards,
+            removals,
+            Some((name, max_cards)),
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one peer change (node, generation, epoch, seq, cards, removals, name, eviction cap) commits as one unit"
+    )]
+    fn apply_delta_inner(
+        &mut self,
+        node_id: &str,
+        generation: &str,
+        remote_epoch: &str,
+        remote_seq: u64,
+        cards: &[ThreadCard],
+        removals: &[(ThreadId, u64)],
+        peer: Option<(&str, usize)>,
+    ) -> Result<()> {
+        self.maintain_periodically()?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -218,6 +313,9 @@ impl RemoteCardCache {
         }
         prune_tombstones(&tx, node_id)?;
         bump_revision(&tx, node_id, changed)?;
+        if let Some((name, max_cards)) = peer {
+            finish_peer(&tx, node_id, name, max_cards)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -250,7 +348,7 @@ impl RemoteCardCache {
         remote_seq: u64,
         snapshot: &[ThreadCard],
     ) -> Result<ReplaceDiff> {
-        self.replace_snapshot(node_id, None, new_epoch, remote_seq, snapshot)
+        self.replace_snapshot(node_id, None, new_epoch, remote_seq, snapshot, None)
     }
 
     /// Installs a snapshot that also establishes the source generation.
@@ -262,9 +360,45 @@ impl RemoteCardCache {
         remote_seq: u64,
         snapshot: &[ThreadCard],
     ) -> Result<ReplaceDiff> {
-        self.replace_snapshot(node_id, Some(generation), new_epoch, remote_seq, snapshot)
+        self.replace_snapshot(
+            node_id,
+            Some(generation),
+            new_epoch,
+            remote_seq,
+            snapshot,
+            None,
+        )
     }
 
+    /// Installs a peer snapshot, authenticated name and eviction atomically.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one peer change (node, generation, epoch, seq, cards, removals, name, eviction cap) commits as one unit"
+    )]
+    pub fn replace_peer_snapshot(
+        &mut self,
+        node_id: &str,
+        generation: &str,
+        epoch: &str,
+        seq: u64,
+        cards: &[ThreadCard],
+        name: &str,
+        max_cards: usize,
+    ) -> Result<ReplaceDiff> {
+        self.replace_snapshot(
+            node_id,
+            Some(generation),
+            epoch,
+            seq,
+            cards,
+            Some((name, max_cards)),
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one peer change (node, generation, epoch, seq, cards, removals, name, eviction cap) commits as one unit"
+    )]
     fn replace_snapshot(
         &mut self,
         node_id: &str,
@@ -272,7 +406,9 @@ impl RemoteCardCache {
         new_epoch: &str,
         remote_seq: u64,
         snapshot: &[ThreadCard],
+        peer: Option<(&str, usize)>,
     ) -> Result<ReplaceDiff> {
+        self.maintain_periodically()?;
         let mut incoming = BTreeMap::new();
         for card in snapshot {
             if card.card_seq > remote_seq {
@@ -312,6 +448,10 @@ impl RemoteCardCache {
         }
         let at_ms = now_ms();
         save_cursor(&tx, node_id, generation, new_epoch, remote_seq, at_ms)?;
+        tx.execute(
+            "UPDATE remote_machines SET counts_json = NULL WHERE node_id = ?1",
+            [node_id],
+        )?;
         update_name(&tx, node_id, snapshot)?;
         if !same_stream {
             tx.execute(
@@ -355,6 +495,9 @@ impl RemoteCardCache {
             node_id,
             !diff.upserted.is_empty() || !diff.removed.is_empty(),
         )?;
+        if let Some((name, max_cards)) = peer {
+            finish_peer(&tx, node_id, name, max_cards)?;
+        }
         tx.commit()?;
         Ok(diff)
     }
@@ -376,26 +519,119 @@ impl RemoteCardCache {
         Ok(())
     }
 
-    /// Trims oldest idle/failed cards by updated time, preserving pinned and active cards.
-    /// The machine may remain above budget if all remaining cards are protected.
+    /// Maximum non-pinned protected cards retained above `max_cards` per machine before oldest
+    /// protected entries (active first, then inbox) are evicted to bound worst-case disk/memory use.
+    pub const MAX_PROTECTED_OVERFLOW: usize = 2_048;
+
+    /// Trims oldest quiet idle/failed cards by updated time down to `max_cards`, preserving pinned,
+    /// inbox (`needsYou`/`openAsks`/`openResends`), and active (`running`/`queued`/`activeRunId`)
+    /// cards up to `max_cards + MAX_PROTECTED_OVERFLOW`.
     pub fn evict_lru_cards(&mut self, node_id: &str, max_cards: usize) -> Result<usize> {
-        let max_cards = i64::try_from(max_cards)?;
+        self.evict_lru_cards_with_protected_cap(
+            node_id,
+            max_cards,
+            max_cards.saturating_add(Self::MAX_PROTECTED_OVERFLOW),
+        )
+    }
+
+    /// Like [`Self::evict_lru_cards`], with an explicit upper ceiling `max_protected` for non-pinned
+    /// protected cards (evicts quiet cards down to `max_cards`, then non-inbox active cards, then
+    /// oldest inbox cards only if non-pinned rows still exceed `max_protected`).
+    pub fn evict_lru_cards_with_protected_cap(
+        &mut self,
+        node_id: &str,
+        max_cards: usize,
+        max_protected: usize,
+    ) -> Result<usize> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let evicted = tx.execute(
-            "DELETE FROM remote_cards WHERE node_id = ?1 AND thread_id IN (
-                SELECT thread_id FROM remote_cards
-                WHERE node_id = ?1 AND pinned = 0 AND status IN ('idle', 'failed')
-                ORDER BY updated_at_ms ASC, thread_id DESC
-                LIMIT (SELECT max(0, count(*) - ?2) FROM remote_cards WHERE node_id = ?1)
-             )",
-            params![node_id, max_cards],
-        )?;
-        bump_revision(&tx, node_id, evicted != 0)?;
+        let evicted = evict_cards(&tx, node_id, max_cards, max_protected)?;
         tx.commit()?;
         Ok(evicted)
     }
+}
+
+fn finish_peer(conn: &Connection, node_id: &str, name: &str, max_cards: usize) -> Result<()> {
+    if conn.execute(
+        "UPDATE remote_machines SET name = ?2 WHERE node_id = ?1",
+        params![node_id, name],
+    )? == 0
+    {
+        return Err(CacheError::UnknownMachine);
+    }
+    evict_cards(
+        conn,
+        node_id,
+        max_cards,
+        max_cards.saturating_add(RemoteCardCache::MAX_PROTECTED_OVERFLOW),
+    )?;
+    Ok(())
+}
+
+fn evict_cards(
+    conn: &Connection,
+    node_id: &str,
+    max_cards: usize,
+    max_protected: usize,
+) -> Result<usize> {
+    let max_cards_i64 = i64::try_from(max_cards)?;
+    let max_protected_i64 = i64::try_from(max_protected.max(max_cards))?;
+    let mut evicted = conn.execute(
+        "DELETE FROM remote_cards WHERE node_id = ?1 AND thread_id IN (
+            SELECT thread_id FROM remote_cards
+            WHERE node_id = ?1 AND pinned = 0 AND status IN ('idle', 'failed')
+              AND json_extract(card_json, '$.needsYou') IS NULL
+              AND coalesce(json_extract(card_json, '$.openAsks'), 0) = 0
+              AND coalesce(json_extract(card_json, '$.openResends'), 0) = 0
+              AND json_extract(card_json, '$.activeRunId') IS NULL
+            ORDER BY updated_at_ms ASC, thread_id DESC
+            LIMIT (SELECT max(0, count(*) - ?2) FROM remote_cards WHERE node_id = ?1)
+         )",
+        params![node_id, max_cards_i64],
+    )?;
+    // Hard ceiling on non-pinned protected rows: evict non-inbox active cards first, then
+    // oldest inbox cards only if still above `max_protected`.
+    evicted += conn.execute(
+        "DELETE FROM remote_cards WHERE node_id = ?1 AND thread_id IN (
+            SELECT thread_id FROM remote_cards
+            WHERE node_id = ?1 AND pinned = 0
+            ORDER BY
+              CASE
+                WHEN status = 'needs_you'
+                  OR json_extract(card_json, '$.needsYou') IS NOT NULL
+                  OR coalesce(json_extract(card_json, '$.openAsks'), 0) > 0
+                  OR coalesce(json_extract(card_json, '$.openResends'), 0) > 0
+                THEN 2
+                WHEN status IN ('running', 'queued')
+                  OR json_extract(card_json, '$.activeRunId') IS NOT NULL
+                THEN 1
+                ELSE 0
+              END ASC,
+              updated_at_ms ASC,
+              thread_id DESC
+            LIMIT (SELECT max(0, count(*) - ?2) FROM remote_cards WHERE node_id = ?1 AND pinned = 0)
+         )",
+        params![node_id, max_protected_i64],
+    )?;
+    if evicted > 0 {
+        let prev: Option<String> = conn
+            .query_row(
+                "SELECT counts_json FROM remote_machines WHERE node_id = ?1",
+                [node_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let next_omitted = parse_omitted_count(prev.as_deref()).saturating_add(evicted as u64);
+        let encoded = format!("{{\"omitted\":{next_omitted}}}");
+        conn.execute(
+            "UPDATE remote_machines SET counts_json = ?2 WHERE node_id = ?1",
+            params![node_id, encoded],
+        )?;
+    }
+    bump_revision(conn, node_id, evicted != 0)?;
+    Ok(evicted)
 }
 
 fn schema_version(conn: &Connection) -> Result<i64> {
@@ -416,13 +652,24 @@ fn read_seq(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
     u64::try_from(seq).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, seq))
 }
 
+fn parse_omitted_count(counts_json: Option<&str>) -> u64 {
+    let Some(raw) = counts_json else {
+        return 0;
+    };
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.get("omitted").and_then(|n| n.as_u64()))
+        .unwrap_or(0)
+}
+
 fn load_cursor(conn: &Connection, node_id: &str) -> Result<Option<SavedRemoteCursor>> {
     Ok(conn
         .query_row(
             "SELECT generation, remote_epoch, remote_seq, local_seq, last_synced_at_ms,
-                detached, detached_at_ms FROM remote_machines WHERE node_id = ?1",
+                detached, detached_at_ms, counts_json FROM remote_machines WHERE node_id = ?1",
             [node_id],
             |row| {
+                let counts_json: Option<String> = row.get(7)?;
                 Ok(SavedRemoteCursor {
                     generation: row.get(0)?,
                     remote_epoch: row.get(1)?,
@@ -431,6 +678,7 @@ fn load_cursor(conn: &Connection, node_id: &str) -> Result<Option<SavedRemoteCur
                     last_synced_at_ms: row.get(4)?,
                     detached: row.get(5)?,
                     detached_at_ms: row.get(6)?,
+                    omitted_count: parse_omitted_count(counts_json.as_deref()),
                 })
             },
         )
@@ -627,3 +875,110 @@ fn ensure_snapshot_current(
 #[cfg(test)]
 #[path = "remote_card_cache/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod hygiene_tests {
+    use super::*;
+
+    #[test]
+    fn new_cache_enables_incremental_vacuum_and_limits_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = RemoteCardCache::open(dir.path().join("cache.sqlite")).unwrap();
+        let vacuum: i64 = cache
+            .conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        let limit: i64 = cache
+            .conn
+            .pragma_query_value(None, "journal_size_limit", |r| r.get(0))
+            .unwrap();
+        assert_eq!(vacuum, 2);
+        assert_eq!(limit, 33_554_432);
+    }
+
+    #[test]
+    fn maintenance_reclaims_pages_and_truncates_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.sqlite");
+        let mut cache = RemoteCardCache::open(&path).unwrap();
+        cache.conn.execute_batch("CREATE TABLE waste(data BLOB); INSERT INTO waste SELECT zeroblob(1000000); DELETE FROM waste;").unwrap();
+        let before: i64 = cache
+            .conn
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert!(before > 0);
+        assert!(
+            std::fs::metadata(path.with_extension("sqlite-wal"))
+                .unwrap()
+                .len()
+                > 32768
+        );
+        assert!(
+            before <= 256,
+            "one maintenance pass frees up to 256 pages: {before}"
+        );
+        // One write runs one maintenance pass (every write in tests): it frees every free page, not one per pass.
+        cache
+            .apply_delta("node", "gen", "epoch", 0, &[], &[])
+            .unwrap();
+        let after: i64 = cache
+            .conn
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert_eq!(after, 0, "freelist {before} -> {after}");
+        assert!(
+            std::fs::metadata(path.with_extension("sqlite-wal"))
+                .unwrap()
+                .len()
+                <= 32768
+        );
+    }
+
+    #[test]
+    fn a_pinned_reader_never_stalls_peer_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.sqlite");
+        let mut cache = RemoteCardCache::open(&path).unwrap();
+        cache
+            .apply_delta("node", "gen", "epoch", 0, &[], &[])
+            .unwrap();
+        // Another connection (a reader in this process or another) holds a read transaction open.
+        let pin = Connection::open(&path).unwrap();
+        pin.execute_batch("BEGIN").unwrap();
+        let _: i64 = pin
+            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
+            .unwrap();
+        for seq in 1..4 {
+            let started = std::time::Instant::now();
+            cache
+                .apply_delta("node", "gen", "epoch", seq, &[], &[])
+                .unwrap();
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "delta {seq} waited {:?} for the pinned reader",
+                started.elapsed()
+            );
+        }
+        pin.execute_batch("COMMIT").unwrap();
+    }
+
+    #[test]
+    fn peer_change_rolls_back_when_eviction_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = RemoteCardCache::open(dir.path().join("cache.sqlite")).unwrap();
+        cache
+            .apply_delta("node", "gen", "epoch", 1, &[], &[])
+            .unwrap();
+        cache.conn.execute_batch("CREATE TRIGGER reject_eviction BEFORE DELETE ON remote_cards BEGIN SELECT RAISE(ABORT, 'eviction failed'); END; INSERT INTO remote_cards(node_id, thread_id, status, updated_at_ms, card_seq, pinned, card_json) VALUES ('node', 'card', 'idle', 0, 1, 0, '{}');").unwrap();
+        let result = cache.apply_peer_delta("node", "gen", "epoch", 2, &[], &[], "new", 0);
+        assert!(result.is_err());
+        assert_eq!(
+            cache
+                .load_machine_cursor("node")
+                .unwrap()
+                .unwrap()
+                .remote_seq,
+            1
+        );
+    }
+}

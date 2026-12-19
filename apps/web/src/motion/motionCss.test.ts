@@ -44,6 +44,29 @@ describe("motion.css compositor & reduced-motion invariants", () => {
     expect(css).toContain('html[data-motion-rest="true"] [class*="animate-status-pulse"]');
     expect(css).toContain('html[data-reduced-motion="true"] [class*="animate-status-pulse"]');
   });
+
+  it("pauses infinite Tailwind and ambient animations under data-motion-rest for 0% idle GPU", () => {
+    const css = readFileSync(cssPath, "utf8");
+    const restStart = css.indexOf('html[data-motion-rest="true"]');
+    const restEnd = css.indexOf("}", restStart);
+    const restBlock = css.slice(restStart, restEnd + 1);
+    for (const token of [
+      ".animate-pulse",
+      ".animate-spin",
+      ".animate-ping",
+      ".animate-skeleton",
+      ".animate-status-ping",
+      '[class*="animate-pulse"]',
+      '[class*="animate-spin"]',
+      '[class*="animate-ping"]',
+      '[class*="animate-skeleton"]',
+      '[class*="animate-status-ping"]',
+    ]) {
+      expect(restBlock).toContain(token);
+    }
+    expect(restBlock).toContain("animation-play-state: paused !important;");
+    expect(restBlock).toContain("will-change: auto !important;");
+  });
 });
 
 describe("microMotion.css view, hover card and placeholder invariants", () => {

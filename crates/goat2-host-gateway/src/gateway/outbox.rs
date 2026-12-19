@@ -132,7 +132,8 @@ impl GatewayStore {
         Ok(())
     }
 
-    /// Atomically claim replay keys and persist the delivery. Duplicate claims return false.
+    /// Atomically claim replay keys and persist the delivery. Duplicate claims return false. Every key gets the
+    /// same expiry; this goes through the one guarded enqueue path (transfer fence, outbox caps).
     pub fn enqueue_webhook(
         &self,
         delivery: &PendingWebhook,
@@ -140,71 +141,7 @@ impl GatewayStore {
         expires_at_ms: u64,
         now_ms: u64,
     ) -> Result<bool, GatewayStoreError> {
-        let now = i64::try_from(now_ms)
-            .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
-        let expires = i64::try_from(expires_at_ms)
-            .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
-        let received = i64::try_from(delivery.received_at_ms)
-            .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
-        let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| GatewayStoreError::Sqlite)?;
-        let fenced: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM webhook_transfer_fences WHERE webhook_id = ?1)",
-                params![delivery.webhook_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| GatewayStoreError::Sqlite)?;
-        if fenced {
-            return Err(GatewayStoreError::TransferFenced);
-        }
-        tx.execute(
-            "DELETE FROM webhook_replay_nonces WHERE webhook_id = ?1 AND expires_at_ms <= ?2",
-            params![delivery.webhook_id, now],
-        )
-        .map_err(|_| GatewayStoreError::Sqlite)?;
-        for key in keys {
-            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM webhook_replay_nonces WHERE webhook_id = ?1 AND replay_key = ?2)", params![delivery.webhook_id, key], |r| r.get(0)).map_err(|_| GatewayStoreError::Sqlite)?;
-            if exists {
-                return Ok(false);
-            }
-        }
-        let (count, bytes): (i64, i64) = tx
-            .query_row(
-                "SELECT count(*), coalesce(sum(length(body) + length(headers_json) + length(request_path) + length(request_query)), 0) FROM webhook_outbox",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(|_| GatewayStoreError::Sqlite)?;
-        let headers_json = serde_json::to_string(&delivery.headers)
-            .map_err(|_| GatewayStoreError::CorruptData("invalid headers"))?;
-        let incoming = i64::try_from(
-            delivery
-                .body
-                .len()
-                .saturating_add(headers_json.len())
-                .saturating_add(delivery.path.len())
-                .saturating_add(delivery.query.len()),
-        )
-        .map_err(|_| GatewayStoreError::CorruptData("webhook body size overflow"))?;
-        if count >= MAX_PENDING_WEBHOOKS
-            || bytes.saturating_add(incoming) > MAX_PENDING_WEBHOOK_BYTES
-        {
-            return Err(GatewayStoreError::OutboxFull);
-        }
-        let inserted = tx.execute("INSERT OR IGNORE INTO webhook_outbox (delivery_id, webhook_id, body, received_at_ms, headers_json, request_path, request_query) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![delivery.delivery_id, delivery.webhook_id, delivery.body, received, headers_json, delivery.path, delivery.query]).map_err(|_| GatewayStoreError::Sqlite)?;
-        if inserted == 0 {
-            return Ok(false);
-        }
-        for key in keys {
-            tx.execute("INSERT INTO webhook_replay_nonces (webhook_id, replay_key, expires_at_ms) VALUES (?1, ?2, ?3)", params![delivery.webhook_id, key, expires]).map_err(|_| GatewayStoreError::Sqlite)?;
-        }
-        tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
-        self.maybe_maintain_locked(&conn);
-        drop(conn);
-        tighten_sqlite_files_best_effort(&self.path);
-        Ok(true)
+        let keys: Vec<(String, u64)> = keys.iter().map(|k| (k.clone(), expires_at_ms)).collect();
+        self.enqueue_webhook_with_replay_expirations(delivery, &keys, now_ms)
     }
 }

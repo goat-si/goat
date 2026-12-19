@@ -18,6 +18,11 @@ const SETTINGS_SEARCH_TERMS = {
     "relay",
   ],
   SettingsEnvironments: [
+    "paired hosts",
+    "direct host",
+    "hosts",
+    "devices",
+    "fleet",
     "machines",
     "default machine",
     "environments",
@@ -155,6 +160,7 @@ const termsById: ReadonlyMap<string, readonly string[]> = new Map(
 export interface SettingsSearchRow {
   readonly id: string;
   readonly label: string;
+  readonly searchTerms?: readonly string[];
 }
 
 export interface SettingsSearchSection<Row extends SettingsSearchRow> {
@@ -181,6 +187,7 @@ export function filterSettingsSections<
             normalizedQuery,
             [
               row.label,
+              ...(row.searchTerms ?? []),
               ...(section ? [section] : []),
               ...(termsById.get(row.id) ?? []),
               ...(row.id === "SettingsHubNodes" && isGoatConnectEnabled()

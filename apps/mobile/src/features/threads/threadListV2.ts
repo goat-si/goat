@@ -58,6 +58,7 @@ import {
   threadListV2PriorityRank,
   threadListV2Settled,
   threadListV2Snoozed,
+  THREAD_LIST_V2_LAUNCH_PAGE,
   type LaunchSubagentRow,
   type ThreadListV2LaunchGroupState,
   type ThreadListV2LaunchMarker,
@@ -260,7 +261,12 @@ function sortThreadsForListV2<
     readonly activeOrderKey?: string | null | undefined;
     readonly environmentId?: string | undefined;
   },
->(threads: readonly T[]): T[] {
+>(threads: readonly T[], preserveRustCardOrder = false): T[] {
+  // Preserve manual `activeOrderKey` ordering whenever any active thread carries one; only skip
+  // the O(N log N) JS sort for chronological pages already ordered by Rust `query_cards`.
+  if (preserveRustCardOrder && threads.every((thread) => thread.activeOrderKey == null)) {
+    return [...threads];
+  }
   return sortActiveThreadsByOrderKey(threads);
 }
 
@@ -414,11 +420,15 @@ export function buildThreadListV2Items(input: {
   readonly launchOwners?: ReadonlyArray<LaunchSubagentRow>;
   /** Expansion of launch groups; groups stay collapsed without it. */
   readonly launchGroups?: ThreadListV2LaunchGroupState;
+  /** Per launcher row key, the quiet launched threads the host counted but has not sent. */
+  readonly launchUnsent?: ReadonlyMap<string, number>;
   /** Rows every reorder path leaves out (threadListV2ReorderExcludedKeys). */
   readonly reorderExcludedKeys?: ReadonlySet<string>;
   /** Rows Priority showed last, kept there once read until Clear read releases them. */
   readonly priorityHolds?: ThreadPriorityHolds;
   readonly priorityReleases?: ReadonlySet<string>;
+  /** True when `threads` are already paged and sorted by Rust `query_cards` (skips O(N log N) JS re-sort). */
+  readonly preserveRustCardOrder?: boolean;
 }): ThreadListV2Layout {
   const now = input.now;
   const lifecycle = {
@@ -603,7 +613,11 @@ export function buildThreadListV2Items(input: {
 
   const orderedActive = workingShelfEnabled
     ? sortInboxThreadsByReturn(active, input.inboxReturnAt)
-    : applyPendingThreadOrder(sortThreadsForListV2(active), "active", pending);
+    : applyPendingThreadOrder(
+        sortThreadsForListV2(active, input.preserveRustCardOrder === true),
+        "active",
+        pending,
+      );
   const orderedWorking = sortWorkingThreadsBySend(working);
   const orderedSnoozed = [...snoozed].sort(
     (left, right) =>
@@ -690,7 +704,8 @@ export function buildThreadListV2Items(input: {
       appendWithLaunchChildren(items, launchMarkers, entry, {
         fold,
         isExpanded,
-        showAll: (parentKey) => groups?.showAll.has(parentKey) === true,
+        limit: (parentKey) => groups?.limits?.get(parentKey) ?? THREAD_LIST_V2_LAUNCH_PAGE,
+        unsent: (parentKey) => input.launchUnsent?.get(parentKey) ?? 0,
         routeKeys: new Set(
           selectedThreadKey === null ? [] : [selectedThreadKey, ...routeAncestorKeys],
         ),

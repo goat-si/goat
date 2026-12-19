@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::timing::StoredTiming;
 use super::{
     LastRunRecord, LastRunStatus, SCHEDULED_TASKS_DB_FILE, ScheduleError, StoredNotificationPolicy,
-    StoredSchedule, TaskRecord, WebhookDeliveryRecord,
+    StoredSchedule, TaskRecord, WebhookDeliveryRecord, WebhookRequestLog,
 };
 
 /// Maximum task histories carried by one portable webhook.
@@ -33,6 +33,10 @@ const SELECT_TASK_COLUMNS: &str = "
     webhook_signature_secret_ref, creator_model_selection_json, creator_runtime_mode, creator_cwd,
     created_at_ms, updated_at_ms, timing_json, gate_script, gate_timeout_ms
 ";
+/// Every column of a `webhook_deliveries` row, the stored request (inspection, capture, replay) included.
+const SELECT_DELIVERY_COLUMNS: &str = "id, task_id, received_at_ms, method, content_type, body_bytes, outcome, \
+     signature_verified, pending_window, firing_accepted, missing_fields_json, error, request_query, \
+     request_headers_json, request_body, request_body_truncated, rendered_prompt";
 
 /// One row of `webhook_admissions`. Delivery bodies are never part of this record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +58,9 @@ pub struct WebhookTaskSnapshot {
     pub admissions: Vec<WebhookAdmissionTransfer>,
     #[serde(with = "delivery_vec_wire")]
     pub deliveries: Vec<WebhookDeliveryRecord>,
+    /// When capture mode was armed (`webhook_capture_arms`): only requests received from then on are captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_armed_at_ms: Option<i64>,
 }
 
 impl WebhookTaskSnapshot {
@@ -152,11 +159,10 @@ pub fn snapshot_webhook_task(
     };
     let deliveries = {
         let mut stmt = tx
-            .prepare(
-                "SELECT id, task_id, received_at_ms, method, content_type, body_bytes, outcome, \
-                 signature_verified, pending_window, firing_accepted, missing_fields_json, error \
-                 FROM webhook_deliveries WHERE task_id = ?1 ORDER BY received_at_ms, id",
-            )
+            .prepare(&format!(
+                "SELECT {SELECT_DELIVERY_COLUMNS} \
+                 FROM webhook_deliveries WHERE task_id = ?1 ORDER BY received_at_ms, id"
+            ))
             .map_err(db_err)?;
         let rows = stmt
             .query_map(params![task_id], |row| Ok(row_to_delivery(row)))
@@ -167,11 +173,20 @@ pub fn snapshot_webhook_task(
         }
         out
     };
+    let capture_armed_at_ms: Option<i64> = tx
+        .query_row(
+            "SELECT armed_at_ms FROM webhook_capture_arms WHERE task_id = ?1",
+            params![task_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
     tx.commit().map_err(db_err)?;
     let snapshot = WebhookTaskSnapshot {
         task,
         admissions,
         deliveries,
+        capture_armed_at_ms,
     };
     snapshot.validate()?;
     Ok(Some(snapshot))
@@ -257,6 +272,14 @@ pub fn import_webhook_task(
             .map_err(db_err)?;
         }
     }
+    // Capture mode's arm time travels with the task, so capture keeps ignoring requests from before it.
+    if let Some(armed_at_ms) = snapshot.capture_armed_at_ms {
+        tx.execute(
+            "INSERT OR REPLACE INTO webhook_capture_arms (task_id, armed_at_ms) VALUES (?1, ?2)",
+            params![snapshot.task.id, armed_at_ms],
+        )
+        .map_err(db_err)?;
+    }
     tx.commit().map_err(db_err)
 }
 
@@ -322,6 +345,12 @@ fn delete_task_generation(
     )
     .map_err(db_err)?;
     tx.execute(
+        "DELETE FROM webhook_capture_arms WHERE task_id = ?1 AND EXISTS \
+         (SELECT 1 FROM scheduled_tasks WHERE id = ?1 AND created_at_ms = ?2)",
+        params![task_id, created_at_ms],
+    )
+    .map_err(db_err)?;
+    tx.execute(
         "DELETE FROM scheduled_tasks WHERE id = ?1 AND created_at_ms = ?2",
         params![task_id, created_at_ms],
     )
@@ -345,9 +374,7 @@ fn read_delivery(
     id: &str,
 ) -> Result<Option<WebhookDeliveryRecord>, ScheduleError> {
     conn.query_row(
-        "SELECT id, task_id, received_at_ms, method, content_type, body_bytes, outcome, \
-         signature_verified, pending_window, firing_accepted, missing_fields_json, error \
-         FROM webhook_deliveries WHERE id = ?1",
+        &format!("SELECT {SELECT_DELIVERY_COLUMNS} FROM webhook_deliveries WHERE id = ?1"),
         params![id],
         |row| Ok(row_to_delivery(row)),
     )
@@ -420,10 +447,16 @@ fn insert_task(tx: &Transaction<'_>, task: &TaskRecord) -> Result<(), ScheduleEr
 }
 
 fn insert_delivery(tx: &Transaction<'_>, row: &WebhookDeliveryRecord) -> Result<(), ScheduleError> {
+    let request = row.request.as_ref();
+    let request_headers = request
+        .map(|r| serde_json::to_string(&r.headers))
+        .transpose()
+        .map_err(de_err)?;
     tx.execute(
         "INSERT INTO webhook_deliveries (id, task_id, received_at_ms, method, content_type, body_bytes, \
-         outcome, signature_verified, pending_window, firing_accepted, missing_fields_json, error) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         outcome, signature_verified, pending_window, firing_accepted, missing_fields_json, error, \
+         request_query, request_headers_json, request_body, request_body_truncated, rendered_prompt) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             row.id,
             row.task_id,
@@ -437,6 +470,11 @@ fn insert_delivery(tx: &Transaction<'_>, row: &WebhookDeliveryRecord) -> Result<
             row.firing_accepted.map(i64::from),
             serde_json::to_string(&row.missing_fields).map_err(de_err)?,
             row.error,
+            request.map(|r| r.query.clone()),
+            request_headers,
+            request.map(|r| r.body.clone()),
+            request.map(|r| i64::from(r.body_truncated)),
+            request.and_then(|r| r.rendered_prompt.clone()),
         ],
     )
     .map_err(db_err)?;
@@ -504,6 +542,27 @@ fn row_to_task(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
 fn row_to_delivery(row: &Row<'_>) -> Result<WebhookDeliveryRecord, ScheduleError> {
     let missing_json: String = row.get(10).map_err(db_err)?;
     let body_bytes: i64 = row.get(5).map_err(db_err)?;
+    // The stored request, read as `ScheduleStore::get_delivery` reads it: present when a body was stored.
+    let request_body: Option<String> = row.get(14).map_err(db_err)?;
+    let request = match request_body {
+        None => None,
+        Some(body) => {
+            let headers: Option<String> = row.get(13).map_err(db_err)?;
+            let truncated: Option<i64> = row.get(15).map_err(db_err)?;
+            Some(WebhookRequestLog {
+                query: row
+                    .get::<_, Option<String>>(12)
+                    .map_err(db_err)?
+                    .unwrap_or_default(),
+                headers: headers
+                    .and_then(|h| serde_json::from_str(&h).ok())
+                    .unwrap_or_default(),
+                body,
+                body_truncated: truncated.is_some_and(|t| t != 0),
+                rendered_prompt: row.get(16).map_err(db_err)?,
+            })
+        }
+    };
     Ok(WebhookDeliveryRecord {
         id: row.get(0).map_err(db_err)?,
         task_id: row.get(1).map_err(db_err)?,
@@ -524,6 +583,7 @@ fn row_to_delivery(row: &Row<'_>) -> Result<WebhookDeliveryRecord, ScheduleError
             .map(|v| v != 0),
         missing_fields: serde_json::from_str(&missing_json).map_err(de_err)?,
         error: row.get(11).map_err(db_err)?,
+        request,
     })
 }
 
@@ -653,6 +713,20 @@ struct DeliveryWire {
     firing_accepted: Option<bool>,
     missing_fields: Vec<String>,
     error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<RequestLogWire>,
+}
+
+/// A delivery's stored request on the wire (headers were already redacted when it was stored).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RequestLogWire {
+    query: String,
+    headers: std::collections::BTreeMap<String, String>,
+    body: String,
+    body_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rendered_prompt: Option<String>,
 }
 
 impl From<&WebhookDeliveryRecord> for DeliveryWire {
@@ -670,6 +744,13 @@ impl From<&WebhookDeliveryRecord> for DeliveryWire {
             firing_accepted: row.firing_accepted,
             missing_fields: row.missing_fields.clone(),
             error: row.error.clone(),
+            request: row.request.as_ref().map(|r| RequestLogWire {
+                query: r.query.clone(),
+                headers: r.headers.clone(),
+                body: r.body.clone(),
+                body_truncated: r.body_truncated,
+                rendered_prompt: r.rendered_prompt.clone(),
+            }),
         }
     }
 }
@@ -689,6 +770,13 @@ impl From<DeliveryWire> for WebhookDeliveryRecord {
             firing_accepted: row.firing_accepted,
             missing_fields: row.missing_fields,
             error: row.error,
+            request: row.request.map(|r| WebhookRequestLog {
+                query: r.query,
+                headers: r.headers,
+                body: r.body,
+                body_truncated: r.body_truncated,
+                rendered_prompt: r.rendered_prompt,
+            }),
         }
     }
 }

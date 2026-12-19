@@ -20,6 +20,14 @@ extern "C" {
 int64_t goat_highlights_tokenize(const uint8_t* source, size_t length, uint8_t language,
                                const uint32_t** records);
 
+/**
+ * Releases the cached wasm2c lexer instance and its linear memory; the next
+ * `goat_highlights_tokenize` call re-instantiates it lazily.
+ *
+ * Not thread-safe: callers serialize access.
+ */
+void goat_highlights_trim_memory(void);
+
 #ifdef __cplusplus
 }
 #endif

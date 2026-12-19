@@ -9,6 +9,7 @@ use goat2_contracts::{
     ProactiveDraftApprovalChallenge, ProactiveDraftPlatform, ProactiveDraftStatus,
     ProactiveProvenance, ProactiveSourceKind, ProactiveTriggerKind, ProactiveUrgencyTier,
 };
+use goat2_thread_store::sqlite_space;
 use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -17,6 +18,9 @@ mod ledger;
 
 const SCHEMA_VERSION: i32 = 1;
 const MAX_AUDIT_ROWS: i64 = 200;
+/// An older `auto_vacuum = NONE` file up to this size converts with one VACUUM when the store
+/// is maintained ([ProactiveStore::maintain_storage]; the file normally holds a few hundred KiB).
+const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const APPROVAL_NONCE_TTL_MS: i64 = 15 * 60 * 1000;
 
 /// Persisted incremental watermark for one harvest source.
@@ -108,6 +112,21 @@ impl ProactiveStore {
         Ok(store)
     }
 
+    /// One-time storage upkeep, run on a blocking worker when the background loop starts (never on
+    /// the per-action open): an older `auto_vacuum = NONE` file converts with one VACUUM, then
+    /// freed pages above the budget go back to the file system and the WAL is truncated when idle.
+    pub fn maintain_storage(&self) -> Result<(), String> {
+        let conn = self.connect()?;
+        match sqlite_space::convert_to_incremental(&conn, AUTO_VACUUM_CONVERSION_MAX_BYTES) {
+            Ok(true) => tracing::info!("proactive store converted to incremental auto_vacuum"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e, "proactive store auto_vacuum conversion skipped"),
+        }
+        sqlite_space::maintain(&conn)
+            .map(|_| ())
+            .map_err(|e| format!("proactive store space reclaim failed: {e}"))
+    }
+
     fn connect(&self) -> Result<Connection, String> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
@@ -115,12 +134,19 @@ impl ProactiveStore {
         }
         let conn = Connection::open(&self.path)
             .map_err(|e| format!("open proactive-activity.sqlite failed: {e}"))?;
+        // Before WAL writes the first page, or SQLite keeps auto_vacuum = NONE.
+        sqlite_space::prefer_incremental(&conn)
+            .map_err(|e| format!("set auto_vacuum failed: {e}"))?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| format!("set WAL failed: {e}"))?;
+        conn.pragma_update(
+            None,
+            "journal_size_limit",
+            sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
+        )
+        .map_err(|e| format!("set journal_size_limit failed: {e}"))?;
         conn.pragma_update(None, "synchronous", "FULL")
             .map_err(|e| format!("set synchronous=FULL failed: {e}"))?;
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")
-            .map_err(|e| format!("set auto_vacuum failed: {e}"))?;
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|e| format!("set foreign_keys failed: {e}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
@@ -599,6 +625,8 @@ impl ProactiveStore {
             params![MAX_AUDIT_ROWS],
         )
         .ok();
+        // The pruned rows' pages go back to the file system once above the free budget.
+        let _ = sqlite_space::reclaim_after_commit(&conn);
         Ok(())
     }
 

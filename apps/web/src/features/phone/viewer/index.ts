@@ -6,7 +6,7 @@ export { resolveDeviceModelId, type DeviceAccessorySource, type DeviceModelSourc
 export { createPhoneInteraction, phoneWheelNavigation } from "./phoneInteraction.ts";
 export { captureDeviceScreenshot, DeviceScreenshotError } from "./screenshot.ts";
 export { resolveDeviceShape, type DeviceShapeProfile } from "./shapeProfile.ts";
-export type { PhoneViewer } from "./phoneViewer.ts";
+export type { PhoneViewer, ProjectedScreenRect } from "./phoneViewer.ts";
 export type { DuoViewer } from "./duoViewer.ts";
 
 export const loadPhoneViewer = () => import("./phoneViewer.ts");

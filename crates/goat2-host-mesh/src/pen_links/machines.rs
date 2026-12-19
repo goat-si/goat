@@ -410,6 +410,8 @@ impl PenLinks {
                                 last_seen_at: None,
                                 last_status: None,
                                 last_status_at: None,
+                                last_status_hash: None,
+                                quiet_polls: 0,
                                 version_mismatch: false,
                                 host_unreachable: false,
                                 rpc_failures: 0,
@@ -632,6 +634,10 @@ impl PenLinks {
                 return Ok(());
             }
             interests.set_interest(conn_id, device_id, level.clone());
+        }
+        if matches!(level, MachineInterest::Focus) {
+            self.focus_tx
+                .send_modify(|tick| *tick = tick.wrapping_add(1));
         }
         if matches!(level, MachineInterest::Focus | MachineInterest::Visible) {
             self.touch_member_activity(&pen_node_id);

@@ -1,8 +1,7 @@
-import { StackActions, useNavigation } from "@react-navigation/native";
+import { useNavigation } from "@react-navigation/native";
 import { type NativeStackNavigationProp } from "@react-navigation/native-stack";
-import { createContext, use, useEffect, useState } from "react";
-import { Platform, ScrollView, View, useWindowDimensions } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { createContext, use, useEffect } from "react";
+import { Platform, ScrollView, View } from "react-native";
 
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
@@ -19,6 +18,7 @@ import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-
 import { persistenceCatalogReady, persistenceToggle } from "./threadPersistence";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import { ThreadSettingsCatalogScreen } from "./ThreadSettingsCatalog";
+import { ThreadSettingsStages } from "./ThreadSettingsStages";
 import { ThreadSettingsTraits } from "./ThreadSettingsTraits";
 import {
   ThreadSettingsSessionProvider,
@@ -33,7 +33,6 @@ export {
   useExistingThreadSettingsRouteSession,
 } from "./existing-thread-settings-route";
 export type { ExistingThreadSettingsRouteSession } from "./existing-thread-settings-route";
-import { popoverSheetHeight } from "./thread-settings-sheet-state";
 
 const THREAD_SETTINGS_HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(
   Platform.OS,
@@ -42,48 +41,11 @@ const THREAD_SETTINGS_HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects
 
 type RootNavigation = NativeStackNavigationProp<Record<string, object | undefined>>;
 
-// The last measured popover height, so a reopened sheet starts at its size instead of resizing.
-let lastPopoverHeight = 320;
-
-/**
- * The composer's reasoning popover; its "fitToContents" sheet sizes to this content.
- * On iOS the flex:1 layers between the sheet's content-sized wrapper and this content (Screens'
- * SafeAreaView on iOS 26+, the card stack and column views) collapse to zero, so the sheet would
- * measure nothing. The popover measures its content and sets the wrapper's height via `contentStyle`.
- */
-function ThreadSettingsPopover(
-  props: ThreadSettingsSessionProps & { readonly onOpenModelPicker: () => void },
-) {
-  const insets = useSafeAreaInsets();
-  const { height } = useWindowDimensions();
-  const [contentHeight, setContentHeight] = useState(lastPopoverHeight);
-  const sheetHeight = popoverSheetHeight({
-    contentHeight,
-    windowHeight: height,
-    isPad: Platform.OS === "ios" && Platform.isPad,
-  });
+/** The composer's reasoning popover: both stages share one session and one sheet. */
+function ThreadSettingsPopover(props: ThreadSettingsSessionProps & { readonly onClose: () => void }) {
   return (
     <ThreadSettingsSessionProvider {...props}>
-      {Platform.OS === "ios" ? (
-        <NativeStackScreenOptions
-          options={{ contentStyle: { height: sheetHeight } }}
-          optionsVersion={sheetHeight}
-        />
-      ) : null}
-      <ScreenContent fitToContents>
-        <ScrollView
-          className="bg-sheet ios:flex-1"
-          style={Platform.OS === "android" ? { flexGrow: 0, maxHeight: height * 0.85 } : undefined}
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 12) }}
-          onContentSizeChange={(_width, nextHeight) => {
-            lastPopoverHeight = nextHeight;
-            setContentHeight(nextHeight);
-          }}
-          showsVerticalScrollIndicator={false}
-        >
-          <ThreadSettingsTraits onOpenModelPicker={props.onOpenModelPicker} />
-        </ScrollView>
-      </ScreenContent>
+      <ThreadSettingsStages onClose={props.onClose} />
     </ThreadSettingsSessionProvider>
   );
 }
@@ -118,12 +80,7 @@ export function ExistingThreadSettingsRouteScreen() {
 
   const { ownerId: _ownerId, ...settings } = session;
 
-  return (
-    <ThreadSettingsPopover
-      {...settings}
-      onOpenModelPicker={() => navigation.dispatch(StackActions.push("ThreadModelPicker"))}
-    />
-  );
+  return <ThreadSettingsPopover {...settings} onClose={() => navigation.goBack()} />;
 }
 
 export function ExistingThreadModelPickerRouteScreen() {
@@ -174,12 +131,7 @@ function useNewTaskSettingsSession(): ThreadSettingsSessionProps {
 export function NewTaskThreadSettingsRouteScreen() {
   const navigation = useNavigation<RootNavigation>();
   const session = useNewTaskSettingsSession();
-  return (
-    <ThreadSettingsPopover
-      {...session}
-      onOpenModelPicker={() => navigation.dispatch(StackActions.push("NewTaskModelPicker"))}
-    />
-  );
+  return <ThreadSettingsPopover {...session} onClose={() => navigation.goBack()} />;
 }
 
 export function NewTaskModelPickerRouteScreen() {

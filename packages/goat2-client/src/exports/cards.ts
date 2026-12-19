@@ -20,12 +20,14 @@ export {
   BOT_NO_REPLY_HOLD_MAX_BYTES,
   BOT_RESULT_SEED_RANGES_KEPT,
   USER_REQUEST_MESSAGE_ID_PREFIX,
+  botNoReplyEchoAnswerStart,
   botResultWatermarkSeed,
   couldBeBotNoReplyPlaceholderPrefix,
   createBotNotifyDeduper,
   createBotResultWatermarks,
   isBotNoReplyPlaceholder,
   normalizeBotBubbleText,
+  stripLeadingNoReplyEcho,
   userMessageIdForRequest,
   type BotNotifyDeduper,
   type BotResultWatermarkSeed,
@@ -88,4 +90,12 @@ export {
   type InboxPartial,
   type InboxSnapshotStep,
 } from "../inboxSnapshot.ts";
-export { ProjectCardPager, type ProjectPageState, type ProjectPageAnswer } from "../projectPages.ts";
+export {
+  GOAT2_FLEET_THREAD_PAGES_CAPABILITY,
+  GOAT2_LAUNCH_PAGES_CAPABILITY,
+  ProjectCardPager,
+  type FleetThreadListQuery,
+  type FleetThreadListWindow,
+  type ProjectPageAnswer,
+  type ProjectPageState,
+} from "../projectPages.ts";

@@ -277,6 +277,9 @@ impl Goat2PhoneAdapter {
                     Ok(fg) => fg,
                     Err(refusal) => return refusal,
                 };
+                if !crate::input_budget::has_input_budget() {
+                    return crate::input_budget::deadline_exceeded_receipt(method);
+                }
                 let prepared = match self
                     .sidecar
                     .prepare_fill_secret_bound(
@@ -342,6 +345,10 @@ impl Goat2PhoneAdapter {
                         };
                     }
                 };
+                if !crate::input_budget::has_input_budget() {
+                    drop(secret);
+                    return crate::input_budget::deadline_exceeded_receipt(method);
+                }
                 let commit_res = self
                     .sidecar
                     .commit_fill_secret_bound(
@@ -571,16 +578,42 @@ impl Goat2PhoneAdapter {
             } else {
                 verified_fg.as_ref().and_then(|v| v.bundle.as_deref())
             };
-            let expected_peer = verified_fg.as_ref().and_then(|v| v.expected_peer);
+            // The daemon instance an `openApp` goes to: its dispatch is bound to it, so a settling
+            // readback from the same instance speaks for the launch (#6349).
+            let dispatch_peer = match command {
+                PhoneCommand::OpenApp { .. } => self.sidecar_capabilities_with_peer().await.1,
+                _ => None,
+            };
+            let expected_peer = verified_fg
+                .as_ref()
+                .and_then(|v| v.expected_peer)
+                .or(dispatch_peer);
+            if is_mutating && !crate::input_budget::has_input_budget() {
+                return crate::input_budget::deadline_exceeded_receipt(method);
+            }
             if let PhoneCommand::ScrollUntilVisible { ref options } = command {
                 self.scroll_until_visible_sidecar(&target, options, act_fg, expected_peer)
                     .await
             } else {
-                match self
+                let dispatch_started = std::time::Instant::now();
+                let result = self
                     .sidecar
                     .act_with_foreground_bound(&target, &command, act_fg, expected_peer)
-                    .await
-                {
+                    .await;
+                let result = match &command {
+                    PhoneCommand::OpenApp { bundle_id } => {
+                        self.settle_open_app(
+                            &target,
+                            bundle_id,
+                            dispatch_started,
+                            dispatch_peer,
+                            result,
+                        )
+                        .await
+                    }
+                    _ => result,
+                };
+                match result {
                     Ok(r) => {
                         if effect_bearing && r.effect.is_tainting() {
                             self.mark_adapter_tainted(&device_id);
@@ -596,6 +629,9 @@ impl Goat2PhoneAdapter {
                 }
             }
         } else {
+            if is_mutating && !crate::input_budget::has_input_budget() {
+                return crate::input_budget::deadline_exceeded_receipt(method);
+            }
             let receipt = self
                 .engine
                 .execute_one_with_secret_provider(target, command, secret_override)
@@ -842,6 +878,17 @@ impl Goat2PhoneAdapter {
                 redact_batch_receipts(&mut batch);
                 return batch;
             }
+            if has_mutating && !crate::input_budget::has_input_budget() {
+                return BatchActionReceipt {
+                    completed_steps: 0,
+                    total_steps: request.steps.len(),
+                    halted: true,
+                    final_verdict: CommandVerdict::Refused,
+                    receipts: vec![crate::input_budget::deadline_exceeded_receipt(
+                        "phone.batch",
+                    )],
+                };
+            }
             let mut batch = match self
                 .sidecar
                 .batch_with_foreground_bound(
@@ -898,6 +945,17 @@ impl Goat2PhoneAdapter {
                         "reason": "session is tainted; observe and clear_taint before batch",
                     }),
                 }],
+            };
+        }
+        if has_mutating && !crate::input_budget::has_input_budget() {
+            return BatchActionReceipt {
+                completed_steps: 0,
+                total_steps: request.steps.len(),
+                halted: true,
+                final_verdict: CommandVerdict::Refused,
+                receipts: vec![crate::input_budget::deadline_exceeded_receipt(
+                    "phone.batch",
+                )],
             };
         }
         let mut batch = self.engine.execute_batch(target, request).await;

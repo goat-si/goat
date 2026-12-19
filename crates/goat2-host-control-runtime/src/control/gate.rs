@@ -10,18 +10,21 @@
 //!   (person runs only) / Decline and return `SurfaceResult::NeedsHuman` without burning
 //!   `clientRequestId`.
 //! - `bot.create`, `bot.update`: dedicated single-call scope `bot.write`
-//!   (`bot.write:create:<digest>` and `bot.write:update:<botId>:<digest>`). ALWAYS requires
-//!   explicit person approval regardless of runtime mode (including `RuntimeMode::FullAccess`),
-//!   offers `Accept` / `Decline` only (never `AcceptForSession`, and never silently covered by a
-//!   prior `settings.write` "Always allow"), and names `botId` in the `bot.update` approval
-//!   prompt.
-//! - `machine.forget`: isolated scope `machine.forget` (`Accept` / `Decline` only; never silently
-//!   covered by a prior `settings.write` "Always allow"). Inside `RuntimeMode::FullAccess`,
-//!   executes directly.
-//! - `machine.trust`: ALWAYS requires explicit person approval regardless of runtime mode
-//!   (including `RuntimeMode::FullAccess`), offers `Accept` / `Decline` only (never
-//!   `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding, and
-//!   names both identifiers in the approval prompt.
+//!   (`bot.write:create:<digest>` and `bot.write:update:<botId>:<digest>`). Inside
+//!   `RuntimeMode::FullAccess`, executes directly for a run the person stands behind
+//!   (`lifted_for_person_full_access`; respecting any prior same-run `Decline`); other runs and
+//!   modes require explicit single-call person approval, offer `Accept` /
+//!   `Decline` only (never `AcceptForSession`, and never silently covered by a prior
+//!   `settings.write` "Always allow"), and name `botId` in the `bot.update` approval prompt.
+//! - `machine.forget`: isolated single-target scope `machine.forget:<nodeId>` (`Accept` /
+//!   `Decline` only; never silently covered by a prior `settings.write` "Always allow" or by
+//!   forgetting a different machine). Inside `RuntimeMode::FullAccess`, executes directly.
+//! - `machine.trust`: isolated single-call scope `machine.trust:<penNodeId>:<deviceId>`. Inside
+//!   `RuntimeMode::FullAccess`, executes directly for a run the person stands behind (respecting
+//!   any prior same-run `Decline`); other runs and modes require explicit person approval, offer
+//!   `Accept` / `Decline` only
+//!   (never `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding,
+//!   and name both identifiers in the approval prompt.
 
 use std::collections::{HashMap, HashSet};
 
@@ -39,6 +42,8 @@ const PREFIX: &str = "grant_";
 const SETTINGS_WRITE_SCOPE: &str = "settings.write";
 const MACHINE_FORGET_SCOPE: &str = "machine.forget";
 const BOT_WRITE_SCOPE: &str = "bot.write";
+
+mod full_access;
 
 /// The runtime mode as the composer picker names it.
 fn runtime_mode_label(mode: &goat2_contracts::RuntimeMode) -> &'static str {
@@ -76,11 +81,11 @@ impl GatePolicy {
                 };
                 Ok(Self {
                     scope: format!("{BOT_WRITE_SCOPE}:create:{digest}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Allow this agent to create a bot?".to_owned(),
                     detail: "The agent wants to create a new bot via bot.create. Approve only if you verified the requested bot configuration; approval applies only to this exact single call.".to_owned(),
-                    handoff_title: "Creating a bot always requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
+                    handoff_title: "Creating a bot needs a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
                 })
             }
             "bot.update" => {
@@ -159,14 +164,14 @@ impl GatePolicy {
                     .unwrap_or_default();
                 Ok(Self {
                     scope: format!("{BOT_WRITE_SCOPE}:update:{bot_id}:{digest}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Allow this agent to update bot configuration?".to_owned(),
                     detail: format!(
                         "The agent wants to modify bot '{bot_id}' via bot.update (including any name, purpose, model, face, instructions, or runtime mode changes).{mode_detail}{machine_detail} Approve only if you verified the requested changes."
                     ),
                     handoff_title: format!(
-                        "Updating bot '{bot_id}' always requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
+                        "Updating bot '{bot_id}' needs a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
                     ),
                 })
             }
@@ -191,29 +196,42 @@ impl GatePolicy {
                 }
                 Ok(Self {
                     scope: format!("machine.trust:{pen_node_id}:{device_id}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Trust changed machine identity?".to_owned(),
                     detail: format!(
                         "The agent wants to bind device '{device_id}' to Pen node '{pen_node_id}' via machine.trust, replacing any previous binding. Approve only if you verified this machine's identity on the alert."
                     ),
                     handoff_title: format!(
-                        "Trusting device '{device_id}' with Pen node '{pen_node_id}' always requires a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
+                        "Trusting device '{device_id}' with Pen node '{pen_node_id}' needs a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
                     ),
                 })
             }
-            "machine.forget" => Ok(Self {
-                scope: MACHINE_FORGET_SCOPE.to_owned(),
-                full_access_bypass: true,
-                allow_session: false,
-                summary: "Allow this agent to forget a bound machine?".to_owned(),
-                detail: format!(
-                    "The agent wants to run {path} to remove a bound machine from this host."
-                ),
-                handoff_title: format!(
-                    "This needs a person's {MACHINE_FORGET_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
-                ),
-            }),
+            "machine.forget" => {
+                let Some(node_id) = target
+                    .map(str::trim)
+                    .filter(|id| crate::control::machine::validate_device_id(id))
+                else {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_request",
+                        "machine.forget requires a valid nodeId.",
+                        false,
+                    ));
+                };
+                Ok(Self {
+                    scope: format!("{MACHINE_FORGET_SCOPE}:{node_id}"),
+                    full_access_bypass: true,
+                    allow_session: false,
+                    summary: "Allow this agent to forget a bound machine?".to_owned(),
+                    detail: format!(
+                        "The agent wants to run {path} to remove bound machine '{node_id}' from this host."
+                    ),
+                    handoff_title: format!(
+                        "Forgetting machine '{node_id}' needs a person's {MACHINE_FORGET_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                    ),
+                })
+            }
             "appearance.theme_set" | "theme.set" => Ok(Self {
                 scope: SETTINGS_WRITE_SCOPE.to_owned(),
                 full_access_bypass: true,
@@ -740,8 +758,12 @@ pub async fn fence_and_authorize_write(
     if host.is_thread_in_plan_mode(&caller.thread_id) {
         return Err(plan_mode_read_only(path));
     }
-    if policy.full_access_bypass && matches!(runtime_mode, RuntimeMode::FullAccess) {
-        return Ok(fenced);
+    if policy.full_access_bypass
+        && matches!(runtime_mode, RuntimeMode::FullAccess)
+        && (!full_access::lifted_for_person(path, target)
+            || crate::grants::full_access_person_run(host, caller).await)
+    {
+        return full_access::shortcut(host, caller, path, &policy, fenced).await;
     }
 
     let cloned_host = host.clone();
@@ -785,10 +807,18 @@ pub async fn authorize_control_write(
     let resolved = match parse_gate_target(target) {
         P::Plain(t) => t.map(str::to_owned),
         P::McpHost(h) => rs::resolve_target(host, Some(h))?.map(|m| rs::gate_target(&m)),
-        P::RemoveMcpHost(h) => Some(rs::resolve_target(host, Some(h))?.map_or_else(
-            || "remove:local".to_owned(),
-            |m| format!("remove:{}", rs::gate_target(&m)),
-        )),
+        P::InstanceMcpHost { instance, host: h } => {
+            Some(rs::resolve_target(host, Some(h))?.map_or_else(
+                || format!("instance:{instance}"),
+                |m| format!("instance:{instance}|{}", rs::gate_target(&m)),
+            ))
+        }
+        P::RemoveInstanceMcpHost { instance, host: h } => {
+            Some(rs::resolve_target(host, Some(h))?.map_or_else(
+                || format!("remove:instance:{instance}"),
+                |m| format!("remove:instance:{instance}|{}", rs::gate_target(&m)),
+            ))
+        }
         P::AsideMcpHost { instance, host: h } => {
             Some(rs::resolve_target(host, Some(h))?.map_or_else(
                 || format!("aside:local:{instance}"),
@@ -848,102 +878,5 @@ fn unavailable() -> SurfaceResult {
     )
 }
 
-/// P1-03.7 (c) review P2: the gate view, compacted to bounded memory, decides control-plane
-/// writes for the live run as the whole log does.
 #[cfg(test)]
-mod view_tests {
-    use super::*;
-    use crate::gate_log::GateEvents;
-    use goat2_host_cua::gate_log::fixture::{self, Always, Live};
-
-    fn policy(scope: &str, allow_session: bool) -> GatePolicy {
-        GatePolicy {
-            scope: scope.to_owned(),
-            full_access_bypass: true,
-            allow_session,
-            summary: String::new(),
-            detail: String::new(),
-            handoff_title: String::new(),
-        }
-    }
-
-    #[test]
-    fn approving_one_work_machine_never_approves_another_or_clear() {
-        use goat2_host_ports::mcp::control_extended::bot_update_gate_target;
-        use serde_json::json;
-        let thread = fixture::thread();
-        let for_machine = |id: Option<&str>| {
-            let args = serde_json::from_value(json!({
-                "botId":"helper","clientRequestId":"same-key",
-                "runtimeMode":"auto","defaultWorkMachineId":id,
-            }))
-            .unwrap();
-            GatePolicy::for_call("bot.update", Some(&bot_update_gate_target(&args))).unwrap()
-        };
-        let approved = for_machine(Some("desk-a"));
-        assert!(approved.detail.contains("desk-a") && approved.detail.contains("runtime mode"));
-        let ask = |run: &RunId| request_id_for_scope(&thread, run, &approved.scope);
-        let (mut history, run) = fixture::gate_history(&ask, Always::Never, Live::Declined, 0);
-        let Some(LogEvent::RequestResolved(answer)) =
-            history.last_mut().and_then(|chunk| chunk.last_mut())
-        else {
-            panic!("missing decision")
-        };
-        answer.outcome = RequestOutcome::Accept;
-        let events = history.iter().flatten().collect::<Vec<_>>();
-        assert_eq!(
-            standing_in(&events, &thread, &run, &approved, None),
-            Standing::Allowed
-        );
-        for next in [Some("desk-b"), None] {
-            assert!(matches!(
-                standing_in(&events, &thread, &run, &for_machine(next), None),
-                Standing::Ask(_)
-            ));
-        }
-    }
-
-    #[test]
-    fn a_compacted_gate_view_decides_control_writes_as_the_whole_log() {
-        let thread = fixture::thread();
-        let cell = CodeCellGateScope {
-            lineage_id: "lineage".into(),
-            step_index: 2,
-            fingerprint: "fp".into(),
-        };
-        let policies = [
-            policy(SETTINGS_WRITE_SCOPE, true),
-            policy(&format!("{SETTINGS_WRITE_SCOPE}:host:node_1"), true),
-            policy(MACHINE_FORGET_SCOPE, false),
-        ];
-        for policy in &policies {
-            for in_cell in [false, true] {
-                for always in Always::ALL {
-                    for live in Live::ALL {
-                        let ask = |run: &RunId| {
-                            if in_cell {
-                                request_id_for_code_cell_scope(&thread, run, &policy.scope, &cell)
-                            } else {
-                                request_id_for_scope(&thread, run, &policy.scope)
-                            }
-                        };
-                        let (chunks, run) = fixture::gate_history(&ask, always, live, 3);
-                        let (viewed, whole, _) =
-                            fixture::decide_both::<GateEvents, _>(&chunks, |events| {
-                                (
-                                    standing_in(events, &thread, &run, policy, None),
-                                    standing_in(events, &thread, &run, policy, Some(&cell)),
-                                    person_runs(events.iter().copied()).contains(&run),
-                                )
-                            });
-                        assert_eq!(
-                            viewed, whole,
-                            "{} cell {in_cell} {always:?} {live:?}",
-                            policy.scope
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
+mod view_tests;

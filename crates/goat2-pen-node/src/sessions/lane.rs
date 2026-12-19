@@ -149,6 +149,12 @@ impl Sessions {
         &self.meters
     }
 
+    /// `kickLiveSessionsByNodeID` (`pen/internal/daemon/revocation.go:602-629`): closes with 4401 every live member
+    /// session of `node_id` (accepted, or dialed with [`Self::open_member`]) that is not deferred; how many it closed.
+    pub fn kick_members(&self, node_id: &str) -> usize {
+        self.meters.members().kick(node_id)
+    }
+
     /// The traffic window (P2-B's `traffic.report` calls [`TrafficBook::report`]).
     pub fn traffic(&self) -> &Arc<TrafficBook> {
         &self.traffic
@@ -251,11 +257,17 @@ impl Sessions {
         let held = hold_member(core, &session, need_self, &deferred);
         drop(gate);
         match held {
-            Ok(()) => Ok(Opened {
-                session,
-                label,
-                url,
-            }),
+            Ok(()) => {
+                if need_self {
+                    // Go registers a `service.dial` stream (`servicedial.go:220`), never a push (`push.go:164-174`).
+                    self.meters.members().note(&session);
+                }
+                Ok(Opened {
+                    session,
+                    label,
+                    url,
+                })
+            }
             Err(e) => {
                 let code = refused_code(&e);
                 session.close(code).await;

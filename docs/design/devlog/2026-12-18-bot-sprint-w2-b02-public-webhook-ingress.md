@@ -202,6 +202,31 @@ Wire Budget CI failure (run 50318549599). Fixed in a follow-up commit on top of 
 Each red run disabled the guard in place and ran the named test (all failed), then restored the file; the
 green runs are listed in the hand-off report.
 
+## Integration merge with goat2 after #6369 (W1-F) and #6383 (W1-A) (2026-12-19)
+
+One merge of `origin/goat2` `96ba69dc85` (the hub named `a1850f41f3` "or latest") into the branch on top of
+`b017881b4d`, no rebase. Conflicts: `goat2-host-gateway/Cargo.toml` (one `axum`), `goat2-host-gateway/src/lib.rs`
+(`edge`, `isolated_webhook_listener`, `outbound_webhooks`, `transfer` all kept), `scheduled_tasks/mod.rs`
+(`webhook_transfer` and `ws_webhooks` both kept). Integration changes in the same merge commit:
+
+- W1-A auth schemes (`BodyHmac`, `StandardWebhooks`, `BearerOrPathSecret`, stored as `scheme` plus `auth_mode`):
+  the transfer reads `auth_mode` when it loads an endpoint, keeps it in the staged record and writes it on
+  activation; the bundle's `WebhookSchemeTransfer` carries the three new schemes. Test
+  `transfer_keeps_every_auth_scheme`.
+- W1-A capture mode and stored requests: `capture_mode` travels in the schedule JSON; the snapshot now also carries
+  the `webhook_capture_arms` time and each delivery's stored request (the five `request_*` / `rendered_prompt`
+  columns), imports them, and rollback removes the arm row. Test
+  `capture_mode_and_stored_requests_survive_the_transfer`.
+- W1-A added a second enqueue path (`enqueue_webhook_with_replay_expirations`, used by verify) without the transfer
+  fence and with the old `CorruptData` for a full outbox: the merged tests caught a fenced source storing a new
+  delivery. It is now the one guarded path (fence -> `TransferFenced`, caps -> `OutboxFull`) and
+  `enqueue_webhook` delegates to it.
+- W1-A boot reconcile and routine writes (`gateway_sync.rs`) register an endpoint for every webhook task, which
+  would give an inert imported task an endpoint and make activation refuse it as live outside the transfer. The
+  routine sync now leaves a webhook this node is importing (staged rows or a target fence) to the transfer. Test
+  `routine_sync_leaves_an_importing_webhook_to_the_transfer`.
+- `WebhookGatewayError::MissingSecret` (W1-A) maps to a retryable 503 at the edge, as the host ingress answers it.
+
 ## Open Gaps
 
 1. Stage 2 (after P3-D): serve `webhook_ingress` from the relay listener, implement `HubUplink` over the Pen framing

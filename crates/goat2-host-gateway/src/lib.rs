@@ -8,6 +8,7 @@
 pub mod gateway {
     pub mod edge;
     pub mod isolated_webhook_listener;
+    pub mod outbound_webhooks;
     mod outbox;
     pub mod share_links;
     pub mod store;

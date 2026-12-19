@@ -124,7 +124,7 @@ export function RatioOptions({
   readonly onPick: (ratio: string) => void;
 }) {
   const t = useWebT();
-  if (ratios.length === 0) return null;
+  if (ratios.length === 0) return <UnavailableOption label={t("mediaGen.studio.ratio")} />;
   return (
     <div className="ms-ratios" role="radiogroup" aria-label={t("mediaGen.studio.ratio")} data-media-ratio-picker="">
       {ratios.map((r) => (
@@ -159,7 +159,7 @@ export function ChoiceChips<T extends string | number>({
   readonly format?: (option: T) => ReactNode;
   readonly onPick: (option: T) => void;
 }) {
-  if (options.length === 0) return null;
+  if (options.length === 0) return <UnavailableOption label={label} />;
   return (
     <div className="ms-chips" role="radiogroup" aria-label={label}>
       {options.map((o) => (
@@ -172,6 +172,22 @@ export function ChoiceChips<T extends string | number>({
 }
 
 export const COUNT_OPTIONS: ReadonlyArray<number> = Array.from({ length: MEDIA_STUDIO_MAX_COUNT }, (_, i) => i + 1);
+
+/**
+ * A picker the chosen model offers no choices for keeps its place: one dimmed Auto value and a note that the model
+ * sets it, so the options column does not jump when the model changes.
+ */
+export function UnavailableOption({ label }: { readonly label: string }) {
+  const t = useWebT();
+  return (
+    <div className="ms-chips" role="group" aria-label={label} data-media-option-unavailable="">
+      <span className="ms-pill" aria-disabled="true">
+        {t("mediaGen.studio.auto")}
+      </span>
+      <span className="ms-option-note">{t("mediaGen.studio.setByModel")}</span>
+    </div>
+  );
+}
 
 function ReferenceThumb({ reference, onRemove }: { readonly reference: MediaStudioReference; readonly onRemove: () => void }) {
   const t = useWebT();

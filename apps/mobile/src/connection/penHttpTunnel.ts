@@ -17,6 +17,8 @@ import { goFreeLanCandidates } from "./penShell";
 import { retireRustPenTunnels } from "./penRustPaths";
 import { resolveRustPenAdapter } from "./penTransportBridge";
 import { loadCrypto, loadFileSystem } from "../native/lazyNativeModules";
+import { estimateBase64ByteSize } from "../lib/base64";
+import { registerMemoryTrimHook } from "../lib/memoryWarningHooks";
 import {
   beginPenServiceOperation,
   penServiceActivation,
@@ -36,13 +38,20 @@ export const MAX_PEN_HTTP_VIDEO_CONCURRENCY = 1;
 const DEFAULT_PEN_HTTP_TIMEOUT_MS = 60_000;
 /** Progress-based idle timeout for streaming media transfers (resets on every incoming chunk). */
 export const DEFAULT_PEN_HTTP_IDLE_TIMEOUT_MS = 30_000;
+/** Bodies above this spill to a cache temp file instead of inline JSON / base64 across FFI. */
+const PEN_UPLOAD_INLINE_MAX_BYTES = 64 * 1024;
+const PEN_HTTP_UPLOAD_SPILL_PREFIX = "pen-http-req-";
 const MAX_PEN_RESUME_ATTEMPTS = 2;
 const PEN_MEDIA_CACHE_DIRECTORY = "goat-pen-media-cache";
 const PEN_VIDEO_CACHE_SUBDIRECTORY = "videos";
 const DEFAULT_IMAGE_CACHE_MAX_ENTRIES = 100;
-const DEFAULT_IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const DEFAULT_IMAGE_CACHE_MAX_BYTES = 48 * 1024 * 1024;
 const DEFAULT_VIDEO_CACHE_MAX_ENTRIES = 12;
-const DEFAULT_VIDEO_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+const DEFAULT_VIDEO_CACHE_MAX_BYTES = 96 * 1024 * 1024;
+/** Cached media older than this is deleted when the cache is trimmed, even under the byte caps. */
+export const PEN_MEDIA_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** The disk trim keeps media used this recently: a view may still show or play it. */
+export const PEN_MEDIA_RECENT_USE_MS = 5 * 60 * 1000;
 const PEN_HTTP_TUNNEL_DISABLED_ERROR =
   "Direct file and voice transfers aren't available on this computer yet.";
 
@@ -118,6 +127,7 @@ interface PenHttpSlotWaiter {
   readonly lane: PenHttpLane;
   readonly seq: number;
   readonly grant: () => void;
+  readonly abort: () => void;
 }
 
 const PEN_HTTP_PRIORITY_RANK: Record<PenHttpPriority, number> = {
@@ -129,7 +139,14 @@ const PEN_HTTP_PRIORITY_RANK: Record<PenHttpPriority, number> = {
 let activePenHttpStreams = 0;
 let activePenHttpVideoStreams = 0;
 let penHttpSlotSequence = 0;
+let testCacheResetEpoch = 0;
 const penHttpSlotQueue: Array<PenHttpSlotWaiter> = [];
+
+function assertTestCacheEpochCurrent(epoch: number): void {
+  if (testCacheResetEpoch !== epoch) {
+    throw createAbortError();
+  }
+}
 
 function canStartPenHttpLane(lane: PenHttpLane): boolean {
   if (activePenHttpStreams >= MAX_PEN_HTTP_CONCURRENCY) return false;
@@ -189,6 +206,7 @@ async function acquirePenHttpSlot(options?: {
   }
   await new Promise<void>((resolve, reject) => {
     let settled = false;
+    let onAbort = () => {};
     const waiter: PenHttpSlotWaiter = {
       priority,
       lane,
@@ -207,10 +225,14 @@ async function acquirePenHttpSlot(options?: {
         }
         resolve();
       },
+      abort: () => {
+        onAbort();
+      },
     };
-    const onAbort = () => {
+    onAbort = () => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", onAbort);
       const idx = penHttpSlotQueue.indexOf(waiter);
       if (idx >= 0) penHttpSlotQueue.splice(idx, 1);
       reject(createAbortError());
@@ -235,11 +257,15 @@ async function withPenHttpConcurrencySlot<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   const lane: PenHttpLane = options.lane ?? "default";
+  const cacheEpoch = testCacheResetEpoch;
   await acquirePenHttpSlot(options);
+  assertTestCacheEpochCurrent(cacheEpoch);
   try {
     return await run();
   } finally {
-    releasePenHttpSlot(lane);
+    if (testCacheResetEpoch === cacheEpoch) {
+      releasePenHttpSlot(lane);
+    }
   }
 }
 
@@ -654,11 +680,14 @@ async function preparePenHttpRequest(
   timeoutMs: number,
   signal: AbortSignal | undefined,
   fence: PenOwnerFence,
+  cacheEpoch: number = testCacheResetEpoch,
 ): Promise<PreparedPenHttp> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(signal);
+  assertTestCacheEpochCurrent(cacheEpoch);
   const secretStore = await loadSecretStore();
   throwIfAborted(signal);
+  assertTestCacheEpochCurrent(cacheEpoch);
   assertOwnerCurrent(fence);
   const ticket = beginPenServiceOperation("httpMedia");
   try {
@@ -670,6 +699,7 @@ async function preparePenHttpRequest(
       } catch {
         rustNative = null;
       }
+      assertTestCacheEpochCurrent(cacheEpoch);
       if (rustNative === null) throw new PenHttpRustUnavailableError();
       // begin can hand out a ticket whose activation already retired: nothing reaches Rust for it.
       if (penServiceActivation("httpMedia") !== ticket.activationId) throw new PenServiceActivationMovedError();
@@ -677,6 +707,7 @@ async function preparePenHttpRequest(
       // LAN discovery's live candidates, from the Go-free shell only (never the Go module's fallback).
       const lan = await goFreeLanCandidates(target.nodeId);
       throwIfAborted(signal);
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       // Checked again before the owner generation read, which starts the native service.
       if (penServiceActivation("httpMedia") !== ticket.activationId) throw new PenServiceActivationMovedError();
@@ -688,6 +719,7 @@ async function preparePenHttpRequest(
       }
       const noiseKey = await secretStore.getItemAsync(target.phoneKeyRef);
       throwIfAborted(signal);
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       if (noiseKey === null) throw new Error("This device's connection key is unavailable.");
       return {
@@ -697,6 +729,7 @@ async function preparePenHttpRequest(
         mayProxy: true,
         ticket,
         assertDispatchable: () => {
+          assertTestCacheEpochCurrent(cacheEpoch);
           if (penServiceActivation("httpMedia") !== ticket.activationId) throw new PenServiceActivationMovedError();
         },
       };
@@ -727,16 +760,20 @@ async function runPenHttpRequest<T>(
     readonly kind: PenHttpKind;
     /** The caller cancelled this request (the resume path's eviction). */
     readonly canceled?: () => boolean;
+    readonly cacheEpoch?: number;
   },
   call: (prepared: PreparedPenHttp) => Promise<T>,
 ): Promise<{ readonly value: T; readonly prepared: PreparedPenHttp }> {
+  const cacheEpoch = input.cacheEpoch ?? testCacheResetEpoch;
   const stale = () => (input.kind === "fetch" ? new PenHttpStreamEvictedError() : new PenServiceStaleError());
   for (let attempt = 0; ; attempt += 1) {
+    assertTestCacheEpochCurrent(cacheEpoch);
     let prepared: PreparedPenHttp;
     try {
-      prepared = await preparePenHttpRequest(input.target, input.timeoutMs, input.signal, input.fence);
+      prepared = await preparePenHttpRequest(input.target, input.timeoutMs, input.signal, input.fence, cacheEpoch);
     } catch (error) {
       // Already settled by preparePenHttpRequest; nothing reached Rust.
+      assertTestCacheEpochCurrent(cacheEpoch);
       if (!(error instanceof PenServiceActivationMovedError)) throw error;
       if (attempt === 0) continue;
       throw stale();
@@ -755,12 +792,14 @@ async function runPenHttpRequest<T>(
     }
     if (failed && failure instanceof PenServiceActivationMovedError) {
       settlePenServiceOperation(prepared.ticket, "error");
+      assertTestCacheEpochCurrent(cacheEpoch);
       if (attempt === 0) continue;
       throw stale();
     }
     const canceled = failed && (isCallerCancel(failure, input.signal) || input.canceled?.() === true);
     const outcome: PenServiceOutcome = failed ? outcomeOf(failure, prepared.backend.kind, canceled) : "ok";
     const settled = settlePenServiceOperation(prepared.ticket, outcome);
+    assertTestCacheEpochCurrent(cacheEpoch);
     if (settled === "stale" && !(failure instanceof PenOwnerRetiredError) && input.signal?.aborted !== true) {
       if (input.kind === "route" && attempt === 0) continue;
       throw stale();
@@ -904,17 +943,23 @@ type FetchPenToSinkInput = {
  * partial file, so the error goes back to it and it resumes from the file it has.
  */
 export async function fetchPenToSink(input: FetchPenToSinkInput): Promise<PenModule.FetchToSinkResult> {
+  const cacheEpoch = testCacheResetEpoch;
   const fenced = input.ownerFence !== undefined ? input : { ...input, ownerFence: ownerFence(input.target) };
   try {
-    return await fetchPenToSinkOnce(fenced);
+    return await fetchPenToSinkOnce(fenced, cacheEpoch);
   } catch (error) {
+    assertTestCacheEpochCurrent(cacheEpoch);
     if (!(error instanceof PenHttpStreamEvictedError) || input.keepPartial === true) throw error;
-    return fetchPenToSinkOnce(fenced);
+    return fetchPenToSinkOnce(fenced, cacheEpoch);
   }
 }
 
-async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule.FetchToSinkResult> {
+async function fetchPenToSinkOnce(
+  input: FetchPenToSinkInput,
+  cacheEpoch: number = testCacheResetEpoch,
+): Promise<PenModule.FetchToSinkResult> {
   assertPenHttpTunnelEnabled();
+  assertTestCacheEpochCurrent(cacheEpoch);
   const fence = input.ownerFence ?? ownerFence(input.target);
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
@@ -926,6 +971,7 @@ async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule
       onWaiter: input.onSlotWaiter,
     },
     async () => {
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       let tracked: InFlightPenHttpFetch | null = null;
       try {
@@ -937,6 +983,7 @@ async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule
             fence,
             kind: "fetch",
             canceled: () => tracked?.evicted === true,
+            cacheEpoch,
           },
           ({ backend, node, owner }) => {
             if (tracked !== null) inFlightPenHttpFetches.delete(tracked);
@@ -989,14 +1036,27 @@ export async function uploadPenFile(input: {
   readonly signal?: AbortSignal;
   readonly priority?: PenHttpPriority;
   readonly lane?: PenHttpLane;
+  readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
-  const fence = ownerFence(input.target);
+  return uploadPenFileFenced(input, ownerFence(input.target), testCacheResetEpoch);
+}
+
+type UploadPenFileInput = Parameters<typeof uploadPenFile>[0];
+
+// The fence is taken by the public entry point before any await, so a body spilled to disk first still
+// goes out only under the owner generation the caller saw.
+function uploadPenFileFenced(
+  input: UploadPenFileInput,
+  fence: PenOwnerFence,
+  cacheEpoch: number = testCacheResetEpoch,
+): Promise<PenModule.UploadResult> {
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
     { signal: input.signal, priority: input.priority ?? "high", lane: input.lane ?? "default" },
     async () => {
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       const { value } = await runPenHttpRequest(
         {
@@ -1005,25 +1065,91 @@ export async function uploadPenFile(input: {
           signal: input.signal,
           fence,
           kind: "upload",
+          cacheEpoch,
         },
         ({ backend, node, owner }) =>
-          backend.upload({
-            ...node,
-            ...owner,
-            method: input.method ?? "POST",
-            path,
-            sourcePath: input.sourcePath,
-            ...(headers !== undefined ? { headers } : {}),
-          }),
+          backend.upload(
+            {
+              ...node,
+              ...owner,
+              method: input.method ?? "POST",
+              path,
+              sourcePath: input.sourcePath,
+              ...(headers !== undefined ? { headers } : {}),
+            },
+            input.onProgress
+              ? ({ bytesSent, totalBytes }) => input.onProgress?.({ bytesSent, totalBytes })
+              : undefined,
+          ),
       );
       return value;
     },
   );
 }
 
+/**
+ * Whether a text body fits inline in the request JSON. The JSON string escapes control characters
+ * (up to 6 bytes for one code unit), so the escaped UTF-8 size is what counts against the inline cap.
+ */
+function textBodyFitsInline(text: string): boolean {
+  // Upper bound: one UTF-16 code unit becomes at most 6 bytes once escaped and UTF-8 encoded.
+  if (text.length * 6 <= PEN_UPLOAD_INLINE_MAX_BYTES) return true;
+  // Lower bound: the escaped UTF-8 form is never shorter than the code unit count.
+  if (text.length > PEN_UPLOAD_INLINE_MAX_BYTES) return false;
+  return new TextEncoder().encode(JSON.stringify(text)).byteLength <= PEN_UPLOAD_INLINE_MAX_BYTES;
+}
+
+async function uploadSpilledPenBody(
+  input: {
+    readonly target: Goat2PenConnectionTarget;
+    readonly path: string;
+    readonly method?: PenModule.HttpUploadMethod;
+    readonly headers?: Record<string, string>;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+    readonly priority?: PenHttpPriority;
+    readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
+  },
+  fence: PenOwnerFence,
+  cacheEpoch: number,
+  write: (file: InstanceType<typeof import("expo-file-system").File>) => Promise<void> | void,
+): Promise<PenModule.UploadResult> {
+  throwIfAborted(input.signal);
+  assertTestCacheEpochCurrent(cacheEpoch);
+  const { File, Paths } = await loadExpoFileSystem();
+  throwIfAborted(input.signal);
+  assertTestCacheEpochCurrent(cacheEpoch);
+  assertOwnerCurrent(fence);
+  const spillFile = new File(Paths.cache, `${PEN_HTTP_UPLOAD_SPILL_PREFIX}${nextRequestId()}`);
+  try {
+    await write(spillFile);
+    throwIfAborted(input.signal);
+    assertTestCacheEpochCurrent(cacheEpoch);
+    assertOwnerCurrent(fence);
+    return await uploadPenFileFenced(
+      {
+        target: input.target,
+        path: input.path,
+        sourcePath: spillFile.uri,
+        method: input.method,
+        headers: input.headers,
+        timeoutMs: input.timeoutMs,
+        signal: input.signal,
+        priority: input.priority,
+        onProgress: input.onProgress,
+      },
+      fence,
+      cacheEpoch,
+    );
+  } finally {
+    deleteFileBestEffort(spillFile);
+  }
+}
+
 export async function uploadPenBody(input: {
   readonly target: Goat2PenConnectionTarget;
   readonly path: string;
+  readonly bodyBytes?: Uint8Array;
   readonly bodyText?: string;
   readonly bodyBase64?: string;
   readonly method?: PenModule.HttpUploadMethod;
@@ -1031,14 +1157,37 @@ export async function uploadPenBody(input: {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly priority?: PenHttpPriority;
+  readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
+  const cacheEpoch = testCacheResetEpoch;
+  // Taken before any await: neither the spill write nor the concurrency slot may move the request
+  // onto a newer owner generation.
   const fence = ownerFence(input.target);
+  // fetch() semantics: the body is captured when the request starts, so later caller writes to the
+  // same buffer cannot change what is sent.
+  const bodyBytes = input.bodyBytes?.slice();
+  if (bodyBytes !== undefined && bodyBytes.byteLength > PEN_UPLOAD_INLINE_MAX_BYTES) {
+    return uploadSpilledPenBody(input, fence, cacheEpoch, (file) => file.write(bodyBytes));
+  }
+  if (input.bodyText !== undefined && !textBodyFitsInline(input.bodyText)) {
+    const text = input.bodyText;
+    return uploadSpilledPenBody(input, fence, cacheEpoch, (file) => file.write(text));
+  }
+  if (
+    input.bodyBase64 !== undefined &&
+    estimateBase64ByteSize(input.bodyBase64) > PEN_UPLOAD_INLINE_MAX_BYTES
+  ) {
+    const base64 = input.bodyBase64;
+    return uploadSpilledPenBody(input, fence, cacheEpoch, (file) => file.write(base64, { encoding: "base64" }));
+  }
+
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
     { signal: input.signal, priority: input.priority ?? "high", lane: "default" },
     async () => {
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       const { value } = await runPenHttpRequest(
         {
@@ -1047,17 +1196,42 @@ export async function uploadPenBody(input: {
           signal: input.signal,
           fence,
           kind: "upload",
+          cacheEpoch,
         },
-        ({ backend, node, owner }) =>
-          backend.upload({
-            ...node,
-            ...owner,
-            method: input.method ?? "POST",
-            path,
-            ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
-            ...(input.bodyBase64 !== undefined ? { bodyBase64: input.bodyBase64 } : {}),
-            ...(headers !== undefined ? { headers } : {}),
-          }),
+        ({ backend, node, owner }) => {
+          const onProgress = input.onProgress
+            ? ({ bytesSent, totalBytes }: PenModule.UploadProgressEvent) =>
+                input.onProgress?.({ bytesSent, totalBytes })
+            : undefined;
+          if (bodyBytes !== undefined && typeof backend.uploadBytes === "function") {
+            return backend.uploadBytes(
+              {
+                ...node,
+                ...owner,
+                method: input.method ?? "POST",
+                path,
+                ...(headers !== undefined ? { headers } : {}),
+              },
+              bodyBytes,
+              onProgress,
+            );
+          }
+          const bodyBase64 =
+            input.bodyBase64 ??
+            (bodyBytes !== undefined ? uint8ArrayToBase64(bodyBytes) : undefined);
+          return backend.upload(
+            {
+              ...node,
+              ...owner,
+              method: input.method ?? "POST",
+              path,
+              ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
+              ...(bodyBase64 !== undefined ? { bodyBase64 } : {}),
+              ...(headers !== undefined ? { headers } : {}),
+            },
+            onProgress,
+          );
+        },
       );
       return value;
     },
@@ -1151,10 +1325,15 @@ export class PenAssetHttpError extends Error {
 interface MediaCacheEntry {
   readonly uri: string;
   readonly bytes: number;
+  /** When this launch last returned the file (Date.now()); 0 for a file only found on disk. */
+  readonly usedAt: number;
 }
 
 interface MediaCachePool {
+  /** LRU order, oldest first. Files found on disk at launch are keyed by their URI until a request claims them. */
   readonly entries: Map<string, MediaCacheEntry>;
+  /** The entry key that tracks each cache file, so one file is never counted twice. */
+  readonly keysByUri: Map<string, string>;
   totalBytes: number;
   maxEntries: number;
   maxBytes: number;
@@ -1164,6 +1343,7 @@ interface MediaCachePool {
 function createMediaCachePool(maxEntries: number, maxBytes: number): MediaCachePool {
   return {
     entries: new Map<string, MediaCacheEntry>(),
+    keysByUri: new Map<string, string>(),
     totalBytes: 0,
     maxEntries,
     maxBytes,
@@ -1180,6 +1360,8 @@ const videoMediaCachePool = createMediaCachePool(
   DEFAULT_VIDEO_CACHE_MAX_BYTES,
 );
 const activeResumeFileNames = new Set<string>();
+/** Cache files a running download writes or replaces, by writer count; the trims never delete them. */
+const activeSinkUris = new Map<string, number>();
 const MAX_REGISTERED_MEDIA_PROXY_URLS = 64;
 interface RegisteredMediaProxyUrl {
   readonly url: string;
@@ -1203,10 +1385,17 @@ function mediaRouteKey(fence: PenOwnerFence, nodeId: string, path: string): stri
 
 // Older builds shared filenames between accounts and self pairings. Neither can trust
 // those files after an upgrade. Bind both to their actual keys, even after a restart.
-async function assetDigest(fence: PenOwnerFence, nodeId: string, path: string): Promise<string> {
+async function assetDigest(
+  fence: PenOwnerFence,
+  nodeId: string,
+  path: string,
+  cacheEpoch: number = testCacheResetEpoch,
+): Promise<string> {
   const [secretStore, crypto] = await Promise.all([loadSecretStore(), loadCrypto()]);
+  assertTestCacheEpochCurrent(cacheEpoch);
   assertOwnerCurrent(fence);
   const key = await secretStore.getItemAsync(fence.ref);
+  assertTestCacheEpochCurrent(cacheEpoch);
   assertOwnerCurrent(fence);
   if (!key) throw new Error("This device's connection key is unavailable.");
   return crypto.digestStringAsync(
@@ -1258,19 +1447,30 @@ function loadExpoFileSystem() {
 
 function resetMediaCachePool(pool: MediaCachePool, maxEntries: number, maxBytes: number): void {
   pool.entries.clear();
+  pool.keysByUri.clear();
   pool.totalBytes = 0;
   pool.maxEntries = maxEntries;
   pool.maxBytes = maxBytes;
   pool.sweptStalePartFiles = false;
 }
 
-/** Clears in-memory media cache LRU tracking between unit tests. */
+/** Clears in-memory media cache LRU tracking and fences any in-flight tasks between unit tests. */
 export function resetPenMediaCacheForTests(): void {
+  testCacheResetEpoch += 1;
+  activePenHttpStreams = 0;
+  activePenHttpVideoStreams = 0;
+  penHttpSlotSequence = 0;
+  while (penHttpSlotQueue.length > 0) {
+    penHttpSlotQueue.shift()?.abort();
+  }
+  inFlightPenHttpFetches.clear();
   inFlightAssetFetches.clear();
   penOwnerEpochs.clear();
   ownerRequests.clear();
   activeResumeFileNames.clear();
+  activeSinkUris.clear();
   registeredMediaProxyUrls.clear();
+  mediaDiskTrim = null;
   resetMediaCachePool(
     imageMediaCachePool,
     DEFAULT_IMAGE_CACHE_MAX_ENTRIES,
@@ -1291,8 +1491,7 @@ function peekPoolCacheEntry(pool: MediaCachePool, cacheKey: string): string | nu
   if (cachedFileCtor !== null) {
     const file = new cachedFileCtor(entry.uri);
     if (!file.exists || (typeof file.size === "number" && file.size <= 0)) {
-      pool.entries.delete(cacheKey);
-      pool.totalBytes = Math.max(0, pool.totalBytes - entry.bytes);
+      forgetMediaCacheEntry(pool, cacheKey, entry);
       return null;
     }
   }
@@ -1322,6 +1521,12 @@ export function peekPenAssetCache(
   }
 }
 
+function forgetMediaCacheEntry(pool: MediaCachePool, key: string, entry: MediaCacheEntry): void {
+  pool.entries.delete(key);
+  if (pool.keysByUri.get(entry.uri) === key) pool.keysByUri.delete(entry.uri);
+  pool.totalBytes = Math.max(0, pool.totalBytes - entry.bytes);
+}
+
 function touchMediaCacheEntry(
   pool: MediaCachePool,
   cacheKey: string,
@@ -1329,41 +1534,47 @@ function touchMediaCacheEntry(
   bytes: number,
 ): void {
   const previous = pool.entries.get(cacheKey);
-  if (previous !== undefined) {
-    pool.totalBytes = Math.max(0, pool.totalBytes - previous.bytes);
-    pool.entries.delete(cacheKey);
-  }
+  if (previous !== undefined) forgetMediaCacheEntry(pool, cacheKey, previous);
+  // The same file can be tracked under another key: found on disk at launch, or an older epoch.
+  const otherKey = pool.keysByUri.get(uri);
+  const other = otherKey === undefined ? undefined : pool.entries.get(otherKey);
+  if (otherKey !== undefined && other !== undefined) forgetMediaCacheEntry(pool, otherKey, other);
   const normalizedBytes = Math.max(0, Number.isFinite(bytes) ? Math.trunc(bytes) : 0);
-  pool.entries.set(cacheKey, { uri, bytes: normalizedBytes });
+  pool.entries.set(cacheKey, { uri, bytes: normalizedBytes, usedAt: Date.now() });
+  pool.keysByUri.set(uri, cacheKey);
   pool.totalBytes += normalizedBytes;
 }
 
+/**
+ * Deletes least recently used files until the pool fits its caps, skipping protected entries and
+ * files a download is writing; returns how many files it deleted.
+ */
 function evictMediaCacheIfNeeded(
   pool: MediaCachePool,
-  protectedKey: string,
+  isProtected: (key: string, entry: MediaCacheEntry) => boolean,
   FileCtor: typeof import("expo-file-system").File,
-): void {
+): number {
+  let deleted = 0;
   for (const [key, entry] of pool.entries) {
     if (pool.entries.size <= pool.maxEntries && pool.totalBytes <= pool.maxBytes) {
       break;
     }
-    if (key === protectedKey) continue;
-    pool.entries.delete(key);
-    pool.totalBytes = Math.max(0, pool.totalBytes - entry.bytes);
-    try {
-      const staleFile = new FileCtor(entry.uri);
-      if (staleFile.exists) staleFile.delete();
-    } catch {
-      // Best-effort LRU cache eviction.
-    }
+    if (isProtected(key, entry) || activeSinkUris.has(entry.uri)) continue;
+    forgetMediaCacheEntry(pool, key, entry);
+    if (deleteFileBestEffort(new FileCtor(entry.uri))) deleted += 1;
   }
+  return deleted;
 }
 
-function deleteFileBestEffort(file: { readonly exists: boolean; delete(): void }): void {
+/** Deletes the file if it exists; true when a file was deleted. */
+function deleteFileBestEffort(file: { readonly exists: boolean; delete(): void }): boolean {
   try {
-    if (file.exists) file.delete();
+    if (!file.exists) return false;
+    file.delete();
+    return true;
   } catch {
     // Best-effort cleanup of failed or partial downloads.
+    return false;
   }
 }
 
@@ -1412,6 +1623,187 @@ function sweepStalePartFilesOnce(
     // Best-effort cleanup of orphaned staging files left behind by an earlier killed process.
   }
 }
+
+export interface PenMediaDiskTrim {
+  /** Files deleted: orphaned staging and response files, expired or empty media, and LRU overflow. */
+  readonly deletedFiles: number;
+  /** Bytes of cached media the image and video pools track after the trim. */
+  readonly trackedBytes: number;
+}
+
+/** Entry keys for files found on disk; a request for the same file re-keys it to its cache key. */
+const DISK_ENTRY_KEY_PREFIX = "disk\u0000";
+
+function cacheFileName(entry: { readonly uri: string; readonly name?: unknown }): string {
+  return typeof entry.name === "string" ? entry.name : (entry.uri.split("/").at(-1) ?? "");
+}
+
+/**
+ * Rebuilds one pool's LRU from the files in its directory and trims it: deletes staging files an
+ * earlier process left, empty files and files older than maxAgeMs that this launch has not used,
+ * forgets tracked files the OS purged, then deletes the oldest files until the caps hold. Files
+ * found on disk count as older than every file this launch used, oldest modification first.
+ */
+function trimMediaCacheDirectory(
+  pool: MediaCachePool,
+  directory: InstanceType<typeof import("expo-file-system").Directory>,
+  FileCtor: typeof import("expo-file-system").File,
+  now: number,
+  maxAgeMs: number,
+): number {
+  pool.sweptStalePartFiles = true;
+  if (typeof directory.list !== "function") return 0;
+  let listed: ReturnType<typeof directory.list>;
+  try {
+    listed = directory.list();
+  } catch {
+    return 0;
+  }
+  let deleted = 0;
+  const listedUris = new Set<string>();
+  const found: Array<{ readonly uri: string; readonly bytes: number; readonly modifiedAt: number }> = [];
+  const activePartMarker = `.part-${requestPrefix}-`;
+  for (const entry of listed) {
+    if (!(entry instanceof FileCtor)) continue;
+    const name = cacheFileName(entry);
+    listedUris.add(entry.uri);
+    if (activeSinkUris.has(entry.uri) || activeResumeFileNames.has(name)) continue;
+    if (name.includes(".part-") || name.includes(".resume-")) {
+      if (!name.includes(activePartMarker) && deleteFileBestEffort(entry)) deleted += 1;
+      continue;
+    }
+    const bytes = typeof entry.size === "number" ? entry.size : 0;
+    const modifiedAt = typeof entry.modificationTime === "number" ? entry.modificationTime : now;
+    const trackedKey = pool.keysByUri.get(entry.uri);
+    const usedThisLaunch = trackedKey !== undefined && !trackedKey.startsWith(DISK_ENTRY_KEY_PREFIX);
+    if (bytes <= 0 || (!usedThisLaunch && now - modifiedAt > maxAgeMs)) {
+      const tracked = trackedKey === undefined ? undefined : pool.entries.get(trackedKey);
+      if (trackedKey !== undefined && tracked !== undefined) forgetMediaCacheEntry(pool, trackedKey, tracked);
+      if (deleteFileBestEffort(entry)) deleted += 1;
+      continue;
+    }
+    const tracked = trackedKey === undefined ? undefined : pool.entries.get(trackedKey);
+    if (trackedKey === undefined || tracked === undefined) {
+      found.push({ uri: entry.uri, bytes, modifiedAt });
+    } else if (tracked.bytes !== bytes) {
+      // The size on disk wins over the size recorded when the file was returned.
+      pool.totalBytes = Math.max(0, pool.totalBytes - tracked.bytes) + bytes;
+      pool.entries.set(trackedKey, { ...tracked, bytes });
+    }
+  }
+  forgetUnlistedMediaFiles(pool, listedUris);
+  found.sort((left, right) => left.modifiedAt - right.modifiedAt);
+  const tracked = [...pool.entries];
+  pool.entries.clear();
+  for (const file of found) {
+    const key = `${DISK_ENTRY_KEY_PREFIX}${file.uri}`;
+    pool.entries.set(key, { uri: file.uri, bytes: file.bytes, usedAt: 0 });
+    pool.keysByUri.set(file.uri, key);
+    pool.totalBytes += file.bytes;
+  }
+  for (const [key, entry] of tracked) pool.entries.set(key, entry);
+  // A file a view may still show or play stays, even over the caps: the newest one this launch
+  // used (which can be larger than a whole cap) and any used in the last few minutes. A file only
+  // found on disk has no viewer. The next trim or fetch catches up.
+  let newestKey: string | null = null;
+  for (const key of pool.entries.keys()) {
+    if (!key.startsWith(DISK_ENTRY_KEY_PREFIX)) newestKey = key;
+  }
+  const recentSince = Date.now() - PEN_MEDIA_RECENT_USE_MS;
+  return (
+    deleted +
+    evictMediaCacheIfNeeded(pool, (key, entry) => key === newestKey || entry.usedAt >= recentSince, FileCtor)
+  );
+}
+
+/** Forgets tracked files that are no longer on disk (the OS can purge Caches), except active writes. */
+function forgetUnlistedMediaFiles(pool: MediaCachePool, listedUris: ReadonlySet<string>): void {
+  for (const [key, entry] of pool.entries) {
+    if (!listedUris.has(entry.uri) && !activeSinkUris.has(entry.uri)) {
+      forgetMediaCacheEntry(pool, key, entry);
+    }
+  }
+}
+
+/** Deletes tunnelled response and upload spill files an earlier process left in the cache root when killed. */
+function sweepOrphanResponseFiles(
+  cacheDirectory: InstanceType<typeof import("expo-file-system").Directory>,
+  FileCtor: typeof import("expo-file-system").File,
+): number {
+  if (typeof cacheDirectory.list !== "function") return 0;
+  const ownRespPrefix = `pen-http-resp-${requestPrefix}-`;
+  const ownReqPrefix = `${PEN_HTTP_UPLOAD_SPILL_PREFIX}${requestPrefix}-`;
+  let deleted = 0;
+  try {
+    for (const entry of cacheDirectory.list()) {
+      if (!(entry instanceof FileCtor)) continue;
+      const name = cacheFileName(entry);
+      const orphanResp = name.startsWith("pen-http-resp-") && !name.startsWith(ownRespPrefix);
+      const orphanReq =
+        name.startsWith(PEN_HTTP_UPLOAD_SPILL_PREFIX) && !name.startsWith(ownReqPrefix);
+      if (orphanResp || orphanReq) {
+        if (deleteFileBestEffort(entry)) deleted += 1;
+      }
+    }
+  } catch {
+    // Best-effort cleanup; the next trim tries again.
+  }
+  return deleted;
+}
+
+let mediaDiskTrim: Promise<PenMediaDiskTrim> | null = null;
+
+/**
+ * Trims the Pen media cache on disk. The image and video pools start empty in every process, so
+ * without this the files of earlier launches stayed forever: a phone measured 366 MB in 1,086
+ * files. Runs once after launch settles and again on memory warnings and backgrounding; calls
+ * while a trim runs share it.
+ */
+export function trimPenMediaDiskCache(options?: {
+  readonly now?: number;
+  readonly maxAgeMs?: number;
+}): Promise<PenMediaDiskTrim> {
+  mediaDiskTrim ??= (async () => {
+    const { Directory, File, Paths } = await loadExpoFileSystem();
+    const now = options?.now ?? Date.now();
+    const maxAgeMs = options?.maxAgeMs ?? PEN_MEDIA_CACHE_MAX_AGE_MS;
+    let deletedFiles = sweepOrphanResponseFiles(new Directory(Paths.cache), File);
+    const cacheRoot = new Directory(Paths.cache, PEN_MEDIA_CACHE_DIRECTORY);
+    const videoDirectory = new Directory(cacheRoot, PEN_VIDEO_CACHE_SUBDIRECTORY);
+    if (cacheRoot.exists !== false) {
+      deletedFiles += trimMediaCacheDirectory(imageMediaCachePool, cacheRoot, File, now, maxAgeMs);
+    } else {
+      forgetUnlistedMediaFiles(imageMediaCachePool, new Set());
+    }
+    if (cacheRoot.exists !== false && videoDirectory.exists !== false) {
+      deletedFiles += trimMediaCacheDirectory(videoMediaCachePool, videoDirectory, File, now, maxAgeMs);
+    } else {
+      forgetUnlistedMediaFiles(videoMediaCachePool, new Set());
+    }
+    return {
+      deletedFiles,
+      trackedBytes: imageMediaCachePool.totalBytes + videoMediaCachePool.totalBytes,
+    };
+  })().finally(() => {
+    mediaDiskTrim = null;
+  });
+  return mediaDiskTrim;
+}
+
+/**
+ * For memory warnings and backgrounding: forgets cache entries whose files are gone and trims the
+ * disk cache to its age and size caps. Never rejects; null when the file system is unavailable.
+ */
+export async function evictMediaMemoryAndStaleDiskCache(): Promise<PenMediaDiskTrim | null> {
+  try {
+    return await trimPenMediaDiskCache();
+  } catch (error) {
+    console.warn("[pen-media] could not trim the media cache", error);
+    return null;
+  }
+}
+
+registerMemoryTrimHook("pen-media-cache", () => evictMediaMemoryAndStaleDiskCache());
 
 function parseContentRangeHeader(
   header: string | undefined,
@@ -1467,6 +1859,7 @@ export async function fetchPenAssetToCache(input: {
 }): Promise<string> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(input.signal);
+  const cacheEpoch = testCacheResetEpoch;
   const fence = ownerFence(input.target);
   const path = extractPenRequestPath(input.relativeUrl);
   const kind = input.mediaKind ?? classifyPenMediaKind(path, input.mimeType);
@@ -1495,8 +1888,9 @@ export async function fetchPenAssetToCache(input: {
   const task = (async () => {
     const [{ Directory, File, Paths }, digest] = await Promise.all([
       loadExpoFileSystem(),
-      assetDigest(fence, input.target.nodeId, canonicalPath),
+      assetDigest(fence, input.target.nodeId, canonicalPath, cacheEpoch),
     ]);
+    assertTestCacheEpochCurrent(cacheEpoch);
     assertOwnerCurrent(fence);
     const cacheRoot = new Directory(Paths.cache, PEN_MEDIA_CACHE_DIRECTORY);
     cacheRoot.create({ idempotent: true, intermediates: true });
@@ -1514,7 +1908,7 @@ export async function fetchPenAssetToCache(input: {
         const tracked = pool.entries.get(cacheKey);
         const sizeBytes = tracked?.bytes ?? existingSize;
         touchMediaCacheEntry(pool, cacheKey, sinkFile.uri, sizeBytes);
-        evictMediaCacheIfNeeded(pool, cacheKey, File);
+        evictMediaCacheIfNeeded(pool, (key) => key === cacheKey, File);
         return sinkFile.uri;
       }
       deleteFileBestEffort(sinkFile);
@@ -1539,6 +1933,7 @@ export async function fetchPenAssetToCache(input: {
     let restartedFromZero = false;
     let totalBytesWritten = 0;
 
+    activeSinkUris.set(sinkFile.uri, (activeSinkUris.get(sinkFile.uri) ?? 0) + 1);
     try {
       while (true) {
         let resumeOffset =
@@ -1561,6 +1956,7 @@ export async function fetchPenAssetToCache(input: {
             : undefined;
         let result: PenModule.FetchToSinkResult;
         try {
+          assertTestCacheEpochCurrent(cacheEpoch);
           // Never bind the shared cache task to a single caller's AbortSignal.
           result = await fetchPenToSink({
             target: input.target,
@@ -1581,8 +1977,10 @@ export async function fetchPenAssetToCache(input: {
             },
             ownerFence: fence,
           });
+          assertTestCacheEpochCurrent(cacheEpoch);
         } catch (error) {
           record.promoteSlot = undefined;
+          assertTestCacheEpochCurrent(cacheEpoch);
           if (error instanceof PenOwnerRetiredError) throw error;
           // Cancelled by the resume path: retry once from whatever the staging file holds.
           if (useStaging && error instanceof PenHttpStreamEvictedError && evictionRetries < 1) {
@@ -1678,10 +2076,12 @@ export async function fetchPenAssetToCache(input: {
         break;
       }
 
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       if (useStaging) {
         deleteFileBestEffort(sinkFile);
         await stagingFile.move(sinkFile);
+        assertTestCacheEpochCurrent(cacheEpoch);
         deleteFileBestEffort(etagFile);
         activeResumeFileNames.delete(resumeFileName);
         activeResumeFileNames.delete(etagFileName);
@@ -1692,11 +2092,15 @@ export async function fetchPenAssetToCache(input: {
           : typeof sinkFile.size === "number"
             ? sinkFile.size
             : 0;
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       touchMediaCacheEntry(pool, cacheKey, sinkFile.uri, writtenBytes);
-      evictMediaCacheIfNeeded(pool, cacheKey, File);
+      evictMediaCacheIfNeeded(pool, (key) => key === cacheKey, File);
       return sinkFile.uri;
     } catch (error) {
+      if (testCacheResetEpoch !== cacheEpoch) {
+        throw error;
+      }
       if (!useStaging) {
         deleteFileBestEffort(downloadTarget);
       } else {
@@ -1718,6 +2122,10 @@ export async function fetchPenAssetToCache(input: {
         }
       }
       throw error;
+    } finally {
+      const writers = (activeSinkUris.get(sinkFile.uri) ?? 1) - 1;
+      if (writers > 0) activeSinkUris.set(sinkFile.uri, writers);
+      else activeSinkUris.delete(sinkFile.uri);
     }
   })().finally(() => {
     // Keep the shared download deduplicated until it actually finishes, even if an earlier
@@ -1784,6 +2192,7 @@ export async function resolvePenMediaStreamUrl(input: {
 }): Promise<string> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(input.signal);
+  const cacheEpoch = testCacheResetEpoch;
   const fence = ownerFence(input.target);
   const path = extractPenRequestPath(input.relativeUrl);
   const cached = peekPenAssetCache(input.target, path, input.mimeType);
@@ -1806,6 +2215,7 @@ export async function resolvePenMediaStreamUrl(input: {
         signal: input.signal,
         fence,
         kind: "route",
+        cacheEpoch,
       },
       ({ backend, node, owner, mayProxy }) => {
         // An older native build cannot retire a loopback route: a retirable key's videos take the download path there.
@@ -1818,6 +2228,7 @@ export async function resolvePenMediaStreamUrl(input: {
           : Promise.resolve(null);
       },
     );
+    assertTestCacheEpochCurrent(cacheEpoch);
     assertOwnerCurrent(fence);
     throwIfAborted(input.signal);
     if (proxyUrl !== null && /^http:\/\/127\.0\.0\.1:\d+\/m\//.test(proxyUrl)) {
@@ -1830,6 +2241,7 @@ export async function resolvePenMediaStreamUrl(input: {
       return proxyUrl;
     }
   } catch (error) {
+    assertTestCacheEpochCurrent(cacheEpoch);
     if (error instanceof Error && error.name === "AbortError") throw error;
     if (error instanceof PenOwnerRetiredError) throw error;
     // A registration that failed because its owner was retired never falls back to a download.
@@ -1837,6 +2249,7 @@ export async function resolvePenMediaStreamUrl(input: {
     // Fall back to cached tunnel download if native proxy startup/registration fails.
   }
 
+  assertTestCacheEpochCurrent(cacheEpoch);
   assertOwnerCurrent(fence);
   return fetchPenAssetToCache({
     target: input.target,
@@ -1903,18 +2316,16 @@ export async function penAwareFetch(
 
   if (method === "POST" || method === "PUT" || method === "PATCH") {
     let bodyText: string | undefined;
-    let bodyBase64: string | undefined;
+    let bodyBytes: Uint8Array | undefined;
     const rawBody = init?.body;
     if (typeof rawBody === "string") {
       bodyText = rawBody;
     } else if (rawBody instanceof Uint8Array) {
-      bodyBase64 = uint8ArrayToBase64(rawBody);
+      bodyBytes = rawBody;
     } else if (rawBody instanceof ArrayBuffer) {
-      bodyBase64 = uint8ArrayToBase64(new Uint8Array(rawBody));
+      bodyBytes = new Uint8Array(rawBody);
     } else if (rawBody !== undefined && rawBody !== null && ArrayBuffer.isView(rawBody)) {
-      bodyBase64 = uint8ArrayToBase64(
-        new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength),
-      );
+      bodyBytes = new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
     } else if (rawBody !== undefined && rawBody !== null) {
       throw new TypeError("Unsupported request body type.");
     }
@@ -1924,7 +2335,7 @@ export async function penAwareFetch(
       method,
       headers,
       bodyText,
-      bodyBase64,
+      bodyBytes,
       timeoutMs: options?.timeoutMs,
       signal,
     });

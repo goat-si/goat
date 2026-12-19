@@ -362,7 +362,11 @@ export function V1UsageScreen({
         metric={tokensMetric}
         onSelectMachine={usageScope ? (nodeId) => usageScope.onSelectMachine(nodeId) : undefined}
       />
-    ) : fleetNote !== null ? (
+    ) : null;
+  // The one-line fleet status stays above the numbers it qualifies (they are this host's only until the fleet answers);
+  // the machine list itself goes to the bottom of Tokens & cost.
+  const fleetLedgerStatus =
+    fleetReport === null && fleetNote !== null ? (
       <p role="status" data-usage-fleet-ledger-status={scoped?.status} className="text-xs text-muted-foreground">
         {fleetNote}
       </p>
@@ -614,6 +618,7 @@ export function V1UsageScreen({
                   {t("usage.tokens.unavailable")}
                 </div>
               ) : null}
+              {fleetLedgerStatus}
               <TokensCostView
                 breakdown={breakdown}
                 metric={tokensMetric}

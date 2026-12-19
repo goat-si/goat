@@ -491,15 +491,17 @@ jobs:
           DESKTOP_OTHER_LEGS: >-
             [
             {"platform": "linux", "arch": "x64", "key": "linux-x64", "rust_target": "x86_64-unknown-linux-gnu", "runner_default": "ubuntu-24.04", "xbuild": false},
-            {"platform": "linux", "arch": "arm64", "key": "linux-arm64", "rust_target": "aarch64-unknown-linux-gnu", "runner_default": "ubuntu-24.04-arm", "xbuild": true},
-            {"platform": "windows", "arch": "x64", "key": "win-x64", "rust_target": "x86_64-pc-windows-msvc", "runner_default": "windows-2025", "xbuild": true},
-            {"platform": "windows", "arch": "arm64", "key": "win-arm64", "rust_target": "aarch64-pc-windows-msvc", "runner_default": "windows-11-arm", "xbuild": true}
+            {"platform": "linux", "arch": "arm64", "key": "linux-arm64", "rust_target": "aarch64-unknown-linux-gnu", "runner_default": "ubuntu-24.04-arm", "xbuild": true, "xbuild_parts": "all"},
+            {"platform": "windows", "arch": "x64", "key": "win-x64", "rust_target": "x86_64-pc-windows-msvc", "runner_default": "windows-2025", "xbuild": true, "xbuild_parts": "host aux"},
+            {"platform": "windows", "arch": "arm64", "key": "win-arm64", "rust_target": "aarch64-pc-windows-msvc", "runner_default": "windows-11-arm", "xbuild": true, "xbuild_parts": "host aux"}
             ]
           HOST_XBUILD_LEGS: >-
             [
-            {"key": "win-x64", "platform": "windows", "rust_target": "x86_64-pc-windows-msvc", "xwin_args": ""},
-            {"key": "win-arm64", "platform": "windows", "rust_target": "aarch64-pc-windows-msvc", "xwin_args": "", "c_driver": "clang"},
-            {"key": "linux-arm64", "platform": "linux", "rust_target": "aarch64-unknown-linux-gnu", "xwin_args": ""}
+            {"key": "win-x64", "part": "host", "platform": "windows", "rust_target": "x86_64-pc-windows-msvc", "xwin_args": ""},
+            {"key": "win-x64", "part": "aux", "platform": "windows", "rust_target": "x86_64-pc-windows-msvc", "xwin_args": ""},
+            {"key": "win-arm64", "part": "host", "platform": "windows", "rust_target": "aarch64-pc-windows-msvc", "xwin_args": "", "c_driver": "clang"},
+            {"key": "win-arm64", "part": "aux", "platform": "windows", "rust_target": "aarch64-pc-windows-msvc", "xwin_args": "", "c_driver": "clang"},
+            {"key": "linux-arm64", "part": "all", "platform": "linux", "rust_target": "aarch64-unknown-linux-gnu", "xwin_args": ""}
             ]
         run: |
           set -euo pipefail
@@ -708,7 +710,7 @@ jobs:
   # The Windows legs are cross-built here only while SignPath is off: with it on, goat2-windows-release.yml builds and
   # signs them in a GitHub-hosted-only run of their own, and prepare drops them from host_xbuild_legs.
   host_xbuild:
-    name: Cross-build host ${{ matrix.key }}
+    name: Cross-build host ${{ matrix.key }} (${{ matrix.part }})
     needs: [prepare]
     if: needs.prepare.result == 'success' && vars.LIDGE_RUNNERS == 'on'
     runs-on: [self-hosted, linux, x64, lidge]
@@ -719,17 +721,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # prepare's host_xbuild_legs: win-x64 and win-arm64 (dropped while SignPath signs them in a run of their own)
-        # and linux-arm64; win-arm64 compiles its target C with the clang driver (c_driver: clang).
+        # prepare's host_xbuild_legs: win-x64 and win-arm64 (dropped while SignPath signs them in a run of their own),
+        # each split into part host (goat2-host) and part aux (the other three binaries), and linux-arm64 (part all);
+        # win-arm64 compiles its target C with the clang driver (c_driver: clang).
         include: ${{ fromJSON(needs.prepare.outputs.host_xbuild_legs) }}
     env:
       SHA: ${{ needs.prepare.outputs.sha }}
       TAG: ${{ needs.prepare.outputs.tag }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
       PLATFORM: ${{ matrix.platform }}
       MATRIX_KEY: ${{ matrix.key }}
       RUST_TARGET: ${{ matrix.rust_target }}
       XWIN_ARGS: ${{ matrix.xwin_args }}
       XBUILD_C_DRIVER: ${{ matrix.c_driver }}
+      XBUILD_PART: ${{ matrix.part }}
       CARGO_INCREMENTAL: "0"
     defaults:
       run:
@@ -849,6 +854,19 @@ jobs:
           echo "RUSTFLAGS=$RUSTFLAGS -C link-arg=-defaultlib:oldnames" >> "$GITHUB_ENV"
           echo "clang shim over $real_clang"
 
+      # Nightly builds without cross-crate LTO (CARGO_PROFILE_RELEASE_LTO=false is Cargo's per-crate thin-local LTO);
+      # stable, and any other channel, keeps Cargo.toml's [profile.release] lto = "thin". Before the cache step, which
+      # hashes CARGO_* into its key.
+      - name: Choose the release LTO for this channel
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = "nightly" ]; then
+            echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
+            echo "nightly: CARGO_PROFILE_RELEASE_LTO=false (per-crate thin-local LTO)"
+          else
+            echo "${CHANNEL:-unknown channel}: Cargo.toml [profile.release] lto = \"thin\""
+          fi
+
       - name: Setup pinned Zig + cargo-zigbuild (Linux glibc 2.28 floor)
         if: matrix.platform == 'linux'
         run: bash scripts/release/setup-zigbuild.sh
@@ -856,36 +874,56 @@ jobs:
       - name: Build Rust host binaries
         run: |
           set -euo pipefail
+          # XBUILD_PART all builds every host binary in one job. A split target builds them in two parallel jobs, host
+          # (goat2-host) and aux (goat2, goat2-acp-mcp-bridge, goat2-screen-cell), with the same features.
+          case "${XBUILD_PART:-}" in
+            all) packages=(-p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell) ;;
+            host) packages=(-p goat2-host --bin goat2-host --features goat2-host/semantic-onnx-dynamic) ;;
+            aux)
+              packages=(-p goat2-host --bin goat2 --features goat2-host/semantic-onnx-dynamic
+                -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
+            *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
+          esac
+          # --timings writes target/cargo-timings/cargo-timing.html (step "Upload the build timings").
           if [ "$PLATFORM" = "linux" ]; then
-            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked \
-              --target "${RUST_TARGET}.2.28" \
-              -p goat2-host \
-              --features goat2-host/semantic-onnx-dynamic \
-              -p goat2-acp-mcp-bridge \
-              -p goat2-screen-cell
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked --timings \
+              --target "${RUST_TARGET}.2.28" "${packages[@]}"
           else
             read -r -a xwin_args <<< "${XWIN_ARGS:-}"
             # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
             cc_env=()
             [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
             env "${cc_env[@]}" GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build "${xwin_args[@]}" --release --locked \
-              --target "$RUST_TARGET" \
-              -p goat2-host \
-              --features goat2-host/semantic-onnx-dynamic \
-              -p goat2-acp-mcp-bridge \
-              -p goat2-screen-cell
+              --timings --target "$RUST_TARGET" "${packages[@]}"
           fi
 
+      # Per-crate compile and link times of this build (cargo --timings), kept a week to compare runs.
+      - name: Upload the build timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-${{ matrix.part }}-cargo-timings
+          path: target/cargo-timings/cargo-timing.html
+          retention-days: 7
+          if-no-files-found: ignore
+
       # The packaged set is GOAT2_CLI_BINARIES (scripts/release/release-types.ts): goat2-host and goat2 come from the
-      # goat2-host package. desktop_other verifies arch and the forbidden-import list again after packaging.
+      # goat2-host package. Each job checks the binaries of its part; the desktop leg checks after unpacking that its
+      # parts hold all four, and verifies arch and the forbidden-import list again after packaging.
       - name: Check and bundle the host binaries
         run: |
           set -euo pipefail
           bin_dir="target/$RUST_TARGET/release"
           suffix=""
           [ "$PLATFORM" != "windows" ] || suffix=".exe"
+          case "${XBUILD_PART:-}" in
+            all) bins=(goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell) ;;
+            host) bins=(goat2-host) ;;
+            aux) bins=(goat2 goat2-acp-mcp-bridge goat2-screen-cell) ;;
+            *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
+          esac
           names=()
-          for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell; do names+=("$b$suffix"); done
+          for b in "${bins[@]}"; do names+=("$b$suffix"); done
           fail=0
           for n in "${names[@]}"; do
             path="$bin_dir/$n"
@@ -906,7 +944,7 @@ jobs:
             fi
           done
           # goat2-host embeds crates/goat2-host/windows.manifest (build.rs, /MANIFEST:EMBED); lld-link must keep it.
-          if [ "$PLATFORM" = "windows" ] && [ -f crates/goat2-host/windows.manifest ]; then
+          if [ "$PLATFORM" = "windows" ] && [ -f crates/goat2-host/windows.manifest ] && [[ " ${bins[*]} " == *" goat2-host "* ]]; then
             if llvm-readobj --coff-resources "$bin_dir/goat2-host.exe" | grep -q 'MANIFEST (ID 24)' \
               && LC_ALL=C grep -aqF consoleAllocationPolicy "$bin_dir/goat2-host.exe"; then
               echo "goat2-host.exe: embedded application manifest present"
@@ -927,7 +965,7 @@ jobs:
       - name: Upload the host binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ matrix.key }}-host-bin
+          name: ${{ matrix.key }}-host-bin-${{ matrix.part }}
           path: ${{ runner.temp }}/host-bin/*
           retention-days: 1
           if-no-files-found: error
@@ -969,6 +1007,8 @@ jobs:
       # (scripts/release/signpath-workflows.test.ts checks both).
       HOST_PREBUILT: ${{ matrix.xbuild && vars.LIDGE_RUNNERS == 'on' && 'true' || 'false' }}
       XBUILD_WAIT_MINUTES: 60
+      # The cross-build parts of this leg (host_xbuild matrix part): one job each, all waited for and unpacked.
+      XBUILD_PARTS: ${{ matrix.xbuild_parts }}
       XBUILD_NATIVE_HINT: set LIDGE_RUNNERS=off to build this leg natively
     defaults:
       run:
@@ -1071,15 +1111,30 @@ jobs:
       - name: Keep build paths out of Rust binaries
         run: bash scripts/release/rust-path-remap.sh
 
+      # Nightly builds without cross-crate LTO (CARGO_PROFILE_RELEASE_LTO=false is Cargo's per-crate thin-local LTO);
+      # stable, and any other channel, keeps Cargo.toml's [profile.release] lto = "thin". Before the cache step, which
+      # hashes CARGO_* into its key.
+      - name: Choose the release LTO for this channel
+        if: env.HOST_PREBUILT != 'true'
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = "nightly" ]; then
+            echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
+            echo "nightly: CARGO_PROFILE_RELEASE_LTO=false (per-crate thin-local LTO)"
+          else
+            echo "${CHANNEL:-unknown channel}: Cargo.toml [profile.release] lto = \"thin\""
+          fi
+
       # Hosted runners start cold (Windows x64 spent 44 min in "Build Rust host binaries", run 47281839209). They
       # restore the dependency cache an earlier release run on goat2 saved with the same toolchain set, RUST_TARGET,
       # RUSTFLAGS and command; a tag run never saves (its cache would be scoped to the tag and never reused).
+      # A Windows leg on stable restores nothing: the build SignPath signs starts cold, as in host_xbuild.
       - name: Remove toolchains other than the pinned 1.95
         if: ${{ runner.environment == 'github-hosted' && env.HOST_PREBUILT != 'true' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
       - name: Restore the Rust build cache
-        if: ${{ runner.environment == 'github-hosted' && env.HOST_PREBUILT != 'true' }}
+        if: ${{ runner.environment == 'github-hosted' && env.HOST_PREBUILT != 'true' && (env.CHANNEL == 'nightly' || matrix.platform != 'windows') }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: goat2-release-v2-${{ matrix.key }}
@@ -1178,29 +1233,42 @@ jobs:
         run: |
           set -euo pipefail
           deadline=$((SECONDS + XBUILD_WAIT_MINUTES * 60))
+          # One cross-build job per part of this leg (XBUILD_PARTS: all, or host and aux), named "$XBUILD_JOB (<part>)".
+          read -r -a pending <<< "${XBUILD_PARTS:-}"
+          [ "${#pending[@]}" -gt 0 ] || { echo "::error::no XBUILD_PARTS for $MATRIX_KEY"; exit 1; }
           while :; do
             # A failed poll is retried; tr drops the CR a Windows jq may print.
-            state="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100" \
-              | jq -r '.jobs[] | select(.name == env.XBUILD_JOB) | "\(.status)/\(.conclusion // "")"' | tr -d '\r' | head -n1)" \
-              || state=""
-            case "$state" in
-              completed/success) echo "$XBUILD_JOB finished"; break ;;
-              completed/*)
-                echo "::error::$XBUILD_JOB ended as $state; rerun it, or $XBUILD_NATIVE_HINT"
-                exit 1 ;;
-            esac
+            jobs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100")" \
+              || jobs_json=""
+            waiting=()
+            states=()
+            for part in "${pending[@]}"; do
+              job="$XBUILD_JOB ($part)"
+              state="$(printf '%s' "$jobs_json" | JOB="$job" jq -r '.jobs[] | select(.name == env.JOB) | "\(.status)/\(.conclusion // "")"' \
+                | tr -d '\r' | head -n1)" || state=""
+              case "$state" in
+                completed/success) echo "$job finished" ;;
+                completed/*)
+                  echo "::error::$job ended as $state; rerun it, or $XBUILD_NATIVE_HINT"
+                  exit 1 ;;
+                *) waiting+=("$part"); states+=("$job: ${state:-not started}") ;;
+              esac
+            done
+            [ "${#waiting[@]}" -gt 0 ] || break
+            pending=("${waiting[@]}")
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::$XBUILD_JOB not finished after $XBUILD_WAIT_MINUTES min (state '${state:-not started}'); is its runner available? Or $XBUILD_NATIVE_HINT"
+              echo "::error::not finished after $XBUILD_WAIT_MINUTES min (${states[*]}); is its runner available? Or $XBUILD_NATIVE_HINT"
               exit 1
             fi
             sleep 30
           done
 
+      # One artifact per part, each extracted into a folder of its own name.
       - name: Download the cross-built host binaries
         if: env.HOST_PREBUILT == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ matrix.key }}-host-bin
+          pattern: ${{ matrix.key }}-host-bin-*
           path: ${{ runner.temp }}/host-bin
 
       - name: Unpack the cross-built host binaries
@@ -1212,8 +1280,25 @@ jobs:
           # GNU tar in Git Bash reads D:\... as host:file; give it a POSIX path.
           if command -v cygpath >/dev/null 2>&1; then host_bin="$(cygpath -u "$host_bin")"; fi
           mkdir -p "$bin_dir"
-          tar -xf "$host_bin/host-bin.tar" -C "$bin_dir"
-          (cd "$bin_dir" && sha256sum -c "$host_bin/SHA256SUMS")
+          read -r -a parts <<< "${XBUILD_PARTS:-}"
+          # Exactly the artifacts of this leg's parts, no more and no fewer.
+          expected="$(for part in "${parts[@]}"; do printf '%s\n' "$MATRIX_KEY-host-bin-$part"; done | sort)"
+          found="$(for d in "$host_bin"/*/; do [ ! -d "$d" ] || basename "$d"; done | sort)"
+          if [ -z "$expected" ] || [ "$found" != "$expected" ]; then
+            echo "::error::expected the cross-built artifacts [${expected//$'\n'/ }], found [${found//$'\n'/ }]"
+            exit 1
+          fi
+          for part in "${parts[@]}"; do
+            part_dir="$host_bin/$MATRIX_KEY-host-bin-$part"
+            tar -xf "$part_dir/host-bin.tar" -C "$bin_dir"
+            (cd "$bin_dir" && sha256sum -c "$part_dir/SHA256SUMS")
+          done
+          # Together the parts hold the packaged set (GOAT2_CLI_BINARIES, scripts/release/release-types.ts).
+          suffix=""
+          [ "$PLATFORM" != "windows" ] || suffix=".exe"
+          for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
+            [ -f "$bin_dir/$b$suffix" ] || { echo "::error::no cross-built $b$suffix for $MATRIX_KEY"; exit 1; }
+          done
 
       # The staged speech engine must load through this target's own goat2-host, built here or unpacked above.
       - name: Probe the staged speech engine

@@ -1,14 +1,10 @@
-// Wave A-2 automation port actions (extracted from AutomationPorts.ts to keep every module well under 900 lines):
+// Wave A-2 automation port actions (extracted from AutomationPorts.ts to keep every module strictly under 600 lines):
 // capture/capturePng (CaptureRedaction), listTabs, selectTab, claimTab, keepTab, tabStatus, querySelector,
-// selectOption, selectText, uploadFiles, and bounded evaluate (all text masked & admitted via DeliverySession).
-import { constants as fsConstants } from "node:fs";
-import * as fs from "node:fs/promises";
-import * as path from "node:path";
-import { checkBlockedEvaluateExpression, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
+// plus delegated live-frame, DOM-form, evaluate/fetch, secret-fill, witness, and reload action modules.
+import { REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
   deadlineClock,
-  relayDeadlinePassed,
   refusal,
   toAutomationNavState,
   type AgentTabRef,
@@ -18,29 +14,21 @@ import {
   type AutomationReceipt,
   type AutomationRefusal,
   type CapturePngResult,
-  type TabFetchResult,
 } from "./AutomationPort.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
 import { DEFAULT_OBSERVATION_LIMITS, maskAndCapSlots, type Slot } from "./Observation.ts";
-import { maskAndAdmitJsonValue } from "./AutomationEvaluateResult.ts";
-import { createSecretRefresher } from "./AutomationSecretRefresh.ts";
 import type { AutomationTabSource } from "./AutomationPorts.ts";
 import type { AutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createDocIdentityReader, createSecretFillActions, liveOriginOf, type SecretFence } from "./AutomationSecretFence.ts";
 import { popupSummaryMeta } from "./AutomationPopupBridge.ts";
 import { createWitnessActions } from "./AutomationWitnessActions.ts";
 import { createReloadActions } from "./AutomationReloadAction.ts";
-import { preparePdfFetchText } from "../../screen/InlinePdfRead.ts";
+import { createCaptureLiveFrameAction, type LiveFrameCaptureOptions } from "./AutomationLiveFrameAction.ts";
+import { createEvaluateAndFetchActions } from "./AutomationEvaluateAction.ts";
+import { createDomFormActions, mapDomActionStatus } from "./AutomationDomFormActions.ts";
 
-const MAX_EVALUATE_CHARS = 16_384;
-const MAX_EVALUATE_TIMEOUT_MS = 5_000;
-const MAX_UPLOAD_FILES = 16;
-const MAX_UPLOAD_PATH_CHARS = 4_096;
 const MAX_SELECTOR_CHARS = 2_048;
 const MAX_KEEP_REASON_CHARS = 256;
-const MAX_SELECT_VALUES = 64;
-const MAX_FETCH_TIMEOUT_MS = 15_000;
-const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
 
 export interface ActionTabRecord {
   readonly threadKey: string;
@@ -136,27 +124,15 @@ export function maskAndAdmitStrings(
   return copy;
 }
 
-function mapDomStatus(
-  status: "ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null,
-  tabId: string,
-): AutomationRefusal | null {
-  if (status === "ok") return null;
-  if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
-  if (status === "field_mismatch") return refusal("field_mismatch", "The target element does not match the requested control.");
-  if (status === "params_not_allowed") return refusal("params_not_allowed", "The requested target or option was not found.");
-  if (status === null) return refusal("tab_closed", `Tab ${tabId} has no live page.`);
-  return refusal("unavailable", "The page action could not be completed; try again.");
-}
-
-export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "classifyEditableInput" | "setSpecializedInputValue" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "probeClickTarget" | "fillSecret" | "fillLogin" | "fillCard" | "reload"> & {
+export function createAutomationActions(ctx: ActionContext): Omit<Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "classifyEditableInput" | "setSpecializedInputValue" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "probeClickTarget" | "fillSecret" | "fillLogin" | "fillCard" | "reload">, "captureLiveFrame"> & {
+  captureLiveFrame(ref: AgentTabRef, options?: LiveFrameCaptureOptions): Promise<CapturePngResult | AutomationRefusal>;
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
   settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void>;
 } {
-  const refreshSecrets = createSecretRefresher(ctx);
-
   const readDoc = createDocIdentityReader(ctx.tabs);
   const historyWired = typeof ctx.tabs.mainFrameHistoryEntryId === "function";
+  const captureLiveFrame = createCaptureLiveFrameAction(ctx);
 
   const capturePng = async (
     ref: AgentTabRef,
@@ -220,75 +196,6 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       ...(captured.pageScaleFactor !== undefined ? { pageScaleFactor: captured.pageScaleFactor } : {}),
       ...(captured.visualViewport !== undefined ? { visualViewport: captured.visualViewport } : {}),
       mimeType: captured.mimeType ?? "image/png",
-    };
-  };
-
-  /**
-   * The paired person's own live frame (`live_frame`, host-only: a screen cell cannot name it). It shows the page as
-   * the person would see it, so it skips the agent screenshot's CaptureRedaction and secret fence: a sign-in page, a
-   * page an agent filled, a busy portal or a tab with DevTools open is drawn, never turned "private".
-   */
-  const captureLiveFrame = async (
-    ref: AgentTabRef,
-    options?: {
-      readonly deadlineAt?: number;
-      readonly maxWidth?: number;
-      readonly quality?: number;
-      readonly maxBytes?: number;
-      readonly allowHumanOwner?: boolean;
-    },
-  ): Promise<CapturePngResult | AutomationRefusal> => {
-    const allowHumanOwner = options?.allowHumanOwner === true;
-    const checkLive = (targetRef: AgentTabRef) =>
-      ctx.liveForLiveFrame ? ctx.liveForLiveFrame(targetRef, allowHumanOwner) : ctx.live(targetRef);
-    const checked = checkLive(ref);
-    if ("kind" in checked) return checked;
-    const maxWidth = options?.maxWidth ?? 960;
-    const quality = options?.quality ?? 70;
-    const maxBytes = options?.maxBytes ?? 256 * 1024;
-    if (
-      !Number.isSafeInteger(maxWidth) ||
-      maxWidth < 16 ||
-      maxWidth > 960 ||
-      !Number.isSafeInteger(quality) ||
-      quality < 1 ||
-      quality > 100 ||
-      !Number.isSafeInteger(maxBytes) ||
-      maxBytes < 1024 ||
-      maxBytes > 256 * 1024
-    ) {
-      return refusal("params_not_allowed", "live_frame options out of bounds.");
-    }
-    if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
-      return refusal("expired", "The deadline passed before the browser acted.");
-    }
-    const captureLiveJpeg = ctx.tabs.captureLiveJpeg;
-    if (!captureLiveJpeg) return refusal("unavailable", "Live frame capture is not wired on this desktop build.");
-    // The deadline also bounds the wait behind another capture of this tab and every step after it.
-    const captured = await captureLiveJpeg(ref.tabId, {
-      maxWidth,
-      quality,
-      maxBytes,
-      ...(options?.deadlineAt !== undefined ? { deadlineAt: options.deadlineAt } : {}),
-    });
-    if (captured === "image_too_large") return refusal("image_too_large", "The live frame exceeded the byte budget.");
-    if (captured === "capture_timeout") return refusal("capture_timeout", "The live frame timed out waiting for a rendered frame; try again.");
-    if (captured === "capture_surface_unavailable") return refusal("capture_surface_unavailable", "The browser tab display surface was unavailable for live capture; try again.");
-    if (captured === "unavailable") return refusal("unavailable", "The live frame capture failed; try again.");
-    if (captured === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
-    // The tab may have closed or changed hands (a local person took it) while the pixels were taken.
-    const recheck = checkLive(ref);
-    if ("kind" in recheck) return recheck;
-    if (captured.jpeg.byteLength === 0 || captured.jpeg.byteLength > maxBytes) {
-      return refusal("image_too_large", "The live frame exceeded the byte budget.");
-    }
-    return {
-      png: captured.jpeg,
-      width: captured.width,
-      height: captured.height,
-      ...(captured.cssWidth !== undefined ? { cssWidth: captured.cssWidth } : {}),
-      ...(captured.cssHeight !== undefined ? { cssHeight: captured.cssHeight } : {}),
-      mimeType: "image/jpeg",
     };
   };
 
@@ -521,371 +428,8 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       return result;
     },
 
-    async selectOption(requestId, ref, backendNodeId, options) {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return checked;
-      const validValues =
-        options.values === undefined ||
-        (Array.isArray(options.values) && options.values.length >= 1 && options.values.length <= MAX_SELECT_VALUES && options.values.every((item) => typeof item === "string"));
-      if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0 || !validValues || (options.value === undefined && options.label === undefined && options.values === undefined)) {
-        return refusal("params_not_allowed", "select requires a valid element and value, label, or 1..64 values.");
-      }
-      if (!ctx.tabs.selectOption) return refusal("unavailable", "select is not wired on this desktop build.");
-      const reservation = ctx.ledger().reserve(
-        requestId,
-        `select|${ref.tabId}|${backendNodeId}|${options.value ?? ""}|${options.label ?? ""}|${options.values ? JSON.stringify(options.values) : ""}`,
-      );
-      if (reservation.kind !== "new") return reservation.receipt;
-      if (relayDeadlinePassed(requestId, options.deadlineAt)) {
-        return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
-      }
-      const rechecked = ctx.live(ref);
-      if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
-      const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
-      if (blocked) return ctx.ledger().settle(requestId, blocked);
-      try {
-        const status = await ctx.tabs.selectOption(ref.tabId, backendNodeId, options);
-        const mapped = mapDomStatus(status, ref.tabId);
-        if (mapped) return ctx.ledger().settle(requestId, mapped);
-        return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-      } catch {
-        ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectOption", ctx.now());
-        return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
-      }
-    },
-
-    async selectText(requestId, ref, backendNodeId, options) {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return checked;
-      if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0 || typeof options.text !== "string" || options.text.length === 0) {
-        return refusal("params_not_allowed", "select_text requires a valid element and non-empty text.");
-      }
-      if (!ctx.tabs.selectTextInNode) return refusal("unavailable", "select_text is not wired on this desktop build.");
-      const reservation = ctx.ledger().reserve(
-        requestId,
-        `select_text|${ref.tabId}|${backendNodeId}|${options.text}|${options.occurrence ?? 0}|${options.prefix ?? ""}|${options.suffix ?? ""}|${options.selection ?? "text"}`,
-      );
-      if (reservation.kind !== "new") return reservation.receipt;
-      if (relayDeadlinePassed(requestId, options.deadlineAt)) {
-        return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
-      }
-      const rechecked = ctx.live(ref);
-      if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
-      const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
-      if (blocked) return ctx.ledger().settle(requestId, blocked);
-      try {
-        const status = await ctx.tabs.selectTextInNode(ref.tabId, backendNodeId, options);
-        const mapped = mapDomStatus(status, ref.tabId);
-        if (mapped) return ctx.ledger().settle(requestId, mapped);
-        return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-      } catch {
-        ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectText", ctx.now());
-        return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
-      }
-    },
-
-    async uploadFiles(requestId, ref, backendNodeId, files, options) {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return checked;
-      const invalidFile = (file: unknown) => typeof file !== "string" || file.length === 0 || file.length > MAX_UPLOAD_PATH_CHARS || CONTROL_CHAR_PATTERN.test(file) || !path.isAbsolute(file);
-      if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0 || !Array.isArray(files) || files.length === 0 || files.length > MAX_UPLOAD_FILES || files.some(invalidFile)) {
-        return refusal("params_not_allowed", "upload requires 1..16 valid absolute file paths on a file input.");
-      }
-      if (!ctx.tabs.uploadFiles) return refusal("unavailable", "upload is not wired on this desktop build.");
-      for (const file of files) {
-        try {
-          const stat = await fs.stat(file);
-          if (!stat.isFile()) return refusal("params_not_allowed", "upload path must refer to a regular file.");
-          await fs.access(file, fsConstants.R_OK);
-        } catch {
-          return refusal("params_not_allowed", "upload file does not exist or is not readable.");
-        }
-      }
-      const reservation = ctx.ledger().reserve(requestId, `upload|${ref.tabId}|${options?.frameId ?? ""}|${backendNodeId}|${files.join("\u0000")}`);
-      if (reservation.kind !== "new") return reservation.receipt;
-      if (relayDeadlinePassed(requestId, options?.deadlineAt)) {
-        return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
-      }
-      const rechecked = ctx.live(ref);
-      if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
-      const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
-      if (blocked) return ctx.ledger().settle(requestId, blocked);
-      try {
-        const status = await ctx.tabs.uploadFiles(ref.tabId, backendNodeId, files, options?.frameId, options?.deadlineAt);
-        if (status === "unknown_after_effect") {
-          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "uploadFiles", ctx.now());
-          return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
-        }
-        const mapped = mapDomStatus(status, ref.tabId);
-        if (mapped) return ctx.ledger().settle(requestId, mapped);
-        return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-      } catch {
-        ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "uploadFiles", ctx.now());
-        return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
-      }
-    },
-
-    async classifyEditableInput(ref, backendNodeId, options) {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return checked;
-      if (!ctx.tabs.classifyEditableInput) return { kind: "native_input" as const };
-      try {
-        const res = await ctx.tabs.classifyEditableInput(ref.tabId, backendNodeId, options?.frameId);
-        if (res === "specialized" || res === "rich_editor" || res === "native_textarea" || res === "native_input") {
-          return { kind: res };
-        }
-        return mapDomStatus(res, ref.tabId) ?? { kind: "native_input" as const };
-      } catch {
-        return { kind: "native_input" as const };
-      }
-    },
-
-    async setSpecializedInputValue(requestId, ref, backendNodeId, value, options) {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return checked;
-      if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0 || typeof value !== "string" || value.length > 65_536) {
-        return refusal("params_not_allowed", "setSpecializedInputValue requires a valid backendNodeId and bounded text.");
-      }
-      if (!ctx.tabs.setSpecializedInputValue) return { status: "not_specialized" as const, inputKind: "native_input" as const };
-      if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
-        return refusal("expired", "The deadline passed before the browser acted.");
-      }
-      // Read-only classification before reserving requestId so non-specialized controls leave requestId free for keyboard fallback.
-      if (ctx.tabs.classifyEditableInput) {
-        const probe = await ctx.tabs.classifyEditableInput(ref.tabId, backendNodeId, options?.frameId).catch(() => "unavailable" as const);
-        if (probe === "rich_editor" || probe === "native_textarea" || probe === "native_input") {
-          return { status: "not_specialized" as const, inputKind: probe };
-        }
-        if (probe !== "specialized") {
-          return mapDomStatus(probe, ref.tabId) ?? refusal("unavailable", "Unable to inspect target input.");
-        }
-      }
-      const reservation = ctx.ledger().reserve(requestId, `set_specialized|${ref.tabId}|${options?.frameId ?? ""}|${backendNodeId}|${value}`);
-      if (reservation.kind !== "new") return reservation.receipt;
-      if (relayDeadlinePassed(requestId, options?.deadlineAt)) {
-        return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
-      }
-      const rechecked = ctx.live(ref);
-      if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
-      const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
-      if (blocked) return ctx.ledger().settle(requestId, blocked);
-      try {
-        const status = await ctx.tabs.setSpecializedInputValue(ref.tabId, backendNodeId, value, options?.frameId);
-        if (status === "unknown_after_effect") {
-          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "setSpecializedInputValue", ctx.now());
-          return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
-        }
-        if (status === "not_specialized") {
-          return ctx.ledger().settle(requestId, refusal("field_mismatch", "Target changed before specialized value write."));
-        }
-        const mapped = mapDomStatus(status, ref.tabId);
-        if (mapped) return ctx.ledger().settle(requestId, mapped);
-        const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-        return { status: "ok" as const, receipt };
-      } catch {
-        ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "setSpecializedInputValue", ctx.now());
-        return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
-      }
-    },
-
-    async evaluate(requestId, ref, expression, options) {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return { receipt: checked };
-      if (typeof expression !== "string" || expression.length === 0 || expression.length > MAX_EVALUATE_CHARS) {
-        return { receipt: refusal("params_not_allowed", "evaluate expression must be 1..16384 characters.") };
-      }
-      if (checkBlockedEvaluateExpression(expression).blocked) return { receipt: refusal("redaction_refused", "evaluate cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage).") };
-      if (!ctx.tabs.evaluateExpression) return { receipt: refusal("unavailable", "evaluate is not wired on this desktop build.") };
-      const initialOrigin = liveOriginOf(checked.state, checked.tab.url);
-      return ctx.fence.withOriginGate(ctx.threadKey, initialOrigin, async () => {
-        const gated = ctx.live(ref);
-        if ("kind" in gated) return { receipt: gated };
-        const gatedOrigin = liveOriginOf(gated.state, gated.tab.url);
-        if (gatedOrigin !== initialOrigin) {
-          return { receipt: refusal("unavailable", "The tab navigated to a different origin before evaluate ran; retry the call.") };
-        }
-        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, gatedOrigin, readDoc, historyWired)) {
-          return { receipt: refusal("redaction_refused", "evaluate is unavailable after filling a secret until the filled page navigates to a new document or closes.") };
-        }
-        const reservation = ctx.ledger().reserve(requestId, `evaluate|${ref.tabId}|${expression}`);
-        if (reservation.kind !== "new") return { receipt: reservation.receipt };
-        if (relayDeadlinePassed(requestId, options?.deadlineAt)) {
-          return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
-        }
-        try {
-          const preRefresh = await refreshSecrets(ref);
-          if (preRefresh) return { receipt: ctx.ledger().settle(requestId, preRefresh) };
-        } catch {
-          return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "The page secrets could not be read for masking.")) };
-        }
-        if (relayDeadlinePassed(requestId, options?.deadlineAt)) {
-          return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
-        }
-        const rechecked = ctx.live(ref);
-        if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
-        const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
-        if (blocked) return { receipt: ctx.ledger().settle(requestId, blocked) };
-        const evalOrigin = liveOriginOf(rechecked.state, rechecked.tab.url);
-        if (evalOrigin !== initialOrigin) {
-          return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "The tab navigated to a different origin before evaluate ran; retry the call.")) };
-        }
-        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, evalOrigin, readDoc, historyWired)) {
-          return { receipt: ctx.ledger().settle(requestId, refusal("redaction_refused", "evaluate is unavailable after filling a secret until the filled page navigates to a new document or closes.")) };
-        }
-        // R2-P1-2 & R3-P1-1: taint this document AND every live same-origin tab (loaderId + historyEntryId) before JS runs.
-        const taintedTabIds = new Set<string>([ref.tabId]);
-        if (evalOrigin !== null) {
-          for (const [runtimeTabId, tab] of ctx.agentTabs) {
-            if (tab.threadKey !== ctx.threadKey || tab.closed) continue;
-            const st = ctx.tabs.state(runtimeTabId);
-            if (st && liveOriginOf(st, tab.url) === evalOrigin) taintedTabIds.add(runtimeTabId);
-          }
-        }
-        const taintedDocs = await Promise.all(
-          [...taintedTabIds].map(async (runtimeTabId) => ({ runtimeTabId, ...(await readDoc(runtimeTabId)) })),
-        );
-        ctx.fence.recordEvaluate({ threadKey: ctx.threadKey, origin: evalOrigin, runtimeTabId: ref.tabId, historyWired, docs: taintedDocs });
-        const requestedTimeout = Math.min(Math.max(100, Math.floor(options?.timeoutMs ?? MAX_EVALUATE_TIMEOUT_MS)), MAX_EVALUATE_TIMEOUT_MS);
-        const remainingMs = options?.deadlineAt !== undefined ? Math.max(100, Math.floor(options.deadlineAt - deadlineClock())) : requestedTimeout;
-        const effectiveTimeoutMs = Math.min(requestedTimeout, remainingMs);
-        const unknownAfterDispatch = () => {
-          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "evaluate", ctx.now());
-          return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
-        };
-        try {
-          const evalFn = ctx.tabs.evaluateExpression;
-          if (!evalFn) return unknownAfterDispatch();
-          const prevEffectStartedAt = rechecked.tab.lastEffectStartedAt;
-          const evalStartedAt = ctx.now(); rechecked.tab.lastEffectAt = evalStartedAt; rechecked.tab.lastEffectStartedAt = evalStartedAt;
-          const evaluated = await evalFn(ref.tabId, expression, effectiveTimeoutMs);
-          if (evaluated === "devtools_open" || evaluated === "expired" || evaluated === "unavailable" || evaluated === null) return unknownAfterDispatch();
-          if ("error" in evaluated) {
-            return { receipt: ctx.ledger().settle(requestId, evaluated.syntaxError ? refusal("evaluation_failed", "The JavaScript expression had a syntax error and did not run.") : { kind: "unknown", requestId, ref, at: ctx.now(), reason: "evaluation_failed" }) };
-          }
-          if (evaluated.readOnly === true && prevEffectStartedAt !== undefined) rechecked.tab.lastEffectStartedAt = prevEffectStartedAt;
-          // R2-P3-1: defense-in-depth post-evaluate fence check; withhold result as unknown if raced.
-          const postLive = ctx.live(ref);
-          if ("kind" in postLive) return unknownAfterDispatch();
-          const postOrigin = liveOriginOf(postLive.state, postLive.tab.url);
-          if (postOrigin !== evalOrigin) {
-            ctx.fence.recordEvaluate({
-              threadKey: ctx.threadKey,
-              origin: postOrigin,
-              runtimeTabId: ref.tabId,
-              historyWired,
-              docs: [{ runtimeTabId: ref.tabId, ...(await readDoc(ref.tabId)) }],
-            });
-          }
-          if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, postOrigin, readDoc, historyWired)) {
-            return unknownAfterDispatch();
-          }
-          const postRefresh = await refreshSecrets(ref);
-          if (postRefresh) return postRefresh.reason === "redaction_refused" || postRefresh.reason === "redaction_history_lost" ? { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: postRefresh.reason }) } : unknownAfterDispatch();
-          const masked = maskAndAdmitJsonValue(ctx.sessions, ctx.threadKey, evaluated.value);
-          if ("kind" in masked) return masked.reason === "redaction_refused" || masked.reason === "redaction_history_lost" ? { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: masked.reason }) } : unknownAfterDispatch();
-          const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-          return {
-            receipt,
-            result: masked.value,
-            ...(evaluated.readOnly === true ? { readOnly: true as const } : {}),
-            ...(masked.truncation !== undefined ? { truncation: masked.truncation } : {}),
-          };
-        } catch {
-          return unknownAfterDispatch();
-        }
-      });
-    },
-
-    async fetchInTab(ref, url, options): Promise<TabFetchResult | AutomationRefusal> {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return checked;
-      const format = options?.format ?? "markdown";
-      if (format !== "markdown" && format !== "text") return refusal("params_not_allowed", "fetch format must be markdown or text.");
-      if (options?.maxChars !== undefined && (!Number.isSafeInteger(options.maxChars) || options.maxChars < 1)) {
-        return refusal("params_not_allowed", "fetch maxChars must be a positive integer.");
-      }
-      let parsed: URL;
-      try { parsed = new URL(url); } catch { return refusal("params_not_allowed", "fetch url must be a valid http(s) URL."); }
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return refusal("params_not_allowed", "fetch url must use http or https.");
-      if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) return refusal("expired", "The deadline passed before the browser acted.");
-      if (!ctx.tabs.fetchInTab) return refusal("unavailable", "fetch is not wired on this desktop build.");
-      const initialOrigin = liveOriginOf(checked.state, checked.tab.url);
-      return ctx.fence.withOriginGate(ctx.threadKey, initialOrigin, async () => {
-        const gated = ctx.live(ref);
-        if ("kind" in gated) return gated;
-        const gatedOrigin = liveOriginOf(gated.state, gated.tab.url);
-        if (gatedOrigin !== initialOrigin) return refusal("unavailable", "The tab navigated to a different origin before fetch ran; retry the call.");
-        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, gatedOrigin, readDoc, historyWired)) {
-          return refusal("redaction_refused", "fetch is unavailable after filling a secret until the filled page navigates to a new document or closes.");
-        }
-        const preRefresh = await refreshSecrets(ref);
-        if (preRefresh) return preRefresh;
-        const remainingMs = options?.deadlineAt !== undefined ? Math.max(100, Math.floor(options.deadlineAt - deadlineClock())) : MAX_FETCH_TIMEOUT_MS;
-        const fetchFn = ctx.tabs.fetchInTab;
-        if (!fetchFn) return refusal("unavailable", "fetch is not wired on this desktop build.");
-        const fetched = await fetchFn(ref.tabId, parsed.toString(), { format, timeoutMs: Math.min(MAX_FETCH_TIMEOUT_MS, remainingMs) });
-        if (fetched === "params_not_allowed") return refusal("params_not_allowed", "fetch url is not allowed.");
-        if (fetched === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
-        if (fetched === "expired") return refusal("expired", "The fetch request timed out.");
-        if (fetched === "unavailable") return refusal("unavailable", "The fetch request could not be completed.");
-        if (fetched === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
-        const postLive = ctx.live(ref);
-        if ("kind" in postLive) return postLive;
-        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(postLive.state, postLive.tab.url), readDoc, historyWired)) {
-          return refusal("redaction_refused", "fetch is unavailable after filling a secret until the filled page navigates to a new document or closes.");
-        }
-        const postRefresh = await refreshSecrets(ref);
-        if (postRefresh) return postRefresh;
-        if (fetched.kind === "fetch_error") {
-          const masked = maskAndAdmitStrings(ctx.sessions, ctx.threadKey, [parsed.toString()], DEFAULT_OBSERVATION_LIMITS.maxUrlChars, DEFAULT_OBSERVATION_LIMITS.maxUrlChars);
-          if ("kind" in masked) return masked;
-          return { url: masked[0] ?? "", status: 0, ok: false, contentType: "", format, text: "", truncated: false, detail: fetched.detail };
-        }
-        const cap = options?.maxChars ?? DEFAULT_OBSERVATION_LIMITS.maxTextChars;
-        // A PDF answers its extracted text (never the raw file), extracted before masking so its text is masked too.
-        const prepared = preparePdfFetchText(fetched.contentType, fetched.text, fetched.byteLength, fetched.truncated);
-        const masked = maskAndAdmitStrings(ctx.sessions, ctx.threadKey, [fetched.url, fetched.contentType, prepared.text], Math.max(DEFAULT_OBSERVATION_LIMITS.maxUrlChars, cap), Math.max(DEFAULT_OBSERVATION_LIMITS.maxTextChars, cap + DEFAULT_OBSERVATION_LIMITS.maxUrlChars));
-        if ("kind" in masked) return masked;
-        let text = masked[2] ?? "";
-        let truncated = fetched.truncated || prepared.truncated === true;
-        if (options?.maxChars !== undefined && text.length > options.maxChars) { text = text.slice(0, options.maxChars); truncated = true; }
-        return { url: masked[0] ?? "", status: fetched.status, ok: fetched.ok, contentType: masked[1] ?? "", format, text, truncated, ...(prepared.byteLength !== undefined ? { byteLength: prepared.byteLength } : {}), ...(prepared.pdf !== undefined ? { pdf: prepared.pdf } : {}) };
-      });
-    },
-
-    async matchElementValue(ref, backendNodeId, expectedValue, frameId) {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return checked;
-      if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0) {
-        return refusal("params_not_allowed", "matchElementValue requires a valid backendNodeId.");
-      }
-      if (!ctx.tabs.matchElementValue) return refusal("unavailable", "Element value matching is not wired on this desktop build.");
-      const initialOrigin = liveOriginOf(checked.state, checked.tab.url);
-      return ctx.fence.withOriginGate(ctx.threadKey, initialOrigin, async () => {
-        const liveNow = ctx.live(ref);
-        if ("kind" in liveNow) return liveNow;
-        const currentOrigin = liveOriginOf(liveNow.state, liveNow.tab.url);
-        if (currentOrigin !== initialOrigin) {
-          return refusal("unavailable", "The tab navigated to a different origin before value matching ran; retry the call.");
-        }
-        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, currentOrigin, readDoc, historyWired)) {
-          return refusal("redaction_refused", "Value matching is unavailable after filling a secret until the filled page navigates to a new document or closes.");
-        }
-        if (await ctx.fence.isNodeSecretFilled(ref.tabId, backendNodeId, readDoc, historyWired)) {
-          return refusal("redaction_refused", "Value matching is refused on a secret-filled field.");
-        }
-        const matchFn = ctx.tabs.matchElementValue;
-        if (!matchFn) return refusal("unavailable", "Element value matching is not wired on this desktop build.");
-        const res = await matchFn(ref.tabId, backendNodeId, expectedValue, frameId);
-        if (res === "redaction_refused") return refusal("redaction_refused", "Value matching is refused on a sensitive field.");
-        if (res === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
-        if (res === "unavailable") return refusal("unavailable", "Element value check failed.");
-        if (res === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
-        const recheck = ctx.live(ref);
-        if ("kind" in recheck) return recheck;
-        return res;
-      });
-    },
+    ...createDomFormActions(ctx),
+    ...createEvaluateAndFetchActions(ctx),
 
     async probeDraggable(ref, point, options) {
       const checked = ctx.live(ref);
@@ -932,7 +476,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       if (!ctx.tabs.scrollOffsetsAt) return refusal("unavailable", "Scroll offsets are not wired on this desktop build.");
       const offsets = await ctx.tabs.scrollOffsetsAt(ref.tabId, point);
       if (typeof offsets === "object" && offsets !== null) return offsets;
-      return mapDomStatus(offsets, ref.tabId) ?? refusal("unavailable", "Scroll offsets could not be read.");
+      return mapDomActionStatus(offsets, ref.tabId) ?? refusal("unavailable", "Scroll offsets could not be read.");
     },
     async settleFrame(ref, frameId) {
       const checked = ctx.live(ref);

@@ -1,0 +1,382 @@
+use super::*;
+use crate::cards::inside_generated_id;
+
+#[test]
+fn uuid_exclusion_requires_a_bounded_canonical_token() {
+    let uuid = b"aaaa4111-1111-1111-1111-aaaaaaaaaaaa";
+    assert!(inside_generated_id(uuid, 4, 23));
+    assert!(!inside_generated_id(
+        b"xaaaa4111-1111-1111-1111-aaaaaaaaaaaa",
+        5,
+        24
+    ));
+    assert!(!inside_generated_id(
+        b"aaaa4111-1111-1111-1111-aaaaaaaaaaag",
+        4,
+        23
+    ));
+    assert!(!inside_generated_id(
+        b"AAAA4111-1111-1111-1111-aaaaaaaaaaaa",
+        4,
+        23
+    ));
+    assert!(inside_generated_id(
+        b"bot_aaaa4111111111111111aaaaaaaaaaaa",
+        8,
+        24
+    ));
+    assert!(inside_generated_id(
+        b"bot_aaaa4111111141118111aaaaaaaaaaaa",
+        8,
+        24
+    ));
+    assert!(!inside_generated_id(
+        b"Bot_aaaa4111111111111111aaaaaaaaaaaa",
+        8,
+        24
+    ));
+    assert!(!inside_generated_id(
+        b"goat-aaaaaaaa-4111111111111111",
+        14,
+        30
+    ));
+    assert!(!inside_generated_id(
+        b"goat-aaaaaaa-4111111111111111",
+        13,
+        29
+    ));
+}
+
+#[derive(Deserialize)]
+struct Fixtures {
+    fields: Vec<FieldCase>,
+    texts: Vec<TextCase>,
+    #[serde(rename = "overlapPrefixes")]
+    overlap_prefixes: Vec<String>,
+    #[serde(rename = "overlapCards")]
+    overlap_cards: Vec<String>,
+    #[serde(rename = "diagnosticTexts")]
+    diagnostic_texts: Vec<TextCase>,
+}
+
+#[derive(Deserialize)]
+struct FieldCase {
+    field: FieldAttributes,
+    sensitive: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextCase {
+    #[serde(default)]
+    input: Option<String>,
+    #[serde(default, rename = "inputParts")]
+    input_parts: Option<Vec<String>>,
+    #[serde(default)]
+    output: Option<String>,
+    #[serde(default, rename = "outputParts")]
+    output_parts: Option<Vec<String>>,
+}
+
+impl TextCase {
+    fn resolve(direct: Option<&str>, parts: Option<&[String]>, field: &str) -> String {
+        match (direct, parts) {
+            (Some(value), None) => value.to_owned(),
+            (None, Some(chunks)) => {
+                assert!(!chunks.is_empty(), "fixture {field}Parts must not be empty");
+                chunks.concat()
+            }
+            _ => panic!("fixture must specify exactly one of {field} or {field}Parts"),
+        }
+    }
+
+    fn input(&self) -> String {
+        Self::resolve(self.input.as_deref(), self.input_parts.as_deref(), "input")
+    }
+
+    fn output(&self) -> String {
+        Self::resolve(
+            self.output.as_deref(),
+            self.output_parts.as_deref(),
+            "output",
+        )
+    }
+}
+
+fn fixtures() -> Fixtures {
+    serde_json::from_str(FIXTURES_JSON).unwrap()
+}
+
+// Drift test (owner): the same fixtures the TypeScript engine runs (vitest,
+// packages/secret-redaction/test/fixtures.test.ts).
+#[test]
+fn the_shared_fixtures_pass() {
+    let fixtures = fixtures();
+    for case in &fixtures.fields {
+        assert_eq!(
+            is_sensitive_field(&case.field),
+            case.sensitive,
+            "{:?}",
+            case.field
+        );
+    }
+    for case in &fixtures.diagnostic_texts {
+        let input = case.input();
+        let output = case.output();
+        assert_eq!(redact_diagnostic(&input), output, "{input:?}");
+        assert_eq!(redact_diagnostic(&output), output, "idempotent {output:?}");
+    }
+    for case in &fixtures.texts {
+        let input = case.input();
+        let output = case.output();
+        assert_eq!(redact_text(&input), output, "{input:?}");
+        assert_eq!(redact_text(&output), output, "idempotent {output:?}");
+    }
+}
+
+#[test]
+fn neighboring_cards_survive_overlapping_candidates_and_ids() {
+    let fixtures = fixtures();
+    for prefix in &fixtures.overlap_prefixes {
+        for card in &fixtures.overlap_cards {
+            let input = format!("{prefix} {card}");
+            let output = redact_text(&input);
+            assert!(output.ends_with("[REDACTED]"), "{input:?}: {output:?}");
+        }
+    }
+}
+
+// Owner: the include_str! path stays valid from the crate (workspace-relative).
+#[test]
+fn the_ruleset_is_read_from_the_workspace_package() {
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let on_disk = std::fs::read_to_string(workspace.join(RULES_PATH)).unwrap();
+    assert_eq!(on_disk, RULES_JSON);
+    let fixtures =
+        std::fs::read_to_string(workspace.join("packages/secret-redaction/fixtures.json")).unwrap();
+    assert_eq!(fixtures, FIXTURES_JSON);
+    let package: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(workspace.join("packages/secret-redaction/package.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(package["name"], "@goat2/secret-redaction");
+    // Every rule compiles, and the ruleset points maintainers to the fixtures.
+    assert!(!RULES.text.is_empty());
+    assert!(RULES_JSON.contains("fixtures.json"));
+}
+
+#[test]
+fn custom_replacement_and_auth_scheme_preservation_work() {
+    assert_eq!(
+        redact_text_with_replacement("key=sk-proj-ABCDEFGHIJKLMNOP1234", "***"),
+        "key=***"
+    );
+    assert_eq!(
+        redact_text_with_replacement("🔑 --password=4111 1111 1111 1111", "***"),
+        "🔑 --password=***"
+    );
+    assert_eq!(
+        redact_diagnostic_with_replacement("auth failed: bearer abcdefgh12345678", "[redacted]"),
+        "auth failed: bearer [redacted]"
+    );
+    assert_eq!(
+        redact_diagnostic_preserving_auth_scheme(
+            "Invalid config\nAuthorization: Bearer secret-token-value\nCookie: a=1",
+            "[redacted]"
+        ),
+        "Invalid config\nAuthorization: Bearer [redacted]\nCookie: [redacted]"
+    );
+    assert_eq!(
+        redact_diagnostic_preserving_auth_scheme("Authorization: Basic dXNlcjpwYXNz", "[redacted]"),
+        "Authorization: Basic [redacted]"
+    );
+    // Bare `Authorization: Bearer` with no value stays intact for multi-line boundary logic,
+    // whereas `Cookie: Bearer` is not an Authorization header and is redacted.
+    assert_eq!(
+        redact_diagnostic_preserving_auth_scheme("Authorization: Bearer", "[redacted]"),
+        "Authorization: Bearer"
+    );
+    assert_eq!(
+        redact_diagnostic_preserving_auth_scheme("Cookie: Bearer", "[redacted]"),
+        "Cookie: [redacted]"
+    );
+    // Idempotent on already-redacted header lines.
+    assert_eq!(
+        redact_diagnostic_preserving_auth_scheme("Authorization: Bearer [redacted]", "[redacted]"),
+        "Authorization: Bearer [redacted]"
+    );
+}
+
+#[test]
+fn exact_needles_and_json_credentials_helpers_work() {
+    let scrubbed = redact_exact_needles(
+        "prefix secret-longer and secret end",
+        &["secret", "secret-longer"],
+        "[redacted]",
+    );
+    assert_eq!(scrubbed, "prefix [redacted] and [redacted] end");
+
+    let mut value = serde_json::json!({
+        "apiKey": "my-value",
+        "token": null,
+        "note": "Authorization: Bearer abcdefgh12345678",
+    });
+    redact_json_credentials(&mut value);
+    assert_eq!(value["apiKey"], replacement());
+    assert!(value["token"].is_null());
+    assert_eq!(value["note"], "Authorization: [REDACTED]");
+}
+
+#[test]
+fn rules_v2_json_credentials_and_adversarial_json_escapes_work() {
+    let mut value = serde_json::json!({
+        "repo": concat!(
+            "https://oauth2:",
+            "gl",
+            "pat-",
+            "1234567890abcdefghij@gitlab.com/org/repo.git"
+        ),
+        "xai": concat!("xa", "i-", "AbCdEfGhIjKlMnOpQrSt123456"),
+        "google": concat!("AI", "za", "SyDaGmWKa4JsXZ-HjUFqISLan0912345678"),
+        "slack": concat!("xa", "pp-", "1-A0123456789-1234567890123-abcdef0123456789"),
+        "mcp": concat!("goat", "_mcp_", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcde"),
+        "share": concat!("g2", "s1.", "ey", "J2IjoxfQ.dGVzdHNpZ25hdHVyZQ"),
+        "jwe": concat!(
+            "ey",
+            "JhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..48V1_ALb6US04U3b.5eym8TW_c8SuK0lt.XFBoMYUZodetZdvTiFvSkQ"
+        ),
+        "pem": concat!(
+            "-----BE",
+            "GIN PRI",
+            "VATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----EN",
+            "D PRI",
+            "VATE KEY-----"
+        ),
+        "bearer": "bearer abcdefgh12345678",
+        "basic": "basic dXNlcjpwYXNz",
+        "prose": "In Basic Information and basic implementation",
+        "sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    });
+    redact_json_credentials(&mut value);
+    assert_eq!(
+        value["repo"],
+        "https://oauth2:[REDACTED]@gitlab.com/org/repo.git"
+    );
+    assert_eq!(value["xai"], "[REDACTED]");
+    assert_eq!(value["google"], "[REDACTED]");
+    assert_eq!(value["slack"], "[REDACTED]");
+    assert_eq!(value["mcp"], "[REDACTED]");
+    assert_eq!(value["share"], "[REDACTED]");
+    assert_eq!(value["jwe"], "[REDACTED]");
+    assert_eq!(value["pem"], "[REDACTED]");
+    assert_eq!(value["bearer"], "bearer [REDACTED]");
+    assert_eq!(value["basic"], "basic [REDACTED]");
+    assert_eq!(
+        value["prose"],
+        "In Basic Information and basic implementation"
+    );
+    assert_eq!(
+        value["sha"],
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+
+    let pathological = format!("\"token\":\"{}", "\\\"".repeat(20_000));
+    assert_eq!(redact_text(&pathological), pathological);
+}
+
+#[test]
+fn single_snapshot_union_merge_pem_and_composite_credentials() {
+    let pem = concat!(
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----EN",
+        "D PRI",
+        "VATE KEY-----"
+    );
+    let sk = concat!("sk", "-proj-ABCDEFGHIJKLMNOP1234");
+    assert_eq!(
+        redact_text(&format!("Authorization: {pem}\nok")),
+        "Authorization: [REDACTED]\nok"
+    );
+    assert_eq!(
+        redact_diagnostic_preserving_auth_scheme(&format!("Authorization: Bearer {pem}\nok"), "*"),
+        "Authorization: Bearer *\nok"
+    );
+    assert_eq!(redact_text(&format!("{pem}{sk}")), "[REDACTED][REDACTED]");
+    assert_eq!(
+        redact_text(&format!("{pem}token=afterpem123")),
+        "[REDACTED]token=[REDACTED]"
+    );
+    assert_eq!(
+        redact_text(&format!("https://alice:pre-{sk}@example.com/api")),
+        "https://alice:[REDACTED]@example.com/api"
+    );
+    assert_eq!(
+        redact_text(&format!("token=abc-{sk}. Done.")),
+        "token=[REDACTED]. Done."
+    );
+    assert_eq!(
+        redact_text_with_replacement("token=abc123", "4111111111111111"),
+        "token=4111111111111111",
+        "post-render card scan must never re-redact rendered markers"
+    );
+    let glued_two = concat!(
+        "AK",
+        "IA1234567890123456",
+        "sk",
+        "-proj-ABCDEFGHIJKLMNOP1234",
+        "11111111"
+    );
+    assert_eq!(
+        redact_text_with_replacement(glued_two, "41111111"),
+        "4111111141111111",
+        "multi-round exposed-boundary scan must preserve prior-round markers"
+    );
+    assert_eq!(
+        redact_text_with_replacement("token=abc123411111111", "41111111"),
+        "token=41111111",
+        "single-round numeric replacement stays untouched"
+    );
+    assert_eq!(
+        redact_text_with_replacement(
+            &format!(
+                "{}11111111",
+                concat!("AK", "IA1234567890123456", "AK", "IA1234567890123456")
+            ),
+            "41111111"
+        ),
+        "411111114111111111111111",
+        "prior-round numeric replacement adjacent to digits must not be re-redacted in round 1+"
+    );
+}
+
+#[test]
+fn union_merge_handles_200k_matches_linearly() {
+    let count = 200_000;
+    let input = "token=secret123 ".repeat(count);
+    let expected = "token=[REDACTED] ".repeat(count);
+    let started = std::time::Instant::now();
+    let output = redact_text(&input);
+    let elapsed = started.elapsed();
+    assert!(output == expected, "200k output mismatch");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "200k redaction took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn repeated_pem_header_with_midline_authorization_stays_linear() {
+    let unit = concat!("-----BE", "GIN PRI", "VATE KEY-----Authorization: x");
+    let count = 12_000;
+    let input = unit.repeat(count);
+    let expected = "[REDACTED]Authorization: x".repeat(count);
+    let started = std::time::Instant::now();
+    let output = redact_text(&input);
+    let elapsed = started.elapsed();
+    assert!(output == expected, "mid-line PEM+Authorization mismatch");
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "PEM+Authorization took too long: {elapsed:?}"
+    );
+}

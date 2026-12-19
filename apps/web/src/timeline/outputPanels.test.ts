@@ -56,6 +56,16 @@ describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
         undo('  const t = useWebT();\n', "");
         undo('  const display = capToolOutput(text);\n  const spans = terminalOutputSpans(display.text,', '  const spans = terminalOutputSpans(text,');
         undo('      {display.truncated ? <div className="pe-7 text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null}\n', "");
+        // #6412 (web config slicing & layout-thrash fix): subscribe to the single environment config without forge-linking churn and skip auto-scroll layout reads when empty or text is unchanged.
+        undo('import { useServerConfig } from "../../state/entities";\n', 'import { useServerConfigs } from "../../state/entities";\n');
+        undo(
+          '    useServerConfig(environmentId, { trackForgeLinking: false })?.environment.capabilities\n      .commandOutputStreaming === true',
+          '    useServerConfigs().get(environmentId)?.environment.capabilities.commandOutputStreaming === true',
+        );
+        undo(
+          '  useLayoutEffect(() => {\n    if (text.length === 0) return;\n    const element = scrollRef.current;\n    if (element && followRef.current) element.scrollTop = element.scrollHeight;\n  }, [text]);',
+          '  useLayoutEffect(() => {\n    const element = scrollRef.current;\n    if (element && followRef.current) element.scrollTop = element.scrollHeight;\n  });',
+        );
       } else {
         undo('  const t = useWebT();\n  const display = props.output ? capToolOutput(props.output) : null;\n  const notice = display?.truncated ? <div className="pe-7 text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null;\n', "");
         undo('        {notice}\n        <div className="scroll-edge-fade max-h-48 overflow-auto pe-7 text-foreground/80">\n          {display?.text}\n', '        <div className="scroll-edge-fade max-h-48 overflow-auto pe-7 text-foreground/80">\n          {props.output}\n');

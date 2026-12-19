@@ -461,7 +461,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 56] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 58] = [
     SettingSchemaSpec {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -719,6 +719,17 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 56] = [
         reason: Some("Connections on this network are person-only via CLI or settings UI."),
     },
     SettingSchemaSpec {
+        key: "penImpl",
+        value_type: "enum",
+        description: "Labs: which Pen implementation this machine runs at its next start, go (default) or rust; GOAT_PEN_IMPL in the host's environment wins.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: Some(&["go", "rust"]),
+        reason: Some(
+            "A person chooses which Pen implementation carries this machine's connections.",
+        ),
+    },
+    SettingSchemaSpec {
         key: "automaticRuntimeUpdates",
         value_type: "boolean",
         description: "Whether provider CLIs and OpenCodex update on their own while this machine is idle (an OpenCodex Child follows its Home).",
@@ -943,6 +954,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 56] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("The order of providers is chosen by a person in Settings > Providers."),
+    },
+    SettingSchemaSpec {
+        key: "modelFavorites",
+        value_type: "array",
+        description: "Models the person starred in the model picker ({provider, model} each, in the order starred).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person stars models in the model picker."),
     },
     SettingSchemaSpec {
         key: "remoteLiveAccess",

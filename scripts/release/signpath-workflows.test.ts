@@ -21,17 +21,61 @@ type ExpressionContext = {
   matrix?: MatrixLeg;
   outputs?: Record<string, string>;
   results?: Record<string, string>;
+  env?: Record<string, string>;
+  runnerEnvironment?: string;
 };
 
 const RELEASE_YML_URL = new URL("../../.github/workflows/goat2-release.yml", import.meta.url);
 const WINDOWS_YML_URL = new URL("../../.github/workflows/goat2-windows-release.yml", import.meta.url);
 const SIGNPATH_SUBMIT_ACTION = "signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b";
 
+const CI_YML_URL = new URL("../../.github/workflows/ci.yml", import.meta.url);
+// A cross-build leg is one job (part all) or two parallel ones (part host: goat2-host; part aux: the other three).
+const XBUILD_PART_SETS = [["all"], ["host", "aux"]];
+const CLI_BINARIES = ["goat2-host", "goat2", "goat2-acp-mcp-bridge", "goat2-screen-cell"];
+// Swatinem/rust-cache v2.9.3 hashes the env vars with these prefixes (and every installed toolchain) into its key.
+const RUST_CACHE_ENV_PREFIXES = ["CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST"];
+
+/** A job's own env: block (not a step's). */
+function jobEnv(block: string): Map<string, string> {
+  const env = new Map<string, string>();
+  const body = /\n    env:\n((?:      .*\n)+)/.exec(block)?.[1] ?? "";
+  for (const line of body.split("\n")) {
+    const entry = /^      ([A-Z0-9_]+): (.*)$/.exec(line);
+    if (entry) env.set(entry[1] as string, entry[2] as string);
+  }
+  return env;
+}
+
+function stepUses(step: string): string {
+  return /\n        uses: (\S+)/.exec(step)?.[1] ?? "";
+}
+
+/** A step's with: inputs, in order. */
+function stepWith(step: string): Map<string, string> {
+  const inputs = new Map<string, string>();
+  const start = step.indexOf("\n        with:\n");
+  if (start < 0) return inputs;
+  for (const line of step.slice(start + "\n        with:\n".length).split("\n")) {
+    const entry = /^          ([a-z-]+): (.*)$/.exec(line);
+    if (!entry) break;
+    inputs.set(entry[1] as string, entry[2] as string);
+  }
+  return inputs;
+}
+
+/** A step's run: | script, unindented. */
+function stepScript(step: string): string {
+  const run = /\n        run: \|\n((?:          .*\n?|\n)+)$/.exec(step + "\n")?.[1];
+  NodeAssert.ok(run, "missing run block");
+  return run.split("\n").map((line) => line.replace(/^          /, "")).join("\n");
+}
+
 function workflowJobs(yml: string): Map<string, string> {
   const jobs = yml.slice(yml.indexOf("\njobs:\n"));
   const blocks = new Map<string, string>();
-  for (const block of jobs.split(/\n(?=  [a-z0-9_]+:\n)/).slice(1)) {
-    const id = /^  ([a-z0-9_]+):\n/.exec(block)?.[1];
+  for (const block of jobs.split(/\n(?=  [a-z0-9_-]+:\n)/).slice(1)) {
+    const id = /^  ([a-z0-9_-]+):\n/.exec(block)?.[1];
     if (id) blocks.set(id, block);
   }
   return blocks;
@@ -79,7 +123,9 @@ function evalWorkflowExpression(
     .replace(/\bneeds\.prepare\.outputs\.([a-z_]+)/g, (_, name: string) => JSON.stringify(context.outputs?.[name] ?? ""))
     .replace(/\bneeds\.([a-z_]+)\.result\b/g, (_, job: string) => JSON.stringify(context.results?.[job] ?? "success"))
     .replace(/\bvars\.([A-Z0-9_]+)/g, (_, name: string) => JSON.stringify((context.vars as Record<string, string>)[name] ?? ""))
-    .replace(/\bmatrix\.([a-z_]+)/g, (_, name: string) => JSON.stringify(context.matrix?.[name] ?? ""));
+    .replace(/\bmatrix\.([a-z_]+)/g, (_, name: string) => JSON.stringify(context.matrix?.[name] ?? ""))
+    .replace(/\brunner\.environment\b/g, () => JSON.stringify(context.runnerEnvironment ?? "github-hosted"))
+    .replace(/\benv\.([A-Z0-9_]+)/g, (_, name: string) => JSON.stringify(context.env?.[name] ?? ""));
   NodeAssert.doesNotMatch(js, /\b(?:env|github|secrets|steps|runner|inputs|needs)\./, "unsupported context in " + source);
   return new Function("return (" + js + ");")();
 }
@@ -166,9 +212,11 @@ NodeTest.test("goat2-release.yml: the Windows legs leave this run exactly when S
   NodeAssert.match(desktop, /\n        include: \$\{\{ fromJSON\(needs\.prepare\.outputs\.desktop_other_legs\) \}\}\n/);
   NodeAssert.match(xbuild, /\n        include: \$\{\{ fromJSON\(needs\.prepare\.outputs\.host_xbuild_legs\) \}\}\n/);
   NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare\]$/, "desktop_other may need only the hosted prepare job");
-  // The leg waits for its cross-build by job name; the names must line up.
-  NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host ${{ matrix.key }}");
+  // The leg waits for each part of its cross-build by job name ("$XBUILD_JOB (<part>)"); the names must line up.
+  NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host ${{ matrix.key }} (${{ matrix.part }})");
   NodeAssert.equal(jobField(desktop, "          ", "XBUILD_JOB"), "Cross-build host ${{ matrix.key }}");
+  NodeAssert.equal(jobField(desktop, "      ", "XBUILD_PARTS"), "${{ matrix.xbuild_parts }}");
+  NodeAssert.match(jobSteps(desktop).get("Wait for the cross-built host binaries") ?? "", /\n\s+job="\$XBUILD_JOB \(\$part\)"\n/);
 
   for (const vars of RELEASE_VAR_SETTINGS) {
     const label = JSON.stringify(vars);
@@ -195,11 +243,17 @@ NodeTest.test("goat2-release.yml: the Windows legs leave this run exactly when S
       const desktopRunsOn = evalWorkflowExpression(jobField(desktop, "    ", "runs-on"), { vars, matrix: leg });
       if (leg.platform === "windows") NodeAssert.ok(isGithubHosted(desktopRunsOn), key + " desktop leg must be GitHub-hosted " + label);
       if (prebuilt !== "true" || !xbuildLeg) continue;
-      const xbuildRunsOn = evalWorkflowExpression(jobField(xbuild, "    ", "runs-on"), { vars, matrix: xbuildLeg });
-      NodeAssert.deepEqual(xbuildRunsOn, LIDGE_LABELS, key + " cross-build runs on lidge in the release run " + label);
-      const xbuildTimeout = Number(evalWorkflowExpression(jobField(xbuild, "    ", "timeout-minutes"), { vars, matrix: xbuildLeg }));
-      const waitMinutes = Number(evalWorkflowExpression(jobField(desktop, "      ", "XBUILD_WAIT_MINUTES"), { vars, matrix: leg }));
-      NodeAssert.ok(xbuildTimeout > 0 && waitMinutes >= xbuildTimeout, key + " waits " + waitMinutes + " min for a " + xbuildTimeout + "-min cross-build " + label);
+      // The leg waits for and unpacks exactly the parts its cross-build is split into.
+      const parts = xbuildLegs.filter((candidate) => candidate.key === key);
+      NodeAssert.deepEqual(String(leg.xbuild_parts ?? "").split(" ").filter(Boolean), parts.map((part) => String(part.part)), key + " " + label);
+      NodeAssert.ok(XBUILD_PART_SETS.some((set) => set.join(" ") === parts.map((part) => part.part).join(" ")), key + " " + label);
+      for (const part of parts) {
+        const xbuildRunsOn = evalWorkflowExpression(jobField(xbuild, "    ", "runs-on"), { vars, matrix: part });
+        NodeAssert.deepEqual(xbuildRunsOn, LIDGE_LABELS, key + " cross-build runs on lidge in the release run " + label);
+        const xbuildTimeout = Number(evalWorkflowExpression(jobField(xbuild, "    ", "timeout-minutes"), { vars, matrix: part }));
+        const waitMinutes = Number(evalWorkflowExpression(jobField(desktop, "      ", "XBUILD_WAIT_MINUTES"), { vars, matrix: leg }));
+        NodeAssert.ok(xbuildTimeout > 0 && waitMinutes >= xbuildTimeout, key + " waits " + waitMinutes + " min for a " + xbuildTimeout + "-min cross-build " + label);
+      }
     }
   }
 });
@@ -239,16 +293,19 @@ NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a
       }
     }
     // Every job's run-time steps come from this repository at the dispatched commit or from pinned actions.
-    for (const uses of block.matchAll(/\n\s+uses: (\S+)/g)) NodeAssert.match(uses[1] ?? "", /^(?:\.\/|[\w.-]+\/[\w.-]+@[0-9a-f]{40}$)/, id + " " + uses[1]);
+    for (const uses of block.matchAll(/\n\s+uses: (\S+)/g)) NodeAssert.match(uses[1] ?? "", /^(?:\.\/|[\w.-]+\/[\w.-]+(?:\/[\w.-]+)*@[0-9a-f]{40}$)/, id + " " + uses[1]);
   }
   const xbuild = jobs.get("host_xbuild") ?? "";
   const desktop = jobs.get("desktop_windows") ?? "";
   NodeAssert.equal(jobField(xbuild, "    ", "runs-on"), "ubuntu-24.04");
-  NodeAssert.deepEqual(matrixInclude(xbuild).map((leg) => leg.key), ["win-x64", "win-arm64"]);
-  NodeAssert.deepEqual(matrixInclude(desktop).map((leg) => [leg.key, leg.runner]), [["win-x64", "windows-2025"], ["win-arm64", "windows-11-arm"]]);
+  // Two parallel cross-build jobs per target, part host (goat2-host.exe) and part aux (the other three); each leg waits
+  // for both.
+  NodeAssert.deepEqual(matrixInclude(xbuild).map((leg) => [leg.key, leg.part]), [["win-x64", "host"], ["win-x64", "aux"], ["win-arm64", "host"], ["win-arm64", "aux"]]);
+  NodeAssert.deepEqual(matrixInclude(desktop).map((leg) => [leg.key, leg.runner, leg.xbuild_parts]), [["win-x64", "windows-2025", "host aux"], ["win-arm64", "windows-11-arm", "host aux"]]);
   NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare\]$/);
-  NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host ${{ matrix.key }}");
+  NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host ${{ matrix.key }} (${{ matrix.part }})");
   NodeAssert.equal(jobField(desktop, "          ", "XBUILD_JOB"), "Cross-build host ${{ matrix.key }}");
+  NodeAssert.equal(jobField(desktop, "      ", "XBUILD_PARTS"), "${{ matrix.xbuild_parts }}");
   for (const hosted of ["on", "off", ""]) {
     const vars = { LIDGE_RUNNERS: "", GOAT2_SIGNPATH_ENABLED: "on", GOAT2_WINDOWS_HOSTED_XBUILD: hosted };
     const scheduled = evalWorkflowExpression(jobField(xbuild, "    ", "if"), { vars }, true) === true;
@@ -307,14 +364,15 @@ NodeTest.test("goat2-windows-release.yml: shared steps stay identical to goat2-r
   const windowsJobs = workflowJobs(NodeFS.readFileSync(WINDOWS_YML_URL, "utf8"));
   const pairs: Array<[string, string, string[]]> = [
     ["desktop_other", "desktop_windows", [
-      "Checkout tagged commit", "Install workspace dependencies", "Build Rust host binaries", "Build Pen 2 node (goat2-pen)",
+      "Checkout tagged commit", "Choose the release LTO for this channel", "Install workspace dependencies", "Build Rust host binaries", "Build Pen 2 node (goat2-pen)",
       "Build web, desktop, and stage helpers", "Fetch server runtime", "Fetch pinned cua-driver",
       "Wait for the cross-built host binaries", "Download the cross-built host binaries", "Unpack the cross-built host binaries",
       "Probe the staged speech engine", "Upload platform release assets", "Upload platform verification reports",
     ]],
     ["host_xbuild", "host_xbuild", [
       "Checkout tagged commit", "Install pinned cargo-xwin and the LLVM tools path", "Windows target flags (static CRT, clang-cl prefix maps)",
-      "Compile aarch64 Windows C with the clang driver", "Build Rust host binaries", "Check and bundle the host binaries", "Upload the host binaries",
+      "Compile aarch64 Windows C with the clang driver", "Choose the release LTO for this channel", "Build Rust host binaries", "Upload the build timings",
+      "Check and bundle the host binaries", "Upload the host binaries",
     ]],
   ];
   for (const [releaseId, windowsId, required] of pairs) {
@@ -467,10 +525,262 @@ NodeTest.test("the Windows run signs only what a waiting goat2-release.yml run a
   NodeAssert.ok(names.indexOf("Fail when the Windows run failed") < names.findIndex((name) => name.startsWith("Hand ")));
 });
 
+// The Windows release cross-build cache: ci.yml warm-windows-xbuild-cache saves it on goat2 (a tag run restores only
+// caches of the default branch), host_xbuild restores it on nightly with the same key, and stable restores nothing.
+NodeTest.test("Windows cross-build cache: ci.yml warms it on goat2 with the release key, nightly restores it, stable builds cold", () => {
+  const ciYml = NodeFS.readFileSync(CI_YML_URL, "utf8");
+  const windowsYml = NodeFS.readFileSync(WINDOWS_YML_URL, "utf8");
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
+  const warmer = workflowJobs(ciYml).get("warm-windows-xbuild-cache") ?? "";
+  const xbuild = workflowJobs(windowsYml).get("host_xbuild") ?? "";
+  NodeAssert.ok(warmer, "ci.yml has job warm-windows-xbuild-cache");
+  NodeAssert.equal(jobField(warmer, "    ", "runs-on"), "ubuntu-24.04");
+  NodeAssert.match(jobField(warmer, "    ", "if"), /github\.event_name == 'workflow_dispatch' && inputs\.lane == 'warm-hosted-cache' && github\.ref == 'refs\/heads\/goat2' \}\}$/);
+  for (const yml of [ciYml, windowsYml]) NodeAssert.doesNotMatch(yml, /\nenv:\n/, "no workflow-level env reaches the cache key");
+
+  // The same targets, flags and C driver; one warm job per target builds part all (the dependencies of both parts).
+  const target = (leg: MatrixLeg) => JSON.stringify([leg.key, leg.platform, leg.rust_target, leg.xwin_args, leg.c_driver ?? ""]);
+  NodeAssert.deepEqual(matrixInclude(warmer).map(target), [...new Set(matrixInclude(xbuild).map(target))]);
+  NodeAssert.deepEqual(matrixInclude(warmer).map((leg) => leg.part), ["all", "all"]);
+
+  // The same hashed env and the same steps, in order, between checkout and the cache (and the same build command).
+  const hashed = (block: string) => [...jobEnv(block)].filter(([name]) => RUST_CACHE_ENV_PREFIXES.some((prefix) => name.startsWith(prefix)));
+  NodeAssert.deepEqual(hashed(warmer), hashed(xbuild));
+  NodeAssert.deepEqual(hashed(xbuild).map(([name]) => name), ["RUST_TARGET", "CARGO_INCREMENTAL"]);
+  NodeAssert.equal(jobEnv(warmer).get("CHANNEL"), "nightly");
+  NodeAssert.equal(jobEnv(xbuild).get("CHANNEL"), "${{ needs.prepare.outputs.channel }}");
+  const releaseSteps = [...jobSteps(xbuild)];
+  const warmSteps = [...jobSteps(warmer)];
+  const releaseCache = releaseSteps.findIndex(([name]) => name === "Restore the Rust build cache");
+  const warmCache = warmSteps.findIndex(([name]) => name === "Warm the Rust build cache");
+  NodeAssert.ok(releaseCache > 1 && warmCache > 1);
+  NodeAssert.deepEqual(warmSteps.slice(1, warmCache), releaseSteps.slice(1, releaseCache), "steps between checkout and the cache");
+  for (const name of ["Remove toolchains other than the pinned 1.95", "Choose the release LTO for this channel"]) {
+    NodeAssert.ok(releaseSteps.slice(1, releaseCache).some(([step]) => step === name), name + " runs before the cache step");
+  }
+  NodeAssert.equal(jobSteps(warmer).get("Build Rust host binaries"), jobSteps(xbuild).get("Build Rust host binaries"));
+
+  const releaseRust = releaseSteps[releaseCache]?.[1] ?? "";
+  const warmRust = warmSteps[warmCache]?.[1] ?? "";
+  NodeAssert.match(stepUses(releaseRust), /^Swatinem\/rust-cache@[0-9a-f]{40}$/);
+  NodeAssert.equal(stepUses(warmRust), stepUses(releaseRust));
+  const releaseWith = stepWith(releaseRust);
+  const warmWith = stepWith(warmRust);
+  NodeAssert.equal(releaseWith.get("save-if"), "false", "a release run never saves");
+  NodeAssert.equal(warmWith.get("save-if"), "${{ github.ref == 'refs/heads/goat2' }}");
+  releaseWith.delete("save-if");
+  warmWith.delete("save-if");
+  NodeAssert.deepEqual([...warmWith], [...releaseWith]);
+  NodeAssert.deepEqual([...releaseWith], [["shared-key", "goat2-release-xbuild-v2-${{ matrix.key }}-nightly"], ["add-job-id-key", "false"], ["cache-bin", "false"]]);
+
+  const releaseXwin = jobSteps(xbuild).get("Restore the MSVC CRT and Windows SDK") ?? "";
+  const warmXwin = jobSteps(warmer).get("Warm the MSVC CRT and Windows SDK") ?? "";
+  NodeAssert.match(stepUses(releaseXwin), /^actions\/cache\/restore@[0-9a-f]{40}$/, "a release run restores and never saves");
+  NodeAssert.match(stepUses(warmXwin), /^actions\/cache@[0-9a-f]{40}$/);
+  NodeAssert.equal(stepUses(releaseXwin).split("@")[1], stepUses(warmXwin).split("@")[1]);
+  // Only XWIN_CACHE_DIR/xwin (CRT, SDK and the DONE mark): cargo-xwin 0.24.2 fails on a restored clang-cl symlink whose
+  // target moved, and the key is the release cross-build's own (setup-cargo-xwin writes xwin-cache-v0.24.2-*).
+  NodeAssert.deepEqual([...stepWith(releaseXwin)], [["path", "${{ runner.temp }}/xwin-cache/xwin"], ["key", "goat2-release-xwin-v0.24.2-${{ matrix.rust_target }}"]]);
+  const githubDir = new URL("../../.github/", import.meta.url);
+  const keyUsers = (NodeFS.readdirSync(githubDir, { recursive: true }) as string[])
+    .filter((name) => /\.ya?ml$/.test(name) && NodeFS.readFileSync(new URL(name, githubDir), "utf8").includes("goat2-release-xwin-"))
+    .map((name) => name.split(NodePath.sep).join("/")).sort();
+  NodeAssert.deepEqual(keyUsers, ["workflows/ci.yml", "workflows/goat2-windows-release.yml"], "no other job writes or reads the release CRT/SDK cache");
+  NodeAssert.deepEqual([...stepWith(warmXwin)], [...stepWith(releaseXwin)]);
+  NodeAssert.match(jobSteps(xbuild).get("Install pinned cargo-xwin and the LLVM tools path") ?? "", /\n\s+echo "XWIN_CACHE_DIR=\$RUNNER_TEMP\/xwin-cache" >> "\$GITHUB_ENV"\n/);
+  const releaseNames = releaseSteps.map(([name]) => name);
+  NodeAssert.ok(releaseNames.indexOf("Install pinned cargo-xwin and the LLVM tools path") < releaseNames.indexOf("Restore the MSVC CRT and Windows SDK"));
+  NodeAssert.ok(releaseNames.indexOf("Restore the MSVC CRT and Windows SDK") < releaseNames.indexOf("Build Rust host binaries"));
+
+  // Nightly restores both; stable, and any other channel, restores nothing.
+  const vars = { LIDGE_RUNNERS: "", GOAT2_SIGNPATH_ENABLED: "on" };
+  for (const channel of ["nightly", "stable", ""]) {
+    for (const step of [releaseRust, releaseXwin]) {
+      NodeAssert.equal(evalWorkflowExpression(jobField(step, "        ", "if"), { vars, outputs: { channel } }, true), channel === "nightly", channel);
+    }
+  }
+  // A Windows leg that builds natively (GOAT2_WINDOWS_HOSTED_XBUILD off) restores nothing on stable either; Linux keeps its cache.
+  for (const [yml, jobId] of [[releaseYml, "desktop_other"], [windowsYml, "desktop_windows"]] as const) {
+    const step = jobSteps(releaseJobBlock(yml, jobId)).get("Restore the Rust build cache") ?? "";
+    for (const platform of ["windows", "linux"]) {
+      for (const channel of ["nightly", "stable"]) {
+        const env = { HOST_PREBUILT: "false", CHANNEL: channel };
+        const restored = evalWorkflowExpression(jobField(step, "        ", "if"), { vars, matrix: { platform }, env }, true);
+        NodeAssert.equal(restored, channel === "nightly" || platform !== "windows", jobId + " " + platform + " " + channel);
+      }
+    }
+  }
+});
+
+NodeTest.test("nightly builds with CARGO_PROFILE_RELEASE_LTO=false; stable keeps Cargo.toml's lto = \"thin\"", () => {
+  NodeAssert.match(NodeFS.readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8"), /\n\[profile\.release\]\nlto = "thin"\n/);
+  const ciYml = NodeFS.readFileSync(CI_YML_URL, "utf8");
+  const windowsYml = NodeFS.readFileSync(WINDOWS_YML_URL, "utf8");
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
+  const jobs: Array<[string, string, string]> = [
+    [windowsYml, "host_xbuild", "Build Rust host binaries"],
+    [releaseYml, "host_xbuild", "Build Rust host binaries"],
+    [ciYml, "warm-windows-xbuild-cache", "Build Rust host binaries"],
+    [windowsYml, "desktop_windows", "Restore the Rust build cache"],
+    [releaseYml, "desktop_other", "Restore the Rust build cache"],
+  ];
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-release-lto-"));
+  try {
+    for (const [yml, jobId, later] of jobs) {
+      const names = [...jobSteps(releaseJobBlock(yml, jobId)).keys()];
+      const lto = names.indexOf("Choose the release LTO for this channel");
+      NodeAssert.ok(lto >= 0 && lto < names.indexOf(later) && lto < names.indexOf("Build Rust host binaries"), jobId + ": " + names.join(" | "));
+      const step = jobSteps(releaseJobBlock(yml, jobId)).get("Choose the release LTO for this channel") ?? "";
+      for (const channel of ["nightly", "stable", ""]) {
+        const envFile = NodePath.join(dir, "env");
+        NodeFS.writeFileSync(envFile, "");
+        const result = NodeChild.spawnSync("bash", ["-c", stepScript(step)], { env: { PATH: process.env["PATH"] ?? "", CHANNEL: channel, GITHUB_ENV: envFile }, encoding: "utf8" });
+        NodeAssert.equal(result.status, 0, result.stderr);
+        NodeAssert.equal(NodeFS.readFileSync(envFile, "utf8"), channel === "nightly" ? "CARGO_PROFILE_RELEASE_LTO=false\n" : "", jobId + " " + channel);
+      }
+    }
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+  // Nothing else sets the release LTO: outside comments, two mentions per LTO step (the env line and its log line).
+  const ltoSteps = (yml: string) => [...workflowJobs(yml).values()].filter((block) => jobSteps(block).has("Choose the release LTO for this channel")).length;
+  for (const yml of [ciYml, windowsYml, releaseYml]) {
+    NodeAssert.doesNotMatch(yml, /CARGO_PROFILE_RELEASE_LTO:/);
+    const code = yml.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
+    NodeAssert.equal((code.match(/CARGO_PROFILE_RELEASE_LTO/g) ?? []).length, 2 * ltoSteps(yml));
+  }
+});
+
+const HAS_SHA256SUM = NodeChild.spawnSync("sha256sum", ["--version"]).status === 0;
+
+NodeTest.test("split cross-build: each part builds and checks its binaries; the leg waits for and unpacks exactly its parts", { skip: HAS_JQ && HAS_SHA256SUM ? false : "jq or sha256sum is not installed" }, () => {
+  const windowsJobs = workflowJobs(NodeFS.readFileSync(WINDOWS_YML_URL, "utf8"));
+  const xbuildSteps = jobSteps(windowsJobs.get("host_xbuild") ?? "");
+  const legSteps = jobSteps(windowsJobs.get("desktop_windows") ?? "");
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-xbuild-parts-"));
+  try {
+    const stubs = NodePath.join(dir, "stubs");
+    NodeFS.mkdirSync(stubs);
+    const stub = (name: string, lines: string[]) => NodeFS.writeFileSync(NodePath.join(stubs, name), ["#!/usr/bin/env bash", ...lines, ""].join("\n"), { mode: 0o755 });
+    stub("cargo", ["printf '%s\\n' \"$*\" >> \"$CARGO_LOG\""]);
+    stub("file", ["echo 'PE32+ executable (console) x86-64, for MS Windows'"]);
+    // Every binary imports KERNEL32.dll; the one named in STUB_DYNAMIC_CRT also imports vcruntime140.dll.
+    stub("llvm-readobj", [
+      "case \"$1\" in",
+      "  --coff-imports) echo '  Name: KERNEL32.dll'; [ \"$(basename \"$2\")\" != \"${STUB_DYNAMIC_CRT:-}\" ] || echo '  Name: vcruntime140.dll' ;;",
+      "  --coff-resources) echo '  Type: MANIFEST (ID 24)' ;;",
+      "esac",
+    ]);
+    stub("gh", ["cat \"$STUB_JOBS_JSON\""]);
+    const PATH = stubs + ":" + (process.env["PATH"] ?? "");
+    const run = (step: string, env: Record<string, string>, cwd: string) =>
+      NodeChild.spawnSync("bash", ["-c", stepScript(step)], { cwd, env: { PATH, ...env }, encoding: "utf8" });
+
+    // Build: part host is goat2-host alone, part aux the other three, part all (linux-arm64) the four as before.
+    const build = xbuildSteps.get("Build Rust host binaries") ?? "";
+    const cargoArgs = (platform: string, part: string) => {
+      const log = NodePath.join(dir, "cargo-" + platform + "-" + part + ".log");
+      const rustTarget = platform === "windows" ? "aarch64-pc-windows-msvc" : "aarch64-unknown-linux-gnu";
+      const result = run(build, { CARGO_LOG: log, PLATFORM: platform, XBUILD_PART: part, RUST_TARGET: rustTarget, XWIN_ARGS: "", XBUILD_C_DRIVER: "clang", TAG: "goat2-v1.2.3", SHA: "0".repeat(40) }, dir);
+      NodeAssert.equal(result.status, 0, result.stdout + result.stderr);
+      return NodeFS.readFileSync(log, "utf8").trim();
+    };
+    const features = "--features goat2-host/semantic-onnx-dynamic";
+    NodeAssert.equal(cargoArgs("windows", "host"), "xwin build --release --locked --timings --target aarch64-pc-windows-msvc -p goat2-host --bin goat2-host " + features);
+    NodeAssert.equal(cargoArgs("windows", "aux"), "xwin build --release --locked --timings --target aarch64-pc-windows-msvc -p goat2-host --bin goat2 " + features +
+      " -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell");
+    NodeAssert.equal(cargoArgs("linux", "all"), "zigbuild --release --locked --timings --target aarch64-unknown-linux-gnu.2.28 -p goat2-host " + features + " -p goat2-acp-mcp-bridge -p goat2-screen-cell");
+    NodeAssert.notEqual(run(build, { CARGO_LOG: "/dev/null", PLATFORM: "windows", XBUILD_PART: "both", RUST_TARGET: "x", TAG: "t", SHA: "s" }, dir).status, 0, "an unknown part fails");
+
+    // Check and bundle: every binary of the part gets the path, static-CRT checks; goat2-host.exe its manifest check.
+    const check = xbuildSteps.get("Check and bundle the host binaries") ?? "";
+    const target = "x86_64-pc-windows-msvc";
+    const checkPart = (part: string, change: { omit?: string; noManifest?: boolean; leak?: string; dynamicCrt?: string } = {}) => {
+      const ws = NodeFS.mkdtempSync(NodePath.join(dir, "ws-"));
+      const temp = NodePath.join(ws, "_temp");
+      NodeFS.mkdirSync(NodePath.join(ws, "crates", "goat2-host"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(ws, "crates", "goat2-host", "windows.manifest"), "<assembly/>");
+      const binDir = NodePath.join(ws, "target", target, "release");
+      NodeFS.mkdirSync(binDir, { recursive: true });
+      for (const name of CLI_BINARIES) {
+        if (name === change.omit) continue;
+        let content = "MZ " + name;
+        if (name === "goat2-host" && !change.noManifest) content += " consoleAllocationPolicy";
+        if (name === change.leak) content += " " + temp + "/xbuild-tools";
+        NodeFS.writeFileSync(NodePath.join(binDir, name + ".exe"), content);
+      }
+      const env = {
+        PLATFORM: "windows", XBUILD_PART: part, RUST_TARGET: target, GITHUB_WORKSPACE: ws, RUNNER_TEMP: temp,
+        HOME: NodePath.join(dir, "home"), CARGO_HOME: NodePath.join(dir, "cargo-home"), STUB_DYNAMIC_CRT: change.dynamicCrt ? change.dynamicCrt + ".exe" : "",
+      };
+      return { result: run(check, env, ws), out: NodePath.join(temp, "host-bin") };
+    };
+    const bundles = new Map<string, string>();
+    for (const [part, expected] of [["host", ["goat2-host.exe"]], ["aux", ["goat2.exe", "goat2-acp-mcp-bridge.exe", "goat2-screen-cell.exe"]], ["all", CLI_BINARIES.map((name) => name + ".exe")]] as const) {
+      const { result, out } = checkPart(part);
+      NodeAssert.equal(result.status, 0, result.stdout + result.stderr);
+      NodeAssert.deepEqual(NodeChild.execFileSync("tar", ["-tf", NodePath.join(out, "host-bin.tar")], { encoding: "utf8" }).trim().split("\n"), [...expected]);
+      for (const name of expected) NodeAssert.ok(result.stdout.includes(name + " imports: KERNEL32.dll"), part + " checks the imports of " + name);
+      NodeAssert.equal(result.stdout.includes("goat2-host.exe: embedded application manifest present"), expected.some((name) => name === "goat2-host.exe"), part);
+      bundles.set(part, out);
+    }
+    NodeAssert.equal(checkPart("host", { noManifest: true }).result.status, 1, "goat2-host.exe without its application manifest");
+    NodeAssert.equal(checkPart("aux", { omit: "goat2-screen-cell" }).result.status, 1, "a binary of the part was not built");
+    NodeAssert.equal(checkPart("aux", { leak: "goat2" }).result.status, 1, "an absolute build path in goat2.exe");
+    NodeAssert.equal(checkPart("host", { dynamicCrt: "goat2-host" }).result.status, 1, "goat2-host.exe imports the dynamic CRT");
+    NodeAssert.equal(checkPart("aux", { dynamicCrt: "goat2-acp-mcp-bridge" }).result.status, 1, "goat2-acp-mcp-bridge.exe imports the dynamic CRT");
+
+    // Wait: both parts must finish; a failed part fails the leg.
+    const wait = legSteps.get("Wait for the cross-built host binaries") ?? "";
+    const waitFor = (jobs: Array<[string, string, string]>) => {
+      const file = NodePath.join(dir, "jobs.json");
+      NodeFS.writeFileSync(file, JSON.stringify({ jobs: jobs.map(([name, status, conclusion]) => ({ name, status, conclusion })) }));
+      return run(wait, {
+        STUB_JOBS_JSON: file, XBUILD_JOB: "Cross-build host win-x64", XBUILD_PARTS: "host aux", XBUILD_WAIT_MINUTES: "1",
+        MATRIX_KEY: "win-x64", XBUILD_NATIVE_HINT: "hint", GITHUB_REPOSITORY: "goat-si/goat", GITHUB_RUN_ID: "1",
+      }, dir);
+    };
+    const finished = waitFor([["Cross-build host win-x64 (host)", "completed", "success"], ["Cross-build host win-x64 (aux)", "completed", "success"], ["Cross-build host win-arm64 (aux)", "completed", "failure"]]);
+    NodeAssert.equal(finished.status, 0, finished.stdout + finished.stderr);
+    NodeAssert.match(finished.stdout, /Cross-build host win-x64 \(host\) finished\nCross-build host win-x64 \(aux\) finished\n/);
+    const failed = waitFor([["Cross-build host win-x64 (host)", "completed", "success"], ["Cross-build host win-x64 (aux)", "completed", "failure"]]);
+    NodeAssert.equal(failed.status, 1);
+    NodeAssert.match(failed.stdout, /::error::Cross-build host win-x64 \(aux\) ended as completed\/failure/);
+
+    // Unpack: exactly the leg's parts, each checksum-verified, together holding all four binaries.
+    const unpack = legSteps.get("Unpack the cross-built host binaries") ?? "";
+    const unpackParts = (parts: string, artifacts: Record<string, string>, corrupt = "") => {
+      const ws = NodeFS.mkdtempSync(NodePath.join(dir, "leg-"));
+      const temp = NodePath.join(ws, "_temp");
+      for (const [artifact, from] of Object.entries(artifacts)) {
+        const to = NodePath.join(temp, "host-bin", artifact);
+        NodeFS.mkdirSync(to, { recursive: true });
+        NodeFS.copyFileSync(NodePath.join(from, "host-bin.tar"), NodePath.join(to, "host-bin.tar"));
+        const sums = NodeFS.readFileSync(NodePath.join(from, "SHA256SUMS"), "utf8");
+        NodeFS.writeFileSync(NodePath.join(to, "SHA256SUMS"), artifact === corrupt ? sums.replace(/^[0-9a-f]{8}/gm, "00000000") : sums);
+      }
+      const result = run(unpack, { PLATFORM: "windows", RUST_TARGET: target, RUNNER_TEMP: temp, MATRIX_KEY: "win-x64", XBUILD_PARTS: parts }, ws);
+      return { result, binDir: NodePath.join(ws, "target", target, "release") };
+    };
+    const host = bundles.get("host") ?? "";
+    const aux = bundles.get("aux") ?? "";
+    const both = { "win-x64-host-bin-host": host, "win-x64-host-bin-aux": aux };
+    const unpacked = unpackParts("host aux", both);
+    NodeAssert.equal(unpacked.result.status, 0, unpacked.result.stdout + unpacked.result.stderr);
+    NodeAssert.deepEqual(NodeFS.readdirSync(unpacked.binDir).sort(), CLI_BINARIES.map((name) => name + ".exe").sort());
+    NodeAssert.equal(unpackParts("host aux", { "win-x64-host-bin-host": host }).result.status, 1, "a missing part");
+    NodeAssert.equal(unpackParts("host aux", { ...both, "win-x64-host-bin-all": aux }).result.status, 1, "an artifact of no part of this leg");
+    NodeAssert.equal(unpackParts("host", { "win-x64-host-bin-host": host }).result.status, 1, "parts that do not hold all four binaries");
+    NodeAssert.notEqual(unpackParts("host aux", both, "win-x64-host-bin-aux").result.status, 0, "a checksum mismatch");
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 const ACTIONLINT = NodeChild.spawnSync("actionlint", ["-version"]).status === 0;
 
-NodeTest.test("actionlint reports nothing on the release workflows", { skip: ACTIONLINT ? false : "actionlint is not installed" }, () => {
-  const result = NodeChild.spawnSync("actionlint", [NodeURL.fileURLToPath(RELEASE_YML_URL), NodeURL.fileURLToPath(WINDOWS_YML_URL)], {
+NodeTest.test("actionlint reports nothing on the release workflows and ci.yml", { skip: ACTIONLINT ? false : "actionlint is not installed" }, () => {
+  const result = NodeChild.spawnSync("actionlint", [RELEASE_YML_URL, WINDOWS_YML_URL, CI_YML_URL].map((url) => NodeURL.fileURLToPath(url)), {
     cwd: NodeURL.fileURLToPath(new URL("../..", import.meta.url)),
     encoding: "utf8",
   });

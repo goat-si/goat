@@ -7,10 +7,10 @@ import type { LogLine } from "../host/wire.ts";
 import {
   createBotNotifyDeduper,
   createBotResultWatermarks,
-  isBotNoReplyPlaceholder,
   userMessageIdForRequest,
   type BotResultWatermarkSeed,
 } from "../host/botNotifyDedup.ts";
+import { isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "./botReplySanitizer.ts";
 
 export interface BotAnswer {
   /** The answer's message id; v1 rows carry it (or the item id) as data-message-id. */
@@ -36,22 +36,26 @@ export function botAnswers(lines: readonly LogLine[] | undefined, resultSeed?: B
     resultWatermarks.observe(line);
     if (line.type === "user.notified") {
       if (isHostNotice(line)) continue;
-      if (line.kind === "result" && isBotNoReplyPlaceholder(line.text)) continue;
-      if (!deduper.acceptUserNotified(line.runId, line.kind, line.text)) continue;
+      if ((line.kind === "result" || line.kind === "ack") && isSuppressedBotAssistantReply(line.text)) continue;
+      const sanitizedText = sanitizeBotAssistantText(line.text);
+      if (!sanitizedText.trim()) continue;
+      if (!deduper.acceptUserNotified(line.runId, line.kind, sanitizedText)) continue;
       const key = `notify:${line.seq}`;
-      byKey.set(key, { key, ids: [key], text: line.text, at: line.at });
+      byKey.set(key, { key, ids: [key], text: sanitizedText, at: line.at });
       continue;
     }
     if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
     const item = line.item;
     if (item.type !== "assistant_message" || item.streaming) continue;
-    if (isBotNoReplyPlaceholder(item.text)) continue;
+    if (isSuppressedBotAssistantReply(item.text)) continue;
+    const sanitizedText = sanitizeBotAssistantText(item.text);
+    if (!sanitizedText.trim()) continue;
     // The run's turn-closing chatter after its delivered result is not an answer (botNotifyDedup.ts).
     if (resultWatermarks.hides(line.runId)) continue;
-    if (!deduper.acceptAssistantMessage(line.runId, item.text)) continue;
+    if (!deduper.acceptAssistantMessage(line.runId, sanitizedText)) continue;
     const key = item.messageId;
     const ids = item.id === key ? [key] : [key, item.id];
-    byKey.set(key, { key, ids, text: item.text, at: line.at });
+    byKey.set(key, { key, ids, text: sanitizedText, at: line.at });
   }
   return [...byKey.values()].filter((answer) => answer.text.trim().length > 0);
 }

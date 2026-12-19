@@ -419,7 +419,7 @@ describe("B7: JS dialogs seq, bounded FIFO queue, and recentAlerts secret redact
     assert.equal(obs.recentAlerts.length, 4);
     assert.ok(!obs.recentAlerts.some((s) => s.includes("super-secret-password-99")));
     assert.ok(!obs.recentAlerts.some((s) => s.includes("sess_tok_abcdef12345")));
-    assert.ok(obs.recentAlerts[1]?.includes(MASKED_VALUE));
+    assert.ok(obs.recentAlerts[1]?.includes(REDACTION_REPLACEMENT));
     assert.ok(obs.recentAlerts[2]?.includes("[redacted]"));
 
     const slots = observationSlots(obs);

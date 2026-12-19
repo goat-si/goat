@@ -1,6 +1,7 @@
 import {
   MessageId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2ProjectedTurnItem,
@@ -160,5 +161,92 @@ describe("buildThreadFeed run folds", () => {
       "message-progress",
       "message-assistant",
     ]);
+  });
+});
+
+// #6296: an agent writes a draft, then asks about it (request.ask, a question with choices). Once the person answers,
+// the answer card stays in the feed, and the draft it asked about must stay readable beside it.
+describe("buildThreadFeed keeps an answered question's draft (#6296)", () => {
+  const draftText = "Draft reply: thanks for the report, the export fix ships Monday.";
+  function draft(updatedAt = "2026-06-20T00:00:02.500Z") {
+    return {
+      ...assistantMessage(updatedAt),
+      id: TurnItemId.make("item-draft"),
+      messageId: MessageId.make("message-draft"),
+      text: draftText,
+      phase: "commentary" as const,
+    };
+  }
+  function question(answered: boolean, updatedAt = "2026-06-20T00:00:02.700Z") {
+    return {
+      ...base("item_req-ask", updatedAt, 3),
+      type: "user_input_request" as const,
+      requestId: RuntimeRequestId.make("req-ask"),
+      questions: [
+        {
+          id: "review",
+          header: "Draft",
+          question: "Does this draft work?",
+          options: [
+            { label: "Looks good", description: "Send it as written" },
+            { label: "I have edits", description: "Change it first" },
+          ],
+        },
+      ],
+      ...(answered
+        ? {
+            questionAnswer: {
+              requestId: "req-ask",
+              answers: { review: "I have edits" },
+              attachmentsByQuestionId: {},
+            },
+          }
+        : {}),
+    };
+  }
+  function finalAnswer() {
+    return {
+      ...assistantMessage("2026-06-20T00:00:04.000Z"),
+      text: "Tell me what to change.",
+      phase: "final_answer" as const,
+    };
+  }
+  const shown = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+    deriveThreadFeedPresentation(
+      buildThreadFeed(items.map((item, position) => projected(item, position))),
+      null,
+      new Set(),
+    ).map((entry) => (entry.type === "message" ? entry.id : entry.type));
+
+  it("keeps the draft before an answered question outside the settled run's fold", () => {
+    const ids = shown([userMessage(), command(), draft(), question(true), finalAnswer()]);
+    expect(ids).toContain("message-draft");
+    expect(ids).toContain("run-fold");
+    expect(ids).toContain("message-assistant");
+  });
+
+  it("keeps the draft when a tool ran between it and the question", () => {
+    const after = { ...command("2026-06-20T00:00:02.600Z"), id: TurnItemId.make("item-after") };
+    const ids = shown([userMessage(), draft(), after, question(true), finalAnswer()]);
+    expect(ids).toContain("message-draft");
+    expect(ids).toContain("run-fold");
+  });
+
+  it("folds the draft when the question has no answer (dismissed, cancelled or expired)", () => {
+    expect(shown([userMessage(), command(), draft(), question(false), finalAnswer()])).not.toContain(
+      "message-draft",
+    );
+  });
+
+  it("does not keep a draft from before a steer that precedes the question", () => {
+    const steer = {
+      ...userMessage("2026-06-20T00:00:02.550Z"),
+      id: TurnItemId.make("item-steer"),
+      messageId: MessageId.make("message-steer"),
+      inputIntent: "steer" as const,
+    };
+    const after = { ...command("2026-06-20T00:00:02.600Z"), id: TurnItemId.make("item-after") };
+    const ids = shown([userMessage(), command(), draft(), steer, after, question(true), finalAnswer()]);
+    expect(ids).not.toContain("message-draft");
   });
 });

@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 
 use super::outbox::PendingWebhook;
 use super::store::{
-    GatewayStore, GatewayStoreError, decode_signature_encoding, decode_webhook_scheme,
-    encode_webhook_scheme, tighten_sqlite_files_best_effort,
+    GatewayStore, GatewayStoreError, decode_signature_encoding, encode_webhook_scheme,
+    tighten_sqlite_files_best_effort,
 };
 use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret};
 use crate::secrets::store::SecretStore;
@@ -61,6 +61,10 @@ pub struct StagedWebhookImport {
 struct StagedEndpointRecord {
     config: WebhookIngressConfig,
     scheme: String,
+    /// The newer schemes (body HMAC, Standard Webhooks, bearer or path secret) are `standard` plus this mode,
+    /// as in `webhook_endpoints.auth_mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth_mode: Option<String>,
     timestamp_in_signed_payload: bool,
 }
 
@@ -87,7 +91,7 @@ impl GatewayStore {
             .query_row(
                 "SELECT scheme, signature_header, timestamp_header, signature_prefix, encoding, \
                  replay_window_secs, max_payload_bytes, rate_limit_per_minute, held, \
-                 timestamp_in_signed_payload, secret_ref \
+                 timestamp_in_signed_payload, secret_ref, auth_mode \
                  FROM webhook_endpoints WHERE webhook_id = ?1",
                 params![webhook_id],
                 |row| {
@@ -103,6 +107,7 @@ impl GatewayStore {
                         row.get::<_, i64>(8)?,
                         row.get::<_, i64>(9)?,
                         row.get::<_, String>(10)?,
+                        row.get::<_, Option<String>>(11)?,
                     ))
                 },
             )
@@ -120,6 +125,7 @@ impl GatewayStore {
             held_raw,
             ts_signed_raw,
             secret_ref,
+            auth_mode,
         )) = row
         else {
             return Ok(None);
@@ -149,7 +155,10 @@ impl GatewayStore {
             config,
             secret,
             timestamp_in_signed_payload: ts_signed_raw != 0,
-            scheme: decode_webhook_scheme(&scheme_raw)?,
+            scheme: super::store::decode_webhook_scheme_with_auth_mode(
+                &scheme_raw,
+                auth_mode.as_deref(),
+            )?,
         }))
     }
 
@@ -238,6 +247,7 @@ impl GatewayStore {
         let endpoint_json = serde_json::to_string(&StagedEndpointRecord {
             config: import.config.clone(),
             scheme: encode_webhook_scheme(import.scheme).to_owned(),
+            auth_mode: super::store::encode_webhook_auth_mode(import.scheme).map(str::to_owned),
             timestamp_in_signed_payload: import.timestamp_in_signed_payload,
         })
         .map_err(|_| GatewayStoreError::CorruptData("invalid staged endpoint"))?;
@@ -377,7 +387,10 @@ impl GatewayStore {
             }
             out.push(StagedWebhookImport {
                 config: record.config,
-                scheme: decode_webhook_scheme(&record.scheme)?,
+                scheme: super::store::decode_webhook_scheme_with_auth_mode(
+                    &record.scheme,
+                    record.auth_mode.as_deref(),
+                )?,
                 timestamp_in_signed_payload: record.timestamp_in_signed_payload,
                 sealed_secret,
                 replay_nonces,
@@ -437,8 +450,8 @@ impl GatewayStore {
                 "INSERT INTO webhook_endpoints ( \
                     webhook_id, scheme, signature_header, timestamp_header, signature_prefix, \
                     encoding, replay_window_secs, max_payload_bytes, rate_limit_per_minute, held, \
-                    timestamp_in_signed_payload, secret, secret_ref \
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, X'', ?12) \
+                    timestamp_in_signed_payload, secret, secret_ref, auth_mode \
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, X'', ?12, ?13) \
                  ON CONFLICT(webhook_id) DO UPDATE SET \
                     scheme = excluded.scheme, signature_header = excluded.signature_header, \
                     timestamp_header = excluded.timestamp_header, signature_prefix = excluded.signature_prefix, \
@@ -446,7 +459,8 @@ impl GatewayStore {
                     max_payload_bytes = excluded.max_payload_bytes, \
                     rate_limit_per_minute = excluded.rate_limit_per_minute, held = excluded.held, \
                     timestamp_in_signed_payload = excluded.timestamp_in_signed_payload, \
-                    secret = excluded.secret, secret_ref = excluded.secret_ref",
+                    secret = excluded.secret, secret_ref = excluded.secret_ref, \
+                    auth_mode = excluded.auth_mode",
                 params![
                     webhook_id,
                     encode_webhook_scheme(staged.scheme),
@@ -460,6 +474,7 @@ impl GatewayStore {
                     i64::from(cfg.held),
                     i64::from(staged.timestamp_in_signed_payload),
                     secret_ref,
+                    super::store::encode_webhook_auth_mode(staged.scheme),
                 ],
             ))?;
             sql(tx.execute(
@@ -623,6 +638,20 @@ impl GatewayStore {
         drop(conn);
         tighten_sqlite_files_best_effort(&self.path);
         Ok(n > 0)
+    }
+
+    /// Whether this node is importing `webhook_id` in an Auto-Hub transfer (staged rows, or activated under a
+    /// target fence and not yet promoted). The routine sync leaves such a webhook to the transfer, so a boot
+    /// reconcile never registers an endpoint for the inert imported task.
+    pub fn webhook_import_in_progress(&self, webhook_id: &str) -> Result<bool, GatewayStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        sql(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM webhook_transfer_staging WHERE webhook_id = ?1) \
+             OR EXISTS(SELECT 1 FROM webhook_outbox_staging WHERE webhook_id = ?1) \
+             OR EXISTS(SELECT 1 FROM webhook_transfer_fences WHERE webhook_id = ?1 AND role = 'target')",
+            params![webhook_id],
+            |r| r.get(0),
+        ))
     }
 
     /// The transfer fence on a webhook, as `(transfer_id, role)` with role `source` or `target`.

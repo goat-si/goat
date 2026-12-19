@@ -92,6 +92,8 @@ struct FakeState {
     /// failure; the lease stays).
     fail_releases: AtomicUsize,
     video_support: StdMutex<Option<bool>>,
+    /// Methods answered with this error envelope (code, message) instead of their result.
+    method_errors: StdMutex<std::collections::HashMap<String, (&'static str, String)>>,
 }
 
 pub(super) struct FakeDaemon {
@@ -134,6 +136,7 @@ impl FakeDaemon {
             release_resume: tokio::sync::Notify::new(),
             fail_releases: AtomicUsize::new(0),
             video_support: StdMutex::new(None),
+            method_errors: StdMutex::new(std::collections::HashMap::new()),
         });
         let uds_calls = Arc::new(StdMutex::new(Vec::new()));
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -272,6 +275,19 @@ impl FakeDaemon {
         attached_backend(&self.socket, Some(self.endpoint.clone()))
     }
 
+    /// Answers `method` with the error envelope `(code, message)` until cleared with `None`.
+    fn fail_method(&self, method: &str, error: Option<(&'static str, &str)>) {
+        let mut errors = self.state.method_errors.lock().unwrap();
+        match error {
+            Some((code, message)) => {
+                errors.insert(method.to_owned(), (code, message.to_owned()));
+            }
+            None => {
+                errors.remove(method);
+            }
+        }
+    }
+
     fn calls(&self, method: &str) -> Vec<Value> {
         self.uds_calls
             .lock()
@@ -299,6 +315,9 @@ async fn handle_uds(
     params: &Value,
 ) -> Result<Value, (&'static str, String)> {
     let not_found = || ("method_not_found", "unknown UDS method".to_owned());
+    if let Some(err) = state.method_errors.lock().unwrap().get(method).cloned() {
+        return Err(err);
+    }
     match method {
         "status" => Ok(json!({
             "capabilities": { "backgroundObserve": true }
@@ -624,10 +643,11 @@ async fn native_stream_refuses_mjpeg_and_requires_a_daemon() {
         .err()
         .unwrap();
     assert_eq!(err.code(), "invalid_input");
-    // Raised curtain: no pixels, no endpoint.
+    // Raised curtain: no pixels, no endpoint; the refusal names the curtain, not the control
+    // setting (#6351).
     backend.adapter().privacy_curtain().set_global_curtain(true);
     let err = backend.stream_ws_endpoint(NATIVE_UDID).await.err().unwrap();
-    assert_eq!(err.code(), "control_disabled");
+    assert_eq!(err.code(), "privacy_curtain_active");
 }
 
 /// Red before: live touch went to a UDS `live_input` method the daemon does not have
@@ -2275,7 +2295,8 @@ async fn phone_relay_operator_capture_and_hid_leave_the_agent_curtain_up() {
         service.screenshot_png(NATIVE_UDID),
     );
     assert_eq!(owner.unwrap().0, FAKE_PNG);
-    assert_eq!(agent.unwrap_err(), PhysicalIosError::ControlDisabled);
+    // The device withheld the picture: the curtain, not the control setting (#6351).
+    assert_eq!(agent.unwrap_err(), PhysicalIosError::PrivacyCurtainActive);
     assert_eq!(fake.calls("screenshot").len(), 2);
     let curtain = backend.adapter().privacy_curtain();
     curtain.set_device_curtain(NATIVE_UDID, true);
@@ -2339,6 +2360,74 @@ async fn phone_relay_operator_capture_and_hid_leave_the_agent_curtain_up() {
     assert_eq!(fake.input_messages.lock().unwrap().len(), 2);
 }
 
+/// #6351: a screenshot GOAT cannot release names its cause, never `control_disabled` (which tells
+/// the person to switch on control that is already on). The device withholding pixels, as a flag
+/// or as an error envelope, and a GOAT privacy hold are `privacy_curtain_active` (retryable);
+/// shutdown is `sidecar_unavailable`. A failed observation keeps the device side's error code
+/// and cause in its public detail.
+#[tokio::test]
+async fn withheld_screenshots_name_their_cause_instead_of_control_disabled() {
+    let fake = FakeDaemon::start().await;
+    fake.state
+        .screenshot_supported
+        .store(true, Ordering::SeqCst);
+    *fake.state.observe_locked.lock().unwrap() = Box::new(|_| Some(false));
+    *fake.state.lock_state.lock().unwrap() = "unlocked";
+    let backend = fake.backend();
+
+    // 1. The device withholds the picture (a flag on the answer).
+    fake.state.screenshot_curtain.store(true, Ordering::SeqCst);
+    let err = backend.screenshot_png(NATIVE_UDID).await.unwrap_err();
+    assert_eq!(err.code(), "privacy_curtain_active", "{err:?}");
+    assert!(err.retryable());
+    fake.state.screenshot_curtain.store(false, Ordering::SeqCst);
+    assert_eq!(backend.screenshot_png(NATIVE_UDID).await.unwrap(), FAKE_PNG);
+
+    // 2. The device refuses the screenshot request itself with its curtain code.
+    fake.fail_method(
+        "screenshot",
+        Some(("privacy_curtain_active", "observation curtain is up")),
+    );
+    let err = backend.screenshot_png(NATIVE_UDID).await.unwrap_err();
+    assert_eq!(err.code(), "privacy_curtain_active", "{err:?}");
+    fake.fail_method("screenshot", None);
+
+    // 3. A GOAT privacy hold (a secret fill in progress) on this device.
+    let hold = backend
+        .adapter()
+        .privacy_curtain()
+        .acquire_device_hold(NATIVE_UDID);
+    let err = backend.screenshot_png(NATIVE_UDID).await.unwrap_err();
+    assert_eq!(err.code(), "privacy_curtain_active", "{err:?}");
+    drop(hold);
+    assert_eq!(backend.screenshot_png(NATIVE_UDID).await.unwrap(), FAKE_PNG);
+
+    // 4. A failed observation keeps the device side's code and cause (the receipt's reason).
+    fake.fail_method(
+        "observe",
+        Some((
+            "transport_error",
+            "iOS wire transport error: device socket io failed",
+        )),
+    );
+    let err = backend
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "upstream_error", "{err:?}");
+    let detail = err.public_detail().unwrap_or_default();
+    assert_eq!(
+        detail, "transport_error: The connection to the device failed.",
+        "{err:?}"
+    );
+    fake.fail_method("observe", None);
+
+    // 5. Shutdown.
+    backend.seal_shutdown();
+    let err = backend.screenshot_png(NATIVE_UDID).await.unwrap_err();
+    assert_eq!(err.code(), "sidecar_unavailable", "{err:?}");
+}
+
 #[tokio::test]
 async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_observe() {
     let fake = FakeDaemon::start().await;
@@ -2366,10 +2455,11 @@ async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_ob
     fake.state.screenshot_secure.store(false, Ordering::SeqCst);
 
     fake.state.screenshot_curtain.store(true, Ordering::SeqCst);
-    // The privacy curtain is GOAT's own pause, not a lock signal: withheld as control_disabled.
+    // A privacy curtain is not a lock signal and not the person's control setting: withheld as
+    // a retryable privacy_curtain_active (#6351).
     assert_eq!(
         backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
-        PhysicalIosError::ControlDisabled
+        PhysicalIosError::PrivacyCurtainActive
     );
     fake.state.screenshot_curtain.store(false, Ordering::SeqCst);
 
@@ -2386,7 +2476,7 @@ async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_ob
         .set_device_curtain(NATIVE_UDID, true);
     assert_eq!(
         backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
-        PhysicalIosError::ControlDisabled
+        PhysicalIosError::PrivacyCurtainActive
     );
     backend
         .adapter()
@@ -3238,6 +3328,156 @@ async fn supervisor_early_exit_is_a_marked_launch_failure() {
     assert_eq!(failure.kind, SidecarFailureKind::Launch);
     assert_eq!(failure.detail(), "exited_before_ready_3");
     daemon.shutdown().await;
+}
+
+/// #5820: when an already-installed or overridden sidecar binary fails at dynamic-loader time
+/// before emitting its readiness line (e.g. GLIBC_2.39 missing on Ubuntu 22.04), the supervisor
+/// classifies it as `HostAbi` (`glibc_2_39_required`) rather than generic `exited_before_ready_127`.
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_early_exit_with_glibc_loader_stderr_classifies_as_host_abi() {
+    use goat2_phone::{SidecarDaemonProvider, SidecarFailure, SidecarFailureKind};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("fake-glibc-fail");
+    let script = concat!(
+        "#!/usr/bin/env python3\n",
+        "import sys\n",
+        "sys.stderr.write(\"/tmp/agent-iphone: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required by /tmp/agent-iphone)\\n\")\n",
+        "sys.stderr.write(\"/tmp/agent-iphone: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.39' not found (required by /tmp/agent-iphone)\\n\")\n",
+        "sys.stderr.flush()\n",
+        "sys.exit(127)\n",
+    );
+    std::fs::write(&exe, script).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let daemon = test_daemon(&exe, dir.path());
+    let err = daemon
+        .ensure_socket()
+        .await
+        .expect_err("loader-incompatible sidecar must not start");
+    let failure = SidecarFailure::from_phone_error(&err).expect("marked host ABI failure");
+    assert_eq!(failure.kind, SidecarFailureKind::HostAbi);
+    assert_eq!(failure.detail(), "glibc_2_39_required");
+    daemon.shutdown().await;
+}
+
+/// #5820: `build_serve_args` forwards `--adb-addr` whenever a loopback ADB server address is
+/// resolved, and omits it when using the default port.
+#[test]
+fn build_serve_args_forwards_adb_addr_when_present() {
+    use super::native_daemon::build_serve_args;
+
+    let sock = Path::new("/tmp/g2p-test/d.sock");
+    let tok = Path::new("/tmp/g2p-test/ws.token");
+    let dex = Path::new("/tmp/g2p-test/classes.dex");
+
+    let without = build_serve_args(sock, tok, Some(dex), None);
+    assert!(!without.iter().any(|a| a == "--adb-addr"));
+
+    let with_addr = build_serve_args(sock, tok, Some(dex), Some("127.0.0.1:5039"));
+    let pos = with_addr
+        .iter()
+        .position(|a| a == "--adb-addr")
+        .expect("--adb-addr flag");
+    assert_eq!(
+        with_addr.get(pos + 1).map(|s| s.as_os_str()),
+        Some("127.0.0.1:5039".as_ref())
+    );
+}
+
+/// #6351: `NativeRustIosBackend::check_open_readiness` surfaces `DeveloperModeDisabled` when
+/// the daemon reports CoreDeviceError 12040 / Developer Mode off, caches the disabled state so
+/// `list_devices` disables automatic USB control, and still permits locked devices to open.
+#[tokio::test]
+async fn native_backend_check_open_readiness_refuses_developer_mode_disabled_and_allows_locked() {
+    let fake = FakeDaemon::start().await;
+    let backend = Arc::new(fake.backend());
+    let svc = PhysicalIosService::new(backend.clone());
+    svc.set_usb_control_default(Arc::new(|_| true));
+
+    // Seed auto-USB control before Developer Mode is discovered off.
+    let initial = svc.list_devices().await.unwrap();
+    assert!(
+        initial
+            .iter()
+            .find(|d| d.udid.eq_ignore_ascii_case(NATIVE_UDID))
+            .expect("listed device")
+            .allow_control
+    );
+
+    // Locked device MUST still pass pre-open readiness so the agent can call waitAuth.
+    *fake.state.lock_state.lock().unwrap() = "locked";
+    svc.check_open_readiness(NATIVE_UDID)
+        .await
+        .expect("locked iOS device must remain openable");
+
+    // Developer Mode off on lock_state probe refuses open with structured developer_mode_disabled
+    // and revokes the standing auto-USB control policy immediately.
+    fake.state.method_errors.lock().unwrap().insert(
+        "lock_state".into(),
+        (
+            "transport_error",
+            "Developer mode is not enabled on device (kAMDMobileImageMounterDiskImageRestricted, CoreDeviceError 12040)".into(),
+        ),
+    );
+    let err = svc
+        .check_open_readiness(NATIVE_UDID)
+        .await
+        .expect_err("Developer Mode off must refuse device.open");
+    assert_eq!(err, PhysicalIosError::DeveloperModeDisabled);
+    assert_eq!(err.code(), "developer_mode_disabled");
+    assert!(!err.retryable());
+    assert!(
+        !svc.device_policy(NATIVE_UDID).allow_control,
+        "auto_usb policy must be revoked immediately when Developer Mode is off"
+    );
+
+    // Subsequent list_devices reflects developer_mode: Some(false) and keeps auto USB control off.
+    let listed = svc.list_devices().await.unwrap();
+    let ipad = listed
+        .iter()
+        .find(|d| d.udid.eq_ignore_ascii_case(NATIVE_UDID))
+        .expect("listed device");
+    assert_eq!(ipad.developer_mode, Some(false));
+    assert!(
+        !ipad.allow_control,
+        "USB auto-control must not be granted while Developer Mode is off"
+    );
+
+    // Recovery after the person enables Developer Mode: live probe clears stale lockout and
+    // list_devices restores automatic USB control.
+    fake.state
+        .method_errors
+        .lock()
+        .unwrap()
+        .remove("lock_state");
+    *fake.state.lock_state.lock().unwrap() = "unlocked";
+    svc.check_open_readiness(NATIVE_UDID)
+        .await
+        .expect("enabling Developer Mode must immediately clear stale disabled state");
+    let recovered = svc.list_devices().await.unwrap();
+    let recovered_dev = recovered
+        .iter()
+        .find(|d| d.udid.eq_ignore_ascii_case(NATIVE_UDID))
+        .expect("recovered device");
+    assert_ne!(recovered_dev.developer_mode, Some(false));
+    assert!(recovered_dev.allow_control);
+
+    // Observe refusal with transport_error + CoreDeviceError 12040 also maps to DeveloperModeDisabled.
+    fake.state.method_errors.lock().unwrap().insert(
+        "observe".into(),
+        (
+            "transport_error",
+            "Developer mode is not enabled on device (CoreDeviceError 12040)".into(),
+        ),
+    );
+    let obs_err = backend
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .expect_err("observe must map Developer Mode off");
+    assert_eq!(obs_err, PhysicalIosError::DeveloperModeDisabled);
 }
 
 #[tokio::test]

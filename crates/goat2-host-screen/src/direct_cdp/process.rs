@@ -9,6 +9,8 @@
 //! `posix_spawn` file actions under the spawn lock. [BrowserProcess] kills the process group
 //! (Unix) or closes its kill-on-close job (Windows) on shutdown and on drop.
 
+use super::profile_lock::{ProfileLock, probe_devtools_active_port};
+use super::stability::WsInstanceGuard;
 use super::transport::{CdpConnection, CdpError, CdpEvents};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -167,6 +169,7 @@ pub(crate) struct BrowserProcess {
     tree: goat2_engine_api::spawn_guard::ProcessTree,
     pid: Option<u32>,
     reaped: bool,
+    profile_lock: Option<ProfileLock>,
     profile_dir: PathBuf,
 }
 
@@ -220,11 +223,28 @@ fn new_profile_dir() -> std::io::Result<PathBuf> {
 
 impl BrowserProcess {
     /// Starts the browser and opens its DevTools connection before `deadline`.
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     pub(crate) async fn launch(
         spec: &LaunchSpec,
         deadline: Instant,
     ) -> Result<(Self, CdpConnection, CdpEvents), LaunchError> {
+        Self::launch_guarded(spec, deadline, WsInstanceGuard::new()).await
+    }
+
+    /// Starts the browser and opens its DevTools connection bound to a shared [`WsInstanceGuard`].
+    pub(crate) async fn launch_guarded(
+        spec: &LaunchSpec,
+        deadline: Instant,
+        ws_guard: WsInstanceGuard,
+    ) -> Result<(Self, CdpConnection, CdpEvents), LaunchError> {
         let profile_dir = new_profile_dir().map_err(|_| LaunchError::Spawn)?;
+        let profile_lock = match ProfileLock::acquire(&profile_dir, Duration::from_secs(60)) {
+            Ok(lock) => lock,
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&profile_dir);
+                return Err(LaunchError::Spawn);
+            }
+        };
         let mut command = Command::new(&spec.executable);
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
@@ -256,6 +276,7 @@ impl BrowserProcess {
             child,
             tree,
             reaped: false,
+            profile_lock: Some(profile_lock),
             profile_dir,
         };
         let stderr = process.child.stderr.take().ok_or(LaunchError::Spawn)?;
@@ -270,15 +291,48 @@ impl BrowserProcess {
         })
         .await;
         // On every error below, dropping `process` kills the tree and removes the profile.
-        let url = match found {
-            Ok(Some(url)) => url,
-            Ok(None) => return Err(LaunchError::Exited),
-            Err(_) => return Err(LaunchError::Timeout),
+        let (url, connect_deadline) = match found {
+            Ok(Some(url)) => (url, deadline),
+            Ok(None) => {
+                if let Some(active_url) =
+                    probe_devtools_active_port(&process.profile_dir, Duration::from_millis(500))
+                        .await
+                {
+                    (
+                        active_url,
+                        deadline.max(Instant::now() + Duration::from_secs(2)),
+                    )
+                } else {
+                    return Err(LaunchError::Exited);
+                }
+            }
+            Err(_) => {
+                if let Some(active_url) =
+                    probe_devtools_active_port(&process.profile_dir, Duration::from_millis(500))
+                        .await
+                {
+                    (
+                        active_url,
+                        deadline.max(Instant::now() + Duration::from_secs(2)),
+                    )
+                } else {
+                    return Err(LaunchError::Timeout);
+                }
+            }
         };
         // Keep draining stderr (never logged) so the browser never blocks on a full pipe.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-        let (connection, events) = CdpConnection::connect_ws(&url, deadline).await?;
+        let (connection, events) =
+            CdpConnection::connect_ws_guarded(&url, connect_deadline, ws_guard).await?;
+        process.touch_profile_heartbeat();
         Ok((process, connection, events))
+    }
+
+    /// Refreshes the managed profile lockfile's heartbeat timestamp.
+    pub(crate) fn touch_profile_heartbeat(&self) {
+        if let Some(lock) = self.profile_lock.as_ref() {
+            let _ = lock.touch_heartbeat();
+        }
     }
 
     /// The browser's process id (its process group id on Unix), for Linux zero-orphan tests.
@@ -317,6 +371,8 @@ impl BrowserProcess {
         {
             self.reaped = true;
         }
+        // Release lockfile before profile directory removal.
+        drop(self.profile_lock.take());
         // Taken, so the drop that follows has nothing left to remove.
         let dir = std::mem::take(&mut self.profile_dir);
         let _ = tokio::task::spawn_blocking(move || remove_profile_dir_blocking(&dir)).await;
@@ -326,6 +382,7 @@ impl BrowserProcess {
 impl Drop for BrowserProcess {
     fn drop(&mut self) {
         self.kill_now();
+        drop(self.profile_lock.take());
         if self.profile_dir.as_os_str().is_empty() {
             return;
         }

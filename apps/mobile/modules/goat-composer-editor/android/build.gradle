@@ -8,6 +8,12 @@ android {
   namespace 'expo.modules.goatcomposereditor'
   compileSdk rootProject.ext.compileSdkVersion
 
+  sourceSets {
+    main {
+      java.srcDirs += ['../../../../../native/android/libs/goat-composer-editor-core/src/main/java']
+    }
+  }
+
   testOptions {
     unitTests.includeAndroidResources = true
   }

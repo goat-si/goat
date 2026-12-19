@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -18,7 +18,9 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::chrome_bridge::broker::{ChromeBridgeBrokerHandle, ChromeBridgeError};
+#[path = "transport_native.rs"]
+mod native;
+pub use native::NativeMessagingCdpTransport;
 
 /// Target address for a CDP command.
 /// - Headless Chromium addresses tabs by `session_id` on one browser WS.
@@ -169,6 +171,8 @@ pub struct CdpConnection {
     out: mpsc::UnboundedSender<String>,
     closed_tx: watch::Sender<bool>,
     closed: watch::Receiver<bool>,
+    ws_guard: super::stability::WsInstanceGuard,
+    ws_id: u64,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -194,11 +198,20 @@ struct Wiring {
     pending: Pending,
     events: mpsc::UnboundedSender<CdpEvent>,
     closed: watch::Sender<bool>,
+    ws_guard: super::stability::WsInstanceGuard,
+    ws_id: u64,
 }
 
 impl Wiring {
+    fn is_current(&self) -> bool {
+        self.ws_guard.is_current(self.ws_id)
+    }
+
     /// Routes one inbound frame; false when the frame is not valid CDP (the connection ends).
     fn dispatch(&self, frame: &str) -> bool {
+        if !self.is_current() {
+            return false;
+        }
         let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(frame) else {
             return false;
         };
@@ -240,6 +253,9 @@ impl Wiring {
     }
 
     fn close(&self) {
+        if !self.is_current() {
+            return;
+        }
         let _ = self.closed.send(true);
         let waiters: Vec<_> = self
             .pending
@@ -255,15 +271,20 @@ impl Wiring {
 }
 
 impl CdpConnection {
-    fn wire() -> (Wiring, mpsc::UnboundedReceiver<String>, CdpEvents, Self) {
+    fn wire(
+        ws_guard: super::stability::WsInstanceGuard,
+    ) -> (Wiring, mpsc::UnboundedReceiver<String>, CdpEvents, Self) {
         let pending: Pending = Arc::default();
         let (out, out_rx) = mpsc::unbounded_channel();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let (closed_tx, closed_rx) = watch::channel(false);
+        let ws_id = ws_guard.activate_new();
         let wiring = Wiring {
             pending: pending.clone(),
             events: events_tx,
             closed: closed_tx.clone(),
+            ws_guard: ws_guard.clone(),
+            ws_id,
         };
         let connection = Self {
             next_id: AtomicU64::new(1),
@@ -271,15 +292,28 @@ impl CdpConnection {
             out,
             closed_tx,
             closed: closed_rx,
+            ws_guard,
+            ws_id,
             tasks: Mutex::new(Vec::new()),
         };
         (wiring, out_rx, events_rx, connection)
     }
 
     /// Connects to a browser WebSocket endpoint; only `ws://` on a loopback address is accepted.
+    #[cfg(test)]
     pub(crate) async fn connect_ws(
         url: &str,
         deadline: Instant,
+    ) -> Result<(Self, CdpEvents), CdpError> {
+        Self::connect_ws_guarded(url, deadline, super::stability::WsInstanceGuard::new()).await
+    }
+
+    /// Connects to a loopback browser WebSocket endpoint bound to a shared [`WsInstanceGuard`] so
+    /// reconnecting or closing supersedes older sockets (`current_ws != event_ws`).
+    pub(crate) async fn connect_ws_guarded(
+        url: &str,
+        deadline: Instant,
+        ws_guard: super::stability::WsInstanceGuard,
     ) -> Result<(Self, CdpEvents), CdpError> {
         let parsed = url::Url::parse(url).map_err(|_| CdpError::Connect)?;
         let loopback = match parsed.host() {
@@ -296,18 +330,21 @@ impl CdpConnection {
         let connect =
             tokio_tungstenite::connect_async_with_config(parsed.as_str(), Some(config), false);
         match tokio::time::timeout_at(deadline, connect).await {
-            Ok(Ok((ws, _))) => Ok(Self::over_ws(ws)),
+            Ok(Ok((ws, _))) => Ok(Self::over_ws_guarded(ws, ws_guard)),
             Ok(Err(_)) => Err(CdpError::Connect),
             Err(_) => Err(CdpError::Timeout),
         }
     }
 
-    /// Runs the connection over an open WebSocket.
-    pub(crate) fn over_ws<S>(ws: tokio_tungstenite::WebSocketStream<S>) -> (Self, CdpEvents)
+    /// Runs the connection over an open WebSocket using a shared [`WsInstanceGuard`].
+    pub(crate) fn over_ws_guarded<S>(
+        ws: tokio_tungstenite::WebSocketStream<S>,
+        ws_guard: super::stability::WsInstanceGuard,
+    ) -> (Self, CdpEvents)
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let (wiring, mut out_rx, events, connection) = Self::wire();
+        let (wiring, mut out_rx, events, connection) = Self::wire(ws_guard);
         let (mut sink, mut stream) = ws.split();
         let writer = tokio::spawn(async move {
             while let Some(frame) = out_rx.recv().await {
@@ -359,6 +396,25 @@ impl CdpConnection {
         params: Value,
         deadline: Instant,
     ) -> Result<Value, CdpError> {
+        self.call_fenced(session_id, method, params, deadline, None)
+            .await
+    }
+
+    /// Sends one call with an optional per-tool-call cancellation fence.
+    ///
+    /// If `fence` is already cancelled (or trips while waiting), the command is dropped/forgotten
+    /// cleanly with [`CdpError::Timeout`] while keeping the underlying WS socket alive.
+    pub(crate) async fn call_fenced(
+        &self,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        fence: Option<&super::stability::CallFence>,
+    ) -> Result<Value, CdpError> {
+        if fence.is_some_and(super::stability::CallFence::is_cancelled) {
+            return Err(CdpError::Timeout);
+        }
         if self.is_closed() {
             return Err(CdpError::Closed);
         }
@@ -372,18 +428,80 @@ impl CdpConnection {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
+        struct PendingGuard<'a> {
+            pending: &'a Pending,
+            id: u64,
+            armed: bool,
+        }
+        impl Drop for PendingGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&self.id);
+                }
+            }
+        }
+        let mut pending_guard = PendingGuard {
+            pending: &self.pending,
+            id,
+            armed: true,
+        };
+        if let Some(f) = fence {
+            f.track_id(id);
+            if f.is_cancelled() {
+                return Err(CdpError::Timeout);
+            }
+        }
         // Closed between the check above and the insert: the reader already drained pending.
         if self.is_closed() || self.out.send(frame.to_string()).is_err() {
-            self.forget(id);
             return Err(CdpError::Closed);
         }
-        match tokio::time::timeout_at(deadline, rx).await {
+        let waited = if let Some(f) = fence {
+            let cancelled = f.notified();
+            tokio::pin!(cancelled);
+            cancelled.as_mut().enable();
+            if f.is_cancelled() {
+                self.forget_fenced(id, f);
+                pending_guard.armed = false;
+                return Err(CdpError::Timeout);
+            }
+            tokio::select! {
+                res = tokio::time::timeout_at(deadline, rx) => res,
+                () = &mut cancelled => {
+                    self.forget_fenced(id, f);
+                    pending_guard.armed = false;
+                    return Err(CdpError::Timeout);
+                }
+            }
+        } else {
+            tokio::time::timeout_at(deadline, rx).await
+        };
+        pending_guard.armed = false;
+        match waited {
             Ok(Ok(result)) => result.map(|value| redact_accessibility_answer(method, value)),
             Ok(Err(_)) => Err(CdpError::Closed),
             Err(_) => {
-                self.forget(id);
+                // Per-call deadline timeout forgets ONLY this call id so sibling calls sharing
+                // the same CallFence remain intact; `forget_fenced` runs only on fence cancel.
+                if let Some(f) = fence
+                    && f.is_cancelled()
+                {
+                    self.forget_fenced(id, f);
+                } else {
+                    self.forget(id);
+                }
                 Err(CdpError::Timeout)
             }
+        }
+    }
+
+    fn forget_fenced(&self, id: u64, fence: &super::stability::CallFence) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.remove(&id);
+        for tracked in fence.drain_tracked_ids() {
+            pending.remove(&tracked);
         }
     }
 
@@ -395,6 +513,7 @@ impl CdpConnection {
     }
 
     pub(crate) fn close_now(&self) {
+        self.ws_guard.invalidate_if_current(self.ws_id);
         let _ = self.closed_tx.send(true);
         if let Ok(mut tasks) = self.tasks.lock() {
             for task in tasks.drain(..) {
@@ -435,103 +554,13 @@ impl CdpTransport for CdpConnection {
     }
 }
 
-/// Chrome MV3 Native Messaging implementation of [`CdpTransport`] backed by
-/// [`ChromeBridgeBrokerHandle`].
-pub struct NativeMessagingCdpTransport {
-    broker: ChromeBridgeBrokerHandle,
-    profile_key: String,
-    closed: AtomicBool,
-}
-
-impl NativeMessagingCdpTransport {
-    pub fn new(broker: ChromeBridgeBrokerHandle, profile_key: impl Into<String>) -> Self {
-        Self {
-            broker,
-            profile_key: profile_key.into(),
-            closed: AtomicBool::new(false),
-        }
-    }
-
-    pub fn profile_key(&self) -> &str {
-        &self.profile_key
-    }
-}
-
-#[async_trait]
-impl CdpTransport for NativeMessagingCdpTransport {
-    async fn call(
-        &self,
-        target: &CdpTarget,
-        method: &str,
-        params: Value,
-        deadline: Instant,
-    ) -> Result<Value, CdpError> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(CdpError::Closed);
-        }
-        let Some(tab_id) = target.external_tab_id else {
-            return Err(CdpError::Protocol {
-                code: -32602,
-                message: "Chrome MV3 transport requires external_tab_id".to_owned(),
-            });
-        };
-        self.broker
-            .send_cdp_call(
-                &self.profile_key,
-                tab_id,
-                target.session_id.as_deref(),
-                method,
-                params,
-                deadline,
-            )
-            .await
-            .map_err(|err| match err {
-                ChromeBridgeError::Timeout => CdpError::Timeout,
-                ChromeBridgeError::Disconnected
-                | ChromeBridgeError::ExtensionNotConnected
-                | ChromeBridgeError::ProfileNotFound(_) => CdpError::Closed,
-                ChromeBridgeError::Remote {
-                    code,
-                    cdp_code,
-                    message,
-                    ..
-                } => CdpError::Protocol {
-                    code: cdp_code.unwrap_or(-32000),
-                    message: format!("{code}: {message}"),
-                },
-                ChromeBridgeError::ProfileSelectionRequired { .. }
-                | ChromeBridgeError::Framing(_)
-                | ChromeBridgeError::Startup(_) => CdpError::Protocol {
-                    code: -32000,
-                    message: err.to_string(),
-                },
-            })
-            .map(|value| redact_accessibility_answer(method, value))
-    }
-
-    fn is_closed(&self) -> bool {
-        if self.closed.load(Ordering::Acquire) {
-            return true;
-        }
-        !self
-            .broker
-            .connected_profiles()
-            .iter()
-            .any(|p| p.profile_key == self.profile_key)
-    }
-
-    async fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-    }
-}
-
 #[cfg(test)]
 #[path = "transport_tests.rs"]
 mod tests;
 
 /// Part 4-2 2.7: every `Accessibility.*` answer leaves the transport with password bullets and
 /// protected values masked, whichever caller asked (observe, OOPIF stitching, waits).
-fn redact_accessibility_answer(method: &str, mut value: Value) -> Value {
+pub(super) fn redact_accessibility_answer(method: &str, mut value: Value) -> Value {
     if method.starts_with("Accessibility.") {
         super::redact::redact_ax_tree_passwords(&mut value);
     }

@@ -383,6 +383,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             enabled,
             bound_thread_id,
             fresh_session,
+            gate_script,
+            gate_timeout_ms,
         } => {
             if enabled.is_some()
                 && title.is_none()
@@ -391,6 +393,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && notification_policy.is_none()
                 && bound_thread_id.is_none()
                 && fresh_session.is_none()
+                && gate_script.is_none()
+                && gate_timeout_ms.is_none()
             {
                 PhoneFramePolicy::Scope("orchestration:operate")
             } else {
@@ -593,6 +597,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             keep_awake_while_agents_work,
             lan_connections,
             direct_mode,
+            pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
@@ -632,6 +637,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             mcp_eager_servers,
             disabled_built_in_skills,
             provider_order,
+            set_model_favorites,
             remote_live_access,
             pull_request_watch_policy,
             machine,
@@ -639,13 +645,15 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             // A phone may change, on this machine only, what reaches it (notifications), its own
             // composer's prompt suggestions, the default execution machine and the person's memory and Dreaming choices (#5921:
             // memory on/off, retention, L1 approval, automatic Dreaming and which providers may
-            // receive memory for Dreaming, so consent can be revoked from the phone). The Dreaming
-            // model, sync and semantic index, and every other host setting stay on a local UI.
+            // receive memory for Dreaming, so consent can be revoked from the phone) and the models
+            // the person starred in the model picker (#6330). The Dreaming model, sync and semantic
+            // index, and every other host setting stay on a local UI.
             let has_phone_patch = goat_bot_alerts.is_some()
                 || notifications.is_some()
                 || proactive_bot.is_some()
                 || default_execution_machine.is_some()
                 || prompt_suggestions.is_some()
+                || set_model_favorites.is_some()
                 || memory_enabled.is_some()
                 || memory_episodic_retention.is_some()
                 || memory_dream_enabled.is_some()
@@ -660,6 +668,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && keep_awake_while_agents_work.is_none()
                 && lan_connections.is_none()
                 && direct_mode.is_none()
+                && pen_impl.is_none()
                 && automatic_runtime_updates.is_none()
                 && automatic_server_updates.is_none()
                 && computer_use_enabled.is_none()
@@ -789,9 +798,17 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RevertCheckpoint { .. }
         | ClientFrame::CheckpointRestore { .. }
         | ClientFrame::CheckpointRedo { .. }
-        // - Verdict 49: scheduled task creation and permanent deletion stay desktop-only
+        // - Verdict 49: scheduled task creation, permanent deletion, bot waits, and team routine catalog stay desktop-only
         | ClientFrame::CreateScheduledTask { .. }
         | ClientFrame::DeleteScheduledTask { .. }
+        // - Webhook routine request history (payloads), test, replay and URL token rotation
+        | ClientFrame::ListWebhookDeliveries { .. }
+        | ClientFrame::TestWebhookTask { .. }
+        | ClientFrame::ReplayWebhookDelivery { .. }
+        | ClientFrame::RotateWebhookToken { .. }
+        | ClientFrame::ListBotWaits { .. }
+        | ClientFrame::CancelBotWait { .. }
+        | ClientFrame::ListTeamRoutines { .. }
         // - Permanent bot deletion stays local-UI-only (reversible archive_bot / restore_bot allowed)
         | ClientFrame::DeleteBot { .. }
         // - SSH host bootstrap, fleet updates, project clones, OpenCodex sync, manual PR links
@@ -859,12 +876,16 @@ pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFrameP
 /// Exhaustive paired-phone policy for every [goat2_contracts::BotChannelOp] variant (no wildcard).
 /// Reads require `orchestration:read`, routing/OAuth/ping/link/BYOB config ops require
 /// `settings:write`, and destructive disconnect/connection removal stay strictly `LocalUiOnly`.
+/// Sidecar slots: listing is a read, a stream reconnect (no `POST /shutdown`) is
+/// `settings:write`, and upsert (it carries the write-only bearer token), stop-and-restart (it
+/// sends `POST /shutdown`) and removal stay `LocalUiOnly`.
 pub fn bot_channel_policy(op: &goat2_contracts::BotChannelOp) -> PhoneFramePolicy {
     use goat2_contracts::BotChannelOp as Op;
     match op {
-        Op::ListConnections { .. } | Op::GetConnection { .. } | Op::ListScopes { .. } => {
-            PhoneFramePolicy::Scope("orchestration:read")
-        }
+        Op::ListConnections { .. }
+        | Op::GetConnection { .. }
+        | Op::ListScopes { .. }
+        | Op::ListSidecarSlots => PhoneFramePolicy::Scope("orchestration:read"),
         Op::StartOAuth { .. }
         | Op::CompleteOAuth { .. }
         | Op::ConfigureByob { .. }
@@ -872,8 +893,13 @@ pub fn bot_channel_policy(op: &goat2_contracts::BotChannelOp) -> PhoneFramePolic
         | Op::Reconnect { .. }
         | Op::IssueLinkCode { .. }
         | Op::UnlinkUser { .. }
-        | Op::UpdateRouting { .. } => PhoneFramePolicy::Scope("settings:write"),
-        Op::Disconnect { .. } | Op::RemoveConnection { .. } => PhoneFramePolicy::LocalUiOnly,
+        | Op::UpdateRouting { .. }
+        | Op::ReconnectSidecarSlot { .. } => PhoneFramePolicy::Scope("settings:write"),
+        Op::Disconnect { .. }
+        | Op::RemoveConnection { .. }
+        | Op::UpsertSidecarSlot { .. }
+        | Op::StopAndRestartSidecarSlot { .. }
+        | Op::RemoveSidecarSlot { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 

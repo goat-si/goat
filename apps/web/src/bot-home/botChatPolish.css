@@ -317,16 +317,16 @@
   align-items: center;
   column-gap: 6px;
   display: grid;
-  grid-template-columns: fit-content(min(calc(100% - 124px), 84%, 38rem)) auto;
+  grid-template-columns: fit-content(min(calc(100% - 144px), 84%, 38rem)) auto;
   /* v1's answer wrapper (py-0.5) would add 2px above and below every bubble on top of the 4px / 16px rhythm. */
   padding-block: 0;
   position: relative;
 }
 :root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-  grid-template-columns: fit-content(min(calc(100% - 124px), 86%, 60rem)) auto;
+  grid-template-columns: fit-content(min(calc(100% - 144px), 86%, 60rem)) auto;
 }
 :root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-  grid-template-columns: fit-content(min(calc(100% - 124px), 86%)) auto;
+  grid-template-columns: fit-content(min(calc(100% - 144px), 86%)) auto;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > * {
   grid-column: 1 / -1;
@@ -349,43 +349,69 @@
   grid-row: 2;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-bot-slot="actions"] {
-  align-self: center;
+  align-self: end;
   grid-column: 2;
   grid-row: 1;
   justify-self: start;
   margin-top: 0;
+  padding-bottom: 6px;
 }
-/* Full-width bubbles (tables, code blocks, live visuals) span the full lane and float hover actions as a quiet
-   neutral capsule in the top-right corner so columns and code lines keep the full width (#4245). */
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre),
-:root[data-chat-width] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre) {
+/* Full-width bubbles (tables, code blocks, Mermaid diagrams, live visuals) span the full lane and place Copy / Reply /
+   time in a calm borderless footer row below the bubble (valid sibling combinator — never nested :has(), which browsers
+   drop). This guarantees zero text/button occlusion and zero horizontal clipping across collapsed/expanded states and
+   all chat-width modes. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre, [data-markdown-mermaid]),
+:root[data-chat-width] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre, [data-markdown-mermaid]) {
   grid-column: 1 / -1;
   max-width: 100%;
   width: 100%;
 }
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]):has(> [data-thread-find-text]:has(table, pre, [data-live-visual], [data-chart-json], [data-genui-card], iframe), > [data-thread-find-text][data-bot-visual="true"]) > [data-bot-slot="actions"] {
-  background: var(--goat2-surface, #FFFFFF);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
-  inset-inline-end: 6px;
-  padding: 2px 6px 2px 2px;
-  position: absolute;
-  top: 6px;
-  z-index: 2;
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre, [data-markdown-mermaid], [data-live-visual], [data-chart-json], [data-genui-card], iframe) ~ [data-bot-slot="actions"],
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text][data-bot-visual="true"] ~ [data-bot-slot="actions"] {
+  align-self: start;
+  grid-column: 1 / -1;
+  grid-row: auto;
+  justify-self: start;
+  margin-top: 4px;
+  opacity: 1;
+  padding-bottom: 0;
+  padding-inline-start: 4px;
+  pointer-events: auto;
 }
-@media (max-width: 520px) {
-  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
+@container goat2-markdown-pane (max-width: 520px) {
+  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
+  :root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
+  :root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
     grid-template-columns: minmax(0, 1fr);
   }
   [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-bot-slot="actions"] {
-    background: var(--goat2-surface, #FFFFFF);
-    border: 1px solid var(--goat2-border, #ECECEC);
-    border-radius: 8px;
-    inset-inline-end: 6px;
-    padding: 2px 6px 2px 2px;
-    position: absolute;
-    top: 6px;
-    z-index: 2;
+    align-self: start;
+    grid-column: 1 / -1;
+    grid-row: auto;
+    justify-self: start;
+    margin-top: 4px;
+    opacity: 1;
+    padding-bottom: 0;
+    padding-inline-start: 4px;
+    pointer-events: auto;
+  }
+}
+@media (max-width: 520px) {
+  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
+  :root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
+  :root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-bot-slot="actions"] {
+    align-self: start;
+    grid-column: 1 / -1;
+    grid-row: auto;
+    justify-self: start;
+    margin-top: 4px;
+    opacity: 1;
+    padding-bottom: 0;
+    padding-inline-start: 4px;
+    pointer-events: auto;
   }
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"] > :not([data-bot-slot]) > [data-thread-find-text] {

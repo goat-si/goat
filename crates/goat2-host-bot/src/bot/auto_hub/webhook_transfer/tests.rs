@@ -365,6 +365,7 @@ fn task(id: &str, gated: bool) -> TaskRecord {
             dedupe: None,
             filters: None,
             allow_checks_without_pull_request: None,
+            capture_mode: None,
         },
         notification_policy: StoredNotificationPolicy::AllRuns,
         next_run_at_ms: None,
@@ -402,6 +403,7 @@ fn scheduled_delivery(id: &str) -> WebhookDeliveryRecord {
         firing_accepted: Some(false),
         missing_fields: Vec::new(),
         error: None,
+        request: None,
     }
 }
 
@@ -1507,4 +1509,48 @@ fn export_never_carries_a_row_with_a_source_admission() {
         .unwrap();
     let bundle = world.export("transfer-legacy", true).unwrap();
     assert!(bundle.outbox.is_empty());
+}
+
+/// The routine sync (boot reconcile or a routine write) leaves a webhook this node is importing to the transfer:
+/// no endpoint for the inert imported task, so activation is not refused as "live outside this transfer".
+#[test]
+fn routine_sync_leaves_an_importing_webhook_to_the_transfer() {
+    let world = World::new();
+    world
+        .source_ingress
+        .verify_delivery(&world.request("github-delivery-1"))
+        .unwrap();
+    let bundle = world.export("transfer-sync", true).unwrap();
+    world.stage(&bundle, true).unwrap();
+    let now = Arc::clone(&world.now);
+    let clock: goat2_host_core::gateway::share_links::ClockFn =
+        Arc::new(move || now.load(Ordering::SeqCst));
+    let sync = goat2_host_ports::scheduled_tasks::gateway_sync::GatewayRoutineSync::new(
+        Arc::new(world.target_ingress()),
+        Arc::clone(&world.target_gateway),
+        clock,
+    );
+    let imported = snapshot_webhook_task(&world.target_dir, "hook")
+        .unwrap()
+        .unwrap()
+        .task;
+    goat2_host_ports::scheduled_tasks::WebhookEndpointSync::sync(
+        &sync,
+        "hook",
+        Some(&imported),
+        None,
+    )
+    .unwrap();
+    assert!(
+        world
+            .target_gateway
+            .load_webhook_endpoint("hook")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        world.activate("transfer-sync").unwrap().state,
+        TransferJournalState::Activated
+    );
+    assert_eq!(world.target_gateway.pending_webhooks(64).unwrap().len(), 1);
 }

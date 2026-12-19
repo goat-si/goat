@@ -82,11 +82,14 @@ pub use goat2_host_core::bot::pool_brain::{
 
 #[path = "pool_brain_auto.rs"]
 mod auto;
+#[path = "pool_brain_peer.rs"]
+mod peer;
 use super::pool::automatic;
 #[cfg(test)]
 pub(crate) use auto::expire_permit;
 pub(crate) use auto::{PermitCache, auto_enabled, keep as keep_auto};
 pub use auto::{resume_auto, revoke_auto};
+pub use peer::{confirm_own_fence, verify_peer_fence};
 
 /// The permit for a live answer to a check sent at `sent` / `sent_wall_ms`.
 pub fn permit_of(answer: &BrainFence, sent: Instant, sent_wall_ms: u64) -> Option<BrainPermit> {
@@ -888,49 +891,6 @@ pub async fn verify_fence_with(
         }),
         Err(e) => Err(PeerFenceRefusal::Unverified(e.to_string())),
     }
-}
-
-/// Verify the Pen-proved sender's live lease before applying a fenced RPC.
-/// Its permit deadline bounds every write, including after waits and across tasks.
-pub async fn verify_peer_fence(
-    host: &Host,
-    peer: &str,
-    fence: Option<&PeerBrainFence>,
-) -> Result<Option<goat2_host_ports::brain_deadline::BrainDeadline>, PeerFenceRefusal> {
-    let Some(fence) = fence else {
-        return Ok(None);
-    };
-    let pool_on = host.bot_services().pool_on.load(Ordering::Relaxed);
-    let record = if pool_on {
-        let cp = host.control_plane();
-        cp.is_active().then(|| cp.node()).flatten().map(NodeBrain)
-    } else {
-        None
-    };
-    let authority = || auto::accepts_peer(host, &record.as_ref()?.0, fence);
-    let stamp = if automatic(host) {
-        Some(authority().ok_or(PeerFenceRefusal::Fenced { holder: None })?)
-    } else {
-        None
-    };
-    let verdict = verify_fence_with(record.as_ref(), pool_on, peer, fence).await;
-    if stamp.is_some() && authority() != stamp {
-        return Err(PeerFenceRefusal::Fenced { holder: None });
-    }
-    match &verdict {
-        Ok(_) => {
-            tracing::debug!(target: "goat2_host_core::bot::pool_brain", %peer, fence = fence.fence, "pool brain: peer dispatch fence confirmed")
-        }
-        Err(refusal) => {
-            tracing::info!(target: "goat2_host_core::bot::pool_brain", %peer, bot = %fence.bot_id, fence = fence.fence, %refusal, "pool brain: peer dispatch refused")
-        }
-    }
-    verdict.map(|p| {
-        Some(goat2_host_ports::brain_deadline::BrainDeadline {
-            until: p.until,
-            until_wall_ms: p.until_wall_ms,
-        })
-    })
 }
 
 /// Hook (Pool join start, switch on): runs the keeper while this machine is in a Pool.

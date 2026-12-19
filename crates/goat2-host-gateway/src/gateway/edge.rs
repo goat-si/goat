@@ -45,7 +45,10 @@ pub fn edge_ack_for(
         Err(WebhookGatewayError::EmptySecret | WebhookGatewayError::InvalidConfig(_)) => {
             WebhookEdgeAck::Rejected(400)
         }
-        Err(WebhookGatewayError::Storage(_)) => WebhookEdgeAck::Rejected(503),
+        // Same as the host's own ingress: a missing stored secret or a store failure is a retryable 503.
+        Err(WebhookGatewayError::Storage(_) | WebhookGatewayError::MissingSecret) => {
+            WebhookEdgeAck::Rejected(503)
+        }
     }
 }
 

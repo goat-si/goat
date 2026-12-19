@@ -274,11 +274,9 @@ function buildThreadSettingsCatalogItems(
   });
 }
 
-function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
+/** Refreshes the server's model catalog when a picker opens, and backs its pull to refresh. */
+export function useThreadSettingsCatalogRefresh() {
   const gt = useSafeGT();
-  const insets = useSafeAreaInsets();
-  // The keyboard covers the list's bottom, and on iOS the search toolbar rides above it.
-  const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const session = useThreadSettingsSession();
   const refreshProvidersCommand = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -322,6 +320,16 @@ function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
         if (error) Dialog.alert(gt("Could not refresh models"), error);
       });
   };
+  return { isRefreshingProviders, refreshProviders };
+}
+
+function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
+  const gt = useSafeGT();
+  const insets = useSafeAreaInsets();
+  // The keyboard covers the list's bottom, and on iOS the search toolbar rides above it.
+  const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
+  const session = useThreadSettingsSession();
+  const { isRefreshingProviders, refreshProviders } = useThreadSettingsCatalogRefresh();
   const [listLoaded, setListLoaded] = useState(false);
   const reducedMotion = useReducedMotion();
   const reduceMotionEnabled = useReduceMotionEnabled();

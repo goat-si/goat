@@ -7,6 +7,7 @@ import {
   setDefaultGoat2ShellCursorPersistence,
   retireGoat2ThreadCursor,
   setDefaultGoat2ThreadCursorPersistence,
+  setGoat2BotRosterListWaitMs,
   setHydrationSchedulingEnabled,
   type Goat2ShellCursorPersistence,
   type Goat2ThreadCursorPersistence,
@@ -54,6 +55,10 @@ import {
   type ThreadBaselineCodec,
 } from "./conversation-cache";
 import {
+  clearActiveRustShellEnvironment,
+  createLazyLaunchRustShellPersistence,
+} from "./rust-shell-persistence";
+import {
   defaultCoalescedCursorKvStore,
   registerAppBackgroundFlushHook,
   flushGoat2CursorPersistenceAsync,
@@ -97,6 +102,12 @@ import * as ConnectionPlatform from "./platform";
 import { forkLayerInScope, withBootConnectivityCoalescing } from "./runtime-boot";
 
 export const MOBILE_PING_INTERVAL = "45 seconds" as const;
+/**
+ * One bot roster read's budget. A cold card catch-up through a Pen relay on cellular can take several
+ * seconds; the runtime's three-second default failed the Bots tab's first reads while that catch-up
+ * was still arriving. Five times the default, inside one connection setup attempt (15 to 45 s).
+ */
+export const MOBILE_BOT_ROSTER_WAIT_MS = 15_000;
 export {
   MAX_ACTIVE_MOBILE_SOCKETS,
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
@@ -665,10 +676,32 @@ export function clearMobileResumeData(environmentId: string) {
   });
   if (kept.length !== previous.length) writeThreadBaselineLruIndex(kv, kept);
   flushGoat2CursorPersistenceSync();
+  void clearActiveRustShellEnvironment(environmentId).catch(() => undefined);
 }
 
 registerAppBackgroundFlushHook(flushGoat2PendingPersistence);
-setDefaultGoat2ShellCursorPersistence(mobileGoat2ShellCursorPersistence);
+
+setDefaultGoat2ShellCursorPersistence(
+  createLazyLaunchRustShellPersistence({
+    fallback: mobileGoat2ShellCursorPersistence,
+    kv: defaultCoalescedCursorKvStore,
+    validateCursor: validatePersistedCardCursor,
+    appState: () => AppState.currentState ?? "unknown",
+    onSelected: (store) => {
+      const resumeFlush = createResumeDeferredRunner(() => {
+        void store.cardSync.flushPending().catch(() => undefined);
+        void store.kvAdapter.flushPending().catch(() => undefined);
+      });
+      AppState.addEventListener("change", resumeFlush.onAppStateChange);
+      registerAppBackgroundFlushHook(() => {
+        void store.cardSync.flushPending().catch(() => undefined);
+        void store.kvAdapter.flushPending().catch(() => undefined);
+      });
+    },
+    onError: (op, cause) => console.warn(`Rust shell store: ${op} failed`, cause),
+  }),
+);
+setGoat2BotRosterListWaitMs(MOBILE_BOT_ROSTER_WAIT_MS);
 /** The KV path's encoding and per-thread cap, shared with the conversation cache. */
 const mobileThreadBaselineCodec: ThreadBaselineCodec<PersistedThreadBaseline> = {
   encode: (baseline) => {

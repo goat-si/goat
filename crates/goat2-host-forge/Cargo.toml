@@ -64,4 +64,6 @@ libc.workspace = true
 zip.workspace = true
 tracing-subscriber.workspace = true
 goat2-host-testkit.workspace = true
+# git::spawn_log counts the gits a test started (forge/host/revision_probe_tests.rs).
+goat2-host-worktree = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }

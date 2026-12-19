@@ -443,6 +443,22 @@ impl BotRuntime for BotService {
         waits::cancel_wait(host, caller, args)
     }
 
+    fn list_waits_for_ui(
+        &self,
+        host: &Host,
+        bot_id: Option<&BotId>,
+    ) -> Result<goat2_contracts::BotWaitsSnapshot, crate::api::CommandError> {
+        waits::list_waits_for_ui(host, bot_id)
+    }
+
+    fn cancel_wait_for_ui(
+        &self,
+        host: &Host,
+        wait_id: &str,
+    ) -> Result<goat2_contracts::BotWaitCancelResult, crate::api::CommandError> {
+        waits::cancel_wait_for_ui(host, wait_id)
+    }
+
     fn serves_rows(&self, host: &Host) -> bool {
         watchdog::serves_rows(host)
     }
@@ -566,6 +582,14 @@ impl BotRuntime for BotService {
         fence: Option<&goat2_host_peer::rpc::PeerBrainFence>,
     ) -> Result<Option<goat2_host_ports::brain_deadline::BrainDeadline>, PeerFenceRefusal> {
         pool_brain::verify_peer_fence(host, peer, fence).await
+    }
+
+    async fn confirm_own_fence(
+        &self,
+        host: &Host,
+        fence: &goat2_host_peer::rpc::PeerBrainFence,
+    ) -> Result<serde_json::Value, PeerFenceRefusal> {
+        pool_brain::confirm_own_fence(host, fence).await
     }
 
     async fn receive_replica(

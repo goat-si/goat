@@ -14,6 +14,7 @@ vi.mock("expo-sqlite", () => ({ openDatabaseAsync }));
 
 import * as MobileDatabase from "../persistence/mobile-database";
 import { make } from "./environment-cache-store";
+import { SHELL_CACHE_MAX_ROWS_PER_ENVIRONMENT } from "./shell-cache-rows";
 
 // PERF-P1-06 fixture: 25 machines x 6 threads = 150 thread rows in one home-host shell (includeRemote).
 const MACHINES = 25;
@@ -358,6 +359,73 @@ describe("PERF-P1-06 per-row shell cache with 25 machines / 150 threads", () => 
         const before = shared.written.bytes;
         yield* store.saveShell(ENVIRONMENT_ID, changeRows(snapshot, 3));
         expect(shared.written.bytes - before).toBeLessThan(10_000);
+      }),
+    ),
+  );
+});
+
+describe("shell cache encoding after a launch and the per-environment row cap", () => {
+  it.effect("encodes only the changed rows on the first save after a launch", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const shared = sharedSqlite(yield* newSqlite);
+        const first = yield* shared.openStore;
+        const snapshot = fleetSnapshot();
+        yield* first.store.saveShell(ENVIRONMENT_ID, snapshot);
+
+        // A new process loads the cached shell; the live shell keeps those row objects.
+        const second = yield* shared.openStore;
+        const loaded = Option.getOrThrow(yield* second.store.loadShell(ENVIRONMENT_ID));
+        const next = changeRows(loaded, 1);
+        const stringify = vi.spyOn(JSON, "stringify");
+        try {
+          yield* second.store.saveShell(ENVIRONMENT_ID, next);
+          // Head, order and the 3 changed rows; never the other 147 rows.
+          expect(stringify.mock.calls.length).toBeLessThanOrEqual(CHANGED_ROWS_PER_UPDATE + 4);
+        } finally {
+          stringify.mockRestore();
+        }
+        expectSameShell(Option.getOrThrow(yield* (yield* shared.openStore).store.loadShell(ENVIRONMENT_ID)), next);
+      }),
+    ),
+  );
+
+  it.effect("stores an oversized shell not at all, and once it fits again stores it whole", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const shared = sharedSqlite(yield* newSqlite);
+        const { store } = yield* shared.openStore;
+        const small = fleetSnapshot();
+        yield* store.saveShell(ENVIRONMENT_ID, small);
+        expect(shared.rowKeys(ENVIRONMENT_ID).length).toBe(small.threads.length + 3);
+
+        const base = small.threads[0]!;
+        const huge: OrchestrationV2ShellSnapshot = {
+          ...small,
+          snapshotSequence: 2,
+          threads: Array.from({ length: SHELL_CACHE_MAX_ROWS_PER_ENVIRONMENT }, (_, n) => ({
+            ...base,
+            id: ThreadId.make("many-" + n),
+          })),
+        };
+        yield* store.saveShell(ENVIRONMENT_ID, huge);
+        expect(shared.rowKeys(ENVIRONMENT_ID)).toEqual([]);
+        expect(yield* store.loadShell(ENVIRONMENT_ID)).toEqual(Option.none());
+
+        // Still oversized: nothing is encoded or written again.
+        const statements = shared.written.statements;
+        const stringify = vi.spyOn(JSON, "stringify");
+        try {
+          yield* store.saveShell(ENVIRONMENT_ID, { ...huge, snapshotSequence: 3 });
+          expect(stringify).not.toHaveBeenCalled();
+        } finally {
+          stringify.mockRestore();
+        }
+        expect(shared.written.statements).toBe(statements);
+
+        const fits = { ...small, snapshotSequence: 4 };
+        yield* store.saveShell(ENVIRONMENT_ID, fits);
+        expectSameShell(Option.getOrThrow(yield* store.loadShell(ENVIRONMENT_ID)), fits);
       }),
     ),
   );

@@ -603,6 +603,33 @@ impl Host {
         Some(digest)
     }
 
+    /// This machine's live heads deltas after `(store_epoch, digest_seq)` under its machine id, when the tracker
+    /// still keeps them all (see [goat2_mesh::live_heads::LiveHeadTracker::deltas_since]).
+    pub fn live_heads_deltas_since(
+        &self,
+        store_epoch: u64,
+        digest_seq: u64,
+    ) -> Option<Vec<goat2_mesh::live_heads::LiveHeadDelta>> {
+        let node_id = self
+            .inner
+            .mesh
+            .machine()
+            .get()?
+            .as_ref()
+            .ok()?
+            .node_id
+            .clone();
+        let mut deltas = self.inner.mesh.with_live_heads(|heads| {
+            heads
+                .as_ref()
+                .and_then(|heads| heads.deltas_since(store_epoch, digest_seq))
+        })?;
+        for delta in &mut deltas {
+            delta.node_id.clone_from(&node_id);
+        }
+        Some(deltas)
+    }
+
     pub(super) fn spawn_pressure_monitor(&self) {
         // This machine's id and name for the fleet feed, read once beside the first pressure
         // reading: the persisted device id (v1 environment-id, made once into the data dir) and

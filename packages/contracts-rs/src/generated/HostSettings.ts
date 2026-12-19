@@ -7,7 +7,9 @@ import type { HostNotificationSettings } from "./HostNotificationSettings.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { MemoryDreamModelConfig } from "./MemoryDreamModelConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
+import type { ModelFavorite } from "./ModelFavorite.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { PenImplChoice } from "./PenImplChoice.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
 import type { RemoteLiveAccess } from "./RemoteLiveAccess.ts";
@@ -141,6 +143,14 @@ lanConnections?: boolean,
  * never disagree. Never anything but off on Windows.
  */
 directMode?: DirectMode,
+/**
+ * Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/
+ * 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Go goat2-pen (the default, not written) or the opt-in
+ * Rust goat2-pen-rust. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
+ * change takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only
+ * by the local UI's `update_settings`; no agent surface and no phone sets it.
+ */
+penImpl?: PenImplChoice,
 /**
  * Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
  * updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default
@@ -294,6 +304,14 @@ cliProxyEndpoint?: string,
  * [MAX_PROVIDER_ORDER] distinct instance ids ([provider_order::clean]).
  */
 providerOrder?: Array<string>,
+/**
+ * Models the person starred in the model picker (goat-si/goat#6330; v1 `favorites`), in the
+ * order they were starred, each listed once, at most [MAX_MODEL_FAVORITES]. A person's setting,
+ * changed only by `update_settings.setModelFavorites` (a paired phone may send it with
+ * `settings:write`). Left out while empty (the boot settings frame's wire budget); a host that
+ * keeps stars says so with the phone capability `model_favorites`.
+ */
+modelFavorites?: Array<ModelFavorite>,
 /**
  * How far people on other machines and paired phones reach this machine's live surfaces
  * (devices, desktop, browser: `off`, `view` or `control`; default `control` each, owner

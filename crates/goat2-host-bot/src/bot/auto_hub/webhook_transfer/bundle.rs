@@ -28,6 +28,9 @@ pub enum WebhookSchemeTransfer {
     Standard,
     GitHub,
     Slack,
+    BodyHmac,
+    StandardWebhooks,
+    BearerOrPathSecret,
 }
 
 impl From<WebhookAuthScheme> for WebhookSchemeTransfer {
@@ -36,6 +39,9 @@ impl From<WebhookAuthScheme> for WebhookSchemeTransfer {
             WebhookAuthScheme::Standard => Self::Standard,
             WebhookAuthScheme::GitHub => Self::GitHub,
             WebhookAuthScheme::Slack => Self::Slack,
+            WebhookAuthScheme::BodyHmac => Self::BodyHmac,
+            WebhookAuthScheme::StandardWebhooks => Self::StandardWebhooks,
+            WebhookAuthScheme::BearerOrPathSecret => Self::BearerOrPathSecret,
         }
     }
 }
@@ -46,6 +52,9 @@ impl From<WebhookSchemeTransfer> for WebhookAuthScheme {
             WebhookSchemeTransfer::Standard => Self::Standard,
             WebhookSchemeTransfer::GitHub => Self::GitHub,
             WebhookSchemeTransfer::Slack => Self::Slack,
+            WebhookSchemeTransfer::BodyHmac => Self::BodyHmac,
+            WebhookSchemeTransfer::StandardWebhooks => Self::StandardWebhooks,
+            WebhookSchemeTransfer::BearerOrPathSecret => Self::BearerOrPathSecret,
         }
     }
 }

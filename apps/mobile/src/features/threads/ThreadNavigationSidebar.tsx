@@ -79,6 +79,7 @@ import {
 } from "./thread-list-v2-items";
 import { ThreadListV2PriorityHeader } from "./thread-list-v2-priority-header";
 import { ThreadListPaneVisibleContext } from "./thread-list-pane-clock";
+import { THREAD_LIST_ROW_VIEWABILITY_CONFIG } from "./thread-list-row-visibility";
 import {
   ThreadListV2LaunchGroupRow,
   ThreadListV2LaunchMoreRow,
@@ -536,11 +537,12 @@ function ThreadNavigationSidebarPane(
         const thread = item.item.thread;
         const scopeKey = scopedProjectKey(thread.environmentId, thread.projectId);
         return (
-          <ThreadListV2Nested depth={item.item.depth ?? 0}>
+          <ThreadListV2Nested depth={item.item.depth ?? 0} rowKey={item.key}>
             <ThreadListV2Row
               onNewThreadOnBranch={props.onNewThreadOnBranch}
               thread={thread}
               variant={item.item.variant}
+              depth={item.item.depth ?? 0}
               hasQueuedMessages={item.hasQueuedMessages}
               snoozed={item.item.snoozed}
               pinned={item.item.pinned}
@@ -775,6 +777,7 @@ function ThreadNavigationSidebarPane(
                 </>}
                 drawDistance={500}
                 estimatedItemSize={64}
+                viewabilityConfig={THREAD_LIST_ROW_VIEWABILITY_CONFIG}
                 extraData={listExtraData}
                 getItemType={(item) => item.type}
                 itemsAreEqual={threadListV2ListItemsAreEqual}
@@ -853,6 +856,7 @@ function ThreadNavigationSidebarPane(
                 </>}
                 drawDistance={500}
                 estimatedItemSize={64}
+                viewabilityConfig={THREAD_LIST_ROW_VIEWABILITY_CONFIG}
                 extraData={listExtraData}
                 getItemType={(item) => item.type}
                 itemsAreEqual={threadListV2ListItemsAreEqual}

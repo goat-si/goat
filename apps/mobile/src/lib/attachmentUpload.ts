@@ -15,6 +15,7 @@ import type {
 } from "@goat2/contracts";
 import {
   AuthOrchestrationOperateScope,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
 } from "@goat2/contracts";
 import * as Option from "effect/Option";
@@ -223,7 +224,12 @@ async function composerImageAttachmentDataUrl(
     const uri =
       resolveOwnedComposerAttachmentFileUri(attachment.fileUri, Paths.document.uri) ??
       attachment.fileUri;
-    const base64 = await new File(uri).base64();
+    const file = new File(uri);
+    const sizeBytes = file.size;
+    if (sizeBytes !== null && sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+      throw new Error(`'${attachment.name}' exceeds the 10 MB attachment limit.`);
+    }
+    const base64 = await file.base64();
     return `data:${attachment.mimeType};base64,${base64}`;
   } finally {
     release();
@@ -269,6 +275,7 @@ async function uploadFileBytes(
       if (penTarget === null) {
         throw new Error("This computer isn't connected.");
       }
+      let lastProgress = 0;
       const result = await uploadPenFile({
         target: penTarget,
         path: extractPenRequestPath(url),
@@ -277,11 +284,23 @@ async function uploadFileBytes(
         headers: { "Content-Type": composerAttachmentWireMimeType(attachment) },
         lane: videoMimeType(attachment) !== null ? "video" : "default",
         signal,
+        ...(onProgress
+          ? {
+              onProgress: ({ bytesSent, totalBytes }) => {
+                const total = Number(totalBytes);
+                if (total <= 0) return;
+                const ratio = Math.min(1, Math.max(0, Number(bytesSent) / total));
+                if (ratio <= lastProgress) return;
+                lastProgress = ratio;
+                onProgress(ratio);
+              },
+            }
+          : {}),
       });
       if (result.status < 200 || result.status >= 300) {
         throw new Error(`Upload failed for '${attachment.name}' (${result.status}).`);
       }
-      onProgress?.(1);
+      if (lastProgress < 1) onProgress?.(1);
       return;
     }
     const result = await file.upload(url, {

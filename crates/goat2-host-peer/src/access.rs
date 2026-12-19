@@ -514,6 +514,9 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         PeerRpcBody::BoardCall { .. } | PeerRpcBody::BoardPushWake { .. } => {
             PeerCapability::RemoteDispatch
         }
+        // A machine this one dispatched to asks it to confirm its own brain fence (#6312): the
+        // trust of agent dispatch, the same as that machine's origin reports back to this one.
+        PeerRpcBody::BrainFenceConfirm { .. } => PeerCapability::RemoteDispatch,
         PeerRpcBody::PackHandoff { .. } => PeerCapability::RemoteThreads,
     }
 }

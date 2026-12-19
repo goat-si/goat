@@ -1,6 +1,8 @@
 use super::*;
 use goat2_contracts::MeshHello;
 
+#[path = "pen_links_quiet_tests.rs"]
+mod pen_links_quiet_tests;
 #[path = "pen_links_s4c_tests.rs"]
 mod pen_links_s4c_tests;
 

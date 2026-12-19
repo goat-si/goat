@@ -21,6 +21,7 @@ import {
 import { isInSidebarProjectScope } from "../components/sidebar/projectScope.ts";
 import {
   cardShell,
+  isActiveBackgroundChild,
   remoteEnvironmentHuesOf,
   type Goat2SidebarCard,
 } from "./cardShell.ts";
@@ -68,11 +69,32 @@ const MAX_DELTA_SHARE = 0.25;
 const plainCard = (card: Goat2SidebarCard, relatedIds: ReadonlySet<string>) =>
   card.parent == null && card.launchedBy == null && card.organizedParentThreadId == null && card.sideChatOf == null && !relatedIds.has(card.id);
 
+const sameLaunchLink = (a: Goat2SidebarCard["launchedBy"], b: Goat2SidebarCard["launchedBy"]) =>
+  a === b || (a != null && b != null && a.kind === b.kind && a.threadId === b.threadId && a.environmentId === b.environmentId &&
+    a.environmentLabel === b.environmentLabel && a.threadTitle === b.threadTitle && a.via === b.via && a.workKind === b.workKind && a.runId === b.runId);
+
 /**
- * The cards changed in place since previous (same keys, only plain cards changed, the same machine): their shells are
- * rebuilt and every other shell, key and index is kept, so a card frame costs its own cards instead of all of them
- * (mesh-30: 10,000 cards, 500 changes a second). Anything else (a card added or removed, a launch or subagent link, a
- * shell that appears or disappears) returns null: the full rebuild.
+ * A launcher or launched thread changed in place whose shell, and every other shell, still reads the same from the last
+ * full build's map: no subagent or side chat, the same launch and organize links, a launcher keeps the title its
+ * launched threads show, and a delegated thread keeps the active state and title its launcher lists as a background
+ * task (cardShell.ts backgroundTasksOf). Streaming ticks of running launched threads are this case.
+ */
+function familyCardInPlace(card: Goat2SidebarCard, old: Goat2SidebarCard, relatedIds: ReadonlySet<string>): boolean {
+  if (card.parent != null || old.parent != null || card.sideChatOf != null || old.sideChatOf != null) return false;
+  if (card.organizedParentThreadId !== old.organizedParentThreadId || !sameLaunchLink(card.launchedBy, old.launchedBy)) return false;
+  if (relatedIds.has(card.id) && card.title !== old.title) return false;
+  if (card.launchedBy?.via === "delegate_task") {
+    const active = isActiveBackgroundChild(card);
+    if (active !== isActiveBackgroundChild(old) || (active && card.title !== old.title)) return false;
+  }
+  return true;
+}
+
+/**
+ * The cards changed in place since previous (same keys, the same machine, plain cards or launch family cards whose
+ * links hold, familyCardInPlace): their shells are rebuilt and every other shell, key and index is kept, so a card
+ * frame costs its own cards instead of all of them (mesh-30: 10,000 cards, 500 changes a second). Anything else (a card
+ * added or removed, a changed link, a subagent, a shell that appears or disappears) returns null: the full rebuild.
  */
 function shellsDelta(
   previous: SidebarShellsData,
@@ -88,7 +110,8 @@ function shellsDelta(
     const old = before[k];
     if (card === undefined || old === undefined) return null;
     if (card === old) continue;
-    if (!plainCard(card, previous.relatedIds) || !plainCard(old, previous.relatedIds) || card.id !== old.id || card.machine?.nodeId !== old.machine?.nodeId) return null;
+    if (card.id !== old.id || card.machine?.nodeId !== old.machine?.nodeId) return null;
+    if ((!plainCard(card, previous.relatedIds) || !plainCard(old, previous.relatedIds)) && !familyCardInPlace(card, old, previous.relatedIds)) return null;
     changed.push(card);
   }
   for (const _k in before) count--;
@@ -98,7 +121,8 @@ function shellsDelta(
   const shellByKey = new Map(previous.shellByKey);
   const changedKeys = new Set<string>();
   for (const card of changed) {
-    // A plain card's shell reads no other card, so the last full build's map (its indexes already built) answers the same.
+    // A plain card's shell reads no other card, and a family card's reads only what familyCardInPlace kept, so the last
+    // full build's map (its indexes already built) answers the same.
     const shell = cardShell(card, previous.fullCards, previous.localNodeId);
     if (!shell || isSideChatThread(shell)) return null;
     const k = keyOf(shell);
@@ -317,23 +341,30 @@ function placeRoot(
 const SECTIONED: ReadonlySet<SidebarSection> = new Set<SidebarSection>(["priority", "pinned", "snoozed", "active"]);
 
 /**
- * The incremental pass (mesh-30: 10,000 cards, 500 changes a second): the cards changed only plain threads in place
- * (shellsDelta) that are no launcher, launched thread, subagent or subagent owner and kept their project scope. The
- * launch fold and the subagent index stay; only the changed rows are placed again (placeRoot), and only the sections
- * they left or joined are rebuilt, in root order and with the same sorts as the full pass, so the rows come out exactly
- * as a full pass would order them. Anything else returns null: the full pass.
+ * The incremental pass (mesh-30: 10,000 cards, 500 changes a second): the cards changed threads in place (shellsDelta)
+ * that kept their project scope. The launch fold and the subagent index stay; only the changed rows are placed again
+ * (placeRoot), and only the sections they left or joined are rebuilt, in root order and with the same sorts as the full
+ * pass, so the rows come out exactly as a full pass would order them. A launcher, launched thread or subagent owner
+ * stays incremental only while its signature line is unchanged (one launched thread of a 1,344-thread launch streaming):
+ * the full pass's own fast path, limited to the changed rows. Anything else returns null: the full pass.
  */
 function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartitionResult, changedKeys: ReadonlySet<string>): SidebarPartitionResult | null {
   const { shellsData, scopedKeys, holds, releasedKeys, releasingKeys, keyOf, ownRank, projectScopeKey, sidebarThreadSortOrder, releaseVersion } = input;
   const { shells, cardByKey, shellByKey } = shellsData;
   const before = previous.inputsKey.shellsData.shellByKey;
+  let familyChanged = false;
   for (const key of changedKeys) {
     const next = shellByKey.get(key);
     const old = before.get(key);
     if (next === undefined || old === undefined) return null;
     if (scopedKeys !== null && isInSidebarProjectScope(next, scopedKeys) !== isInSidebarProjectScope(old, scopedKeys)) return null;
-    // A launch family's rows (a launcher, a folded launched thread) fold together: the full pass.
-    if (previous.fold.childrenByParentKey.has(key) || previous.fold.parentKeyByKey.has(key) || previous.fold.liftByKey.has(key) || previous.fold.unseenKeys.has(key) || previous.attentionByOwnerKey.has(key)) return null;
+    // A launch family's rows (a launcher, a folded launched thread) fold together: kept only while nothing the fold,
+    // ranks or sorts read changed (below), else the full pass.
+    // A launched or organized thread outside its group (pinned, say) still joins one when it changes.
+    const nextCard = cardByKey.get(key);
+    const oldCard = previous.inputsKey.shellsData.cardByKey.get(key);
+    const linked = (nextCard !== undefined && !plainCard(nextCard, shellsData.relatedIds)) || (oldCard !== undefined && !plainCard(oldCard, shellsData.relatedIds));
+    if (linked || previous.fold.childrenByParentKey.has(key) || previous.fold.parentKeyByKey.has(key) || previous.fold.liftByKey.has(key) || previous.fold.unseenKeys.has(key) || previous.attentionByOwnerKey.has(key)) familyChanged = true;
   }
   const now = new Date().toISOString();
   const nowMs = Date.parse(now);
@@ -347,17 +378,31 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
     const old = before.get(key);
     return next !== undefined && old !== undefined && line(next, key, cardByKey.get(key)) === line(old, key, beforeCards.get(key));
   });
+  if (familyChanged && !sortKeysKept) return null;
   if (sortKeysKept) {
     // Nothing a rank, section or sort reads changed (a running row's streaming fields): the old rows with the new shells,
     // and the previous signature still describes them (the full pass's fast path, for the changed rows only).
+    // Launched threads keep their place in their group; only the groups holding a changed thread get new arrays.
+    let childrenByParentKey = previous.fold.childrenByParentKey;
+    for (const key of changedKeys) {
+      const parent = previous.fold.parentKeyByKey.get(key);
+      const children = parent === undefined ? undefined : childrenByParentKey.get(parent);
+      if (parent === undefined || children === undefined) continue;
+      const replaced = replaceShellsInPlace(children, shellByKey, keyOf);
+      if (replaced === children) continue;
+      if (childrenByParentKey === previous.fold.childrenByParentKey) childrenByParentKey = new Map(childrenByParentKey);
+      (childrenByParentKey as Map<string, readonly EnvironmentThreadShell[]>).set(parent, replaced);
+    }
+    const folded = familyChanged ? replaceShellsInPlace(previous.fold.folded, shellByKey, keyOf) : previous.fold.folded;
     return {
       ...previous,
       inputsKey: { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion },
       now, nowMs, visible,
-      fold: roots === previous.fold.roots ? previous.fold : {
+      fold: roots === previous.fold.roots && childrenByParentKey === previous.fold.childrenByParentKey && folded === previous.fold.folded ? previous.fold : {
         ...previous.fold,
         roots,
-        childrenByParentKey: previous.fold.childrenByParentKey,
+        folded,
+        childrenByParentKey,
       },
       priorityRows: replaceShellsInPlace(previous.priorityRows, shellByKey, keyOf),
       sortedPins: replaceShellsInPlace(previous.sortedPins, shellByKey, keyOf),
@@ -739,5 +784,10 @@ function summarizeSidebarLaunches(fold: SidebarPartitionResult["fold"], input: S
     const dotStates = children.map((child) => dotStateByKey.get(keyOf(child)) ?? "finished");
     launchSummaryByParentKey.set(parent, { ...summarizeLaunchGroup(states), dotStates });
   }
-  return { dotStateByKey, launchSummaryByParentKey };
+  // The sidebar list's extraData holds this map: an unchanged one keeps its identity, so a full pass that changed no
+  // launch group does not re-render every mounted row.
+  const priorSummaries = previous?.launchSummaryByParentKey;
+  const summariesKept = priorSummaries !== undefined && priorSummaries.size === launchSummaryByParentKey.size &&
+    [...launchSummaryByParentKey].every(([parent, summary]) => priorSummaries.get(parent) === summary);
+  return { dotStateByKey, launchSummaryByParentKey: summariesKept ? priorSummaries : launchSummaryByParentKey };
 }

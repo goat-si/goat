@@ -482,3 +482,70 @@ fn legacy_outbox_rows_migrate_as_started() {
     );
     assert!(store.claim_webhook(&pending[0].delivery_id).unwrap());
 }
+
+/// The newer auth schemes (stored as `standard` plus an auth mode) survive snapshot, staging, activation and reload.
+#[test]
+fn transfer_keeps_every_auth_scheme() {
+    use crate::gateway::webhooks::WebhookAuthScheme;
+    for scheme in [
+        WebhookAuthScheme::BodyHmac,
+        WebhookAuthScheme::StandardWebhooks,
+        WebhookAuthScheme::BearerOrPathSecret,
+        WebhookAuthScheme::GitHub,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Arc::new(AtomicU64::new(START_MS));
+        let a_store = Arc::new(GatewayStore::open(dir.path().join("a.sqlite")).unwrap());
+        let b_store = Arc::new(GatewayStore::open(dir.path().join("b.sqlite")).unwrap());
+        let a = WebhookIngressGateway::with_store(clock(&now), a_store.clone()).unwrap();
+        let secret = WebhookSecret::new(b"scheme-secret".to_vec()).unwrap();
+        let mut endpoint = WebhookEndpoint::github("wh-s", secret.clone()).with_scheme(scheme);
+        if scheme == WebhookAuthScheme::StandardWebhooks {
+            // Standard Webhooks signs base64 without a prefix.
+            endpoint.config.encoding = goat2_contracts::WebhookSignatureEncoding::Base64;
+            endpoint.config.signature_prefix = None;
+        }
+        a.register_endpoint(endpoint).unwrap();
+        assert_eq!(
+            a_store
+                .load_webhook_endpoint("wh-s")
+                .unwrap()
+                .unwrap()
+                .scheme,
+            scheme
+        );
+        a_store.fence_webhook_for_export("wh-s", "t-s").unwrap();
+        let snapshot = a_store.snapshot_webhook("wh-s", START_MS).unwrap().unwrap();
+        assert_eq!(snapshot.endpoint.scheme, scheme);
+        b_store
+            .stage_webhook_transfer("t-s", &import_of(&snapshot), START_MS)
+            .unwrap();
+        assert_eq!(
+            b_store.staged_webhook_transfer("t-s").unwrap()[0].scheme,
+            scheme
+        );
+        b_store
+            .activate_staged_webhook("t-s", "wh-s", &secret)
+            .unwrap();
+        b_store.promote_webhook_outbox_staging("t-s").unwrap();
+        assert_eq!(
+            b_store
+                .load_webhook_endpoint("wh-s")
+                .unwrap()
+                .unwrap()
+                .scheme,
+            scheme,
+            "{scheme:?}"
+        );
+        assert_eq!(
+            b_store
+                .load_webhook_endpoints()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.config.webhook_id == "wh-s")
+                .unwrap()
+                .scheme,
+            scheme
+        );
+    }
+}

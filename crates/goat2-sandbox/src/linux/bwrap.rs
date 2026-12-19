@@ -16,13 +16,27 @@
 //!   touches `/proc/<pid>/cmdline` or world-readable temp files.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::credentials::{CredentialMaskKind, unix_credential_targets_for_home};
 use crate::error::SandboxError;
 use crate::linux::{SeccompArch, build_linux_plan_for_pid};
 use crate::policy::{NetworkPolicy, SandboxPolicy, is_unix_absolute};
 use crate::unix_paths::{canonicalize_unix_path, normalize_lexical_unix, validate_unix_write_path};
+
+#[cfg(target_os = "linux")]
+#[path = "bwrap_exec.rs"]
+mod exec;
+#[path = "bwrap_file_mask.rs"]
+mod file_mask;
+
+#[cfg(target_os = "linux")]
+pub use exec::exec_bwrap_sandbox;
+pub use file_mask::{
+    BwrapFileMaskCache, FileMaskCacheEntry, ParentDirIdentity, encode_bwrap_args_fd,
+    encode_seccomp_bpf_bytes, proc_self_fd_path, resolve_trusted_bwrap_binary,
+    stat_parent_dir_identity, verify_file_mask_parent_identity,
+};
 
 /// Trusted absolute locations searched for the `bwrap` binary on Linux (never relative `PATH`).
 pub const TRUSTED_BWRAP_PATHS: &[&str] = &["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"];
@@ -62,58 +76,12 @@ pub struct BubblewrapPlan {
     pub masked_dirs: Vec<PathBuf>,
     /// Credential files masked via `--ro-bind-data <empty_fd> <dest>`.
     pub masked_files: Vec<PathBuf>,
+    /// Verified parent `(dev, ino)` cache entries captured for `masked_files` when `existing_only` is true.
+    pub file_mask_entries: Vec<FileMaskCacheEntry>,
     /// Whether `--unshare-net` is active.
     pub unshare_net: bool,
     /// Optional proxy Unix domain socket bind-mounted into the isolated netns.
     pub proxy_socket_bind: Option<PathBuf>,
-}
-
-/// Format a validated `/proc/self/fd/<fd>` path for Linux fd-passing.
-///
-/// Fails closed if `fd < 3` (stdin/stdout/stderr must never be repurposed for fd-passing).
-pub fn proc_self_fd_path(fd: i32) -> Result<String, SandboxError> {
-    if fd < 3 {
-        return Err(SandboxError::InvalidPolicyFd(fd));
-    }
-    Ok(format!("/proc/self/fd/{fd}"))
-}
-
-/// Encode `bwrap` CLI arguments into the NUL-delimited byte stream expected by `bwrap --args <fd>`.
-///
-/// Rejects empty argument lists and any argument containing an interior NUL byte (which would
-/// inject unintended `bwrap` flags).
-pub fn encode_bwrap_args_fd(args: &[String]) -> Result<Vec<u8>, SandboxError> {
-    if args.is_empty() {
-        return Err(SandboxError::EnforcementFailed {
-            stage: "linux_bwrap_args",
-            detail: "bwrap argument list must not be empty".to_string(),
-        });
-    }
-    let mut out = Vec::new();
-    for arg in args {
-        if arg.as_bytes().contains(&0) {
-            return Err(SandboxError::EnforcementFailed {
-                stage: "linux_bwrap_args",
-                detail: "bwrap argument contains forbidden interior NUL byte".to_string(),
-            });
-        }
-        out.extend_from_slice(arg.as_bytes());
-        out.push(0);
-    }
-    Ok(out)
-}
-
-/// Serialize compiled classic BPF instructions into little-endian `struct sock_filter[]` bytes
-/// for `bwrap --seccomp <fd>`.
-pub fn encode_seccomp_bpf_bytes(instructions: &[crate::linux::BpfInstruction]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(instructions.len() * 8);
-    for ins in instructions {
-        out.extend_from_slice(&ins.code.to_ne_bytes());
-        out.push(ins.jt);
-        out.push(ins.jf);
-        out.extend_from_slice(&ins.k.to_ne_bytes());
-    }
-    out
 }
 
 fn is_goat_worktree_path(path: &str) -> bool {
@@ -329,6 +297,7 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
     let mut explicit_masked_files = Vec::new();
     let mut seen_dir_masks = BTreeSet::new();
     let mut seen_file_masks = BTreeSet::new();
+    let mut file_mask_cache = BwrapFileMaskCache::new();
 
     if policy.mask_credentials {
         let all_parent_binds: Vec<(String, String)> = read_binds
@@ -403,6 +372,12 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
                 .any(|d| path_is_same_or_under(d, &fs))
         });
 
+        if existing_only {
+            for file in &masked_files {
+                let _ = file_mask_cache.insert_or_verify(file.clone())?;
+            }
+        }
+
         for extra in &policy.masked_paths {
             let Some(raw) = extra.to_str() else {
                 continue;
@@ -421,8 +396,13 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
                 if seen_dir_masks.insert(norm) {
                     explicit_masked_dirs.push(p);
                 }
-            } else if seen_file_masks.insert(norm) {
-                explicit_masked_files.push(p);
+            } else {
+                if existing_only {
+                    let _ = file_mask_cache.insert_or_verify(p.clone())?;
+                }
+                if seen_file_masks.insert(norm) {
+                    explicit_masked_files.push(p);
+                }
             }
         }
     }
@@ -556,402 +536,23 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
     });
     all_bindings.extend(fd_bindings);
 
+    let file_mask_entries: Vec<FileMaskCacheEntry> = file_mask_cache
+        .entries()
+        .into_iter()
+        .filter(|entry| masked_files.contains(&entry.target))
+        .collect();
+
     Ok(BubblewrapPlan {
         args,
         fd_bindings: all_bindings,
         masked_dirs,
         masked_files,
+        file_mask_entries,
         unshare_net,
         proxy_socket_bind,
     })
 }
 
-/// Resolve `bwrap` from trusted absolute system locations only (never relative `PATH`).
-pub fn resolve_trusted_bwrap_binary(candidates: &[&str]) -> Result<PathBuf, SandboxError> {
-    for raw in candidates {
-        if !is_unix_absolute(raw) {
-            continue;
-        }
-        let path = Path::new(raw);
-        if path.is_file() {
-            return Ok(path.to_path_buf());
-        }
-    }
-    Err(SandboxError::EnforcementFailed {
-        stage: "linux_bwrap_binary",
-        detail: "trusted bwrap binary not found in standard system locations; failing closed"
-            .to_string(),
-    })
-}
-
-/// Materialize sealed, rewound, inheritable memfds for `plan` and `exec` `bwrap --args 3 -- <program> <args...>`.
-///
-/// Must be called on Linux AFTER `close_extra_fds` and WITHOUT calling `apply_linux` first
-/// (since `apply_linux` blocks `unshare`/`mount` needed by `bwrap`).
-#[cfg(target_os = "linux")]
-pub fn exec_bwrap_sandbox(
-    policy: &SandboxPolicy,
-    homes: &[String],
-    scrubbed_env: &std::collections::BTreeMap<String, String>,
-    program: &std::ffi::OsStr,
-    program_args: &[std::ffi::OsString],
-    status_fd: Option<i32>,
-) -> Result<std::convert::Infallible, SandboxError> {
-    use std::ffi::CString;
-    use std::io;
-    use std::os::unix::process::CommandExt;
-    use std::process::Command;
-
-    #[cfg(target_arch = "x86_64")]
-    let arch = SeccompArch::X86_64;
-    #[cfg(target_arch = "aarch64")]
-    let arch = SeccompArch::Aarch64;
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    return Err(SandboxError::PlatformUnsupported(
-        "Bubblewrap seccomp filter is only supported on x86_64 and aarch64 Linux",
-    ));
-
-    let bwrap_bin = resolve_trusted_bwrap_binary(TRUSTED_BWRAP_PATHS)?;
-    let mut plan = build_bwrap_plan_for_homes_with_avoid(policy, arch, homes, true, status_fd)?;
-
-    // Append `--setenv` pairs for the scrubbed environment (because `--clearenv` wipes bwrap's env).
-    let mut final_args = plan.args.clone();
-    for (k, v) in scrubbed_env {
-        final_args.push("--setenv".to_string());
-        final_args.push(k.clone());
-        final_args.push(v.clone());
-    }
-    let updated_args_payload = encode_bwrap_args_fd(&final_args)?;
-    let args_fd = plan
-        .fd_bindings
-        .first()
-        .map(|b| b.fd)
-        .ok_or(SandboxError::InvalidPolicyFd(3))?;
-    if let Some(first) = plan.fd_bindings.first_mut() {
-        first.payload = updated_args_payload;
-    }
-
-    // First materialize every sealed, rewound memfd into a high staging fd above all target fds
-    // (and above `status_fd`) so no `dup2` can clobber another pending staging descriptor.
-    let max_reserved_fd = plan
-        .fd_bindings
-        .iter()
-        .map(|b| b.fd)
-        .chain(status_fd)
-        .max()
-        .unwrap_or(3);
-    let min_staging_fd = max_reserved_fd.saturating_add(1);
-    let mut staged: Vec<(i32, i32)> = Vec::with_capacity(plan.fd_bindings.len());
-
-    let close_all = |fds: &[(i32, i32)]| {
-        for &(src, _) in fds {
-            unsafe { libc::close(src) };
-        }
-    };
-
-    for binding in &plan.fd_bindings {
-        if binding.fd < 3 || Some(binding.fd) == status_fd {
-            close_all(&staged);
-            return Err(SandboxError::InvalidPolicyFd(binding.fd));
-        }
-        let cname = CString::new("goat2-bwrap").map_err(|_| SandboxError::EnforcementFailed {
-            stage: "linux_bwrap_memfd",
-            detail: "invalid memfd name".to_string(),
-        })?;
-        // SAFETY: standard Linux memfd_create syscall with valid NUL-terminated name.
-        let mut raw_fd = unsafe {
-            libc::syscall(
-                libc::SYS_memfd_create,
-                cname.as_ptr(),
-                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-            )
-        } as i32;
-        if raw_fd < 0 {
-            let err = io::Error::last_os_error();
-            close_all(&staged);
-            return Err(SandboxError::Io {
-                stage: "linux_bwrap_memfd",
-                source: err,
-            });
-        }
-        if raw_fd < min_staging_fd {
-            let moved = unsafe { libc::fcntl(raw_fd, libc::F_DUPFD_CLOEXEC, min_staging_fd) };
-            let dup_err = io::Error::last_os_error();
-            unsafe { libc::close(raw_fd) };
-            if moved < 0 {
-                close_all(&staged);
-                return Err(SandboxError::Io {
-                    stage: "linux_bwrap_memfd_stage",
-                    source: dup_err,
-                });
-            }
-            raw_fd = moved;
-        }
-        // Write payload in full.
-        let mut written = 0;
-        while written < binding.payload.len() {
-            let n = unsafe {
-                libc::write(
-                    raw_fd,
-                    binding.payload[written..].as_ptr().cast(),
-                    binding.payload.len() - written,
-                )
-            };
-            if n < 0 {
-                let err = io::Error::last_os_error();
-                unsafe { libc::close(raw_fd) };
-                close_all(&staged);
-                return Err(SandboxError::Io {
-                    stage: "linux_bwrap_memfd_write",
-                    source: err,
-                });
-            }
-            written += n as usize;
-        }
-        // Rewind to offset 0 and seal against further mutation.
-        if unsafe { libc::lseek(raw_fd, 0, libc::SEEK_SET) } < 0 {
-            let err = io::Error::last_os_error();
-            unsafe { libc::close(raw_fd) };
-            close_all(&staged);
-            return Err(SandboxError::Io {
-                stage: "linux_bwrap_memfd_seek",
-                source: err,
-            });
-        }
-        let seals =
-            libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
-        let _ = unsafe { libc::fcntl(raw_fd, libc::F_ADD_SEALS, seals) };
-        staged.push((raw_fd, binding.fd));
-    }
-
-    // Move each staged memfd onto its exact target fd and clear FD_CLOEXEC so bwrap inherits it.
-    for (idx, &(src_fd, target_fd)) in staged.iter().enumerate() {
-        if unsafe { libc::dup2(src_fd, target_fd) } < 0 {
-            let err = io::Error::last_os_error();
-            close_all(&staged[idx..]);
-            return Err(SandboxError::Io {
-                stage: "linux_bwrap_dup2",
-                source: err,
-            });
-        }
-        unsafe { libc::close(src_fd) };
-        if unsafe { libc::fcntl(target_fd, libc::F_SETFD, 0) } != 0 {
-            let err = io::Error::last_os_error();
-            close_all(&staged[idx + 1..]);
-            return Err(SandboxError::Io {
-                stage: "linux_bwrap_clear_cloexec",
-                source: err,
-            });
-        }
-    }
-
-    if let Some(fd) = status_fd {
-        let msg = b"exec\n";
-        let _ = unsafe { libc::write(fd, msg.as_ptr().cast(), msg.len()) };
-    }
-
-    let args_fd_str = args_fd.to_string();
-    let err = Command::new(&bwrap_bin)
-        .args(["--args", &args_fd_str, "--"])
-        .arg(program)
-        .args(program_args)
-        .env_clear()
-        .exec();
-
-    Err(SandboxError::Io {
-        stage: "linux_bwrap_exec",
-        source: err,
-    })
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn proc_self_fd_path_rejects_stdio_and_negative_fds() {
-        for bad in [-1, 0, 1, 2] {
-            assert!(matches!(
-                proc_self_fd_path(bad),
-                Err(SandboxError::InvalidPolicyFd(actual)) if actual == bad
-            ));
-        }
-        assert_eq!(proc_self_fd_path(3).unwrap(), "/proc/self/fd/3");
-        assert_eq!(proc_self_fd_path(17).unwrap(), "/proc/self/fd/17");
-    }
-
-    #[test]
-    fn encode_bwrap_args_fd_uses_nul_delimiters_and_rejects_interior_nul() {
-        let encoded =
-            encode_bwrap_args_fd(&["--clearenv".to_string(), "--unshare-net".to_string()]).unwrap();
-        assert_eq!(encoded, b"--clearenv\0--unshare-net\0");
-
-        assert!(matches!(
-            encode_bwrap_args_fd(&["--bind".to_string(), "/a\0--evil".to_string()]),
-            Err(SandboxError::EnforcementFailed {
-                stage: "linux_bwrap_args",
-                ..
-            })
-        ));
-        assert!(matches!(
-            encode_bwrap_args_fd(&[]),
-            Err(SandboxError::EnforcementFailed {
-                stage: "linux_bwrap_args",
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn bwrap_plan_masks_dirs_with_tmpfs_files_with_ro_bind_data_and_preserves_worktree() {
-        let mut policy = SandboxPolicy::default();
-        policy.read_paths.push(PathBuf::from("/usr/bin"));
-        policy.read_paths.push(PathBuf::from("/home/alice"));
-        policy
-            .write_paths
-            .push(PathBuf::from("/home/alice/.goat2/worktrees/proj/lane-1"));
-        policy.working_dir = Some(PathBuf::from("/home/alice/.goat2/worktrees/proj/lane-1"));
-
-        let homes = vec!["/home/alice".to_string()];
-        let plan = build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &homes, false).unwrap();
-
-        assert!(plan.unshare_net);
-        // Never mounts root read-only.
-        assert!(!plan.args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
-        // Credential directory masked with `--tmpfs`.
-        assert!(
-            plan.masked_dirs
-                .contains(&PathBuf::from("/home/alice/.ssh"))
-        );
-        assert!(
-            plan.masked_dirs
-                .contains(&PathBuf::from("/home/alice/.goat2/secrets"))
-        );
-        assert!(
-            plan.args
-                .windows(2)
-                .any(|w| w == ["--tmpfs", "/home/alice/.ssh"])
-        );
-        // Credential file masked with `--ro-bind-data <fd> <dest>` (NEVER `--tmpfs` on a file).
-        assert!(
-            plan.masked_files
-                .contains(&PathBuf::from("/home/alice/.netrc"))
-        );
-        assert!(
-            !plan
-                .args
-                .windows(2)
-                .any(|w| w == ["--tmpfs", "/home/alice/.netrc"])
-        );
-        assert!(plan.fd_bindings.iter().any(|b| {
-            b.fd >= 5
-                && b.proc_fd_path == format!("/proc/self/fd/{}", b.fd)
-                && matches!(&b.kind, BwrapFdKind::MaskedFileData { target } if target == Path::new("/home/alice/.netrc"))
-        }));
-        // Args fd (3) and seccomp fd (4) are always bound with `/proc/self/fd/<fd>`.
-        assert_eq!(plan.fd_bindings[0].fd, 3);
-        assert_eq!(plan.fd_bindings[0].proc_fd_path, "/proc/self/fd/3");
-        assert_eq!(plan.fd_bindings[1].fd, 4);
-        assert_eq!(plan.fd_bindings[1].proc_fd_path, "/proc/self/fd/4");
-        assert!(!plan.fd_bindings[1].payload.is_empty());
-
-        // Worktree `--bind` appears AFTER credential masks so worktree stays writable.
-        let mask_pos = plan
-            .args
-            .iter()
-            .position(|a| a == "/home/alice/.goat2/secrets")
-            .unwrap();
-        let wt_pos = plan
-            .args
-            .iter()
-            .position(|a| a == "/home/alice/.goat2/worktrees/proj/lane-1")
-            .unwrap();
-        assert!(
-            wt_pos > mask_pos,
-            "worktree bind must follow credential masks"
-        );
-        // Redundant file masks strictly inside an already-`--tmpfs`'d directory are omitted.
-        assert!(!plan.masked_files.contains(&PathBuf::from(
-            "/home/alice/.goat2/secrets/mcp-oauth.sealed"
-        )));
-    }
-
-    #[test]
-    fn bwrap_plan_skips_status_fd_and_emits_explicit_masked_paths_after_worktree_bind() {
-        let policy = SandboxPolicy {
-            read_paths: vec![PathBuf::from("/home/alice")],
-            write_paths: vec![PathBuf::from("/home/alice/.goat2/worktrees/proj/lane-1")],
-            masked_paths: vec![PathBuf::from(
-                "/home/alice/.goat2/worktrees/proj/lane-1/.env",
-            )],
-            ..Default::default()
-        };
-        let plan = build_bwrap_plan_for_homes_with_avoid(
-            &policy,
-            SeccompArch::X86_64,
-            &["/home/alice".to_string()],
-            false,
-            Some(4),
-        )
-        .unwrap();
-
-        // None of the allocated bwrap fds may collide with `--status-fd 4`.
-        assert!(plan.fd_bindings.iter().all(|b| b.fd != 4));
-        assert_eq!(plan.fd_bindings[0].fd, 3);
-        assert_eq!(plan.fd_bindings[1].fd, 5);
-        assert!(plan.args.windows(2).any(|w| w == ["--seccomp", "5"]));
-
-        // Explicit masked path inside the worktree must be emitted AFTER the worktree `--bind`.
-        let wt_pos = plan
-            .args
-            .iter()
-            .position(|a| a == "/home/alice/.goat2/worktrees/proj/lane-1")
-            .unwrap();
-        let explicit_pos = plan
-            .args
-            .iter()
-            .position(|a| a == "/home/alice/.goat2/worktrees/proj/lane-1/.env")
-            .unwrap();
-        assert!(
-            explicit_pos > wt_pos,
-            "explicit masked_paths inside worktree must appear after worktree --bind"
-        );
-    }
-
-    #[test]
-    fn bwrap_plan_supports_proxy_only_uds_and_fails_closed_on_tcp_port() {
-        let uds = SandboxPolicy {
-            network: NetworkPolicy::ProxyOnly {
-                proxy_port: None,
-                proxy_socket: Some(PathBuf::from("/run/goat2/egress.sock")),
-            },
-            ..Default::default()
-        };
-        let plan = build_bwrap_plan_for_homes(&uds, SeccompArch::X86_64, &[], false).unwrap();
-        assert!(plan.unshare_net);
-        assert_eq!(
-            plan.proxy_socket_bind,
-            Some(PathBuf::from("/run/goat2/egress.sock"))
-        );
-        assert!(
-            plan.args
-                .windows(3)
-                .any(|w| w == ["--bind", "/run/goat2/egress.sock", "/run/goat2/egress.sock"])
-        );
-
-        let tcp = SandboxPolicy {
-            network: NetworkPolicy::ProxyOnly {
-                proxy_port: Some(8080),
-                proxy_socket: None,
-            },
-            ..Default::default()
-        };
-        assert!(matches!(
-            build_bwrap_plan_for_homes(&tcp, SeccompArch::X86_64, &[], false),
-            Err(SandboxError::EnforcementFailed {
-                stage: "linux_bwrap_network",
-                ..
-            })
-        ));
-    }
-}
+#[path = "bwrap_tests.rs"]
+mod tests;

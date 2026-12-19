@@ -1382,6 +1382,87 @@
             "connectionId"
           ],
           "type": "object"
+        },
+        {
+          "description": "Lists the loopback sidecar slots with their saved settings and live status.",
+          "properties": {
+            "op": {
+              "const": "list_sidecar_slots",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Creates or updates one sidecar slot. Carries the write-only bearer token, so it stays local.",
+          "properties": {
+            "op": {
+              "const": "upsert_sidecar_slot",
+              "type": "string"
+            },
+            "slot": {
+              "$ref": "#/$defs/SidecarSlotInput"
+            }
+          },
+          "required": [
+            "op",
+            "slot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reopens the slot's event stream without telling the sidecar to shut down.",
+          "properties": {
+            "op": {
+              "const": "reconnect_sidecar_slot",
+              "type": "string"
+            },
+            "slotId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "slotId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sends `POST /shutdown` to the sidecar, then starts the slot again.",
+          "properties": {
+            "op": {
+              "const": "stop_and_restart_sidecar_slot",
+              "type": "string"
+            },
+            "slotId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "slotId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops the slot (`POST /shutdown`), deletes its settings and its bearer token.",
+          "properties": {
+            "op": {
+              "const": "remove_sidecar_slot",
+              "type": "string"
+            },
+            "slotId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "slotId"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1767,11 +1848,12 @@
       "type": "object"
     },
     "ChannelPlatform": {
-      "description": "Supported external messaging platforms for GOAT Bot channels.",
+      "description": "Supported external messaging platforms for GOAT Bot channels. `Sidecar` names a loopback\nHTTP+SSE sidecar slot; it owns no connection and is managed with the `*_sidecar_slot` ops.",
       "enum": [
         "slack",
         "discord",
-        "telegram"
+        "telegram",
+        "sidecar"
       ],
       "type": "string"
     },
@@ -4396,6 +4478,33 @@
       ],
       "type": "string"
     },
+    "ModelFavoriteChange": {
+      "description": "One star (`favorite: true`) or unstar (`false`) in `update_settings.setModelFavorites` (v1\n`setModelFavorites`, packages/shared/src/serverSettings.ts:416-431): a star adds the model at the\nend unless it is already listed, an unstar removes it.",
+      "properties": {
+        "favorite": {
+          "description": "Whether the model is starred after this change.",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "See [ModelFavorite::model].",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "provider": {
+          "description": "See [ModelFavorite::provider].",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "favorite"
+      ],
+      "type": "object"
+    },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
       "properties": {
@@ -4582,6 +4691,14 @@
           "type": "object"
         }
       ]
+    },
+    "PenImplChoice": {
+      "description": "Which Pen 2 implementation a host runs: Go `goat2-pen` (the default) or the opt-in Rust `goat2-pen-rust`.",
+      "enum": [
+        "go",
+        "rust"
+      ],
+      "type": "string"
     },
     "PermissionGuideOutcome": {
       "anyOf": [
@@ -5307,6 +5424,10 @@
               "const": "initial",
               "type": "string"
             },
+            "launchChildren": {
+              "description": "Also page quiet launched threads: each launcher keeps its newest\n[LAUNCH_PAGE_INITIAL], and a `card_page` with `parentThreadId` counts the rest\n([LAUNCH_PAGES_CAPABILITY]). Omitted when false.",
+              "type": "boolean"
+            },
             "sort": {
               "description": "Defaults to updated_at. Also supports created_at and settled.",
               "maxLength": 256,
@@ -5426,6 +5547,98 @@
           "required": [
             "kind",
             "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Up to [LAUNCH_PAGE_STEP] more quiet threads launched by one thread on one machine\n([LAUNCH_PAGES_CAPABILITY]), newest update first.",
+          "properties": {
+            "before": {
+              "description": "Opaque page cursor from the launcher's last `card_page`.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "children",
+              "type": "string"
+            },
+            "nodeId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            },
+            "parentThreadId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "parentThreadId",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cursor-paged listing of all threads across this host and (when `includeRemote` is true)\nall linked remote machines, or scoped to one machine (`nodeId`), with optional status,\ntitle query, sort, and page size ([FLEET_THREAD_PAGES_CAPABILITY]).",
+          "properties": {
+            "before": {
+              "description": "Opaque keyset cursor from the previous `card_page`.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Page size (default [FLEET_LIST_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "localOnly": {
+              "description": "Restrict to this host's local threads only (ignored when `nodeId` is set). Omitted when false.",
+              "type": "boolean"
+            },
+            "nodeId": {
+              "description": "Restrict to one remote machine (requires `includeRemote: true`). Omit for all machines.",
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            },
+            "query": {
+              "description": "Optional case-insensitive title substring filter.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "sort": {
+              "description": "Defaults to `updated_at`. Also supports `created_at` and `settled`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "status": {
+              "description": "Optional status filter: `all` (default), `needs_you`, `active`, or `quiet`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         }
@@ -6990,6 +7203,14 @@
                 "null"
               ]
             },
+            "captureMode": {
+              "description": "Write-only: `true` stores the next request as a sample without running (0 LLM),\nthen turns itself off. The view reports it as `captureMode`.",
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "writeOnly": true
+            },
             "dedupe": {
               "anyOf": [
                 {
@@ -7104,9 +7325,34 @@
       ],
       "type": "string"
     },
+    "ScheduledTaskWebhookScheme": {
+      "description": "How a signed webhook proves its sender: the HMAC flavour a routine verifies.",
+      "oneOf": [
+        {
+          "const": "hmac",
+          "description": "HMAC-SHA256 over the raw body in `header` (with `prefix` and `encoding`), no timestamp.",
+          "type": "string"
+        },
+        {
+          "const": "github",
+          "description": "GitHub `X-Hub-Signature-256: sha256=<hex>`.",
+          "type": "string"
+        },
+        {
+          "const": "slack",
+          "description": "Slack `X-Slack-Signature` + `X-Slack-Request-Timestamp`.",
+          "type": "string"
+        },
+        {
+          "const": "standard_webhooks",
+          "description": "Standard Webhooks / Svix: `webhook-id`, `webhook-timestamp`, `webhook-signature`\n(or the `svix-*` names) and a `whsec_` base64 secret.",
+          "type": "string"
+        }
+      ]
+    },
     "ScheduledTaskWebhookSignature": {
       "additionalProperties": false,
-      "description": "Non-secret webhook signature verification metadata.",
+      "description": "Webhook signature verification metadata. `scheme` and `secret` are write-only: a host reads\nthem on create and update and never sends them back (the view carries `webhookAuth`).",
       "properties": {
         "encoding": {
           "type": [
@@ -7131,6 +7377,28 @@
             "boolean",
             "null"
           ]
+        },
+        "scheme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskWebhookScheme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Write-only. Omitted: `hmac`.",
+          "writeOnly": true
+        },
+        "secret": {
+          "description": "Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ],
+          "writeOnly": true
         },
         "secretRef": {
           "maxLength": 256,
@@ -7666,6 +7934,124 @@
           "type": "string"
         }
       ]
+    },
+    "SidecarBackpressurePolicy": {
+      "description": "Policy applied when a sidecar slot's bounded inbound event queue is full.",
+      "enum": [
+        "drop_newest",
+        "block_with_timeout"
+      ],
+      "type": "string"
+    },
+    "SidecarSlotInput": {
+      "description": "Create-or-update input for one sidecar slot. Omitted optional fields keep their saved value\n(or the default for a new slot). `bearer_token` is write-only.",
+      "properties": {
+        "allowAttachments": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "allowedSenderIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "backpressurePolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidecarBackpressurePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "bearerToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "New bearer token; required for a new slot, kept when omitted on an update."
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "effectiveRuntimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "eventsPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "healthPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openDm": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "outboundPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shutdownPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slotId": {
+          "type": "string"
+        },
+        "targetBotId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "slotId",
+        "displayName",
+        "baseUrl",
+        "enabled"
+      ],
+      "type": "object"
     },
     "SlackAuthMode": {
       "description": "Identity authorization policy for inbound Slack messages.\n\nDefaults to [`SlackAuthMode::Linked`] so unlinked Slack users are denied unless a workspace\nowner explicitly opts into [`SlackAuthMode::Workspace`].",
@@ -8762,7 +9148,8 @@
           "additionalProperties": false,
           "properties": {
             "baseRef": {
-              "$ref": "#/$defs/GitRefName"
+              "$ref": "#/$defs/GitRefName",
+              "description": "Absent: start from the repository's current `HEAD`."
             },
             "branch": {
               "$ref": "#/$defs/GitRefName"
@@ -8781,8 +9168,7 @@
             }
           },
           "required": [
-            "type",
-            "baseRef"
+            "type"
           ],
           "type": "object"
         },
@@ -10865,6 +11251,10 @@
           "$ref": "#/$defs/HostNotificationSettings",
           "description": "Sets [crate::HostSettings::notifications]. Absent leaves it unchanged; null is invalid."
         },
+        "penImpl": {
+          "$ref": "#/$defs/PenImplChoice",
+          "description": "Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;\nnull is invalid. A person's setting: this frame from the local UI is the only way to change it, and\nit takes effect at the host's next start."
+        },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
           "description": "Sets [crate::HostSettings::proactive_bot]. Absent leaves it unchanged; null is invalid."
@@ -10893,6 +11283,14 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "setModelFavorites": {
+          "description": "Stars and unstars models in [crate::HostSettings::model_favorites] (goat-si/goat#6330;\nv1 `setModelFavorites`), applied in order: at most [crate::MAX_MODEL_FAVORITES] changes,\neach naming a valid provider instance id and model id. Absent leaves the list; null is\ninvalid. A person's setting; a paired phone may send it alone with `settings:write`.",
+          "items": {
+            "$ref": "#/$defs/ModelFavoriteChange"
+          },
+          "maxItems": 256,
+          "type": "array"
         },
         "showAgentCursor": {
           "description": "Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.",
@@ -20071,6 +20469,23 @@
             "null"
           ]
         },
+        "gateScript": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 120000,
+          "minimum": 100,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "notificationPolicy": {
           "anyOf": [
             {
@@ -20148,6 +20563,21 @@
         "freshSession": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "gateScript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -20271,6 +20701,249 @@
         "reqId",
         "clientRequestId",
         "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List a webhook routine's recorded requests (newest first). With `deliveryId`: that one\nrequest with its redacted headers, query, body and rendered prompt.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "deliveryId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_webhook_deliveries",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Send a test request to a webhook routine through the same intake as a real one (the\nsender's credential check is skipped). `body` defaults to `{}`.",
+      "properties": {
+        "body": {
+          "maxLength": 65536,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "test_webhook_task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Send a recorded request of a webhook routine again as a new request.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "deliveryId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "replay_webhook_delivery",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId",
+        "deliveryId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Give a webhook routine a new URL token; the old URL stops working at once.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "rotate_webhook_token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List active durable `bot.wait_until` waits and pending wakes on this host.",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_bot_waits",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Cancel an active durable `bot.wait_until` wait by waitId.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "cancel_bot_wait",
+          "type": "string"
+        },
+        "waitId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "waitId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List declarative multi-bot team routines stored under `<dataDir>/team-routines/`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_team_routines",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
       ],
       "type": "object"
     },

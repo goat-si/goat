@@ -25,6 +25,7 @@ pub mod outbound;
 pub mod part5_ops;
 pub mod pr_action;
 pub mod provider_lifecycle;
+mod provider_lifecycle_gate;
 pub mod remote_attachments;
 pub mod remote_dispatch;
 pub mod remote_dispatch_framing;

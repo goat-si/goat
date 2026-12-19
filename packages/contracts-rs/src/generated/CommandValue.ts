@@ -20,6 +20,8 @@ import type { BotId } from "./BotId.ts";
 import type { BotMemoryResetResult } from "./BotMemoryResetResult.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { BotProposal } from "./BotProposal.ts";
+import type { BotWaitCancelResult } from "./BotWaitCancelResult.ts";
+import type { BotWaitsSnapshot } from "./BotWaitsSnapshot.ts";
 import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { BranchSwitchedResult } from "./BranchSwitchedResult.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
@@ -129,6 +131,7 @@ import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
+import type { ScheduledTaskWebhookDelivery } from "./ScheduledTaskWebhookDelivery.ts";
 import type { SessionClearedResult } from "./SessionClearedResult.ts";
 import type { SlackChannelResult } from "./SlackChannelResult.ts";
 import type { SshConnectResult } from "./SshConnectResult.ts";
@@ -143,6 +146,7 @@ import type { StorageCompaction } from "./StorageCompaction.ts";
 import type { StorageMeasurement } from "./StorageMeasurement.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TailnetPeerList } from "./TailnetPeerList.ts";
+import type { TeamRoutinesListResult } from "./TeamRoutinesListResult.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
 import type { ThreadForceStopResult } from "./ThreadForceStopResult.ts";
@@ -579,6 +583,26 @@ scheduledTaskDeleted?: boolean,
  * Result of `run_scheduled_task`.
  */
 scheduledTaskRun?: ScheduledTaskRunResult,
+/**
+ * Result of `list_webhook_deliveries`.
+ */
+webhookDeliveries?: Array<ScheduledTaskWebhookDelivery>,
+/**
+ * Result of `test_webhook_task` and `replay_webhook_delivery`: the id of the queued request.
+ */
+webhookDeliveryId?: string,
+/**
+ * Result of `list_bot_waits`.
+ */
+botWaits?: BotWaitsSnapshot,
+/**
+ * Result of `cancel_bot_wait`.
+ */
+botWaitCancelled?: BotWaitCancelResult,
+/**
+ * Result of `list_team_routines`.
+ */
+teamRoutines?: TeamRoutinesListResult,
 /**
  * Result of `list_secrets`: metadata-only secret entries (never raw values).
  */

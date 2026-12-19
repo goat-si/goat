@@ -203,6 +203,13 @@ pub async fn handle_remote_stop(
             Some(c) => crate::core::actor::Msg::Ceiling(c, Box::new(msg)),
             None => msg,
         };
+        // The actor drops it unanswered once the sender's brain fence ran out (#6312).
+        let msg = match goat2_host_ports::brain_deadline::call_brain_deadline() {
+            Some(deadline) => crate::core::actor::Msg::Fenced(deadline, Box::new(msg)),
+            None => msg,
+        };
+        let svc = host.inner.mesh.remote_dispatch();
+        svc.pause_point("remote_force_stop").await;
         if !host.send(&card.id, msg) {
             return SurfaceResult::err(
                 ErrorCode::NotFound,
@@ -215,10 +222,19 @@ pub async fn handle_remote_stop(
         let answer = match tokio::time::timeout(Duration::from_millis(500), &mut rx).await {
             Ok(ans) => Some(ans),
             Err(_) => {
-                if let Some(sess) = live.as_ref() {
+                // As the local force stop: only the thread's live session, only while the named run
+                // still runs, and only inside the sender's brain fence, the fence checked last right
+                // before each step.
+                let targeted = |sess: &Arc<dyn crate::engine::EngineSession>| {
+                    still_targeted(host, &card.id, run_id.as_ref(), sess)
+                        && crate::bot::pool_brain::call_deadline_refusal().is_none()
+                };
+                if let Some(sess) = live.as_ref().filter(|sess| targeted(sess)) {
                     let _ = tokio::time::timeout(Duration::from_secs(2), sess.force_shutdown(&why))
                         .await;
-                    let _ = tokio::time::timeout(Duration::from_secs(2), sess.shutdown()).await;
+                    if targeted(sess) {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), sess.shutdown()).await;
+                    }
                     torn_down = true;
                 }
                 tokio::time::timeout(Duration::from_secs(5), &mut rx)
@@ -226,6 +242,13 @@ pub async fn handle_remote_stop(
                     .ok()
             }
         };
+        // Dropped unanswered after the fence ran out, and not torn down: nothing was stopped.
+        if !torn_down
+            && matches!(answer, Some(Err(_)))
+            && let Some(refused) = crate::bot::pool_brain::call_deadline_refusal()
+        {
+            return refused;
+        }
         let status = match answer {
             Some(Ok(stopped)) if stopped || torn_down => {
                 goat2_contracts::ThreadForceStopStatus::Stopped
@@ -528,4 +551,22 @@ pub async fn handle_remote_interrupt(
             SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
         }
     }
+}
+
+/// Whether the engine may be torn down from outside a busy actor, by the local force stop's rule
+/// (goat2-host-mcp-dispatch `thread_groups::still_targeted`): `session` is still the thread's live
+/// session and the named run, if any, still runs and is not ending.
+fn still_targeted(
+    host: &Host,
+    id: &ThreadId,
+    run: Option<&goat2_contracts::RunId>,
+    session: &Arc<dyn crate::engine::EngineSession>,
+) -> bool {
+    let runs_it = |run: &goat2_contracts::RunId| {
+        host.runtime_of(id)
+            .is_some_and(|rt| !rt.stopping && rt.active_run.as_ref() == Some(run))
+    };
+    let live = host.sessions_table().lock().ok();
+    let now = live.and_then(|s| s.get(id).map(|(_, now)| now.clone()));
+    run.is_none_or(runs_it) && now.is_some_and(|now| Arc::ptr_eq(&now, session))
 }

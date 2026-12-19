@@ -139,6 +139,7 @@
   "mediaGen.studio.ratio": "Format",
   "mediaGen.studio.reference": "Référence",
   "mediaGen.studio.removeReference": "Retirer",
+  "mediaGen.studio.setByModel": "Défini par le modèle",
   "mediaGen.studio.source": "Source",
   "mediaGen.studio.upload": "Importer",
   "mediaGen.studio.uploadFailed": "Échec de l’import"

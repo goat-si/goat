@@ -71,10 +71,11 @@ mod unified_discord_outbox;
 #[path = "unified_outbox.rs"]
 mod unified_outbox;
 
-use unified_conversations::{ManagedSlackConv, ManagedSlackConvs};
 pub use unified_conversations::{
-    extract_reply_texts, is_unified_channel_thread, read_replies, unified_wake_ids,
+    ChannelReplyItem, ReplyItems, extract_reply_items, extract_reply_texts,
+    is_unified_channel_thread, read_replies, read_reply_items, unified_wake_ids,
 };
+use unified_conversations::{ManagedSlackConv, ManagedSlackConvs};
 
 use unified_discord_interactions::{
     DISCORD_INTERACTION_TTL_MS, DiscordInteractionTracker, PendingDiscordInteraction,
@@ -125,6 +126,7 @@ impl std::fmt::Debug for UnifiedInboundMessage {
 impl UnifiedInboundMessage {
     pub fn platform_key(&self) -> &'static str {
         match self.platform {
+            ChannelPlatform::Sidecar => "sidecar",
             ChannelPlatform::Slack => "slack",
             ChannelPlatform::Discord => "discord",
             ChannelPlatform::Telegram => "telegram",
@@ -132,6 +134,7 @@ impl UnifiedInboundMessage {
     }
     pub fn thread_title(&self) -> String {
         let label = match self.platform {
+            ChannelPlatform::Sidecar => "Sidecar",
             ChannelPlatform::Slack => "Slack",
             ChannelPlatform::Discord => "Discord",
             ChannelPlatform::Telegram => "Telegram",
@@ -181,11 +184,23 @@ pub trait UnifiedChannelInboundSink: Send + Sync {
     fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
         None
     }
+    /// A thread's replies after `after_seq` and the last seq read. Derived from
+    /// [Self::read_thread_reply_items], which an implementor overrides.
     async fn read_thread_replies(
+        &self,
+        thread_id: &ThreadId,
+        after_seq: u64,
+    ) -> Result<(Vec<(u64, String)>, u64), String> {
+        let (items, last) = self.read_thread_reply_items(thread_id, after_seq).await?;
+        Ok((items.into_iter().map(|i| (i.seq, i.text)).collect(), last))
+    }
+    /// Like [Self::read_thread_replies], keeping the run that wrote each reply (sidecar
+    /// outbound request ids bind it). The default reads nothing.
+    async fn read_thread_reply_items(
         &self,
         _thread_id: &ThreadId,
         after_seq: u64,
-    ) -> Result<(Vec<(u64, String)>, u64), String> {
+    ) -> Result<ReplyItems, String> {
         Ok((Vec::new(), after_seq))
     }
     fn entitlement_credentials(&self) -> Option<(String, String)> {
@@ -421,6 +436,7 @@ impl UnifiedChannelSupervisor {
             return;
         };
         match platform {
+            ChannelPlatform::Sidecar => {}
             ChannelPlatform::Discord => {
                 if let Some(prev) = self
                     .state
@@ -483,6 +499,7 @@ impl UnifiedChannelSupervisor {
         let task = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             match platform {
+                ChannelPlatform::Sidecar => None,
                 ChannelPlatform::Discord => st.discord_workers.remove(cid),
                 ChannelPlatform::Telegram => st.telegram_workers.remove(cid),
                 ChannelPlatform::Slack => None,
@@ -494,6 +511,7 @@ impl UnifiedChannelSupervisor {
         {
             let mut l = self.deps.leases.lock().unwrap_or_else(|p| p.into_inner());
             match platform {
+                ChannelPlatform::Sidecar => {}
                 ChannelPlatform::Discord => {
                     l.discord.remove(cid);
                 }
@@ -542,6 +560,7 @@ impl UnifiedChannelSupervisor {
     pub fn active_lease(&self, p: ChannelPlatform, cid: &str) -> Option<u64> {
         let l = self.deps.leases.lock().unwrap_or_else(|p| p.into_inner());
         match p {
+            ChannelPlatform::Sidecar => None,
             ChannelPlatform::Discord => l.discord.get(cid).copied(),
             ChannelPlatform::Telegram => l.telegram.get(cid).copied(),
             ChannelPlatform::Slack => l.slack.get(cid).copied(),

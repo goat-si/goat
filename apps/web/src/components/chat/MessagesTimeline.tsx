@@ -287,8 +287,10 @@ interface MessagesTimelineProps {
   hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn> | undefined;
   /** Loads one host-folded turn's work (HostClient.expandFoldedTurn). */
   onExpandHostFoldedTurn?: ((runId: RunId) => void) | undefined;
-  /** Request ids still open in the log, plus `runId/itemId` for each. A question keeps its preceding message only while its id is here. */
+  /** Request ids still open in the log, plus `runId/itemId` for each. A question keeps its preceding message while its id is here or it is answered. */
   openRequestIds?: ReadonlySet<string> | undefined;
+  /** Request ids a person answered in the log, keyed like `openRequestIds`. Such a question keeps its preceding message too (#6296). */
+  answeredRequestIds?: ReadonlySet<string> | undefined;
   findExpanded?: boolean;
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
@@ -391,6 +393,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   hostFoldedTurns,
   onExpandHostFoldedTurn,
   openRequestIds = EMPTY_OPEN_REQUEST_IDS,
+  answeredRequestIds = EMPTY_OPEN_REQUEST_IDS,
 }: MessagesTimelineProps) {
   const webLocale = useWebLocale();
   const canvas = useChatCanvas();
@@ -621,6 +624,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId({
         openRequestIds,
+        answeredRequestIds,
         timelineEntries,
         latestRun,
         runningRunId,
@@ -664,6 +668,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       findFoldRunIds ??
       timelineTurnFoldRunIdsByEntryId({
         openRequestIds,
+        answeredRequestIds,
         timelineEntries,
         latestRun,
         runningRunId,
@@ -713,6 +718,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     expandedRunIds: visibleExpandedRunIds,
     hostFoldedTurns,
     openRequestIds,
+    answeredRequestIds,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds,
     isWorking,
@@ -802,8 +808,35 @@ const ConversationTimeline = memo(function ConversationTimeline({
       return;
     }
     if (restoreMaskExpired) return;
-    const timer = setTimeout(() => setRestoreMaskExpired(true), 250);
-    return () => clearTimeout(timer);
+    // Wait for both elapsed time and enough animation frames for LegendList's 2-frame
+    // runWhenReady + 2-frame settleListScroll to land, so a single slow frame under load
+    // cannot reveal scrollTop=0 early; keep a hard wall-clock ceiling for paused rAF tabs.
+    const startedAt = performance.now();
+    let frameCount = 0;
+    let rafId: number | null = null;
+    const expire = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      setRestoreMaskExpired(true);
+    };
+    const hardTimer = setTimeout(expire, 1500);
+    const tick = () => {
+      frameCount += 1;
+      if (frameCount >= 6 && performance.now() - startedAt >= 250) {
+        clearTimeout(hardTimer);
+        rafId = null;
+        setRestoreMaskExpired(true);
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      clearTimeout(hardTimer);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [listIdentityKey, needsRestoreMask, restoreMaskExpired]);
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore
@@ -871,6 +904,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         findFoldRunIds ??
         timelineTurnFoldRunIdsByEntryId({
           openRequestIds,
+          answeredRequestIds,
           timelineEntries,
           latestRun,
           runningRunId,
@@ -1425,6 +1459,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     rows,
     contentInsetEndAdjustment,
     openRequestIds,
+    answeredRequestIds,
   });
   useThreadFindNavigation({
     // Find reveals its match only after the opening restore settles; both

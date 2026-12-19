@@ -102,6 +102,12 @@ pub(super) async fn handle_remote_organize(
         Ok(reserved) => reserved,
         Err(answer) => return *answer,
     };
+    // Again after the receipt was written: the sender's brain fence may have run out (#6312).
+    let svc = host.inner.mesh.remote_dispatch();
+    svc.pause_point("remote_organize_reserved").await;
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return finish_organize_receipt(host, reserved, &card.id, refused);
+    }
     let result = match act {
         Act::DisplayParent(parent) => host.set_thread_parent(
             &card.id,

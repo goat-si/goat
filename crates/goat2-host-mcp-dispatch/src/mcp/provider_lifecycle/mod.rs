@@ -17,6 +17,9 @@ mod auth_shared;
 mod install;
 mod instances;
 
+#[cfg(test)]
+mod approval_scope_tests;
+
 /// Dispatch any of the 6 provider lifecycle MCP paths.
 pub(crate) async fn handle_host(
     host: &Host,

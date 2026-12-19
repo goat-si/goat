@@ -1,5 +1,6 @@
 //! `lock on|off`: lock mode, where machines that sign in wait for `approve`. Turning it on signs a lock record, which
-//! is account state D7a refuses until P2-G, so the daemon refuses `on` without effect; `off` works as in Go.
+//! is account state: a daemon that honours account state (the account lane installed, D7a lifted) signs it as Go does,
+//! and one that does not refuses `on` without effect; `off` works as in Go on both.
 //!
 //! Owner: lane P2-B (membership; the user's Phase 2 brief moved the verb here from P2-G). Ports:
 //! `pen/internal/cli/account.go` (`RunLock`).

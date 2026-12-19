@@ -18,9 +18,17 @@
 //! See README.md for the native hook contract.
 
 mod cache;
+mod cache_shell;
 mod connection;
 mod error;
+pub mod fts;
+pub mod kv;
+mod kv_store;
+pub mod legacy_import;
 mod model;
+pub mod shell_cards;
+mod shell_store;
+pub mod sibling_store;
 mod stats;
 mod store;
 mod writer;
@@ -33,8 +41,15 @@ use std::time::Duration;
 pub use cache::ClientCache;
 pub use error::CacheError;
 pub use model::{
-    CacheWrite, ConsistencyViolation, Delta, MAX_DELTAS_PER_APPEND, MAX_OPS_PER_BATCH,
-    MAX_PAYLOAD_BYTES_PER_WRITE, ReadClass, ScopeSnapshot, Stamped, WriteClass, WriteReceipt,
+    CacheWrite, CardQueryCursor, CardQueryFilter, ConsistencyViolation, Delta, KvEntry,
+    MAX_DELTAS_PER_APPEND, MAX_KV_KEY_BYTES, MAX_KV_LIST_LIMIT, MAX_KV_VALUE_BYTES,
+    MAX_OPS_PER_BATCH, MAX_PAYLOAD_BYTES_PER_WRITE, MAX_SHELL_CARDS_PAGE,
+    MAX_SHELL_CARDS_PER_WRITE, MachineCardSummary, ReadClass, ScopeSnapshot, ShellCardKey,
+    ShellCardRecord, ShellCardsPage, ShellSummary, Stamped, WriteClass, WriteReceipt,
+};
+pub use sibling_store::{
+    CONVERSATION_SCHEMA_VERSION, MAX_SIBLING_SCHEMA_VERSION, SHELL_STORE_FILENAME, SchemaHook,
+    SiblingStoreLayout, configure_sibling_wal_connection, ensure_sibling_schema,
 };
 
 #[derive(Clone, Debug)]
@@ -45,7 +60,8 @@ pub struct CacheConfig {
     pub busy_timeout: Duration,
     /// How long one write keeps retrying while another process holds the write lock before `CacheError::Busy`.
     pub write_retry_budget: Duration,
-    /// `PRAGMA journal_size_limit`: the persisted WAL is truncated to this size after a checkpoint resets it.
+    /// `PRAGMA journal_size_limit` on every connection. The writer also checkpoints with TRUNCATE (cutting the
+    /// `-wal` to zero bytes) after a commit leaves the file larger than this. Negative: no limit, no size trigger.
     pub journal_size_limit_bytes: i64,
 }
 
@@ -119,11 +135,29 @@ pub enum QuiesceOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckpointResult {
-    /// Every WAL frame was copied into the database (`log_frames == checkpointed_frames`). A PASSIVE checkpoint
-    /// never waits: readers or another process holding part of the WAL leave it incomplete.
+    /// Every WAL frame was copied into the database (`log_frames == checkpointed_frames`) and, for the TRUNCATE
+    /// checkpoint run at close, on memory pressure and past `journal_size_limit`, the WAL was reset and the `-wal`
+    /// file cut to zero bytes. Checkpoints never wait: another process holding part of the WAL leaves it incomplete.
     pub complete: bool,
     pub log_frames: i64,
     pub checkpointed_frames: i64,
+}
+
+/// What `ClientCache::trim_memory` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrimReport {
+    /// The cache had its writer open and trimmed it. False when nothing was open (the file is never opened for a
+    /// trim), the lifecycle is draining or quiescent, or the drain cancelled the trim before it ran.
+    pub ran: bool,
+    /// Idle reader connections closed (each held up to 2 MiB of page cache). They reopen on the next read.
+    pub closed_readers: u32,
+    /// The TRUNCATE checkpoint.
+    pub checkpoint: Option<CheckpointResult>,
+    /// Free pages handed back to the file system by `PRAGMA incremental_vacuum` (0 for a file created before
+    /// incremental auto-vacuum).
+    pub vacuumed_pages: u64,
+    pub wal_bytes_before: u64,
+    pub wal_bytes_after: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,4 +196,11 @@ pub struct CacheStats {
     pub tx_p99_micros: u64,
     pub tx_max_micros: u64,
     pub close_failures: u32,
+    /// Size of the persisted `-wal` file now.
+    pub wal_bytes: u64,
+    /// Checkpoints that left WAL frames behind because a reader still used them. A count that keeps growing means
+    /// some connection holds a read transaction open.
+    pub incomplete_checkpoints: u64,
+    /// TRUNCATE checkpoints that cut the `-wal` file to zero bytes.
+    pub wal_truncations: u64,
 }

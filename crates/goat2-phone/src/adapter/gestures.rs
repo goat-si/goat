@@ -98,6 +98,11 @@ impl Goat2PhoneAdapter {
         {
             return Some(refusal);
         }
+        if !crate::input_budget::has_input_budget() {
+            return Some(crate::input_budget::deadline_exceeded_receipt(
+                "phone.tapPoint",
+            ));
+        }
         match self
             .sidecar
             .tap_point_bound(
@@ -151,6 +156,9 @@ impl Goat2PhoneAdapter {
                     "reason": err.to_string(),
                 }),
             };
+        }
+        if !crate::input_budget::has_input_budget() {
+            return crate::input_budget::deadline_exceeded_receipt("phone.scrollUntilVisible");
         }
         match self
             .sidecar
@@ -244,6 +252,17 @@ impl Goat2PhoneAdapter {
                 .command_id
                 .as_deref()
                 .map(|id| format!("{id}:step{}", step + 1));
+            if !crate::input_budget::has_input_budget() {
+                return if swipes_performed == 0 {
+                    crate::input_budget::deadline_exceeded_receipt("phone.scrollUntilVisible")
+                } else {
+                    aggregate_scroll_failure(
+                        "deadline_exceeded",
+                        "too little cell time left before next scroll swipe",
+                        swipes_performed,
+                    )
+                };
+            }
             match self
                 .sidecar
                 .act_with_foreground_bound(&step_target, &swipe_cmd, expected_fg, expected_peer)
