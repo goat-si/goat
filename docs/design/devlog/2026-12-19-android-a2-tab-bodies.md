@@ -193,3 +193,21 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   exposed by this shape-oriented seam (`apps/mobile/src/features/goat-bot/MobileBotRosterNativeView.tsx:128-181`).
   NOT RUN: emulator/device UI (forbidden by the worker brief), live-host behavior (unbound client),
   independent review (reserved to the lead), and the opt-in Wave 12G headless render.
+- 2026-12-19: follow-on navigation and fleet parity: merged Android trunk `24a069cba7` and
+  cherry-picked the Library observable fleet store `ce65f47564`; its Library screen hunk belongs
+  to the separate Library lane, so this branch kept the trunk screen. Bot detail, machine settings,
+  and pairing use the registered RN destinations and hide unavailable entry points. Fleet rows carry
+  six status values, a separate Hub badge, status colors and pin-slash, and the needs-you dot anchors
+  to the face. The unbound client has no hub-promotion implementation. RN pairing calls at
+  `apps/mobile/src/features/workspace/BotsTabScreen.tsx:640,771,939,966` supply no intent params.
+  Red-first compilation exposed the missing navigation and recovery gates and fleet status field.
+  At `16c5e3bd17`, the Debug and Release suites each ran 692 tests, 0 failures and one existing opt-in
+  Wave 12G render skipped; Debug assembly and six selected headless tests passed. All 18 in-shell
+  Light/Dark Bots renders were inspected. The shell was subsequently changed to obtain the navigator
+  from `LocalGoatNavigator`; at `ec10a1261a` the full gate passed again: Debug and Release each
+  ran 692 tests with 0 failures and the same one opt-in skip, Debug assembly passed, and six selected
+  contact-sheet tests passed with 0 failures or skips. All 18 fresh Light/Dark in-shell PNGs under
+  `apps/mobile-android/app/build/outputs/a2-bots/` were inspected. The changed files are under 600
+  lines; `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD` reported 0 findings.
+  NOT RUN: emulator/device UI (worker brief forbids an emulator), live host, independent review
+  (the lead owns it), and the opt-in Wave 12G render.
