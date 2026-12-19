@@ -263,4 +263,147 @@ struct SettingsScheduledTaskAccessAndValidationTests {
         #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: nil, loadedFlag: true) == true)
         #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: nil, loadedFlag: nil) == nil)
     }
+
+    @Test func editorResolveModelResyncsDisconnectDuringInitialization() async {
+        // 1. Handoff opened while the machine disconnected before the editor model appeared.
+        let store = SettingsScheduledTaskEditorStore()
+        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
+        store.start(
+            SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: sampleTask,
+                projects: projects,
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [env]
+            )
+        )
+        let offline = [SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .offline)]
+        let handoffModel = await SettingsScheduledTaskEditorRouteHost.resolveModel(
+            mode: .edit,
+            store: store,
+            client: PreviewGoatCoreClient(),
+            machines: { offline }
+        )
+        #expect(handoffModel != nil)
+        #expect(handoffModel?.isEnvironmentDisconnected == true)
+        #expect(handoffModel?.environmentUnavailable == true)
+        #expect(handoffModel?.canManage == false)
+        #expect(handoffModel?.canSubmit == false)
+
+        // 2. Deep-linked Create where the machine goes offline while resolveModel is awaiting the host.
+        let online = [SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)]
+        var reads = 0
+        let deepLinkModel = await SettingsScheduledTaskEditorRouteHost.resolveModel(
+            mode: .create,
+            store: SettingsScheduledTaskEditorStore(),
+            client: PreviewGoatCoreClient(),
+            machines: {
+                reads += 1
+                return reads == 1 ? online : offline
+            }
+        )
+        #expect(deepLinkModel != nil)
+        #expect(deepLinkModel?.isEnvironmentDisconnected == true)
+        #expect(deepLinkModel?.environmentUnavailable == true)
+        #expect(deepLinkModel?.canManage == false)
+        #expect(deepLinkModel?.canSubmit == false)
+    }
+
+    @Test func editorRefreshAccessCannotReviveDisconnectedEnvironmentOrOverwriteNewerDisconnect() async {
+        @MainActor final class RefreshGate {
+            var shouldSuspend = false
+            var continuation: CheckedContinuation<GoatScheduledTasksResult, any Error>?
+        }
+        let gate = RefreshGate()
+        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
+        let model = SettingsScheduledTaskEditorModel(
+            session: SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: sampleTask,
+                projects: projects,
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [env]
+            ),
+            createTask: { _, _ in fatalError("Unexpected create") },
+            updateTask: { _, _ in self.sampleTask },
+            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") },
+            loadTasks: { _ in
+                if gate.shouldSuspend {
+                    return try await withCheckedThrowingContinuation { continuation in
+                        gate.continuation = continuation
+                    }
+                }
+                return GoatScheduledTasksResult(
+                    tasks: [self.sampleTask],
+                    projects: self.projects,
+                    timeZone: "UTC",
+                    canToggle: true,
+                    canRunNow: true,
+                    mobileRoutineCrud: true,
+                    canWrite: true
+                )
+            },
+            readRoutineCrud: { _ in true }
+        )
+
+        // A. A direct refreshAccess (e.g. editor .task after disconnect) must not mark a disconnected environment connected.
+        model.handleDisconnect(environmentID: "studio")
+        await model.refreshAccess()
+        #expect(model.isEnvironmentDisconnected)
+        #expect(model.environmentUnavailable)
+        #expect(!model.canManage)
+        #expect(!model.canSubmit)
+
+        // B. Reconnect succeeds when online.
+        await model.handleConnectionChange(environmentID: "studio", isConnected: true)
+        #expect(!model.isEnvironmentDisconnected)
+        #expect(model.canManage)
+
+        // C. An in-flight refreshAccess cannot overwrite a newer disconnect.
+        gate.shouldSuspend = true
+        let inFlightRefresh = Task { await model.refreshAccess() }
+        while gate.continuation == nil { await Task.yield() }
+        model.handleDisconnect(environmentID: "studio")
+        gate.continuation?.resume(returning: GoatScheduledTasksResult(
+            tasks: [sampleTask],
+            projects: projects,
+            timeZone: "UTC",
+            canToggle: true,
+            canRunNow: true,
+            mobileRoutineCrud: true,
+            canWrite: true
+        ))
+        gate.continuation = nil
+        await inFlightRefresh.value
+        #expect(model.isEnvironmentDisconnected)
+        #expect(model.environmentUnavailable)
+        #expect(!model.canManage)
+        #expect(!model.canSubmit)
+
+        // D. An in-flight reconnect refresh cannot overwrite a newer disconnect either.
+        let inFlightReconnect = Task { await model.handleConnectionChange(environmentID: "studio", isConnected: true) }
+        while gate.continuation == nil { await Task.yield() }
+        model.handleDisconnect(environmentID: "studio")
+        gate.continuation?.resume(returning: GoatScheduledTasksResult(
+            tasks: [sampleTask],
+            projects: projects,
+            timeZone: "UTC",
+            canToggle: true,
+            canRunNow: true,
+            mobileRoutineCrud: true,
+            canWrite: true
+        ))
+        gate.continuation = nil
+        await inFlightReconnect.value
+        #expect(model.isEnvironmentDisconnected)
+        #expect(model.environmentUnavailable)
+        #expect(!model.canManage)
+        #expect(!model.canSubmit)
+    }
 }
