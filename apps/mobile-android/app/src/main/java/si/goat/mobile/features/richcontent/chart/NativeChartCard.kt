@@ -245,7 +245,7 @@ fun NativeChartCard(
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = stringResource(R.string.live_view_badge_live),
+                                text = stringResource(R.string.rich_badge_live),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.mutedForeground,
                             )

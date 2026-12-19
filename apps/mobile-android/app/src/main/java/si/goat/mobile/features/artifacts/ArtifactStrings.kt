@@ -46,7 +46,7 @@ class ResourcesArtifactStrings(private val res: Resources) : ArtifactStrings {
     override fun kindMermaid(): String = res.getString(R.string.artifacts_kind_mermaid)
     override fun kindChart(): String = res.getString(R.string.artifacts_kind_chart)
     override fun kindCode(): String = res.getString(R.string.artifacts_kind_code)
-    override fun sourceLive(): String = res.getString(R.string.live_view_badge_live)
+    override fun sourceLive(): String = res.getString(R.string.rich_badge_live)
     override fun sourceCached(): String = res.getString(R.string.artifacts_source_cached)
     override fun sourceCachedAt(formattedTime: String): String =
         res.getString(R.string.usage_cached_copy_time, formattedTime)
