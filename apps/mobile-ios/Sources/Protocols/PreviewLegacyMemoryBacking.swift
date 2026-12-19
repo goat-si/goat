@@ -11,6 +11,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     }
     private let lock = NSLock()
     private var forgotten = false
+    private var pendingSync = false
     private var projectionWatermark = 1
     private var scope: GoatCoreLegacyMemoryScope = .user
     private var scopeVersion = 0
@@ -20,6 +21,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     private var deleteOperationId: String?
     private var payload: GoatCoreLegacyMemoryPayload? = .init(text: "Synthetic memory body", evidence: [.init(origin: "user", messageIds: [])], derivedFromMemoryRevisions: [])
     private var completed: [String: Completed] = [:]
+    private var historyRecords: [GoatCoreLegacyMemoryHistoryRevision] = []
     private var changeSubscribers: [UUID: ChangeContinuation] = [:]
 
     func subscribe(environmentID: String, memorySpaceID: String) throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {
@@ -71,7 +73,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             payloadRef: revision, assertionKind: "fact", provenance: provenance, createdAtUtc: "2026-10-15T00:00:00.000Z")
         return GoatCoreLegacyMemoryItem(scopeVersion: input.includeScopeVersion == true ? scopeVersion : nil,
             memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
-            pendingSync: revisionParents.isEmpty == false, localAvailability: availability, status: "active", scope: scope,
+            pendingSync: pendingSync, localAvailability: availability, status: "active", scope: scope,
             revision: current, payload: payload)
     }
 
@@ -111,6 +113,26 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
         }
     }
 
+    func history(environmentID: String, input: GoatCoreLegacyMemoryHistoryInput) throws -> GoatCoreLegacyMemoryHistoryPage {
+        try lock.withLock {
+            guard (1...100).contains(input.limit), input.cursor == nil, input.resolutionInputsFor == nil else {
+                throw GoatCoreError.rpcFailure(message: "Unsupported Preview memory history request")
+            }
+            let request = GoatCoreLegacyMemoryReadInput(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId, includeMarks: input.includeMarks)
+            let current = try readLocked(environmentID: environmentID, input: request)
+            guard historyRecords.count <= input.limit else { throw GoatCoreError.rpcFailure(message: "Preview memory history requires pagination") }
+            return GoatCoreLegacyMemoryHistoryPage(memoryId: input.memoryId, revisions: historyRecords, resolutions: [],
+                tombstone: current.tombstone, reports: [], revertResults: [], localAvailability: current.localAvailability, nextCursor: nil)
+        }
+    }
+
+    func pendingCount(environmentID: String) throws -> Int {
+        try lock.withLock {
+            guard environmentID == "synthetic-selected-tunnel" else { throw GoatCoreError.rpcFailure(message: "Unknown Preview memory environment") }
+            return pendingSync ? 1 : 0
+        }
+    }
+
     func forget(environmentID: String, input: GoatCoreLegacyMemoryForgetInput) throws -> GoatCoreLegacyMemoryMutationReceipt {
         try lock.withLock {
             guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
@@ -125,9 +147,11 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                 throw GoatCoreError.rpcFailure(message: "Memory revision changed")
             }
             forgotten = true
+            pendingSync = true
             projectionWatermark += 1
             deleteOperationId = input.operationId
             payload = nil
+            historyRecords = historyRecords.map { .init(revision: $0.revision, payload: nil, marks: $0.marks) }
             completed = completed.filter { _, entry in
                 if case .forget = entry { return true }
                 return false
@@ -155,7 +179,14 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                 return result
             }
             guard !forgotten, input.expectedHeads == [revision] else { throw GoatCoreError.rpcFailure(message: "Memory revision changed") }
+            let before = try readLocked(environmentID: environmentID,
+                input: .init(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId))
+            guard let previousRevision = before.revision, let previousPayload = before.payload else {
+                throw GoatCoreError.rpcFailure(message: "Preview memory revision is unavailable")
+            }
+            historyRecords.append(.init(revision: previousRevision, payload: previousPayload))
             revisionParents = input.expectedHeads
+            pendingSync = true
             projectionWatermark += 1
             revisionOperationId = input.operationId
             revision = UUID().uuidString.lowercased()
@@ -185,7 +216,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                 return result
             }
             guard !receiptOnly else { throw GoatCoreError.rpcFailure(message: "Memory move receipt is missing") }
-            guard !forgotten, revisionParents.isEmpty, input.expectedHeads == [revision], input.expectedScopeVersion == scopeVersion,
+            guard !forgotten, !pendingSync, input.expectedHeads == [revision], input.expectedScopeVersion == scopeVersion,
                   input.fromScope == scope, input.toScope != scope else {
                 throw GoatCoreError.rpcFailure(message: "Memory scope or revision changed")
             }

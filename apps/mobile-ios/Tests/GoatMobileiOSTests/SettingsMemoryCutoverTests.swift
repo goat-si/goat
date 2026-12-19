@@ -15,6 +15,8 @@ struct SettingsMemoryCutoverTests {
         ))
         let client = CutoverGatedGoatCoreClient(underlying: PreviewGoatCoreClient(), cutoverGate: gate)
         let operations: [@Sendable () async throws -> Void] = [
+            { _ = try await client.loadLegacyMemoryHistory(environmentID: "e", input: .init(memorySpaceId: "s", memoryId: "m", limit: 20)) },
+            { _ = try await client.loadLegacyMemorySyncStatus(environmentID: "e", input: .init()) },
             { _ = try await client.subscribeLegacyMemoryChanges(environmentID: "e", memorySpaceID: "s") },
             { _ = try await client.loadLegacyMemoryHubDiagnostics(environmentID: "e") },
             { _ = try await client.reconcileLegacyMemoryHub(environmentID: "e", input: .init(memorySpaceId: "s", environmentId: "e", expectedVersion: 7)) },

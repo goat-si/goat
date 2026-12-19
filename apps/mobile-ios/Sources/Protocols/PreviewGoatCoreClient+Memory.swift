@@ -21,6 +21,15 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    func loadLegacyMemoryHistory(environmentID: String, input: GoatCoreLegacyMemoryHistoryInput) async throws -> GoatCoreLegacyMemoryHistoryPage {
+        try checkForcedError()
+        return try legacyMemory.history(environmentID: environmentID, input: input)
+    }
+    func loadLegacyMemorySyncStatus(environmentID: String, input: GoatCoreLegacyMemorySyncStatusInput) async throws -> GoatCoreLegacyMemorySyncStatus {
+        try checkForcedError()
+        let pending = try legacyMemory.pendingCount(environmentID: environmentID)
+        return try PreviewLegacyMemoryStatusFixture.make(pendingSync: pending, includeRetainedLocalSpaceId: input.includeRetainedLocalSpaceId)
+    }
     func subscribeLegacyMemoryChanges(environmentID: String, memorySpaceID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {
         try checkForcedError()
         return try legacyMemory.subscribe(environmentID: environmentID, memorySpaceID: memorySpaceID)
