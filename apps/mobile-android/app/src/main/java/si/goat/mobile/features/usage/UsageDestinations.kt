@@ -78,15 +78,22 @@ internal fun resolveUsageFleetNavigationActions(
         null
     }
 
-    // N7-202: RN UsageFleetSection.tsx:60,180 invokes useAdaptiveWorkspaceLayout().startNewTask
+    // N7-202 / N14-102 / N18-201: RN UsageFleetSection.tsx:60,180 invokes useAdaptiveWorkspaceLayout().startNewTask
     // (AdaptiveWorkspaceLayout.tsx:504-567), opening a project-scoped draft or NewTaskProject(defaultMachine = true)
-    // and never an empty GoatThreadDraft(). Without coreClient, fall back to NewTaskProject(defaultMachine = true)
-    // when drawable (A13 #6688); otherwise null hides the button.
+    // and never an empty GoatThreadDraft(). When coreClient does not yet attach newTaskCatalog (LiveGoatCoreClient
+    // today, supportsNewTaskCatalog = false), hide Usage's New thread just like trunk so it never pushes
+    // NewTaskProject ("Connect your hub"). Without coreClient, keep A13's registry-only fallback.
     val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))
     val newTaskProjectRoute = GoatRoute.NewTaskProject(defaultMachine = true)
     val onNewThread: (() -> Unit)? = when {
-        coreClient != null && (navigator.canDraw(draftRoute) || navigator.canDraw(newTaskProjectRoute)) -> {
-            { navigator.startNewTask(coreClient.newTaskCatalog.value) }
+        coreClient != null -> {
+            if (coreClient.supportsNewTaskCatalog &&
+                (navigator.canDraw(draftRoute) || navigator.canDraw(newTaskProjectRoute))
+            ) {
+                { navigator.startNewTask(coreClient.newTaskCatalog.value) }
+            } else {
+                null
+            }
         }
         navigator.canDraw(newTaskProjectRoute) -> {
             { navigator.navigate(newTaskProjectRoute) }

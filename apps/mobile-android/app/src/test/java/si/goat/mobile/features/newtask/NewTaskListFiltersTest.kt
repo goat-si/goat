@@ -48,4 +48,3 @@ class NewTaskListFiltersTest {
         assertEquals("docs", draft.projectId)
     }
 }
-

@@ -51,4 +51,3 @@ class NewThreadEntryPhoneRobolectricTest {
         controller.pause().stop().destroy()
     }
 }
-

@@ -215,8 +215,3 @@ Command: `CI=true ./gradlew --no-daemon -Pkotlin.daemon.jvmargs=-Xmx6g :app:test
 - `:app:assemblePreviewDebug` & `:app:assembleDevCutoverDebug`: PASSED.
 - `node --experimental-strip-types scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`: 0 findings.
 - NOT RUN: emulator or device run (none required for this headless gate), live host (M3-INT not linked).
-
-
-
-
-

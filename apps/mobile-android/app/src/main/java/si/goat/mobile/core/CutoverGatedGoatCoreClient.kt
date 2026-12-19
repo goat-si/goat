@@ -69,6 +69,13 @@ class CutoverGatedGoatCoreClient(
     private fun isCutoverAllowed(state: CutoverMigrationState = cutoverState.value): Boolean =
         state is CutoverMigrationState.NoLegacyData || state is CutoverMigrationState.Completed
 
+    /**
+     * Forwards [GoatCoreClient.supportsNewTaskCatalog] from the already-resolved underlying client
+     * once cutover is allowed; never invokes [underlyingProvider] or touches a store (N18-201).
+     */
+    override val supportsNewTaskCatalog: Boolean
+        get() = if (isCutoverAllowed()) resolvedClientFlow.value?.supportsNewTaskCatalog == true else false
+
     private fun gateReason(state: CutoverMigrationState = cutoverState.value): String = when (state) {
         CutoverMigrationState.Pending,
         CutoverMigrationState.Running,

@@ -121,6 +121,8 @@ class PreviewGoatCoreClient private constructor(
         },
     )
 
+    override val supportsNewTaskCatalog: Boolean = true
+
     override val newTaskCatalog: StateFlow<NewTaskCatalog> get() = newTaskStore.catalog
 
     override suspend fun loadNewTaskModels(environmentId: String, projectId: String) = newTaskStore.models(environmentId, projectId)

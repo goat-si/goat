@@ -51,4 +51,3 @@ class NewThreadEntryTabletRobolectricTest {
         controller.pause().stop().destroy()
     }
 }
-

@@ -36,6 +36,8 @@ class UnboundGoatCoreClient(
     )
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
 
+    override val supportsNewTaskCatalog: Boolean = false
+
     private val _pairingState = MutableStateFlow<PairingState>(
         PairingState.Unbound(unboundReason),
     )

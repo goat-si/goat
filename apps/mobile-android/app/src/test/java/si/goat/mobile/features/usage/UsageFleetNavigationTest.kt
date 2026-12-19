@@ -227,5 +227,16 @@ class UsageFleetNavigationTest {
             "Client without newTaskCatalog support must hide Usage New thread instead of pushing NewTaskProject",
             unboundActions.onNewThread,
         )
+
+        val liveLikeClient = object : GoatCoreClient by previewClient {
+            override val supportsNewTaskCatalog: Boolean = false
+            override val newTaskCatalog: StateFlow<NewTaskCatalog> = NewTaskCatalog.notAttachedFlow
+        }
+        val liveLikeNav = GoatNavigator(GoatNavigationState(), previewRegistry)
+        val liveLikeActions = resolveUsageFleetNavigationActions(liveLikeNav, liveLikeClient)
+        assertNull(
+            "Connected client without newTaskCatalog support must hide Usage New thread instead of pushing NewTaskProject",
+            liveLikeActions.onNewThread,
+        )
     }
 }

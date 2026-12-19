@@ -197,6 +197,14 @@ interface GoatCoreClient :
 
     // New task (lane A9). Defaults fail as not attached; the live client (M3-INT) overrides them.
 
+    /**
+     * Whether this client attaches [newTaskCatalog] and the twelve new-task host calls below (N18-201).
+     * Plain capability property: reading it must not create a client or touch a store.
+     * `LiveGoatCoreClient` stays `false` until the live lane overrides [newTaskCatalog] and the twelve
+     * new-task members; entry points keep the legacy [createThread] path while `false`.
+     */
+    val supportsNewTaskCatalog: Boolean get() = false
+
     /** Projects, environments and new-thread preferences (RN useProjects, workspaceConnections, mobilePreferences). */
     val newTaskCatalog: StateFlow<NewTaskCatalog> get() = NewTaskCatalog.notAttachedFlow
 

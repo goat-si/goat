@@ -228,16 +228,36 @@ fun GoatWorkspaceApp(
             }
             openThreadDispatch.value = openThread
 
-            // Lane A9 hook (lane A1 owns this file): New thread opens the draft, or Choose project when no project
-            // can be chosen, and never creates a host thread first (RN AdaptiveWorkspaceLayout.tsx:504-566).
+            // Lane A9 hook (lane A1 owns this file): when the client attaches newTaskCatalog, New thread opens the
+            // draft (or Choose project when no project can be chosen) and never creates a host thread first (RN
+            // AdaptiveWorkspaceLayout.tsx:504-566). Clients whose catalog is not yet attached (LiveGoatCoreClient
+            // today, N18-201) keep the legacy createThread path until the live lane flips supportsNewTaskCatalog.
             val createNewThread: () -> Unit = {
-                navigator.startNewTask(
-                    coreClient.newTaskCatalog.value,
-                    NewTaskListFilters(machineName = threadsState.selectedMachine),
-                    // The split pane's open thread is the current thread (RN AdaptiveWorkspaceLayout.tsx:504-512, pass 6 N7-208).
-                    currentThread = selectedThreadId?.takeIf { windowLayout.showsSplitDetailPane }?.let { threadRefFor(it, snapshot) }
-                        ?: (navigator.topRoute as? GoatRoute.Thread)?.threadRef,
-                )
+                if (coreClient.supportsNewTaskCatalog) {
+                    navigator.startNewTask(
+                        coreClient.newTaskCatalog.value,
+                        NewTaskListFilters(machineName = threadsState.selectedMachine),
+                        // The split pane's open thread is the current thread (RN AdaptiveWorkspaceLayout.tsx:504-512, pass 6 N7-208).
+                        currentThread = selectedThreadId?.takeIf { windowLayout.showsSplitDetailPane }?.let { threadRefFor(it, snapshot) }
+                            ?: (navigator.topRoute as? GoatRoute.Thread)?.threadRef,
+                    )
+                } else {
+                    scope.launch {
+                        val (result, createdId) = coreClient.createThread()
+                        when (result) {
+                            CoreActionResult.Accepted -> {
+                                if (!createdId.isNullOrBlank()) {
+                                    openThread(createdId)
+                                } else {
+                                    workspaceNotice = "Could not create thread: host returned no thread ID."
+                                }
+                            }
+                            is CoreActionResult.QueuedOffline -> workspaceNotice = result.message
+                            is CoreActionResult.Unavailable -> workspaceNotice = result.reason
+                            is CoreActionResult.Rejected -> workspaceNotice = result.message
+                        }
+                    }
+                }
             }
 
             val handleLibrarySection: (LibrarySectionId?) -> Unit = { section ->

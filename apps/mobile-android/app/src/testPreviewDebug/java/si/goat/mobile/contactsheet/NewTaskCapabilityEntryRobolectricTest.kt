@@ -43,6 +43,9 @@ class NewTaskCapabilityEntryRobolectricTest {
     ) : GoatCoreClient by base {
         var createThreadCalls = 0
 
+        override val supportsNewTaskCatalog: Boolean
+            get() = attachedCatalog
+
         override val newTaskCatalog: StateFlow<NewTaskCatalog>
             get() = if (attachedCatalog) base.newTaskCatalog else NewTaskCatalog.notAttachedFlow
 
