@@ -1,0 +1,444 @@
+import Foundation
+
+/// Verified host and account identity reported by a pull request's origin environment
+/// (RN `WS_METHODS.pullRequestsRouting`, `packages/client-runtime/src/state/pullRequestRouting.ts:288-303`).
+public struct PullRequestRoutingOriginIdentity: Sendable, Equatable {
+    public let provider: String
+    public let host: String
+    public let accountId: String
+    public let projectTitle: String?
+    public let workspaceRoot: String?
+
+    public init(
+        provider: String,
+        host: String,
+        accountId: String,
+        projectTitle: String? = nil,
+        workspaceRoot: String? = nil
+    ) {
+        self.provider = provider
+        self.host = host
+        self.accountId = accountId
+        self.projectTitle = projectTitle
+        self.workspaceRoot = workspaceRoot
+    }
+}
+
+/// Verified host and account identity reported by a candidate destination environment
+/// (RN `WS_METHODS.pullRequestsRoutingIdentity`, `pullRequestRouting.ts:344-360`).
+public struct PullRequestRoutingAccountIdentity: Sendable, Equatable {
+    public let provider: String
+    public let host: String
+    public let accountId: String
+
+    public init(provider: String, host: String, accountId: String) {
+        self.provider = provider
+        self.host = host
+        self.accountId = accountId
+    }
+}
+
+/// Optional host-identity verification hook implemented by clients capable of verified cross-environment
+/// pull request routing. Clients that do not conform fail closed to the origin environment
+/// (RN `pullRequestRouting.ts:207, 294`).
+public protocol PullRequestRoutingVerifying: Sendable {
+    func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity?
+    func loadPullRequestRoutingIdentity(environmentID: String, host: String) async throws -> PullRequestRoutingAccountIdentity?
+    func reportPullRequestRoutedState(target: GoatPullRequestTarget, state: PrState, isDraft: Bool) async
+}
+
+/// Pull-request client decorator that reads `DevicePullRequestRoutingStore` before dispatching PR reads
+/// and writes across paired environments, mirroring RN `packages/client-runtime/src/state/pullRequestRouting.ts`.
+public final class PullRequestRoutingClient: @unchecked Sendable {
+    struct RoutedReadRecord {
+        let origin: String
+        let reference: PullRequestReference
+        var targets: Set<String>
+    }
+
+    typealias RoutedOutcome<T> = (result: T, routedFrom: (destinationID: String, identity: PullRequestRoutingOriginIdentity)?)
+
+    private static let maxRecordedReads = 256
+
+    public let underlying: any GoatCoreClientProtocol
+    private let routingStore: DevicePullRequestRoutingStore?
+    private let lock = NSLock()
+    private var routedReads: [String: RoutedReadRecord] = [:]
+    private var routedReadOrder: [String] = []
+
+    public init(
+        underlying: any GoatCoreClientProtocol,
+        routingStore: DevicePullRequestRoutingStore? = nil
+    ) {
+        self.underlying = underlying
+        self.routingStore = routingStore
+    }
+
+    // MARK: - Routing Core (`pullRequestRouting.ts:154-420`)
+
+    func executeRoutedRead<T>(
+        target: GoatPullRequestTarget,
+        operation: (GoatPullRequestTarget) async throws -> T
+    ) async throws -> RoutedOutcome<T> {
+        guard canConsiderRouting(target: target),
+              let plan = await routingPlan(for: target.environmentId, isWrite: false) else {
+            return (try await operation(target), nil)
+        }
+
+        // Local origin reads try origin first and fall back to verified alternatives on failure (`pullRequestRouting.ts:408-412`).
+        var originError: (any Error)?
+        if plan.originIsLocal {
+            do {
+                return (try await operation(target), nil)
+            } catch {
+                originError = error
+            }
+        }
+
+        guard let verifier = underlying as? any PullRequestRoutingVerifying,
+              let identity = try? await verifier.loadPullRequestRoutingOrigin(target: target) else {
+            if let originError { throw originError }
+            return (try await operation(target), nil)
+        }
+
+        var lastError: (any Error)? = originError
+        let candidates = plan.originIsLocal ? plan.alternatives : plan.alternatives + [target.environmentId]
+        for candidateID in candidates {
+            if candidateID == target.environmentId {
+                do {
+                    return (try await operation(target), nil)
+                } catch {
+                    lastError = error
+                    continue
+                }
+            }
+            guard await verifyDestination(
+                originID: target.environmentId,
+                destinationID: candidateID,
+                isWrite: false,
+                identity: identity,
+                verifier: verifier
+            ) else { continue }
+            let dispatched = Self.routedTarget(from: target, environmentID: candidateID, host: identity.host)
+            do {
+                let value = try await operation(dispatched)
+                recordRoutedRead(origin: target.environmentId, target: target, host: identity.host, destinationID: candidateID)
+                return (value, (candidateID, identity))
+            } catch {
+                lastError = error
+            }
+        }
+
+        if let lastError { throw lastError }
+        return (try await operation(target), nil)
+    }
+
+    func executeRoutedWrite<T>(
+        target: GoatPullRequestTarget,
+        invalidateOnFailure: Bool = false,
+        operation: (GoatPullRequestTarget) async throws -> T
+    ) async throws -> RoutedOutcome<T> {
+        if invalidateOnFailure {
+            do {
+                let outcome = try await performRoutedWrite(target: target, operation: operation)
+                await invalidateReaders(for: target)
+                return outcome
+            } catch {
+                await invalidateReaders(for: target)
+                throw error
+            }
+        } else {
+            let outcome = try await performRoutedWrite(target: target, operation: operation)
+            await invalidateReaders(for: target)
+            return outcome
+        }
+    }
+
+    private func performRoutedWrite<T>(
+        target: GoatPullRequestTarget,
+        operation: (GoatPullRequestTarget) async throws -> T
+    ) async throws -> RoutedOutcome<T> {
+        guard canConsiderRouting(target: target),
+              let plan = await routingPlan(for: target.environmentId, isWrite: true),
+              let verifier = underlying as? any PullRequestRoutingVerifying,
+              let identity = try? await verifier.loadPullRequestRoutingOrigin(target: target) else {
+            return (try await operation(target), nil)
+        }
+
+        // RN write order (`pullRequestRouting.ts:309-313`):
+        // local origin -> [origin, ...local, ...remote]; remote origin -> [...local, origin, ...remote].
+        let candidates: [String] = plan.originIsLocal
+            ? [target.environmentId] + plan.localAlternatives + plan.remoteAlternatives
+            : plan.localAlternatives + [target.environmentId] + plan.remoteAlternatives
+
+        var lastError: (any Error)?
+        for (index, candidateID) in candidates.enumerated() {
+            let isLast = index == candidates.count - 1
+            if candidateID == target.environmentId {
+                do {
+                    return (try await operation(target), nil)
+                } catch {
+                    if !isLast && Self.isRejectedBeforeDispatch(error) {
+                        lastError = error
+                        continue
+                    }
+                    throw error
+                }
+            }
+            guard await verifyDestination(
+                originID: target.environmentId,
+                destinationID: candidateID,
+                isWrite: true,
+                identity: identity,
+                verifier: verifier
+            ) else { continue }
+            let dispatched = Self.routedTarget(from: target, environmentID: candidateID, host: identity.host)
+            do {
+                let value = try await operation(dispatched)
+                recordRoutedRead(origin: target.environmentId, target: target, host: identity.host, destinationID: candidateID)
+                return (value, (candidateID, identity))
+            } catch {
+                if !isLast && Self.isRejectedBeforeDispatch(error) {
+                    lastError = error
+                    continue
+                }
+                throw error
+            }
+        }
+        if let lastError { throw lastError }
+        return (try await operation(target), nil)
+    }
+
+    func isRoutingAllowed(originID: String, destinationID: String, isWrite: Bool) async -> Bool {
+        guard let routingStore,
+              let snapshot = try? await routingStore.routingSnapshot(),
+              let origin = snapshot.first(where: { $0.machine.id == originID }),
+              let destination = snapshot.first(where: { $0.machine.id == destinationID }) else {
+            return false
+        }
+        return Self.isConnected(destination.machine)
+            && Self.permits(origin.permission, isWrite: isWrite)
+            && Self.permits(destination.permission, isWrite: isWrite)
+    }
+
+    func matchingRecordedReaders(origin: String, filter: PullRequestReference?) -> [(String, PullRequestReference)] {
+        lock.withLock {
+            var results: [String: PullRequestReference] = [:]
+            for record in routedReads.values where record.origin == origin {
+                if let filter, !Self.matchesReference(record.reference, filter: filter) { continue }
+                for targetID in record.targets {
+                    results[targetID] = record.reference
+                }
+            }
+            return Array(results)
+        }
+    }
+
+    private func canConsiderRouting(target: GoatPullRequestTarget) -> Bool {
+        guard routingStore != nil else { return false }
+        if let threadId = target.threadId, threadId.hasPrefix("goat2-remote:") { return false }
+        return true
+    }
+
+    private struct RoutingPlan {
+        let originIsLocal: Bool
+        let localAlternatives: [String]
+        let remoteAlternatives: [String]
+        var alternatives: [String] { localAlternatives + remoteAlternatives }
+    }
+
+    private func routingPlan(for originID: String, isWrite: Bool) async -> RoutingPlan? {
+        guard let routingStore,
+              let snapshot = try? await routingStore.routingSnapshot(),
+              snapshot.count >= 2,
+              let origin = snapshot.first(where: { $0.machine.id == originID }),
+              Self.permits(origin.permission, isWrite: isWrite) else {
+            return nil
+        }
+        var localAlts: [String] = []
+        var remoteAlts: [String] = []
+        for candidate in snapshot where candidate.machine.id != originID {
+            guard Self.isConnected(candidate.machine),
+                  Self.permits(candidate.permission, isWrite: isWrite) else { continue }
+            if Self.isLocal(candidate.machine) {
+                localAlts.append(candidate.machine.id)
+            } else {
+                remoteAlts.append(candidate.machine.id)
+            }
+        }
+        guard !localAlts.isEmpty || !remoteAlts.isEmpty else { return nil }
+        return RoutingPlan(
+            originIsLocal: Self.isLocal(origin.machine),
+            localAlternatives: localAlts,
+            remoteAlternatives: remoteAlts
+        )
+    }
+
+    private func verifyDestination(
+        originID: String,
+        destinationID: String,
+        isWrite: Bool,
+        identity: PullRequestRoutingOriginIdentity,
+        verifier: any PullRequestRoutingVerifying
+    ) async -> Bool {
+        guard await isRoutingAllowed(originID: originID, destinationID: destinationID, isWrite: isWrite),
+              let alternate = try? await verifier.loadPullRequestRoutingIdentity(
+                  environmentID: destinationID,
+                  host: identity.host
+              ),
+              alternate.provider.lowercased() == identity.provider.lowercased(),
+              alternate.host.lowercased() == identity.host.lowercased(),
+              alternate.accountId == identity.accountId else {
+            return false
+        }
+        return await isRoutingAllowed(originID: originID, destinationID: destinationID, isWrite: isWrite)
+    }
+
+    private func invalidateReaders(for target: GoatPullRequestTarget) async {
+        let ref = PullRequestReference(
+            projectId: target.projectId,
+            repository: target.repository,
+            number: target.number,
+            host: target.host
+        )
+        let matching = matchingRecordedReaders(origin: target.environmentId, filter: ref)
+        guard !matching.isEmpty else { return }
+        var byEnv: [String: PullRequestReference] = [target.environmentId: ref]
+        for (envID, recordedRef) in matching {
+            byEnv[envID] = recordedRef
+        }
+        for (envID, envRef) in byEnv {
+            if envID != target.environmentId,
+               !(await isRoutingAllowed(originID: target.environmentId, destinationID: envID, isWrite: false)) {
+                continue
+            }
+            try? await underlying.invalidatePullRequests(environmentID: envID, reference: envRef)
+        }
+    }
+
+    private func recordRoutedRead(origin: String, target: GoatPullRequestTarget, host: String, destinationID: String) {
+        let key = "\(origin)|\(target.projectId)|\(host.lowercased())|\(target.repository.lowercased())|\(target.number)"
+        let ref = PullRequestReference(
+            projectId: target.projectId,
+            repository: target.repository,
+            number: target.number,
+            host: host
+        )
+        lock.withLock {
+            if var existing = routedReads[key] {
+                existing.targets.insert(destinationID)
+                routedReads[key] = existing
+            } else {
+                if routedReads.count >= Self.maxRecordedReads, let oldest = routedReadOrder.first {
+                    routedReadOrder.removeFirst()
+                    routedReads.removeValue(forKey: oldest)
+                }
+                routedReadOrder.append(key)
+                routedReads[key] = RoutedReadRecord(origin: origin, reference: ref, targets: [destinationID])
+            }
+        }
+    }
+
+    private static func matchesReference(_ reference: PullRequestReference, filter: PullRequestReference) -> Bool {
+        reference.projectId == filter.projectId
+            && reference.repository.lowercased() == filter.repository.lowercased()
+            && reference.number == filter.number
+            && (filter.host == nil || reference.host?.lowercased() == filter.host?.lowercased())
+    }
+
+    private static func permits(_ permission: SettingsPullRequestRoutingPermission, isWrite: Bool) -> Bool {
+        isWrite ? permission == .readWrite : permission != .off
+    }
+
+    private static func isConnected(_ machine: MachineSummary) -> Bool {
+        machine.status == .online || machine.status == .degraded
+    }
+
+    private static func isLocal(_ machine: MachineSummary) -> Bool {
+        if machine.routeKind == .directLAN { return true }
+        let trimmed = machine.hostAddress.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.hasPrefix("[::1]") { return true }
+        let hostCandidate = trimmed.contains("://") ? (URL(string: trimmed)?.host?.lowercased() ?? trimmed) : trimmed
+        let host = hostCandidate.split(separator: ":").first.map(String.init) ?? hostCandidate
+        return host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1"
+    }
+
+    private static func isRejectedBeforeDispatch(_ error: any Error) -> Bool {
+        guard let coreError = error as? GoatCoreError else { return false }
+        switch coreError {
+        case .coreBindingNotAttached, .environmentOffline, .authExpired, .remoteOutdated:
+            return true
+        case .invalidPairingInput, .rpcFailure, .mcpAppRefused:
+            return false
+        }
+    }
+
+    private static func routedTarget(from target: GoatPullRequestTarget, environmentID: String, host: String) -> GoatPullRequestTarget {
+        GoatPullRequestTarget(
+            environmentId: environmentID,
+            projectId: target.projectId,
+            repository: target.repository,
+            number: target.number,
+            host: host,
+            threadId: target.threadId,
+            navigationUrl: target.navigationUrl
+        )
+    }
+
+    /// Preserves the origin environment/project identity on routed PR detail answers (`pullRequestRouting.ts:375-384`).
+    static func normalizeDetail(
+        _ detail: PullRequestDetailRecord,
+        for originTarget: GoatPullRequestTarget,
+        identity: PullRequestRoutingOriginIdentity
+    ) -> PullRequestDetailRecord {
+        let e = detail.entry
+        let entry = PullRequestListEntry(
+            environmentId: originTarget.environmentId,
+            environmentLabel: e.environmentLabel,
+            projectId: originTarget.projectId,
+            projectName: identity.projectTitle ?? e.projectName,
+            repository: e.repository,
+            number: e.number,
+            host: e.host ?? identity.host,
+            providerName: e.providerName,
+            changeRequestSingular: e.changeRequestSingular,
+            changeRequestPlural: e.changeRequestPlural,
+            shortLabel: e.shortLabel,
+            title: e.title,
+            url: e.url,
+            state: e.state,
+            isDraft: e.isDraft,
+            mergeability: e.mergeability,
+            author: e.author,
+            headBranch: e.headBranch,
+            baseBranch: e.baseBranch,
+            headSha: e.headSha,
+            labels: e.labels,
+            checksState: e.checksState,
+            reviewDecision: e.reviewDecision,
+            viewerReviewRequested: e.viewerReviewRequested,
+            viewerIsAuthor: e.viewerIsAuthor,
+            additions: e.additions,
+            deletions: e.deletions,
+            changedFiles: e.changedFiles,
+            stack: e.stack,
+            createdAtMs: e.createdAtMs,
+            updatedAtMs: e.updatedAtMs,
+            canWrite: e.canWrite
+        )
+        return PullRequestDetailRecord(
+            entry: entry,
+            body: detail.body,
+            checks: detail.checks,
+            checksUrl: detail.checksUrl,
+            reviewers: detail.reviewers,
+            maintainerCanModify: detail.maintainerCanModify,
+            autoMergeMethod: detail.autoMergeMethod,
+            mergeBlockedReason: detail.mergeBlockedReason,
+            behindBy: detail.behindBy,
+            reactions: detail.reactions,
+            capabilities: detail.capabilities,
+            isConnected: detail.isConnected
+        )
+    }
+}

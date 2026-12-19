@@ -171,3 +171,34 @@ extension PreviewGoatCoreClient {
     }
 
 }
+
+extension PreviewGoatCoreClient: PullRequestRoutingVerifying {
+    public func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity? {
+        try checkForcedError()
+        return lock.withLock {
+            let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
+            let detail = prV2State.detailsByKey[key]
+            let host = target.host ?? detail?.entry.host ?? "github.com"
+            return PullRequestRoutingOriginIdentity(
+                provider: detail?.entry.providerName.lowercased() ?? "github",
+                host: host,
+                accountId: "preview-account-1",
+                projectTitle: detail?.entry.projectName
+            )
+        }
+    }
+
+    public func loadPullRequestRoutingIdentity(environmentID: String, host: String) async throws -> PullRequestRoutingAccountIdentity? {
+        try checkForcedError()
+        return lock.withLock {
+            guard snapshot.machines.contains(where: { $0.id == environmentID }) else { return nil }
+            return PullRequestRoutingAccountIdentity(
+                provider: "github",
+                host: host,
+                accountId: "preview-account-1"
+            )
+        }
+    }
+
+    public func reportPullRequestRoutedState(target: GoatPullRequestTarget, state: PrState, isDraft: Bool) async {}
+}
