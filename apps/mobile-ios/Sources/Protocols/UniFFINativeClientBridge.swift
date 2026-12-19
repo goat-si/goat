@@ -510,10 +510,27 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         }
     }
 
+    private var pendingOutboxObservation: PendingOutboxObservation?
+
+    var composerOutbox: ComposerOutboxHandle { handle.composerOutbox() }
+
+    public var publishesPendingOutboxChanges: Bool {
+        lock.withLock { pendingOutboxObservation != nil }
+    }
+
     public func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
         let trimmedScope = scopeID.trimmingCharacters(in: .whitespacesAndNewlines)
-        return try handle.composerOutbox()
+        if trimmedScope.isEmpty {
+            // Install before the first snapshot so a concurrent change cannot fall between them.
+            try lock.withLock {
+                if pendingOutboxObservation == nil {
+                    pendingOutboxObservation = try PendingOutboxObservation(handle: composerOutbox)
+                }
+            }
+        }
+        return try composerOutbox
             .listOutboxEntries(environmentId: environmentID, scopeId: trimmedScope.isEmpty ? nil : trimmedScope)
+            .filter { $0.kind == .threadMessage || $0.kind == .offlineApproval }
             .map(Self.mapOutboxEntry)
     }
 

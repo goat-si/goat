@@ -60,9 +60,31 @@ final class I12LivePendingOutboxTests: XCTestCase {
             scopeID: "t", kind: .threadMessage, payloadJSON: fixture.payloadJSON, attachmentPaths: []
         )
         try await waitFor { pending.drafts.count == 1 }
+        let outbox = native.composerOutbox
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        let dispatched = try outbox.takeReadyForDispatch(
+            environmentId: "a", socketGeneration: 1, nowMs: now, maxEntries: 1
+        )
+        XCTAssertEqual(dispatched.map(\.clientRequestId), [fixture.clientRequestID])
+        try await waitFor { pending.drafts.isEmpty }
+        // Supply the exact RN failure to the real handle. The iOS uploader does not emit it yet.
+        _ = try outbox.recordPermanentFailure(
+            clientRequestId: fixture.clientRequestID, socketGeneration: 1, error: uploadError, nowMs: now
+        )
+        try await waitFor { pending.drafts.first?.canRetryUpload == true }
+        let failed = try XCTUnwrap(pending.drafts.first)
+        let retryError = await pending.retryUpload(failed)
+        XCTAssertNil(retryError)
+        let queued = try native.listOutbox(environmentID: "a", scopeID: "")
+        XCTAssertEqual(queued.map(\.clientRequestID), [fixture.clientRequestID])
+        XCTAssertEqual(queued.first?.status, "queued")
+        XCTAssertNil(queued.first?.waitReason)
+        XCTAssertEqual(pending.drafts.first?.canRetryUpload, false)
         try native.ackOutboxDelivered(clientRequestID: fixture.clientRequestID)
         try await waitFor { pending.drafts.isEmpty }
         XCTAssertTrue(try native.listOutbox(environmentID: "a", scopeID: "").isEmpty)
+        XCTAssertEqual(try outbox.handleStats().outboxPendingChanges, 0)
+        XCTAssertEqual(try outbox.handleStats().listenerFailures, 0)
     }
     #endif
 

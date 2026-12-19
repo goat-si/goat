@@ -29,6 +29,7 @@ extension LiveGoatCoreClient {
     }
 
     func notifyPendingOutboxChanged() {
+        guard !bridge.publishesPendingOutboxChanges else { return }
         NotificationCenter.default.post(name: .goatPendingOutboxDidChange, object: self)
     }
 }

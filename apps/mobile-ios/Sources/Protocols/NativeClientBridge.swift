@@ -444,6 +444,8 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
         attachmentPaths: [String]
     ) throws -> NativeOutboxEntryRecord
     func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord]
+    /// True while native wake events already publish pending creation changes for this bridge.
+    var publishesPendingOutboxChanges: Bool { get }
     func ackOutboxDelivered(clientRequestID: String) throws
     func cancelOutbox(entryID: String) throws -> Bool
     func retryOutbox(entryID: String) throws -> Bool
@@ -470,6 +472,7 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
 }
 
 public extension NativeClientBridgeProtocol {
+    var publishesPendingOutboxChanges: Bool { false }
     func compiledRelays() -> [String] { PairingLinkParser.defaultPenRelays }
     func shellSummary() -> NativeShellSummaryRecord? { nil }
     func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?) {}
