@@ -699,4 +699,7 @@
     <string name="scheduled_tasks_rotate_signing_secret_already_revealed">Esta rotação já aconteceu. Rotacione novamente para obter um novo segredo.</string>
     <string name="scheduled_tasks_fixed_context_note">Executa com o modelo e a pasta do thread vinculado, ou com o modelo padrão deste computador na pasta do projeto.</string>
     <string name="scheduled_tasks_webhook_schedule_read_only">Este host permite rotacionar a URL deste webhook, mas não editar seu agendamento.</string>
+    <string name="goat_bot_routine_delete_title">Excluir rotina?</string>
+    <string name="goat_bot_routine_delete_failed">Não foi possível excluir esta rotina: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Rotacione o segredo de assinatura em Editar.</string>
 </resources>

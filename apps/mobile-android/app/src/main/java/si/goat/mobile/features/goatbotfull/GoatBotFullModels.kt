@@ -308,6 +308,7 @@ data class GoatBotFullSnapshot(
     val isOnline: Boolean,
     val entries: List<GoatBotEntry>,
     val routines: List<GoatBotRoutine>,
+    val routineContext: BotRoutineContext? = null,
     val isMember: Boolean = false,
     val chatTabsSupported: Boolean = false,
     val canReopenClosedChat: Boolean = false,

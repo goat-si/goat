@@ -12,7 +12,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -27,10 +30,17 @@ internal fun GoatBotRoutineBlock(
     nowMillis: Long,
     toggling: Boolean,
     running: Boolean,
+    access: BotRoutineContext?,
+    editing: Boolean,
+    onEdit: (() -> Unit)?,
+    onDelete: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onRun: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    var expanded by remember(routine.id) { mutableStateOf(false) }
+    val busy = toggling || running || editing
+    val operate = !busy && access?.canOperate != false
     val webhook = routine.schedule is GoatBotRoutineSchedule.Webhook
     Column(
         modifier = Modifier
@@ -47,6 +57,7 @@ internal fun GoatBotRoutineBlock(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .clickable(onClickLabel = if (expanded) "Hide prompt" else "Show prompt") { expanded = !expanded }
                     .padding(end = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -68,7 +79,8 @@ internal fun GoatBotRoutineBlock(
                 )
                 if (webhook) {
                     Text(
-                        text = GoatBotRoutineFormat.webhookDetail(routine.enabled),
+                        text = if (routine.enabled && routine.workTrigger) "Signed deliveries to the webhook URL start work in its project."
+                            else GoatBotRoutineFormat.webhookDetail(routine.enabled),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -77,7 +89,7 @@ internal fun GoatBotRoutineBlock(
             Switch(
                 checked = routine.enabled,
                 onCheckedChange = onToggle,
-                enabled = !toggling,
+                enabled = operate && (!routine.workTrigger || access?.canManage == true),
                 modifier = Modifier.semantics {
                     contentDescription = GoatBotRoutineFormat.switchLabel(routine.enabled, routine.title)
                 },
@@ -90,10 +102,21 @@ internal fun GoatBotRoutineBlock(
                 ),
             )
         }
+        if (expanded) Text(routine.prompt, color = colors.foregroundMuted)
+        if (webhook && routine.workTrigger) {
+            Text(if (access?.canManage == true) stringResource(R.string.goat_bot_routine_rotate_from_edit)
+                else "Manage the URL and signing secret on web or desktop.", color = colors.foregroundMuted)
+        }
+        if (access?.showCrud == true) {
+            Row {
+                if (onEdit != null) TextButton(enabled = !busy && access.canManage, onClick = onEdit) { Text("Edit") }
+                TextButton(enabled = !busy && access.canManage, onClick = onDelete) { Text("Delete") }
+            }
+        }
         if (!webhook) {
             TextButton(
                 onClick = onRun,
-                enabled = !running,
+                enabled = operate,
                 modifier = Modifier
                     .heightIn(min = GoatTokens.MinTouchTarget)
                     .semantics { contentDescription = "Run now " + routine.title },

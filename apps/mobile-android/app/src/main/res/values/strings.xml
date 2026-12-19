@@ -697,4 +697,7 @@
     <string name="scheduled_tasks_rotate_signing_secret_already_revealed">This rotation already happened. Rotate again for a new secret.</string>
     <string name="scheduled_tasks_fixed_context_note">Runs with the bound thread\'s model and folder, or this machine\'s default model in the project folder.</string>
     <string name="scheduled_tasks_webhook_schedule_read_only">This host supports rotating this webhook\'s URL, but not editing its schedule.</string>
+    <string name="goat_bot_routine_delete_title">Delete routine?</string>
+    <string name="goat_bot_routine_delete_failed">Couldn\'t delete this routine: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Rotate its signing secret from Edit.</string>
 </resources>

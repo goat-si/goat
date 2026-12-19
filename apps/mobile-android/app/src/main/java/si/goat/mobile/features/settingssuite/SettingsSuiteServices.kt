@@ -229,7 +229,7 @@ class PreviewSettingsSuiteService(
     private var current = initial
     private var remainingPolls: Int? = null
     private val envDetailPreview = SettingsEnvironmentDetailPreviewStore({ current }, { current = it })
-    private val scheduledTaskPreview = SettingsScheduledTaskPreviewStore({ current }, { current = it })
+    internal val scheduledTaskPreview = SettingsScheduledTaskPreviewStore({ current }, { current = it })
 
     override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> {
         val remaining = remainingPolls

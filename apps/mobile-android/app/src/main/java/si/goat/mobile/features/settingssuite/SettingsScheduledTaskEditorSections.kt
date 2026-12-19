@@ -193,7 +193,7 @@ internal fun ScheduledTaskContextBlocks(
 ) {
     val colors = GoatTheme.colors
     val locked = state.saving || state.environmentUnavailable
-    if (draft.task?.goatBotRoutine == true) {
+    if (!state.fixedRunContext && draft.task?.goatBotRoutine == true) {
         TaskSectionCard("GOAT Bot") {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget).padding(horizontal = 16.dp, vertical = 12.dp),

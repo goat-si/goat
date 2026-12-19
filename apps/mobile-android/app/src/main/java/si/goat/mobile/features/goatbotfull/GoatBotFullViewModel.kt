@@ -33,6 +33,8 @@ class GoatBotFullViewModel(
     private val _uiState = MutableStateFlow(GoatBotFullUiState())
     val uiState: StateFlow<GoatBotFullUiState> = _uiState.asStateFlow()
 
+    internal val routineEdits = RoutineEdits(service, viewModelScope, writeMutex, { uiState.value.snapshot }) { applySnapshot(it) }
+
     init {
         _uiState.value = render(_uiState.value)
     }
@@ -184,8 +186,10 @@ class GoatBotFullViewModel(
 
     fun setRoutineEnabled(routineId: String, enabled: Boolean) {
         val state = _uiState.value
-        if (routineId in state.togglingRoutineIds) return
+        if (routineId in state.togglingRoutineIds || routineEdits.state.value.busy || state.snapshot?.isOnline != true ||
+            state.snapshot?.routineContext?.canOperate == false) return
         val routine = state.snapshot?.routines?.firstOrNull { it.id == routineId } ?: return
+        if (routine.workTrigger && state.snapshot?.routineContext?.canManage != true) return
         edit { it.copy(togglingRoutineIds = it.togglingRoutineIds + routineId, actionErrorMessage = null) }
         viewModelScope.launch {
             try {
@@ -210,7 +214,8 @@ class GoatBotFullViewModel(
 
     fun requestRunRoutine(routineId: String) {
         val state = _uiState.value
-        if (routineId in state.runningRoutineIds) return
+        if (routineId in state.runningRoutineIds || routineEdits.state.value.busy || state.snapshot?.isOnline != true ||
+            state.snapshot?.routineContext?.canOperate == false) return
         val snapshot = state.snapshot ?: return
         val routine = snapshot.routines.firstOrNull { it.id == routineId } ?: return
         if (routine.schedule is GoatBotRoutineSchedule.Webhook) return
@@ -232,7 +237,8 @@ class GoatBotFullViewModel(
     fun confirmRunRoutine(confirmation: GoatBotRunConfirmation) {
         val state = _uiState.value
         if (state.pendingRunConfirmation != confirmation) return
-        if (confirmation.routineId in state.runningRoutineIds) return
+        if (confirmation.routineId in state.runningRoutineIds || routineEdits.state.value.busy || state.snapshot?.isOnline != true ||
+            state.snapshot?.routineContext?.canOperate == false || state.snapshot?.routines?.none { it.id == confirmation.routineId } != false) return
         edit {
             it.copy(
                 pendingRunConfirmation = null,
@@ -265,7 +271,10 @@ class GoatBotFullViewModel(
     }
 
     // An error left in the chat stays there; the sheet alerts only for its own actions (RN MobileBotFollowedThread.tsx:48-50).
-    fun openHomeSheet() = edit { it.copy(homeSheetOpen = true, findOpen = false, actionErrorMessage = null) }
+    fun openHomeSheet() {
+        edit { it.copy(homeSheetOpen = true, findOpen = false, actionErrorMessage = null) }
+        if (uiState.value.snapshot?.routineContext != null) load()
+    }
 
     fun dismissActionError() = edit { it.copy(actionErrorMessage = null) }
 

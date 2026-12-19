@@ -78,6 +78,7 @@ fun GoatBotChatScreen(
     /** Opens Customize target from Home Suggested (`SettingsGoatBot` for main bot, Edit for member). */
     onCustomize: (() -> Unit)? = null,
     /** Opens Pair a computer from Home Suggested (`SettingsEnvironmentNew`); null when unregistered. */
+    onRoutineEdit: (() -> Unit)? = null,
     onPairComputer: (() -> Unit)? = null,
     /** Whether a followed thread or task work thread can be drawn on the navigator. */
     canOpenThread: (environmentId: String, threadId: String) -> Boolean = { _, _ -> false },
@@ -117,6 +118,7 @@ fun GoatBotChatScreen(
             } else {
                 null
             },
+            onRoutineEdit = onRoutineEdit,
             onNewRoutine = if (canDraftRoutine) viewModel::requestNewRoutineDraft else null,
             onCustomize = onCustomize?.let { act ->
                 {

@@ -695,4 +695,7 @@
     <string name="scheduled_tasks_rotate_signing_secret_already_revealed">此轮换已完成。请再次轮换以获取新密钥。</string>
     <string name="scheduled_tasks_fixed_context_note">使用绑定线程的模型和文件夹运行，或在项目文件夹中使用这台电脑的默认模型运行。</string>
     <string name="scheduled_tasks_webhook_schedule_read_only">此主机支持轮换此 Webhook 的 URL，但不支持编辑其计划。</string>
+    <string name="goat_bot_routine_delete_title">删除例程？</string>
+    <string name="goat_bot_routine_delete_failed">无法删除此例程：%1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">可在“编辑”中轮换签名密钥。</string>
 </resources>

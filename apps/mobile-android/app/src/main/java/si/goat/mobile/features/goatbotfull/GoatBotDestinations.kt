@@ -40,6 +40,14 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
         GoatBotChatScreen(
             viewModel = viewModel,
             onBack = { navigator.goBack() },
+            onRoutineEdit = if (navigator.canOpen(GoatRouteName.SettingsScheduledTasks)) {
+                {
+                    GoatRoute.settingsPageRoute(GoatRouteName.SettingsScheduledTasks)?.let { page ->
+                        viewModel.closeHomeSheet()
+                        navigator.push(page)
+                    }
+                }
+            } else null,
             // Artifact rows open RN ArtifactViewer (Stack.tsx:667) on the bot's machine; they stay inert until that
             // screen registers or while the machine is unknown (RN returns early, GoatBotNativeFeed.tsx:690-691).
             onOpenArtifact = if (navigator.canOpen(GoatRouteName.ArtifactViewer) && environmentId != null) {

@@ -246,7 +246,7 @@ internal fun SettingsScheduledTaskEditorContent(
                                 label = "Prompt",
                                 value = draft.prompt,
                                 placeholder = "What should GOAT do on each run?",
-                                enabled = state.canSave,
+                                enabled = state.canSave && draft.task?.prompt != TEAM_REDACTION,
                                 singleLine = false,
                                 minLines = 3,
                                 onValueChange = { prompt -> viewModel.updateDraft { it.copy(prompt = prompt) } },

@@ -223,6 +223,9 @@ internal class SettingsScheduledTaskPreviewStore(
         )
     }
 
+    fun forBot(environmentId: String, threadId: String) =
+        tasks.filter { it.environmentId == environmentId && it.threadId == threadId && it.goatBotRoutine }
+
     fun loadCatalog(): M4CResult<ScheduledTaskEditorCatalog> {
         syncSnapshotTasks()
         return M4CResult.Success(ScheduledTaskEditorCatalog(environments = environments(), tasks = tasks.toList()))
@@ -279,7 +282,7 @@ internal class SettingsScheduledTaskPreviewStore(
             modelSelection = input.modelSelection,
             runtimeMode = input.runtimeMode,
             notificationPolicy = input.notificationPolicy ?: existing?.notificationPolicy ?: "all_runs",
-            goatBotRoutine = existing?.goatBotRoutine == true,
+            goatBotRoutine = existing?.goatBotRoutine ?: (input.threadId != null && input.id?.startsWith("goat-bot-") == true),
             webhookUrl = webhookUrl,
         )
         if (existingIndex >= 0) tasks[existingIndex] = saved else tasks.add(saved)
