@@ -103,10 +103,9 @@ for (const [browserLocale, locale] of [["en-US", "en"], ["ko-KR", "ko"]] as cons
       await page.goto("/?fake=1NEM-1");
       const chip = page.locator("[data-goat2-composer] [data-model-chip-label]");
       await expect(chip).toBeVisible();
-      // The scene's thread has a turn running; the composer's buttons (Stop among them) are read before and after.
-      const composerButtons = () => page.locator("[data-goat2-composer]").getByRole("button")
-        .evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent ?? ""));
-      const buttonsBefore = await composerButtons();
+      // The scene's thread has a turn running: the composer's primary action is Stop, before and after the Escape below.
+      const stopAction = page.locator('[data-goat2-composer] [data-composer-primary-action][data-action-state="stop"]');
+      await expect(stopAction).toHaveCount(1);
       await chip.click();
       // The panel's chunk is held: the open popup is there and draws nothing of the panel yet.
       await seen.holds.ModelPickerPanel.requested;
@@ -116,7 +115,7 @@ for (const [browserLocale, locale] of [["en-US", "en"], ["ko-KR", "ko"]] as cons
       // Escape while the panel is still on its way closes the popup (the chip owns it) and never reaches the turn's stop.
       await page.keyboard.press("Escape");
       await expect(popup).toHaveCount(0);
-      expect(await composerButtons()).toEqual(buttonsBefore);
+      await expect(stopAction).toHaveCount(1);
       await chip.click();
       await expect(popup).toHaveText("");
       seen.holds.ModelPickerPanel.release();
@@ -127,6 +126,35 @@ for (const [browserLocale, locale] of [["en-US", "en"], ["ko-KR", "ko"]] as cons
       await expect(popup).toHaveCount(0);
       expect(await rawKeys(page)).toEqual([]);
       expect(seen.errors).toEqual([]);
+    });
+
+    test("a picker panel chunk that fails to load says so inside the open popup, and Try again there brings the panel", async ({ page }) => {
+      const seen = await watch(page, false);
+      let failed = 0;
+      let reachable = false;
+      // Every request for the panel fails (the idle preload's and the open's) until the notice is up; Try again goes through.
+      await page.route(/\/assets\/ModelPickerPanel-[\w-]+\.js$/, async (route) => {
+        if (!reachable) {
+          failed += 1;
+          await route.abort("failed");
+          return;
+        }
+        await route.fallback();
+      });
+      seen.holds.ModelPickerPanel.release();
+      await page.goto("/?fake=1NEM-1");
+      const chip = page.locator("[data-goat2-composer] [data-model-chip-label]");
+      await expect(chip).toBeVisible();
+      await chip.click();
+      const popup = page.locator("[data-model-chip-popup]");
+      const notice = popup.locator("[data-model-picker-load-failed] [data-deferred-load-failed]");
+      await expect(notice).toContainText(text("app.chunkLoadFailed"));
+      expect(failed).toBeGreaterThan(0);
+      reachable = true;
+      await notice.getByRole("button", { name: text("app.errorBoundary.tryAgain") }).click();
+      await expect(popup).toHaveCount(1);
+      await expect(popup.getByPlaceholder(text("providers.modelChip.searchModels"))).toBeVisible({ timeout: 10_000 });
+      expect(await rawKeys(page)).toEqual([]);
     });
 
     test("the desktop app gets its native menu strings and tray menu in this language once their chunks arrive", async ({ page }) => {
