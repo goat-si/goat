@@ -1,11 +1,16 @@
 package si.goat.mobile.features.usage
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.NewTaskCatalog
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.features.newtask.NO_PROJECT_START_LOCATION_ID
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -162,7 +167,30 @@ class UsageFleetNavigationTest {
         assertNotNull("Draft must never have a null environmentId", draft!!.environmentId)
         assertNotNull("Draft must never have a null projectId", draft.projectId)
 
-        // When no project/environment is available, startNewTask routes to NewTaskProject(defaultMachine = true).
+        // Outcome 2 (RN AdaptiveWorkspaceLayout.tsx:547-559): connected machine with no projects opens a
+        // no-project draft with the default machine, never an empty draft.
+        val noProjectCatalog = previewClient.newTaskCatalog.value.copy(projects = emptyList(), lastProject = null, threadProjects = emptyMap())
+        val noProjectClient = object : GoatCoreClient by previewClient {
+            override val newTaskCatalog: StateFlow<NewTaskCatalog> = MutableStateFlow(noProjectCatalog)
+        }
+        val noProjectRegistry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(
+                coreClient = noProjectClient,
+                draftStore = ThreadDraftStore(),
+                isPreviewDemoActive = true,
+                lastOpenedThreadId = { null },
+            )
+        }
+        val noProjectNav = GoatNavigator(GoatNavigationState(), noProjectRegistry)
+        val noProjectActions = resolveUsageFleetNavigationActions(noProjectNav, noProjectClient)
+        assertNotNull(noProjectActions.onNewThread)
+        noProjectActions.onNewThread!!.invoke()
+        val noProjectDraft = ((noProjectNav.topRoute as? GoatRoute.Thread)?.target as? GoatThreadTarget.Draft)?.draft
+        assertNotNull("Expected no-project draft on connected machine", noProjectDraft)
+        assertEquals("host-mac-lan", noProjectDraft!!.environmentId)
+        assertEquals(NO_PROJECT_START_LOCATION_ID, noProjectDraft.projectId)
+
+        // Outcome 3: when no project/environment is available, startNewTask routes to NewTaskProject(defaultMachine = true).
         val unboundClient = UnboundGoatCoreClient()
         val unboundRegistry = GoatDestinationRegistry().apply {
             registerWorkspaceDestinations(
