@@ -25,6 +25,8 @@ internal class BotsTabState(
     private val appIsActive: () -> Boolean,
     val canOpenBot: () -> Boolean = { true },
     val canPair: () -> Boolean = { true },
+    val onOpenThread: (String, String) -> Unit = { _, _ -> },
+    val canOpenThread: () -> Boolean = { false },
 ) {
     private val fleet = FleetSelectionStore(storage)
     private val pins = BotsRosterController(storage)
@@ -126,7 +128,13 @@ internal class BotsTabState(
                 is CoreValueResult.Failure -> if (sheetAtTap == sheetRevision) sheetError = result.message
                 is CoreValueResult.Success -> if (sheetAtTap == sheetRevision) {
                     newBotOn = null
-                    if (canOpenBot() && onBotsTab && appIsActive() && routeAtTap == navigationRevision && selectionAtTap == selectionRevision && newBotOrigin == environment && service.botRoster.value.environmentId == environment && client.workspace.value.hosts.any { it.id == environment && it.isOnline && !it.authExpired }) onOpenBot(result.value.id, null)
+                    if (onBotsTab && appIsActive() && routeAtTap == navigationRevision && selectionAtTap == selectionRevision &&
+                        service.botRoster.value.environmentId == newBotOrigin &&
+                        client.workspace.value.hosts.any { it.id == environment && it.isOnline && !it.authExpired }) {
+                        if (newBotOrigin == environment) {
+                            if (canOpenBot()) onOpenBot(result.value.id, null)
+                        } else if (canOpenThread()) onOpenThread(environment, result.value.sessionThreadId)
+                    }
                 }
             }
             } catch (cancelled: CancellationException) { throw cancelled }

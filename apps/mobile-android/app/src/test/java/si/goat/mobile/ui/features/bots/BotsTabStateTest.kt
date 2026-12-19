@@ -15,7 +15,7 @@ import si.goat.mobile.core.*
 @RunWith(RobolectricTestRunner::class)
 class BotsTabStateTest {
     private class DeferredClient(private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base, GoatBotRosterClient {
-        val result = CompletableDeferred<CoreValueResult<BotRosterEntry>>()
+        val result = CompletableDeferred<CoreValueResult<BotCreationResult>>()
         override val botRoster: StateFlow<BotRosterSnapshot> = base.botRoster
         fun takeOffline() { base.setPreviewWorkspace(base.workspace.value.copy(hosts = base.workspace.value.hosts.map { it.copy(isOnline = false) })) }
         override fun selectBotRosterMachine(id: String?) = base.selectBotRosterMachine(id)
@@ -89,7 +89,7 @@ class BotsTabStateTest {
         runCurrent()
         state.updateVisibility(false)
         state.updateVisibility(true)
-        client.result.complete(CoreValueResult.Success(BotRosterEntry("id", "Helper")))
+        client.result.complete(CoreValueResult.Success(BotCreationResult("id", "session")))
         runCurrent()
         assertTrue(opened.isEmpty())
     }
@@ -102,7 +102,7 @@ class BotsTabStateTest {
         runCurrent()
         state.newBotOn = null
         state.openNewBot(client.workspace.value, client.botRoster.value)
-        client.result.complete(CoreValueResult.Success(BotRosterEntry("id", "Helper")))
+        client.result.complete(CoreValueResult.Success(BotCreationResult("id", "session")))
         runCurrent()
         assertNotNull(state.newBotOn)
     }
@@ -116,11 +116,40 @@ class BotsTabStateTest {
         state.create("Helper", "", "bean")
         runCurrent()
         client.takeOffline()
-        client.result.complete(CoreValueResult.Success(BotRosterEntry("id", "Helper")))
+        client.result.complete(CoreValueResult.Success(BotCreationResult("id", "session")))
         runCurrent()
         assertTrue(opened.isEmpty())
     }
 
+    @Test fun createOnAnotherMachineOpensItsSessionThread() = runTest {
+        val client = DeferredClient()
+        val opened = mutableListOf<Pair<String, String>>()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { _, _ -> }, { true },
+            canOpenBot = { false }, onOpenThread = { machine, thread -> opened.add(machine to thread) }, canOpenThread = { true })
+        state.updateVisibility(true)
+        state.openNewBot(client.workspace.value, client.botRoster.value)
+        val target = client.workspace.value.hosts[1].id
+        state.newBotOn = target
+        state.create("Helper", "", "bean")
+        runCurrent()
+        client.result.complete(CoreValueResult.Success(BotCreationResult("id", "session")))
+        runCurrent()
+        assertEquals(listOf(target to "session"), opened)
+    }
+    @Test fun crossMachineCreateRespectsThreadRouteAvailability() = runTest {
+        val client = DeferredClient()
+        val opened = mutableListOf<Pair<String, String>>()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { _, _ -> }, { true },
+            onOpenThread = { machine, thread -> opened.add(machine to thread) }, canOpenThread = { false })
+        state.updateVisibility(true)
+        state.openNewBot(client.workspace.value, client.botRoster.value)
+        state.newBotOn = client.workspace.value.hosts[1].id
+        state.create("Helper", "", "bean")
+        runCurrent()
+        client.result.complete(CoreValueResult.Success(BotCreationResult("id", "session")))
+        runCurrent()
+        assertTrue(opened.isEmpty())
+    }
     @Test fun createOnTheSameScreenCallsBotDestination() = runTest {
         val client = DeferredClient()
         val opened = mutableListOf<String?>()
@@ -129,7 +158,7 @@ class BotsTabStateTest {
         state.openNewBot(client.workspace.value, client.botRoster.value)
         state.create("Helper", "", "bean")
         runCurrent()
-        client.result.complete(CoreValueResult.Success(BotRosterEntry("id", "Helper")))
+        client.result.complete(CoreValueResult.Success(BotCreationResult("id", "session")))
         runCurrent()
         assertEquals(listOf("id"), opened)
     }

@@ -45,13 +45,15 @@ data class BotRosterSnapshot(
 /** RN features/workspace/BotsTabScreen.tsx:625-676, 822-917. */
 data class BotCreationAvailability(val canCreate: Boolean, val reason: String? = null)
 
+data class BotCreationResult(val id: String, val sessionThreadId: String)
+
 interface GoatBotRosterClient {
     val botRoster: StateFlow<BotRosterSnapshot>
     fun selectBotRosterMachine(id: String?): CoreActionResult
     fun botCreationAvailability(id: String): BotCreationAvailability
     suspend fun retryBotRoster(): CoreActionResult
     suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String,
-        requestId: String = java.util.UUID.randomUUID().toString()): CoreValueResult<BotRosterEntry>
+        requestId: String = java.util.UUID.randomUUID().toString()): CoreValueResult<BotCreationResult>
 }
 
 data class RosterSections(

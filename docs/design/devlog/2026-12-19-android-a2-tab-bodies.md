@@ -220,3 +220,7 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   failed `expected:<one> but was:<null>` for the second consumer; compiling the updated store and
   rerunning the same test passed (1 test). Stores sharing preferences now share one flow and serialize
   writes; Bots observes the flow. NOT RUN: Gradle focused test and full integrated gate on this change.
+- 2026-12-19: cross-machine creation regression failed compilation against the previous seam:
+  `no parameter with name 'onOpenThread'` and `no parameter with name 'sessionThreadId'`.
+  Creation now returns a bot id and session thread id, with the target route gated independently.
+  NOT RUN: Android Gradle test and final integrated gate for this change.

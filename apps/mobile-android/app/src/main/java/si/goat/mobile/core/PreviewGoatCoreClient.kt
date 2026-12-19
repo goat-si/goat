@@ -14,7 +14,7 @@ class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
 ) : GoatCoreClient, FleetHubClient, GoatBotRosterClient {
     private val previewRosters = mutableMapOf<String, BotRosterSnapshot>()
-    private val botCreateRequests = mutableMapOf<String, Pair<List<String>, BotRosterEntry>>()
+    private val botCreateRequests = mutableMapOf<String, Pair<List<String>, BotCreationResult>>()
     private val _botRoster = MutableStateFlow(previewBotRoster())
     override val botRoster: StateFlow<BotRosterSnapshot> = _botRoster.asStateFlow()
     /** Overrides the preview-only roster for deterministic state captures. */
@@ -36,7 +36,7 @@ class PreviewGoatCoreClient(
         return BotCreationAvailability(reason == null, reason)
     }
     override suspend fun retryBotRoster(): CoreActionResult { _botRoster.update { it.copy(phase = BotRosterPhase.READY, error = null, displayOnlyRefresh = false) }; return CoreActionResult.Accepted }
-    override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String): CoreValueResult<BotRosterEntry> {
+    override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String): CoreValueResult<BotCreationResult> {
         synchronized(botCreateRequests) {
             val payload = listOf(environmentId, name, purpose, avatar)
             botCreateRequests[requestId]?.let { (previous, bot) ->
@@ -48,15 +48,16 @@ class PreviewGoatCoreClient(
             val availability = botCreationAvailability(environmentId)
             if (!availability.canCreate) return CoreValueResult.Failure(requireNotNull(availability.reason), true)
             if (name.isBlank()) return CoreValueResult.Failure("The bot needs a name.")
-            val entry = BotRosterEntry("preview-bot-${sequence.incrementAndGet()}", name.trim(), purpose = purpose, avatar = avatar)
+            val entry = BotRosterEntry("preview-bot-${sequence.incrementAndGet()}", name.trim(), purpose = purpose, avatar = avatar, hasSession = true)
             if (_botRoster.value.environmentId == environmentId) _botRoster.update { it.copy(entries = it.entries + entry) }
             else {
                 val host = _workspace.value.hosts.first { it.id == environmentId }
                 val roster = previewRosters[environmentId] ?: previewBotRoster().copy(environmentId = environmentId, computerLabel = host.name)
                 previewRosters[environmentId] = roster.copy(entries = roster.entries + entry)
             }
-            botCreateRequests[requestId] = payload to entry
-            return CoreValueResult.Success(entry)
+            val created = BotCreationResult(entry.id, "preview-session-${entry.id}")
+            botCreateRequests[requestId] = payload to created
+            return CoreValueResult.Success(created)
         }
     }
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
