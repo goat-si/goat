@@ -760,7 +760,7 @@ pub(super) async fn locked_admission<'a>(
             let issue_mutation =
                 matches!(&frame, Command::IssueWrite { input, .. } if input.is_mutation());
             let forge_write = crate::core::command_receipts::is_pr_write(&frame);
-            let mut finish = FinishInFlight {
+            let finish = FinishInFlight {
                 host,
                 key: &key,
                 answered,
@@ -857,92 +857,26 @@ pub(super) async fn locked_admission<'a>(
                 Some(guard) => guard,
                 None => host.inner.command_lock.lock(command_label).await,
             };
-            let (executed, live_rotation) = secret_once.split(executed);
-            if let Err(refused) = &executed
-                && secret_once.is_unrecorded_refusal(&refused.error)
-            {
-                let reply = Err(refused.error.clone());
-                finish.answer(reply.clone());
-                return reply;
-            }
-            let executed = if git_receipt || client_settings_receipt {
-                let reply_ref = match &executed {
-                    Ok(v) => Ok(v),
-                    Err(r) => Err(&r.error),
-                };
-                let key_host = host.clone();
-                let keys = tokio::task::spawn_blocking(move || key_host.keys()).await;
-                let stored = match keys {
-                    Ok(keys) => {
-                        if client_settings_receipt {
-                            crate::core::command_receipts::finish_client_settings(
-                                &keys, &key, &args, reply_ref,
-                            )
-                            .await
-                        } else if pull_receipt {
-                            crate::core::command_receipts::finish_git_pull(
-                                &keys, &key, &args, reply_ref,
-                            )
-                            .await
-                        } else {
-                            crate::core::command_receipts::finish_checkout(
-                                &keys, &key, &args, reply_ref,
-                            )
-                            .await
-                        }
-                    }
-                    Err(_) => Err(()),
-                };
-                if stored.is_err() {
-                    Err(command_error(Reason::UnknownOutcome, if client_settings_receipt {
-                "Client settings may have changed; the outcome could not be recorded. Check settings before using a new request."
-            } else {
-                "The Git operation may have changed the repository; its outcome could not be recorded. Check the repository before using a new request."
-            }).into())
-                } else {
-                    executed.map_err(Refused::cached)
-                }
-            } else if durable && !passing_refusal(&executed) {
-                let reply_ref = match &executed {
-                    Ok(v) => Ok(v),
-                    Err(r) => Err(&r.error),
-                };
-                let recorded = if pr_write {
-                    let key_host = host.clone();
-                    match tokio::task::spawn_blocking(move || key_host.keys()).await {
-                        Ok(keys) => {
-                            crate::core::command_receipts::finish_pr_write(
-                                &keys, &key, &args, reply_ref,
-                            )
-                            .await
-                        }
-                        Err(_) => Err(()),
-                    }
-                } else {
-                    box_record_command_receipt(host, &key, &args, reply_ref, receipt_best_effort)
-                        .await
-                };
-                if recorded.is_err() {
-                    Err(command_error(
-                        Reason::UnknownOutcome,
-                        if pr_write {
-                            crate::core::command_receipts::unknown_write_message(&args)
-                        } else {
-                            "command completed but its receipt could not be stored"
-                        },
-                    )
-                    .into())
-                } else {
-                    executed
-                }
-            } else {
-                executed
-            };
-            let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
-            finish.answer(reply.clone());
-            secret_once
-                .settle(&host.inner.opts.data_dir, reply, live_rotation)
-                .await
+            // The receipt, cache and answer run as their own boxed future: their CommandValue
+            // temporaries (7.7 KB each in a debug build) stay out of this frame, which sits below
+            // every command's own call chain.
+            box_finish_admission(AdmissionFinish {
+                host,
+                key: &key,
+                args,
+                finish,
+                secret_once,
+                git_receipt,
+                client_settings_receipt,
+                pull_receipt,
+                durable,
+                pr_write,
+                receipt_best_effort,
+                pathless_cache,
+                read_only,
+                executed,
+            })
+            .await
         }),
     )
 }
