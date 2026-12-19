@@ -198,3 +198,34 @@ with a forged message from the demo page.
 - NOT DONE: gate integration, inline view, demo and headless renders. The existing media share presenter discards
   its completion result (`apps/mobile-ios/Sources/Features/Thread/ThreadMediaActions.swift`), so it needs a change
   to report share failures before the download gate can satisfy the plan.
+
+## Inline implementation and verification
+
+Implementation through `7129262b8a3` (the documentation commit follows it):
+
+- `apps/mobile-ios/Sources/Features/Thread/McpApp/ThreadMcpAppBridge.swift:31` checks tool information,
+  prompts for non-read-only tools, and routes links, conversation messages, context, and bounded downloads.
+  `ThreadDetailViewModel+McpApp.swift:10` queues without consuming the draft; `ThreadMediaActions.swift:112`
+  reports share completion or failure while preserving its existing caller.
+- `ThreadMcpAppRuntime.swift:33` mints one asset URL per document, creates the host and relay, obtains the
+  producing call and refreshes it when the revision or feed changes. `ThreadMcpAppView.swift:4` mounts the
+  inline frame, caches its clamped height, bounds active WebViews, and provides reload states.
+  `ThreadFeedRetainedItemView.swift:40` requires both the reference and the separate client protocol.
+- `PreviewGoatCoreFixtures+ThreadFeed.swift:53` adds the preview item; `PreviewGoatCoreClient+McpApp.swift:33`
+  serves a bundled HTML preview as a data URL. Its read and update tools change and read preview-only state.
+- `Tests/GoatMobileiOSTests/ThreadMcpAppRenderTests.swift:8` renders three placeholders and four confirmations
+  in both palettes. `ImageRenderer` cannot draw WKWebView; it renders the confirmation detail as plain text for
+  evidence because headless `ScrollView` omitted its content. Live confirmation detail remains scrollable.
+- Deviation: the existing outbox contract has no machine parameter. The new optional
+  `GoatCoreMachineOutboxClient` makes scoped messages fail closed when a client cannot bind the machine; the
+  preview implements it. FFI owners must bind this capability as well as `GoatCoreMcpAppClient` for
+  machine-scoped messages. The existing `CutoverGatedGoatCoreClient` does not conform to either protocol.
+- Red-first: builds failed before implementation on missing `ThreadMediaSharePresenter.shareResult`,
+  `ThreadMcpAppBridge`, `ThreadMcpAppViewState`, preview MCP methods, and `ThreadMcpAppRenderFixtures`.
+  A regression test also failed because numeric tool permissions were accepted and the tool was called; another
+  failed because a URL containing a newline was accepted. Both pass after the fixes.
+- `swift build --build-tests -Xswiftc -warnings-as-errors` exited 0 on the final source.
+  The filtered contract, preview, bridge, document, gate, host, render, view, share, and affected feed suites
+  executed 76 tests with 0 failures. The render test produced 14 PNGs in Light and Dark.
+- NOT RUN: iOS-target build, simulator, actual WKWebView/relay/navigation and share-sheet interaction (explicitly
+  excluded from this lane); a paired live client pass (FFI binding not present); independent C4 review and CI.
