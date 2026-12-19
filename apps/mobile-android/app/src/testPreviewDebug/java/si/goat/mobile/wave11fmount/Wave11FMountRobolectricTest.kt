@@ -3,7 +3,13 @@ package si.goat.mobile.wave11fmount
 import android.content.Intent
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import org.junit.After
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,6 +26,7 @@ import si.goat.mobile.contactsheet.ComposeWindowDriver
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.features.wave11f.Wave11FServices
 import si.goat.mobile.features.wave11f.wave11fServicesFor
+import si.goat.mobile.features.wave11f.preview.PreviewVoiceTranscriber
 
 /**
  * N5-201: every Wave 11F surface is reachable from a thread in the running app (debug demo launch, Preview client):
@@ -110,7 +117,38 @@ class Wave11FMountRobolectricTest {
         ui.settle()
         ui.assertShows("Open Files")
 
+        // Dictation outlives the thread screen (RN App.tsx:474-518 GlobalVoiceInputControl, ThreadComposer.tsx:385-398):
+        // leaving the thread while recording shows the app-root edge pill, and finishing after returning commits the
+        // transcript into the same draft instead of failing as stale.
+        ui.click("Start dictation")
+        ui.assertShows("Finish dictation")
+        controller.get().onBackPressedDispatcher.onBackPressed()
+        ui.settle()
+        ui.assertShows("dictating into M3-B Android 4-screen interactive MVP")
+        ui.click("M3-B Android 4-screen interactive MVP")
+        ui.assertShows("Open Files")
+        ui.click("Finish dictation")
+        ui.settle()
+        assertTrue(
+            "the transcript lands in the thread's draft",
+            editableTexts().any { it.contains(PreviewVoiceTranscriber.DEMO_TRANSCRIPT) },
+        )
+
         controller.pause().stop().destroy()
         removeWindows()
+    }
+
+    private fun composeRoots(view: View): List<ViewRootForTest> = when (view) {
+        is ViewRootForTest -> listOf(view)
+        is android.view.ViewGroup -> (0 until view.childCount).flatMap { composeRoots(view.getChildAt(it)) }
+        else -> emptyList()
+    }
+
+    /** Text in every text field on screen (the driver finds fields by label, and a filled composer has none). */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun editableTexts(): List<String> = ui.rootViews().flatMap(::composeRoots).flatMap { owner ->
+        owner.measureAndLayoutForTest()
+        owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+            .mapNotNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
     }
 }

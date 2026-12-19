@@ -350,7 +350,7 @@ fun ThreadDetailScreen(
         }
 
         Wave11FPreviewChips(wave11f) // Hook for Wave 11F (N5-201): RN floating-working-control.tsx:237-241
-        Wave11FDictationControl(wave11f, state.draftText, viewModel::updateDraftText, viewModel::sendMessage) // Hook for Wave 11F (N5-201)
+        Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, viewModel::sendMessage) // Hook for Wave 11F (N5-201)
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 

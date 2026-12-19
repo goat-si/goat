@@ -493,24 +493,47 @@ fun Wave11FPreviewChips(surfaces: Wave11FThreadSurfaces) {
 @Composable
 fun Wave11FDictationControl(
     surfaces: Wave11FThreadSurfaces,
+    draftStore: si.goat.mobile.ui.features.thread.ThreadDraftStore?,
+    title: String,
+    disabled: Boolean,
     draftText: String,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
 ) {
     val transcriber = surfaces.services.thread?.voiceTranscriber ?: return
-    val ownerKey = "thread:${surfaces.threadId}"
-    val draftBinding = remember(ownerKey) { Wave11FVoiceDraftBinding(ownerKey) }
-    draftBinding.sync(draftText, onDraftChange)
-
-    VoiceInputBar(
-        ownerKey = ownerKey,
-        draft = draftBinding,
-        onSend = onSend,
-        showIdleSend = false,
-        transcriber = transcriber,
-        registry = LocalGlobalVoiceInputRegistry.current,
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-    )
+    val ownerKey = wave11fDictationOwnerKey(surfaces.environmentId, surfaces.threadId)
+    if (draftStore != null) {
+        // The shell's draft store outlives this screen, so the session keeps its draft when the thread is left
+        // and the edge pill finishes it (RN ThreadComposer.tsx:385-398, useVoiceInputController.ts:42-50).
+        val binding = remember(ownerKey, draftStore) { Wave11FStoreVoiceDraftBinding(ownerKey, surfaces.threadId, draftStore) }
+        VoiceInputBar(
+            ownerKey = ownerKey,
+            draft = binding,
+            onSend = onSend,
+            showIdleSend = false,
+            transcriber = transcriber,
+            label = title,
+            disabled = disabled,
+            registry = LocalGlobalVoiceInputRegistry.current,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+    } else {
+        // No store: the draft dies with this screen, so finishing after leaving follows RN's gone-composer rules.
+        val draftBinding = remember(ownerKey) { Wave11FVoiceDraftBinding(ownerKey) }
+        draftBinding.sync(draftText, onDraftChange)
+        VoiceInputBar(
+            ownerKey = ownerKey,
+            draft = draftBinding,
+            onSend = onSend,
+            showIdleSend = false,
+            transcriber = transcriber,
+            label = title,
+            disabled = disabled,
+            unregisterDraftOnDispose = true,
+            registry = LocalGlobalVoiceInputRegistry.current,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+    }
 }
 
 /**

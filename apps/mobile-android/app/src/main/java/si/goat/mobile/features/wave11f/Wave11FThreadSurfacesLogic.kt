@@ -267,3 +267,34 @@ class Wave11FVoiceDraftBinding(
         currentOnDraftChange(text)
     }
 }
+
+/**
+ * [VoiceDraftBinding] over the shell's [si.goat.mobile.ui.features.thread.ThreadDraftStore] (RN composerDraftsAtom,
+ * ThreadComposer.tsx:385-398): the draft and its revision outlive the thread screen, so a dictation finished from the
+ * edge pill after leaving the thread still commits into the same draft, and returning never resets the revision.
+ */
+class Wave11FStoreVoiceDraftBinding(
+    private val ownerKey: String,
+    private val threadId: String,
+    private val store: si.goat.mobile.ui.features.thread.ThreadDraftStore,
+) : VoiceDraftBinding {
+    override fun capture(): VoiceDraftSnapshot {
+        val entry = store.get(threadId)
+        val caret = entry.draftText.length
+        return VoiceDraftSnapshot(
+            ownerKey = ownerKey,
+            text = entry.draftText,
+            selectionStart = caret,
+            selectionEnd = caret,
+            revision = entry.draftRevision,
+        )
+    }
+
+    override fun commit(text: String, caret: Int) {
+        store.mutate(threadId) { it.copy(draftText = text, draftRevision = it.draftRevision + 1L) }
+    }
+}
+
+/** RN composerDraftKey scopes the dictation owner by environment and thread. */
+fun wave11fDictationOwnerKey(environmentId: String, threadId: String): String = "thread:$environmentId:$threadId"
+

@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.workspace
 
+import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
 import si.goat.mobile.features.wave11f.wave11fServicesFor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -204,6 +205,8 @@ fun GoatWorkspaceApp(
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
+    // Hook for Wave 11F (N5-201): app-root dictation owner with the edge pill (RN App.tsx:447-482).
+    GlobalVoiceInputControl {
     GoatNavigationHost(navigator = navigator, modifier = modifier) {
         BoxWithConstraints(
             modifier = Modifier
@@ -313,6 +316,7 @@ fun GoatWorkspaceApp(
             }
         }
     }
+    } // Hook for Wave 11F (N5-201): end GlobalVoiceInputControl
 }
 
 /** RN thread routes name the machine; the native list rows pass only the thread id. */
