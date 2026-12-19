@@ -91,3 +91,34 @@ and changes no code.
 - Live client: bind `GitHostCalls`, `NotesHostCalls`, `MediaHostCalls` (now with `openMediaStream`) and `ComposerAttachHostCalls`.
 - Preview media has no demo video file, so a demo video item stays on "Loading video" or shows "Video unavailable".
 - The "Open PR" label picks MR for GitLab URLs and PR otherwise; RN matches the URL against every source control client.
+
+## Delta after PR #6656 (trunk merge, fix-check, pass 7)
+
+Base `goat2_native_android_trunk` `b4a620eb70` merged (it contains #6616 lane A7 and #6639 12F2). Bundle prerequisite
+`c8f522a733` (the #6656 head).
+
+- Fix-check, Codex `gpt-6.1-terra` xhigh continued: the stream close error could escape the video player (P1), fixed
+  in `4c0b7b52c7` with failing-first tests; repeat VERDICT: ship. Open P2s, fixed forward: the video copy does not stop
+  early on cancel; host videos download whole (96 MiB cap) before play.
+- Trunk merge: A7's `PullRequestCoreCalls` and A8's `GitHostCalls` both declared `linkThreadPullRequest`. One RN call,
+  one host call: the Git overview links, unlinks and watches through A7's calls by URL and reloads the git status
+  (`6e46ccf1cc`). A8's routes moved into `registerGitNotesMediaDestinations`; the coordinator approved adding that
+  lane to `WorkspaceDestinationsUniqueRegistrationTest` (`110f393b83`).
+- Pass 7 rows in this delta, one commit each: N8-301 P0 (`1c94d55561`: linked PR row, Open PR and the git toast
+  open the PullRequest route, else the browser), N8-303 (`7679106f85`), N8-302 (`12c0a82c5e`), N8-506
+  (`e8c366eb5d`), N8-304 and N8-505 environment half (`23b8536dd7`), N8-305 (`2f3fe5934b`), N8-308 first half
+  (`05a8c6737e`). Confirmed by the merge: N8-501, N8-502, N8-505 first half.
+- Follow-up: N8-306 (GitConfirm fitToContents needs lane A1's route table and its pinned test), N8-307 (localized
+  copy), N8-304 rest (hide Git without a local workspace, header placement, with A3), N8-308 rest (question card
+  pickers, with A3).
+
+Observed at `7b5f762981`, one fresh run of `:app:testDebugUnitTest :app:assemblePreviewDebug` (`BUILD SUCCESSFUL`):
+
+| Task | Classes | Tests | Failed | Skipped |
+|---|---|---|---|---|
+| `testDevDebugUnitTest` | 163 | 1056 | 0 | 6 |
+| `testProductionDebugUnitTest` | 163 | 1056 | 0 | 6 |
+| `testPreviewDebugUnitTest` | 163 | 1056 | 0 | 6 |
+| `contactSheetPreviewDebug` | 21 | 21 | 0 | 0 |
+
+`check-discipline` 0 findings. NOT RUN: emulator or device; live host calls.
