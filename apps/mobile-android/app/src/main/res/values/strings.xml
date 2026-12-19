@@ -332,6 +332,18 @@
     <string name="notifications_bypass_quiet_hours">Needs you bypasses quiet hours</string>
     <string name="notifications_delivery_quiet_hours">Delivery &amp; quiet hours</string>
     <string name="notifications_empty">No notifications</string>
+    <string name="notifications_lock_screen_hide_title">Hide message content on lock screen</string>
+    <string name="notifications_lock_screen_hide_detail">Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews.</string>
+    <string name="notifications_agent_alerts_title">Alerts from agents</string>
+    <string name="notifications_agent_scope_all">All agents</string>
+    <string name="notifications_agent_scope_all_detail">Your threads, your bots and agents others share with you.</string>
+    <string name="notifications_agent_scope_owned">Only my agents</string>
+    <string name="notifications_agent_scope_owned_detail">Only your own threads and your own bots.</string>
+    <string name="notifications_agent_scope_update_host">Update this computer to choose which agents alert you.</string>
+    <string name="notifications_generic_bot_reply">New bot reply</string>
+    <string name="notifications_generic_needs_attention">Needs your attention</string>
+    <string name="notifications_generic_turn_finished">Turn finished</string>
+    <string name="notifications_generic_turn_failed">Turn failed</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">Diagnostics</string>

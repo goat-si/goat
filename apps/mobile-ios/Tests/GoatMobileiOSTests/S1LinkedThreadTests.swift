@@ -26,6 +26,18 @@ final class S1LinkedThreadTests: XCTestCase {
         XCTAssertEqual(navigator.path, [.thread(.existing(main))], "Back to the main thread, not a third card")
     }
 
+    /// P15B-01: the feed's goat-thread links and child-agent rows open threads by the same rule
+    /// (`ThreadFeedNavigation.openThread`, RN `useOpenLinkedThread.ts:20-34`): from child B, a link back to A pops.
+    func testAFeedLinkToTheThreadBelowGoesBack() throws {
+        let navigator = navigator()
+        navigator.path = [.thread(.existing(main)), .thread(.existing(side))]
+        let open = try XCTUnwrap(ThreadFeedNavigation.openThread(caller: nil, navigator: navigator, environmentID: "mac-studio"))
+        open("thr-main")
+        XCTAssertEqual(navigator.path, [.thread(.existing(main))], "the stack is [A], not [A, B, A]")
+        open("thr-side")
+        XCTAssertEqual(navigator.path, [.thread(.existing(main)), .thread(.existing(side))], "a thread not below is pushed")
+    }
+
     func testALinkToTheOpenThreadStays() {
         let navigator = navigator()
         navigator.path = [.thread(.existing(main))]

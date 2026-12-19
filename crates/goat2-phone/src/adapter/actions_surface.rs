@@ -263,7 +263,7 @@ impl Goat2PhoneAdapter {
             url: validated.normalized,
             target_bundle_id,
         };
-        match self
+        let receipt = match self
             .sidecar
             .act_with_foreground_bound(target, &cmd, Some(&fg_bundle), Some(peer_id))
             .await
@@ -280,7 +280,9 @@ impl Goat2PhoneAdapter {
                 }
                 sidecar_error_receipt(method, &err, true)
             }
-        }
+        };
+        self.latch_sidecar_pause_receipt(device_id, &receipt);
+        receipt
     }
 
     /// Executes sidecar `phone.clipboard` fail-closed with capability scoping, live unlocked /
@@ -360,7 +362,7 @@ impl Goat2PhoneAdapter {
             text,
             scope: Some(effective),
         };
-        match self
+        let receipt = match self
             .sidecar
             .act_with_foreground_bound(target, &cmd, Some(&fg_bundle), Some(peer_id))
             .await
@@ -383,6 +385,7 @@ impl Goat2PhoneAdapter {
                             "action": "write",
                         })
                     };
+                    self.latch_sidecar_pause_receipt(device_id, &r);
                     return r;
                 }
                 // Post-read TOCTOU fence: re-verify curtain epoch and live unlocked/non-sensitive
@@ -409,7 +412,7 @@ impl Goat2PhoneAdapter {
                         self.mark_adapter_tainted(device_id);
                     }
                     // Never forward raw sidecar error text on clipboard write (could echo payload).
-                    return CommandReceipt {
+                    let r = CommandReceipt {
                         verdict: if uncertain {
                             CommandVerdict::Unverifiable
                         } else {
@@ -428,10 +431,14 @@ impl Goat2PhoneAdapter {
                             "action": "write",
                         }),
                     };
+                    self.latch_sidecar_pause_receipt(device_id, &r);
+                    return r;
                 }
                 sidecar_error_receipt(method, &err, false)
             }
-        }
+        };
+        self.latch_sidecar_pause_receipt(device_id, &receipt);
+        receipt
     }
 }
 

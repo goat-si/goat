@@ -134,6 +134,12 @@ pub struct Goat2PhoneAdapter {
     known_sidecar_devices: StdMutex<BTreeSet<String>>,
     /// Sidecar device IDs currently stopped via `emergency_stop_device` or `emergency_stop_all`.
     sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
+    /// Sidecar device IDs observed or explicitly placed in `paused` state (lowercase normalized)
+    /// so `is_device_stopped` and host UI overlays never disagree with the sidecar control lock.
+    sidecar_paused_devices: StdMutex<BTreeSet<String>>,
+    /// Optional host listener invoked when a device's pause/stop visibility changes so SSE
+    /// subscribers (such as `DeviceWorkspace`) refresh immediately without polling.
+    pause_state_listener: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Open `wait_auth` handoffs for sidecar devices (in-process devices keep theirs in the engine).
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
     /// Cached probe of capabilities bound to the live sidecar daemon instance identity.
@@ -206,12 +212,63 @@ impl Goat2PhoneAdapter {
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_paused_devices: StdMutex::new(BTreeSet::new()),
+            pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
             idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
             sensitive_denylist,
+        }
+    }
+
+    /// Registers a listener invoked whenever engine or sidecar pause/stop visibility transitions.
+    pub fn set_pause_state_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .pause_state_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(listener);
+    }
+
+    pub(super) fn notify_pause_state_changed(&self) {
+        let listener = self
+            .pause_state_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = listener {
+            cb();
+        }
+    }
+
+    /// Monotonically latches a sidecar-observed pause onto `sidecar_paused_devices` so UI overlays
+    /// and `describe()` agree with the sidecar lock. Read-only observations must NEVER clear an
+    /// active pause; only explicit resume paths (`resume`, `clear_device_stopped_state`,
+    /// `resume_all`) may clear pause state.
+    pub(crate) fn latch_sidecar_paused(&self, device_id: &str) {
+        let key = device_id.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let was_stopped = self.is_device_stopped(device_id);
+        self.sidecar_paused_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+        if !was_stopped && self.is_device_stopped(device_id) {
+            self.notify_pause_state_changed();
+        }
+    }
+
+    pub(super) fn latch_sidecar_pause_receipt(&self, device_id: &str, receipt: &CommandReceipt) {
+        if receipt.verdict == CommandVerdict::Refused
+            && matches!(
+                receipt.error_code.as_deref(),
+                Some("control_paused" | "device_paused" | "emergency_stopped")
+            )
+        {
+            self.latch_sidecar_paused(device_id);
         }
     }
 
@@ -297,6 +354,8 @@ impl Goat2PhoneAdapter {
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_paused_devices: StdMutex::new(BTreeSet::new()),
+            pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
@@ -500,6 +559,37 @@ impl Goat2PhoneAdapter {
             }
         };
         if use_sidecar && let Ok(mut val) = self.sidecar.describe(device_id).await {
+            if let Some(locks) = val.get("locks") {
+                match locks {
+                    Value::Array(items) => {
+                        for item in items {
+                            if item.get("paused").and_then(Value::as_bool) == Some(true)
+                                && let Some(id) = item.get("deviceId").and_then(Value::as_str)
+                            {
+                                self.latch_sidecar_paused(id);
+                            }
+                        }
+                    }
+                    Value::Object(map) => {
+                        for (key, entry) in map {
+                            if entry.get("paused").and_then(Value::as_bool) == Some(true) {
+                                let id = entry
+                                    .get("deviceId")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(key.as_str());
+                                self.latch_sidecar_paused(id);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(lock) = val.get("lock")
+                && lock.get("paused").and_then(Value::as_bool) == Some(true)
+                && let Some(id) = lock.get("deviceId").and_then(Value::as_str).or(device_id)
+            {
+                self.latch_sidecar_paused(id);
+            }
             let cached = self
                 .last_observed
                 .lock()

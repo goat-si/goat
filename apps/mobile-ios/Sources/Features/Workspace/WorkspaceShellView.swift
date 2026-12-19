@@ -48,9 +48,13 @@ public struct WorkspaceShellView: View {
             .onAppear {
                 viewModel.navigator.usesColumns = layout.usesColumns
                 viewModel.inspectorViewportWidth = windowWidth(proxy)
+                viewModel.inspectorHorizontalSafeArea = proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
             }
             .onChange(of: layout) { _, next in viewModel.navigator.usesColumns = next.usesColumns }
             .onChange(of: windowWidth(proxy)) { _, width in viewModel.inspectorViewportWidth = width }
+            .onChange(of: proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing) { _, inset in
+                viewModel.inspectorHorizontalSafeArea = inset
+            }
         }
         .goatPresentations(viewModel.navigator)
         .environment(viewModel.navigator)

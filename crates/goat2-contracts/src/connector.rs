@@ -22,8 +22,14 @@ pub const CONNECTOR_INSTRUCTIONS_MAX_CHARS: usize = 4096;
 pub const CONNECTOR_ALLOWED_TOOLS_MAX: usize = 256;
 /// Maximum accounts listed in one bot connector grant.
 pub const CONNECTOR_ALLOWED_ACCOUNTS_MAX: usize = 64;
-/// Registered mobile app URL schemes accepted for connector OAuth return links.
-pub const CONNECTOR_MOBILE_SCHEMES: [&str; 3] = ["goat2", "goat2-dev", "goat2-preview"];
+/// Registered mobile app URL schemes accepted for OAuth return links (connector and account sign-in).
+pub const CONNECTOR_MOBILE_SCHEMES: [&str; 5] = [
+    "goat2",
+    "goat2-dev",
+    "goat2-preview",
+    "goat2-native",
+    "goat2-native-dev",
+];
 /// Path segment used for mobile connector OAuth deep-link returns (never carries raw tokens/codes).
 pub const CONNECTOR_MOBILE_CALLBACK_HOST_PATH: &str = "oauth/connector-callback";
 /// HTTP path for local-UI and owner-phone connector snapshot.
@@ -740,5 +746,102 @@ impl ApprovalDecisionScope {
     /// `true` for [ApprovalDecisionScope::Once] (the wire default, left out when serialized).
     pub const fn is_once(&self) -> bool {
         matches!(self, Self::Once)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CONNECTOR_MOBILE_SCHEMES, is_valid_mobile_oauth_scheme};
+    use crate::mcp_oauth::{McpOAuthErrorCode, McpOAuthLoginRequest};
+
+    #[test]
+    fn connector_mobile_schemes_allow_native_and_reject_lookalikes() {
+        assert_eq!(
+            CONNECTOR_MOBILE_SCHEMES.as_slice(),
+            &[
+                "goat2",
+                "goat2-dev",
+                "goat2-preview",
+                "goat2-native",
+                "goat2-native-dev",
+            ]
+        );
+
+        for allowed in [
+            "goat2",
+            "goat2-dev",
+            "goat2-preview",
+            "goat2-native",
+            "goat2-native-dev",
+        ] {
+            assert!(
+                is_valid_mobile_oauth_scheme(allowed),
+                "expected scheme {allowed:?} to be allowed"
+            );
+        }
+
+        // Case-sensitive exact matching; legacy `goat` and look-alikes must be refused.
+        for rejected in [
+            "",
+            "goat",
+            "goat2-native-evil",
+            "goat2-nativedev",
+            "goat2-native.dev",
+            "goat2-native-dev-extra",
+            "GOAT2-NATIVE",
+            "GOAT2-NATIVE-DEV",
+            "GOAT2",
+            "goat2-native://oauth/callback",
+            "goat2-native:8080",
+            " goat2-native",
+            "goat2-native ",
+        ] {
+            assert!(
+                !is_valid_mobile_oauth_scheme(rejected),
+                "expected scheme {rejected:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_oauth_login_request_validates_native_mobile_schemes() {
+        let make_req = |scheme: &str| McpOAuthLoginRequest {
+            server: "github".to_owned(),
+            account_id: None,
+            account_label: None,
+            client_id: None,
+            scopes: None,
+            return_to_mobile_app: true,
+            mobile_scheme: Some(scheme.to_owned()),
+        };
+
+        for allowed in [
+            "goat2",
+            "goat2-dev",
+            "goat2-preview",
+            "goat2-native",
+            "goat2-native-dev",
+        ] {
+            assert_eq!(
+                make_req(allowed).validate(),
+                Ok(()),
+                "expected McpOAuthLoginRequest to accept mobile_scheme={allowed:?}"
+            );
+        }
+
+        for rejected in [
+            "goat",
+            "goat2-native-evil",
+            "goat2-nativedev",
+            "goat2-native.dev",
+            "GOAT2-NATIVE",
+            "GOAT2-NATIVE-DEV",
+        ] {
+            assert_eq!(
+                make_req(rejected).validate(),
+                Err(McpOAuthErrorCode::InvalidRequest),
+                "expected McpOAuthLoginRequest to reject mobile_scheme={rejected:?}"
+            );
+        }
     }
 }

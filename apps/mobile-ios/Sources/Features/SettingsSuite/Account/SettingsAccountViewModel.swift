@@ -86,6 +86,8 @@ public final class SettingsAccountViewModel {
     @ObservationIgnored private let copier: any SettingsTextCopying
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     @ObservationIgnored private let now: @MainActor () -> Date
+    /// Whether a route's page exists; a row whose page cannot open is not drawn (Delete account).
+    @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
 
     private var status: SettingsAccountStatus?
     private var deletedNotice: SettingsAccountDeletedNotice?
@@ -109,8 +111,10 @@ public final class SettingsAccountViewModel {
         service: (any SettingsAccountServing)?,
         copier: any SettingsTextCopying,
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void,
-        now: @escaping @MainActor () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() },
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true }
     ) {
+        self.canOpen = canOpen
         self.machine = machine
         self.service = service
         self.copier = copier
@@ -154,7 +158,7 @@ public final class SettingsAccountViewModel {
         return status.authenticated || status.meshBound
     }
     public var showsUnbind: Bool { showsDanger && status?.meshBound == true }
-    public var showsDelete: Bool { showsDanger && !afterDeletionUnbindOnly }
+    public var showsDelete: Bool { showsDanger && !afterDeletionUnbindOnly && canOpen(.settingsAccountDelete) }
     public var unbindLabel: String {
         if busy == .unbind { return "Unbinding mesh…" }
         return afterDeletionUnbindOnly ? "Finish unbinding mesh" : "Unbind mesh from account"
