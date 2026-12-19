@@ -1,5 +1,7 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import java.util.Locale
+
 /**
  * Block structure of assistant and artifact Markdown, the subset RN's native renderer draws
  * (`SelectableMarkdownText` / `EnrichedMarkdownText.tsx` / `AssistantMarkdownBlocks.tsx`):
@@ -38,7 +40,7 @@ sealed interface RichBlock {
         override val sourceOffset: Int,
     ) : RichBlock {
         /** The first word of the info string, lower case (CommonMark language). */
-        val language: String get() = info.trim().substringBefore(' ').substringBefore('\t').lowercase()
+        val language: String get() = info.trim().substringBefore(' ').substringBefore('\t').lowercase(Locale.ROOT)
 
         /** The info string after the language (live-html and chart-json meta). */
         val meta: String get() = info.trim().let { t -> t.indexOfFirst { it == ' ' || it == '\t' }.let { if (it < 0) "" else t.substring(it + 1).trim() } }

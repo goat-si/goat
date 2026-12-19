@@ -1,38 +1,65 @@
 package si.goat.mobile.features.richcontent.genui
 
-import java.util.Locale
 import si.goat.mobile.features.richcontent.livehtml.utf8ByteCountUpTo
 
 /**
- * Strict, pure-Kotlin RFC 8259 JSON reader for the GenUI v1 trust boundary.
- *
- * Deliberate security invariants (never repairs or silently drops):
- * - UTF-8 payload byte cap ([MAX_CARD_BYTES] = 65,536) checked before parsing.
- * - Rejects raw NUL bytes (`\u0000`) and decoded NUL characters (`invalid_control_char`).
- * - Rejects duplicate object keys anywhere in the document (`duplicate_key`).
- *   (Deliberate choice: RN `JSON.parse` silently keeps the last key; Rust `serde` rejects
- *   duplicate struct fields. At the trust boundary we reject all duplicate object keys.)
- * - Rejects forbidden prototype-pollution keys (`__proto__`, `constructor`, `prototype`,
- *   `tostring`, `valueof`, `hasownproperty`, case-insensitive via `Locale.ROOT`) on every
- *   JSON object at root or nested depth (`forbidden_key`).
- * - Rejects container nesting deeper than [maxDepth] (default [MAX_JSON_DEPTH] = 64)
- *   (`max_depth_exceeded`).
- * - Rejects trailing non-whitespace content, malformed numbers, unescaped control chars,
- *   bad escapes, and lone UTF-16 surrogates (`invalid_json`), and non-finite numbers (`invalid_number`).
+ * Pure-Kotlin RFC 8259 JSON reader for the GenUI v1 trust boundary, aligned with Rust `serde_json`
+ * deserialization into `crates/goat2-contracts/src/genui/mod.rs`:
+ * - UTF-8 payload byte cap ([MAX_CARD_BYTES] = 65,536) checked upfront before parsing.
+ * - Rejects leading BOM (`\uFEFF`) and any non-JSON whitespace before/after the JSON value
+ *   (only RFC 8259 whitespace ` `, `\t`, `\r`, `\n` is skipped, matching `serde_json::from_str`).
+ * - Raw NUL (`\u0000`) and all unescaped control characters `< 0x20` fail with `invalid_json`;
+ *   escaped `\u0000` is legal JSON and validated by field-specific rules (`validate.rs`).
+ * - Unknown fields are ignored completely: the reader does not globally reject forbidden keys,
+ *   duplicate keys, escaped `\u0000`, lone UTF-16 surrogates, or out-of-range numbers (`1e999`).
+ *   Instead:
+ *   - [GenUiJsonValue.Obj] keeps the last value per key and records `duplicateKeys` and
+ *     `keysWithLoneSurrogate` so reading a duplicated struct field fails (`duplicate_key`),
+ *     while `BTreeMap` maps (`initialState`, `intents`) keep the last entry.
+ *   - [GenUiJsonValue.Str] records `hasLoneSurrogate` so any read string or map key with a lone
+ *     surrogate fails (`invalid_json`).
+ *   - [GenUiJsonValue.Num] keeps out-of-range numbers lexically (`value = null`) so reading one
+ *     in a numeric field fails (`invalid_number`).
+ * - Non-recursive iterative parser bounded to [MAX_JSON_DEPTH] = 128 (`serde_json`'s recursion
+ *   limit) so deep inputs can never overflow the JVM stack (`max_depth_exceeded`).
  */
 internal sealed interface GenUiJsonValue {
     data object Null : GenUiJsonValue
     data class Bool(val value: Boolean) : GenUiJsonValue
 
     /**
-     * Parsed JSON number. [exactInt] is populated only when the raw JSON token had pure
-     * integer syntax (no `.` and no `e`/`E`) and fit in a signed 64-bit `Long`, allowing
-     * strict Rust-serde parity on integer schema fields (`version`, `columns`, `level`, `line`).
+     * Lexically valid RFC 8259 JSON number.
+     * - [value] is `null` when the token overflows finite IEEE-754 `Double` (e.g. `1e999`).
+     * - [exactInt] is populated only when the raw token had pure integer syntax (no `.` and no
+     *   `e`/`E`) and fit in a signed 64-bit `Long`, matching Rust `serde` integer deserialization
+     *   for `u32`/`u8` fields (`version`, `columns`, `level`, `line`).
      */
-    data class Num(val value: Double, val exactInt: Long?) : GenUiJsonValue
-    data class Str(val value: String) : GenUiJsonValue
+    data class Num(
+        val rawToken: String,
+        val value: Double?,
+        val exactInt: Long?,
+    ) : GenUiJsonValue
+
+    data class Str(
+        val value: String,
+        val hasLoneSurrogate: Boolean = false,
+    ) : GenUiJsonValue
+
     data class Arr(val items: List<GenUiJsonValue>) : GenUiJsonValue
-    data class Obj(val entries: Map<String, GenUiJsonValue>) : GenUiJsonValue
+
+    data class Obj(
+        val entries: Map<String, GenUiJsonValue>,
+        val duplicateKeys: Set<String> = emptySet(),
+        val keysWithLoneSurrogate: Set<String> = emptySet(),
+    ) : GenUiJsonValue {
+        /** Reads a known struct field, rejecting duplicate keys the way serde rejects duplicate struct fields. */
+        fun field(name: String): GenUiJsonValue? {
+            if (name in duplicateKeys) {
+                failValidation("duplicate_key", "duplicate JSON object key: $name")
+            }
+            return entries[name]
+        }
+    }
 }
 
 internal fun parseStrictGenUiJson(
@@ -43,15 +70,12 @@ internal fun parseStrictGenUiJson(
     if (utf8ByteCountUpTo(raw, maxBytes) > maxBytes) {
         throw GenUiValidationException("payload_too_large", "card exceeds $maxBytes UTF-8 bytes")
     }
-    if (raw.indexOf('\u0000') >= 0) {
-        throw GenUiValidationException("invalid_control_char", "JSON payload contains NUL byte")
-    }
     val reader = StrictJsonCursor(raw, maxDepth)
     reader.skipWhitespace()
     if (reader.isEof()) {
         throw GenUiValidationException("empty", "empty card payload", syntaxIncompleteEligible = true)
     }
-    val value = reader.readValue(depth = 0)
+    val value = reader.readValue()
     reader.skipWhitespace()
     if (!reader.isEof()) {
         throw GenUiValidationException(
@@ -67,6 +91,16 @@ private class StrictJsonCursor(
     private val input: String,
     private val maxDepth: Int,
 ) {
+    private sealed interface Frame {
+        class Arr(val items: ArrayList<GenUiJsonValue> = ArrayList()) : Frame
+        class Obj(
+            val map: LinkedHashMap<String, GenUiJsonValue> = LinkedHashMap(),
+            val duplicates: LinkedHashSet<String> = LinkedHashSet(),
+            val surrogateKeys: LinkedHashSet<String> = LinkedHashSet(),
+            var pendingKey: String? = null,
+        ) : Frame
+    }
+
     var pos: Int = 0
     private val len: Int = input.length
 
@@ -81,104 +115,134 @@ private class StrictJsonCursor(
         }
     }
 
-    fun readValue(depth: Int): GenUiJsonValue {
-        skipWhitespace()
-        if (pos >= len) {
-            syntaxError("unexpected end of JSON input")
-        }
-        return when (input[pos]) {
-            '{' -> readObject(depth + 1)
-            '[' -> readArray(depth + 1)
-            '"' -> GenUiJsonValue.Str(readString())
-            't' -> readLiteral("true", GenUiJsonValue.Bool(true))
-            'f' -> readLiteral("false", GenUiJsonValue.Bool(false))
-            'n' -> readLiteral("null", GenUiJsonValue.Null)
-            '-', in '0'..'9' -> readNumber()
-            else -> syntaxError("unexpected token '${input[pos]}' at offset $pos")
-        }
-    }
-
-    private fun readObject(nextDepth: Int): GenUiJsonValue.Obj {
-        if (nextDepth > maxDepth) {
-            throw GenUiValidationException("max_depth_exceeded", "JSON nesting depth exceeds $maxDepth")
-        }
-        pos += 1 // consume '{'
-        skipWhitespace()
-        val map = LinkedHashMap<String, GenUiJsonValue>()
-        if (pos < len && input[pos] == '}') {
-            pos += 1
-            return GenUiJsonValue.Obj(map)
-        }
+    fun readValue(): GenUiJsonValue {
+        val stack = ArrayList<Frame>()
         while (true) {
             skipWhitespace()
-            if (pos >= len || input[pos] != '"') {
-                syntaxError("expected object key string at offset $pos")
-            }
-            val key = readString()
-            if (FORBIDDEN_KEYS.contains(key.lowercase(Locale.ROOT))) {
-                throw GenUiValidationException("forbidden_key", "object uses a forbidden key: $key")
-            }
-            if (map.containsKey(key)) {
-                throw GenUiValidationException("duplicate_key", "duplicate JSON object key: $key")
-            }
-            skipWhitespace()
-            if (pos >= len || input[pos] != ':') {
-                syntaxError("expected ':' after object key at offset $pos")
-            }
-            pos += 1 // consume ':'
-            val value = readValue(nextDepth)
-            map[key] = value
-            skipWhitespace()
             if (pos >= len) {
-                syntaxError("unterminated JSON object")
+                syntaxError("unexpected end of JSON input")
             }
-            when (input[pos]) {
-                ',' -> pos += 1
-                '}' -> {
-                    pos += 1
-                    return GenUiJsonValue.Obj(map)
+            val value: GenUiJsonValue = when (input[pos]) {
+                '{' -> {
+                    if (stack.size >= maxDepth) {
+                        throw GenUiValidationException("max_depth_exceeded", "JSON nesting depth exceeds $maxDepth")
+                    }
+                    pos += 1 // consume '{'
+                    skipWhitespace()
+                    if (pos < len && input[pos] == '}') {
+                        pos += 1
+                        GenUiJsonValue.Obj(emptyMap())
+                    } else {
+                        val frame = Frame.Obj()
+                        readNextObjectKey(frame)
+                        stack.add(frame)
+                        continue
+                    }
                 }
-                else -> syntaxError("expected ',' or '}' at offset $pos")
+                '[' -> {
+                    if (stack.size >= maxDepth) {
+                        throw GenUiValidationException("max_depth_exceeded", "JSON nesting depth exceeds $maxDepth")
+                    }
+                    pos += 1 // consume '['
+                    skipWhitespace()
+                    if (pos < len && input[pos] == ']') {
+                        pos += 1
+                        GenUiJsonValue.Arr(emptyList())
+                    } else {
+                        stack.add(Frame.Arr())
+                        continue
+                    }
+                }
+                '"' -> readString()
+                't' -> readLiteral("true", GenUiJsonValue.Bool(true))
+                'f' -> readLiteral("false", GenUiJsonValue.Bool(false))
+                'n' -> readLiteral("null", GenUiJsonValue.Null)
+                '-', in '0'..'9' -> readNumber()
+                else -> syntaxError("unexpected token '${input[pos]}' at offset $pos")
+            }
+
+            var completed = value
+            while (true) {
+                if (stack.isEmpty()) {
+                    return completed
+                }
+                when (val top = stack[stack.lastIndex]) {
+                    is Frame.Arr -> {
+                        top.items.add(completed)
+                        skipWhitespace()
+                        if (pos >= len) syntaxError("unterminated JSON array")
+                        when (input[pos]) {
+                            ',' -> {
+                                pos += 1
+                                break
+                            }
+                            ']' -> {
+                                pos += 1
+                                stack.removeAt(stack.lastIndex)
+                                completed = GenUiJsonValue.Arr(top.items)
+                            }
+                            else -> syntaxError("expected ',' or ']' at offset $pos")
+                        }
+                    }
+                    is Frame.Obj -> {
+                        val key = top.pendingKey!!
+                        top.pendingKey = null
+                        top.map[key] = completed
+                        skipWhitespace()
+                        if (pos >= len) syntaxError("unterminated JSON object")
+                        when (input[pos]) {
+                            ',' -> {
+                                pos += 1
+                                readNextObjectKey(top)
+                                break
+                            }
+                            '}' -> {
+                                pos += 1
+                                stack.removeAt(stack.lastIndex)
+                                completed = GenUiJsonValue.Obj(
+                                    entries = top.map,
+                                    duplicateKeys = if (top.duplicates.isEmpty()) emptySet() else top.duplicates,
+                                    keysWithLoneSurrogate = if (top.surrogateKeys.isEmpty()) emptySet() else top.surrogateKeys,
+                                )
+                            }
+                            else -> syntaxError("expected ',' or '}' at offset $pos")
+                        }
+                    }
+                }
             }
         }
     }
 
-    private fun readArray(nextDepth: Int): GenUiJsonValue.Arr {
-        if (nextDepth > maxDepth) {
-            throw GenUiValidationException("max_depth_exceeded", "JSON nesting depth exceeds $maxDepth")
-        }
-        pos += 1 // consume '['
+    private fun readNextObjectKey(frame: Frame.Obj) {
         skipWhitespace()
-        val list = ArrayList<GenUiJsonValue>()
-        if (pos < len && input[pos] == ']') {
-            pos += 1
-            return GenUiJsonValue.Arr(list)
+        if (pos >= len || input[pos] != '"') {
+            syntaxError("expected object key string at offset $pos")
         }
-        while (true) {
-            list.add(readValue(nextDepth))
-            skipWhitespace()
-            if (pos >= len) {
-                syntaxError("unterminated JSON array")
-            }
-            when (input[pos]) {
-                ',' -> pos += 1
-                ']' -> {
-                    pos += 1
-                    return GenUiJsonValue.Arr(list)
-                }
-                else -> syntaxError("expected ',' or ']' at offset $pos")
-            }
+        val keyStr = readString()
+        val key = keyStr.value
+        if (frame.map.containsKey(key)) {
+            frame.duplicates.add(key)
         }
+        if (keyStr.hasLoneSurrogate) {
+            frame.surrogateKeys.add(key)
+        }
+        skipWhitespace()
+        if (pos >= len || input[pos] != ':') {
+            syntaxError("expected ':' after object key at offset $pos")
+        }
+        pos += 1 // consume ':'
+        frame.pendingKey = key
     }
 
-    private fun readString(): String {
+    private fun readString(): GenUiJsonValue.Str {
         pos += 1 // consume '"'
         val sb = StringBuilder()
+        var hasLoneSurrogate = false
         while (pos < len) {
             val ch = input[pos]
             if (ch == '"') {
                 pos += 1
-                return sb.toString()
+                return GenUiJsonValue.Str(sb.toString(), hasLoneSurrogate)
             }
             if (ch == '\\') {
                 pos += 1
@@ -195,22 +259,26 @@ private class StrictJsonCursor(
                     'u' -> {
                         pos += 1
                         val codeUnit = readHex4()
-                        if (codeUnit == 0) {
-                            throw GenUiValidationException("invalid_control_char", "JSON string contains NUL escape")
-                        }
                         if (codeUnit in 0xD800..0xDBFF) {
-                            if (pos + 6 > len || input[pos] != '\\' || input[pos + 1] != 'u') {
-                                syntaxError("unpaired high surrogate in JSON string")
+                            if (pos + 2 <= len && input[pos] == '\\' && input[pos + 1] == 'u') {
+                                val savedPos = pos
+                                pos += 2
+                                val low = readHex4()
+                                if (low in 0xDC00..0xDFFF) {
+                                    sb.append(codeUnit.toChar())
+                                    sb.append(low.toChar())
+                                } else {
+                                    pos = savedPos
+                                    hasLoneSurrogate = true
+                                    sb.append(codeUnit.toChar())
+                                }
+                            } else {
+                                hasLoneSurrogate = true
+                                sb.append(codeUnit.toChar())
                             }
-                            pos += 2
-                            val low = readHex4()
-                            if (low !in 0xDC00..0xDFFF) {
-                                syntaxError("invalid low surrogate in JSON string")
-                            }
-                            sb.append(codeUnit.toChar())
-                            sb.append(low.toChar())
                         } else if (codeUnit in 0xDC00..0xDFFF) {
-                            syntaxError("unpaired low surrogate in JSON string")
+                            hasLoneSurrogate = true
+                            sb.append(codeUnit.toChar())
                         } else {
                             sb.append(codeUnit.toChar())
                         }
@@ -219,21 +287,23 @@ private class StrictJsonCursor(
                 }
             } else {
                 val code = ch.code
-                if (code == 0) {
-                    throw GenUiValidationException("invalid_control_char", "JSON string contains NUL byte")
-                }
                 if (code < 0x20) {
                     syntaxError("unescaped control character U+${code.toString(16)} at offset $pos")
                 }
                 if (ch.isHighSurrogate()) {
-                    if (pos + 1 >= len || !input[pos + 1].isLowSurrogate()) {
-                        syntaxError("unpaired high surrogate at offset $pos")
+                    if (pos + 1 < len && input[pos + 1].isLowSurrogate()) {
+                        sb.append(ch)
+                        sb.append(input[pos + 1])
+                        pos += 2
+                    } else {
+                        hasLoneSurrogate = true
+                        sb.append(ch)
+                        pos += 1
                     }
-                    sb.append(ch)
-                    sb.append(input[pos + 1])
-                    pos += 2
                 } else if (ch.isLowSurrogate()) {
-                    syntaxError("unpaired low surrogate at offset $pos")
+                    hasLoneSurrogate = true
+                    sb.append(ch)
+                    pos += 1
                 } else {
                     sb.append(ch)
                     pos += 1
@@ -303,13 +373,9 @@ private class StrictJsonCursor(
             while (pos < len && input[pos] in '0'..'9') pos += 1
         }
         val token = input.substring(start, pos)
-        val parsed = token.toDoubleOrNull()
-            ?: throw GenUiValidationException("invalid_number", "unparseable number: $token")
-        if (!parsed.isFinite()) {
-            throw GenUiValidationException("invalid_number", "number out of finite range: $token")
-        }
+        val parsed = token.toDoubleOrNull()?.takeIf { it.isFinite() }
         val exactInt = if (!isFloatSyntax) token.toLongOrNull() else null
-        return GenUiJsonValue.Num(value = parsed, exactInt = exactInt)
+        return GenUiJsonValue.Num(rawToken = token, value = parsed, exactInt = exactInt)
     }
 
     private fun syntaxError(message: String): Nothing {
