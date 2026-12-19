@@ -6,6 +6,28 @@ import XCTest
 /// (RN guards the current host, `McpAppWebView.tsx:533-540`).
 @MainActor
 final class ThreadMcpAppRuntimeTests: XCTestCase {
+    private final class Presenter: ThreadMcpAppConfirmationPresenter {
+        var completion: (@MainActor (Bool) -> Void)?
+        func present(_ request: ThreadMcpAppConfirmation, completion: @escaping @MainActor (Bool) -> Void) -> Bool {
+            self.completion = completion; return true
+        }
+        func dismiss() {}
+    }
+
+    func testConfirmationUsesPresenterAndStopDeclines() async {
+        let presenter = Presenter()
+        let client = PreviewGoatCoreClient()
+        let model = ThreadDetailViewModel(threadID: "thread", client: client)
+        let reference = GoatMcpAppReference(attachmentID: "asset", server: "server", tool: "tool", resourceURI: "ui://example", sourceThreadID: "source", itemID: "item")
+        let runtime = ThreadMcpAppRuntime(client: client, viewModel: model, environmentID: nil, reference: reference,
+            slotID: "presenter-test", openURL: { _ in false }, confirmationPresenter: presenter)
+        let asking = Task { await runtime.ask(ThreadMcpAppConfirmation(title: "Title", detail: "Message", action: "Allow")) }
+        for _ in 0..<100 where presenter.completion == nil { await Task.yield() }
+        XCTAssertNotNil(presenter.completion)
+        runtime.stop()
+        let answer = await asking.value
+        XCTAssertFalse(answer)
+    }
     private func runtime() async throws -> ThreadMcpAppRuntime {
         let client = PreviewGoatCoreClient()
         let model = ThreadDetailViewModel(threadID: "thr-ios-scaffold", client: client)

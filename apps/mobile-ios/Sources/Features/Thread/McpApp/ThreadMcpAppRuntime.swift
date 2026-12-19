@@ -3,6 +3,12 @@ import Foundation
 import SwiftUI
 
 @MainActor
+protocol ThreadMcpAppConfirmationPresenter {
+    func present(_ request: ThreadMcpAppConfirmation, completion: @escaping @MainActor (Bool) -> Void) -> Bool
+    func dismiss()
+}
+
+@MainActor
 final class ThreadMcpAppRuntime: ObservableObject {
     enum Status: Equatable { case loading, ready, closed, navigated, failed(String) }
     @Published var status: Status = .loading
@@ -28,10 +34,12 @@ final class ThreadMcpAppRuntime: ObservableObject {
     private let share: @MainActor (Data, String, String?) async throws -> Bool
     private let loadTimeout: Duration
     private var context: [String: Any] = [:]
+    private let confirmationPresenter: (any ThreadMcpAppConfirmationPresenter)?
 
     init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, environmentID: String?,
          reference: GoatMcpAppReference, slotID: String, openURL: @escaping @MainActor (URL) async -> Bool,
-         share: (@MainActor (Data, String, String?) async throws -> Bool)? = nil, loadTimeout: Duration = .seconds(20)) {
+         share: (@MainActor (Data, String, String?) async throws -> Bool)? = nil, loadTimeout: Duration = .seconds(20),
+         confirmationPresenter: (any ThreadMcpAppConfirmationPresenter)? = nil) {
         self.client = client; self.viewModel = viewModel; self.environmentID = environmentID
         self.reference = reference; self.slotID = slotID; self.openURL = openURL
         self.share = share ?? { bytes, name, mimeType in
@@ -39,6 +47,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
             return try await ThreadMediaSharePresenter.shareOutcome(file).downloadShared()
         }
         self.loadTimeout = loadTimeout
+        self.confirmationPresenter = confirmationPresenter
         self.height = LiveHtmlWebViewPoolCoordinator.shared.cachedHeight(for: slotID) ?? 420
     }
 
