@@ -63,4 +63,17 @@ struct SettingsMemoryLegacyHubTests {
         } catch let error as GoatCoreLegacyMemoryError { #expect(error.code == .identityMismatch) }
     }
 
+    @Test func disablingSharingRetainsReadableLocalMemory() async throws {
+        let client = PreviewGoatCoreClient()
+        let disable = GoatCoreLegacyMemoryHubUpdateInput(requestId: "00000000-0000-4000-8000-000000000077", expectedVersion: 1,
+            action: .configure(.disabled))
+        _ = try await client.updateLegacyMemoryHubSettings(environmentID: hub, input: disable)
+        let status = try await client.loadLegacyMemorySyncStatus(environmentID: hub, input: .init(includeRetainedLocalSpaceId: true))
+        #expect(status.state == "disabled" && status.memorySpaceId == nil)
+        #expect(status.retainedLocalSpaceIdPresent && status.retainedLocalSpaceId == space)
+        let saved = try await client.readLegacyMemory(environmentID: hub, input: .init(memorySpaceId: space,
+            memoryId: "00000000-0000-4000-8000-000000000002"))
+        #expect(saved.payload?.text == "Synthetic memory body")
+    }
+
 }
