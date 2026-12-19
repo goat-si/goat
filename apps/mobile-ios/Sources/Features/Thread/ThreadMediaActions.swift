@@ -115,11 +115,35 @@ enum ThreadMediaSharePresenter {
 
     /// The share sheet and how it ended.
     static func present(_ file: URL, completion: @escaping @MainActor (ThreadMediaShareOutcome) -> Void) {
+        present(file, waitedForClosingModal: false, completion: completion)
+    }
+
+    private static func present(_ file: URL, waitedForClosingModal: Bool,
+                                completion: @escaping @MainActor (ThreadMediaShareOutcome) -> Void) {
         #if canImport(UIKit)
         guard let top = topController() else {
             // Nothing to present on: the copy is not needed.
             ThreadMediaShare.discard(file)
             completion(.unavailable)
+            return
+        }
+        // A modal still closing over `top` blocks presentation; UIKit would drop the sheet and never call back. Wait for that
+        // transition once, then fail closed (#6703 fix-check P2).
+        if let closing = top.presentedViewController, closing.isBeingDismissed {
+            guard !waitedForClosingModal else {
+                ThreadMediaShare.discard(file)
+                completion(.unavailable)
+                return
+            }
+            let retry: @MainActor () -> Void = { present(file, waitedForClosingModal: true, completion: completion) }
+            if let transition = closing.transitionCoordinator {
+                transition.animate(alongsideTransition: nil) { _ in Task { @MainActor in retry() } }
+            } else {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(400))
+                    retry()
+                }
+            }
             return
         }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
