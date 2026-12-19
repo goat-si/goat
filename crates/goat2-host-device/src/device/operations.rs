@@ -377,7 +377,9 @@ pub async fn list_devices_with_avds(
         } else {
             android_discovery_incomplete = true;
             details.push("Could not list Android devices (adb devices -l).".into());
-            if let Some(problem) = super::android_adb::adb_server_problem().await {
+            if let Some(problem) = super::android_adb::adb_server_problem().await
+                && !details.contains(&problem)
+            {
                 details.push(problem);
             }
         }
