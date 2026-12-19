@@ -48,6 +48,18 @@ class OptionAModelPickerTest {
     )
 
     @Test
+    fun sameModelSlugKeepsTheChosenProviderInstance() {
+        val first = sonnet.copy(providerInstanceId = "first")
+        val second = sonnet.copy(providerInstanceId = "second")
+        val initial = ComposerSelection(first.id, first.label, "High", "Code", first.providerInstanceId)
+        val picked = ModelPickerState.open(initial).chooseModel(second)
+        assertEquals("second", picked.committedSelection()?.providerInstanceId)
+        assertFalse(ModelPickerState.rowMarking(first, picked.draft).selectedFill)
+        assertTrue(ModelPickerState.rowMarking(second, picked.draft).selectedFill)
+        assertEquals("second", picked.chooseEffort("Max", second).draft.providerInstanceId)
+    }
+
+    @Test
     fun opensOnStageOneAndSwitchesToTheModelListInTheSameSheet() {
         val state = ModelPickerState.open(initial)
         assertEquals(ModelPickerStage.EFFORT, state.stage)
@@ -173,7 +185,7 @@ class OptionAModelPickerTest {
 
     @Test
     fun sheetSourceKeepsOneSheetGrammarAndBackFolding() {
-        val sheets = source("ThreadComposerSheets.kt")
+        val sheets = source("ThreadComposerSheets.kt") + source("ThreadProviderModelList.kt")
         assertFalse("legacy horizontal pill rows are gone", sheets.contains("GoatFilterPill"))
         assertTrue("Back is owned by the sheet so Stage 2 can fold", sheets.contains("shouldDismissOnBackPress = false"))
         assertTrue(sheets.contains("BackHandler("))
@@ -297,7 +309,7 @@ class OptionAModelPickerTest {
 
     @Test
     fun sheetSourceDragsTheRailClosesOnFailedCommitAndScrollsStageOne() {
-        val sheets = source("ThreadComposerSheets.kt")
+        val sheets = source("ThreadComposerSheets.kt") + source("ThreadProviderModelList.kt")
         val rail = functionBody(sheets, "private fun EffortRail(")
         assertTrue("rail drags across stops", rail.contains("detectHorizontalDragGestures"))
         assertTrue("rail maps pointers with the layout direction", rail.contains("LocalLayoutDirection.current") && Regex("""effortIndexAt\([^\n]*, rtl\)""").findAll(rail).count() == 3)

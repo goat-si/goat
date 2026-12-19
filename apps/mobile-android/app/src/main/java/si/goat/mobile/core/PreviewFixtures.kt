@@ -367,7 +367,7 @@ internal object PreviewFixtures {
             isStreaming = true,
             unreadBelowCount = 1,
             hasMoreHistory = true,
-            composerSelection = ComposerSelection(),
+            composerSelection = ComposerSelection("claude-sonnet-4", "Claude Sonnet 4", "High", "Code"),
             availableModels = defaultModels,
             suggestions = defaultSuggestions,
             pendingApprovals = listOf(PendingApproval(

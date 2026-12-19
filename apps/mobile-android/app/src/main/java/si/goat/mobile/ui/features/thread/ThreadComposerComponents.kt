@@ -232,7 +232,7 @@ internal fun ThreadComposerBar(
             if (state.hasSnapshot && state.availableModels.isNotEmpty()) {
                 ComposerModelChip(
                     selection = state.composerSelection,
-                    model = state.availableModels.firstOrNull { it.id == state.composerSelection.modelId },
+                    model = state.availableModels.singleOrNull { it.matchesSelection(state.composerSelection) },
                     onClick = onOpenModelPicker,
                 )
             }
