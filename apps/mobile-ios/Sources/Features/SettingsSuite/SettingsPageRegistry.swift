@@ -186,15 +186,25 @@ extension SettingsPageDestinations {
 
     /// One machine's detail; Add route opens Add Environment once it is registered.
     @MainActor
+    static func machineDetailModel(_ context: SettingsPageContext, environmentID: String,
+                                   open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> SettingsMachineDetailViewModel {
+        SettingsMachineDetailViewModel(
+            environmentID: environmentID, client: GoatCoreMachinesClient(client: context.client),
+            canOpen: context.canOpenExternal, onOpen: open,
+            onRemoved: { DevicePullRequestRoutingStore.forget(environmentID: $0) },
+            providerClient: context.client, scope: context.scope, scopeMachines: context.machines
+        )
+    }
+
+    @MainActor
     private static func machineDetailBuilder(_ context: SettingsPageContext) -> Builder {
         { (request: SettingsRouteRequest, open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> AnyView in
-            AnyView(SettingsStatefulPage(SettingsMachineDetailViewModel(
-                environmentID: request.params["environmentId"] ?? "", client: GoatCoreMachinesClient(client: context.client),
-                canOpen: context.canOpenExternal, onOpen: open,
-                onRemoved: { DevicePullRequestRoutingStore.forget(environmentID: $0) }
-            )) { SettingsMachineDetailPage(model: $0) })
+            AnyView(SettingsStatefulPage(machineDetailModel(context, environmentID: request.params["environmentId"] ?? "", open: open)) {
+                SettingsMachineDetailPage(model: $0)
+            })
         }
     }
+
 }
 
 /// Legal as a full-screen modal with its own close (RN LEGAL_DOCUMENT_HEADER_OPTIONS).

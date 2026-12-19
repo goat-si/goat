@@ -63,6 +63,17 @@ public struct SettingsMachineDetailPage: View {
                         Text("Hub role")
                     }
                 }
+                if model.showsProviders {
+                    Section {
+                        ForEach(model.providerSignInActions) { action in
+                            SettingsMachineActionRow(title: action.title, systemImage: "person.crop.circle",
+                                                     accessibilityLabel: action.title) { model.openProviderSignIn(action) }
+                                .listRowBackground(palette.groupedCard.color)
+                        }
+                    } header: {
+                        Text("Providers")
+                    }
+                }
                 if model.showsRoutes {
                     Section {
                         ForEach(model.routes) { route in
@@ -99,6 +110,12 @@ public struct SettingsMachineDetailPage: View {
                         }
                     } header: {
                         Text("Routes")
+                    }
+                }
+                if let error = model.actionError {
+                    Section {
+                        Text(error).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                            .listRowBackground(Color.clear)
                     }
                 }
                 if let note = model.manageNote {

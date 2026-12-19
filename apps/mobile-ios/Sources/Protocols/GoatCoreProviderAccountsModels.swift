@@ -14,6 +14,8 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public let canAuthenticate: Bool?
     public let documentationURL: String?
     public var modelRoute: String?
+    public var status: String?
+    public let authSourceInstanceID: String?
     public let routeState: String?
     public let routeHomeLabel: String?
     public let routeReason: String?
@@ -22,13 +24,15 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public init(instanceID: String, driver: String, displayName: String?, enabled: Bool, installed: Bool,
                 authStatus: String, authType: String?, email: String?, canLogout: Bool?, canAuthenticate: Bool?,
                 documentationURL: String?, modelRoute: String?, routeState: String? = nil, routeHomeLabel: String? = nil,
-                routeReason: String? = nil, routeEndpoint: String? = nil) {
+                routeReason: String? = nil, routeEndpoint: String? = nil, status: String? = nil,
+                authSourceInstanceID: String? = nil) {
         self.instanceID = instanceID; self.driver = driver; self.displayName = displayName
         self.enabled = enabled; self.installed = installed; self.authStatus = authStatus; self.authType = authType
         self.email = email; self.canLogout = canLogout; self.canAuthenticate = canAuthenticate
         self.documentationURL = documentationURL; self.modelRoute = modelRoute
         self.routeState = routeState; self.routeHomeLabel = routeHomeLabel
         self.routeReason = routeReason; self.routeEndpoint = routeEndpoint
+        self.status = status; self.authSourceInstanceID = authSourceInstanceID
     }
 }
 
@@ -91,11 +95,13 @@ public struct SettingsProviderEnvironment: Identifiable, Equatable, Sendable {
     public let canRefreshProviders: Bool
     public let canRemoveAuthMethod: Bool
     public let supportsProviderInstancePreconditions: Bool
+    public let isOutdated: Bool?
     public var providerInstances: [String: SettingsProviderJSONValue]
     public var providers: [SettingsProviderAccount]
     public init(id: String, label: String, canManageProviders: Bool, canMutateProviderInstance: Bool,
                 canRefreshProviders: Bool, canRemoveAuthMethod: Bool, supportsProviderInstancePreconditions: Bool,
-                providerInstances: [String: SettingsProviderJSONValue], providers: [SettingsProviderAccount]) {
+                providerInstances: [String: SettingsProviderJSONValue], providers: [SettingsProviderAccount], isOutdated: Bool? = nil) {
+        self.isOutdated = isOutdated
         self.id = id; self.label = label; self.canManageProviders = canManageProviders
         self.canMutateProviderInstance = canMutateProviderInstance; self.canRefreshProviders = canRefreshProviders
         self.canRemoveAuthMethod = canRemoveAuthMethod
