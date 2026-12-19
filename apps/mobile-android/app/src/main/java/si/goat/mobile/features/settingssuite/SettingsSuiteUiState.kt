@@ -3,6 +3,8 @@ package si.goat.mobile.features.settingssuite
 data class SettingsSuiteUiState(
     /** The app's theme preferences when the page is bound to them (N6-302); they win over the host snapshot. */
     val appTheme: SettingsAppTheme? = null,
+    /** The app's per-app locale when bound to [SettingsAppLocaleStore] (N8-205); it wins over the host snapshot. */
+    val appLocale: SettingsLocale? = null,
     val loadState: SettingsSuiteLoadState = SettingsSuiteLoadState.Idle,
     val query: String = "",
     val pendingConfirmation: SettingsConfirmation? = null,
@@ -52,7 +54,7 @@ data class SettingsSuiteUiState(
                 SettingsScopeFilter.projectTitle(scope.selectedProjectKey, snapshot.projectGroups)
             }
             val inputs = snapshot.hubInputs.copy(
-                languageValue = SettingsLocale.hubValue(snapshot.locale),
+                languageValue = SettingsLocale.hubValue(appLocale ?: snapshot.locale),
                 selectedProjectLabel = projectLabel,
             )
             return SettingsSearch.filter(SettingsHub.build(visibility, inputs), query, snapshot.goatConnectEnabled)
@@ -63,7 +65,10 @@ data class SettingsSuiteUiState(
 
     /** The model of one Settings page for a specific route host (e.g. per-host Memory). */
     fun page(route: SettingsRoute, environmentId: String?): SettingsPage? {
-        val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.withAppTheme(appTheme) ?: return null
+        val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+            ?.withAppTheme(appTheme)
+            ?.withAppLocale(appLocale)
+            ?: return null
         val ui = if (route == SettingsRoute.MEMORY && environmentId != null) {
             pageUi().copy(memoryEnvironmentId = environmentId)
         } else {

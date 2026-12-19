@@ -170,12 +170,14 @@ class SettingsSuiteViewModelHolder : ViewModel() {
         store = ViewModelStore()
         client = coreClient
         val undoStore = appContext?.let(::SharedPreferencesMemoryUndoNoticeStore) ?: InMemoryUndoNoticeStore()
+        val localeStore = appContext?.let(::AndroidSettingsAppLocaleStore)
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") // The factory builds only SettingsSuiteViewModel for this private store.
             override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsSuiteViewModel(
                 service = coreClient.settingsSuite,
                 memoryUndoStore = undoStore,
                 appThemeStore = coreClient.settingsAppThemeStore(),
+                appLocaleStore = localeStore,
             ) as T
         }
         return ViewModelProvider(store, factory)[SettingsSuiteViewModel::class.java].also { current = it }

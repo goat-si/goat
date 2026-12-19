@@ -1,10 +1,15 @@
 package si.goat.mobile
 
+import android.app.LocaleManager
 import android.content.Context
+import android.os.Build
+import android.os.LocaleList
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -12,6 +17,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -23,13 +29,19 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
+import si.goat.mobile.features.settingssuite.AndroidSettingsAppLocaleStore
 import si.goat.mobile.features.settingssuite.ArchivedThreadSwipeAction
 import si.goat.mobile.features.settingssuite.MemoryInterruptedUndoNotice
 import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
+import si.goat.mobile.features.settingssuite.SettingsAppLocaleStore
 import si.goat.mobile.features.settingssuite.SettingsArchiveLogic
 import si.goat.mobile.features.settingssuite.SettingsArchivedThread
 import si.goat.mobile.features.settingssuite.SettingsConfirmation
+import si.goat.mobile.features.settingssuite.SettingsControl
+import si.goat.mobile.features.settingssuite.SettingsControlIds
+import si.goat.mobile.features.settingssuite.SettingsLocale
 import si.goat.mobile.features.settingssuite.SettingsMutation
+import si.goat.mobile.features.settingssuite.SettingsRoute
 import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
 import si.goat.mobile.features.settingssuite.SettingsSuiteLoadState
 import si.goat.mobile.features.settingssuite.SettingsSuiteService
@@ -39,10 +51,12 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteViewModelHolder
 import si.goat.mobile.features.settingssuite.SharedPreferencesMemoryUndoNoticeStore
 import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
 import si.goat.mobile.features.settingssuite.archivedThreadSwipeAction
+import si.goat.mobile.features.settingssuite.resolveSettingsLocale
 
 /**
- * Wave 12F3 parity tests for N8-207:
- * Archived threads confirmed Delete + swipe actions, and SharedPreferences-backed memory undo survival.
+ * Wave 12F3 parity tests for:
+ * - N8-207: Archived threads confirmed Delete + swipe actions, and SharedPreferences-backed memory undo survival.
+ * - N8-205: Per-app locale store (LocaleManager API 33+, SharedPreferences < 33) wired into Settings Language.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -56,6 +70,11 @@ class Wave12F3ArchiveLanguageTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences(SharedPreferencesMemoryUndoNoticeStore.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().clear().commit()
+        context.getSharedPreferences(AndroidSettingsAppLocaleStore.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.getSystemService(LocaleManager::class.java)?.applicationLocales = LocaleList.getEmptyLocaleList()
+        }
     }
 
     @After
@@ -80,6 +99,18 @@ class Wave12F3ArchiveLanguageTest {
         ): M4CResult<SettingsSuiteSnapshot> {
             deletedArchived += environmentId to threadId
             return delegate.deleteArchivedThread(environmentId, threadId)
+        }
+    }
+
+    private class FakeLocaleStore(initial: SettingsLocale = SettingsLocale.SYSTEM) : SettingsAppLocaleStore {
+        private val state = MutableStateFlow(initial)
+        val calls = mutableListOf<SettingsLocale>()
+        var errorToReturn: String? = null
+        override val locale: StateFlow<SettingsLocale> = state
+        override fun setLocale(locale: SettingsLocale): String? {
+            calls += locale
+            if (errorToReturn == null) state.value = locale
+            return errorToReturn
         }
     }
 
@@ -254,5 +285,133 @@ class Wave12F3ArchiveLanguageTest {
         assertEquals("USER.md", interrupted!!.name)
         assertEquals("pen-studio", interrupted.deviceId)
         assertEquals("Studio Mac", interrupted.machine)
+    }
+
+    // --- N8-205 tests ---
+
+    @Test
+    fun n8205PickingLocaleCallsStoreNeverServiceApplyAndShowsOnLanguagePage() = runTest(dispatcher) {
+        val store = FakeLocaleStore(SettingsLocale.KO)
+        val service = RecordingSettingsService(
+            PreviewSettingsSuiteService(SettingsSuiteFixtures.snapshot().copy(locale = SettingsLocale.EN)),
+        )
+        val vm = SettingsSuiteViewModel(service, appLocaleStore = store)
+        vm.load()
+        advanceUntilIdle()
+
+        val initialChoice = vm.uiState.value.page(SettingsRoute.LANGUAGE)!!
+            .sections.flatMap { it.controls }
+            .filterIsInstance<SettingsControl.Choice>()
+            .single { it.id == SettingsControlIds.LANGUAGE_LOCALE }
+        assertEquals(SettingsLocale.entries.indexOf(SettingsLocale.KO), initialChoice.selectedIndex)
+
+        val hubLanguageRowBefore = vm.uiState.value.hubSections.flatMap { it.rows }.single { it.id == "SettingsLanguage" }
+        assertEquals(SettingsLocale.KO.nativeName, hubLanguageRowBefore.value)
+
+        // Pick Japanese -> store receives JA, service.apply is NEVER called.
+        val jaIndex = SettingsLocale.entries.indexOf(SettingsLocale.JA)
+        vm.apply(SettingsMutation.Choose(SettingsControlIds.LANGUAGE_LOCALE, jaIndex))
+        advanceUntilIdle()
+
+        assertEquals(listOf(SettingsLocale.JA), store.calls)
+        assertTrue("Language writes must never reach service.apply", service.applied.isEmpty())
+        val afterJaChoice = vm.uiState.value.page(SettingsRoute.LANGUAGE)!!
+            .sections.flatMap { it.controls }
+            .filterIsInstance<SettingsControl.Choice>()
+            .single { it.id == SettingsControlIds.LANGUAGE_LOCALE }
+        assertEquals(jaIndex, afterJaChoice.selectedIndex)
+
+        // Pick System default -> store receives SYSTEM and clears.
+        val systemIndex = SettingsLocale.entries.indexOf(SettingsLocale.SYSTEM)
+        vm.apply(SettingsMutation.Choose(SettingsControlIds.LANGUAGE_LOCALE, systemIndex))
+        advanceUntilIdle()
+
+        assertEquals(listOf(SettingsLocale.JA, SettingsLocale.SYSTEM), store.calls)
+        assertTrue(service.applied.isEmpty())
+        val afterSystemChoice = vm.uiState.value.page(SettingsRoute.LANGUAGE)!!
+            .sections.flatMap { it.controls }
+            .filterIsInstance<SettingsControl.Choice>()
+            .single { it.id == SettingsControlIds.LANGUAGE_LOCALE }
+        assertEquals(systemIndex, afterSystemChoice.selectedIndex)
+
+        // Store errors surface in actionErrorMessage without falling through to service.apply.
+        store.errorToReturn = "Language service is unavailable on this device."
+        vm.apply(SettingsMutation.Choose(SettingsControlIds.LANGUAGE_LOCALE, jaIndex))
+        advanceUntilIdle()
+        assertEquals("Language service is unavailable on this device.", vm.uiState.value.actionErrorMessage)
+        assertTrue(service.applied.isEmpty())
+    }
+
+    @Test
+    fun n8205AndroidLocaleStoreUsesLocaleManagerOnApi33AndClearsOnSystemDefault() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val localeManager = context.getSystemService(LocaleManager::class.java)!!
+        val store = AndroidSettingsAppLocaleStore(context, sdkInt = Build.VERSION_CODES.TIRAMISU)
+
+        assertEquals(SettingsLocale.SYSTEM, store.locale.value)
+        assertNull(store.setLocale(SettingsLocale.PT_BR))
+        assertEquals(SettingsLocale.PT_BR, store.locale.value)
+        assertFalse(localeManager.applicationLocales.isEmpty)
+        assertEquals("pt-BR", localeManager.applicationLocales[0].toLanguageTag())
+
+        // Fresh store instance reads back the platform per-app locale.
+        val reloaded = AndroidSettingsAppLocaleStore(context, sdkInt = Build.VERSION_CODES.TIRAMISU)
+        assertEquals(SettingsLocale.PT_BR, reloaded.locale.value)
+
+        // System default clears LocaleManager.applicationLocales.
+        assertNull(reloaded.setLocale(SettingsLocale.SYSTEM))
+        assertEquals(SettingsLocale.SYSTEM, reloaded.locale.value)
+        assertTrue(localeManager.applicationLocales.isEmpty)
+    }
+
+    @Test
+    fun n8205AndroidLocaleStorePersistsInSharedPreferencesBelowApi33WithoutTouchingLocaleManager() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val localeManager = context.getSystemService(LocaleManager::class.java)!!
+        val store = AndroidSettingsAppLocaleStore(context, sdkInt = Build.VERSION_CODES.S)
+
+        assertEquals(SettingsLocale.SYSTEM, store.locale.value)
+        assertNull(store.setLocale(SettingsLocale.DE))
+        assertEquals(SettingsLocale.DE, store.locale.value)
+        assertEquals("de", AndroidSettingsAppLocaleStore.readStoredLocaleCode(context))
+        assertTrue("Below API 33 must leave platform LocaleManager untouched", localeManager.applicationLocales.isEmpty)
+
+        val reloaded = AndroidSettingsAppLocaleStore(context, sdkInt = Build.VERSION_CODES.S)
+        assertEquals(SettingsLocale.DE, reloaded.locale.value)
+
+        assertNull(reloaded.setLocale(SettingsLocale.SYSTEM))
+        assertEquals(SettingsLocale.SYSTEM, reloaded.locale.value)
+        assertNull(AndroidSettingsAppLocaleStore.readStoredLocaleCode(context))
+        assertEquals(SettingsLocale.SYSTEM, AndroidSettingsAppLocaleStore(context, sdkInt = Build.VERSION_CODES.S).locale.value)
+    }
+
+    @Test
+    fun n8205ResolveLocaleTagsAndHolderWiring() = runTest(dispatcher) {
+        assertEquals(SettingsLocale.SYSTEM, resolveSettingsLocale(null))
+        assertEquals(SettingsLocale.SYSTEM, resolveSettingsLocale(""))
+        assertEquals(SettingsLocale.SYSTEM, resolveSettingsLocale("system"))
+        assertEquals(SettingsLocale.PT_BR, resolveSettingsLocale("pt-BR"))
+        assertEquals(SettingsLocale.PT_BR, resolveSettingsLocale("pt_BR"))
+        assertEquals(SettingsLocale.KO, resolveSettingsLocale("ko-KR"))
+        assertEquals(SettingsLocale.ZH, resolveSettingsLocale("zh-Hans-CN"))
+        assertEquals(SettingsLocale.SYSTEM, resolveSettingsLocale("tlh"))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val localeManager = context.getSystemService(LocaleManager::class.java)!!
+        val holder = SettingsSuiteViewModelHolder()
+        val vm = holder.forClient(PreviewGoatCoreClient(), appContext = context)
+        vm.load()
+        advanceUntilIdle()
+
+        val koIndex = SettingsLocale.entries.indexOf(SettingsLocale.KO)
+        vm.apply(SettingsMutation.Choose(SettingsControlIds.LANGUAGE_LOCALE, koIndex))
+        advanceUntilIdle()
+
+        assertEquals("ko", localeManager.applicationLocales[0].toLanguageTag())
+        val choice = vm.uiState.value.page(SettingsRoute.LANGUAGE)!!
+            .sections.flatMap { it.controls }
+            .filterIsInstance<SettingsControl.Choice>()
+            .single { it.id == SettingsControlIds.LANGUAGE_LOCALE }
+        assertEquals(koIndex, choice.selectedIndex)
     }
 }

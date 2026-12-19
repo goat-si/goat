@@ -26,8 +26,10 @@ class SettingsSuiteViewModel(
     private val memoryUndoStore: MemoryUndoNoticeStore = InMemoryUndoNoticeStore(),
     /** The app's theme preferences; when set, Appearance's theme controls read and write them (N6-302). */
     private val appThemeStore: SettingsAppThemeStore? = null,
+    /** The app's per-app locale store; when set, Language reads and writes it (N8-205). */
+    private val appLocaleStore: SettingsAppLocaleStore? = null,
 ) : ViewModel() {
-    private val state = MutableStateFlow(SettingsSuiteUiState())
+    private val state = MutableStateFlow(SettingsSuiteUiState(appLocale = appLocaleStore?.locale?.value))
     val uiState: StateFlow<SettingsSuiteUiState> = state.asStateFlow()
     private var loadGeneration = 0
     private val writeMutex = Mutex()
@@ -38,6 +40,11 @@ class SettingsSuiteViewModel(
                 store.preferences.collect { prefs ->
                     state.update { it.copy(appTheme = SettingsAppTheme(prefs, store.dynamicColorAvailable)) }
                 }
+            }
+        }
+        appLocaleStore?.let { store ->
+            viewModelScope.launch {
+                store.locale.collect { locale -> state.update { it.copy(appLocale = locale) } }
             }
         }
     }
@@ -263,6 +270,13 @@ class SettingsSuiteViewModel(
     }
 
     fun apply(mutation: SettingsMutation) {
+        val localeStore = appLocaleStore
+        val localeWrite = localeStore?.let { appLocaleWriteFor(mutation) }
+        if (localeStore != null && localeWrite != null) {
+            val error = localeStore.setLocale(localeWrite)
+            state.update { it.copy(appLocale = localeStore.locale.value, actionErrorMessage = error) }
+            return
+        }
         val themeStore = appThemeStore
         val themeWrite = themeStore?.let { appThemeWriteFor(mutation, it.dynamicColorAvailable) }
         if (themeStore != null && themeWrite != null) {
