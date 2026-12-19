@@ -111,3 +111,41 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   tests failed on the missing rule and unknown-capability field before implementation. Focused
   Debug gate passed seven tests, no failures or skips. NOT RUN: full suites, final assembly,
   discipline check, UI and screenshots; the seam is not yet mounted by the Bots screen.
+- 2026-12-19: Bots body follow-on: red-first Debug test compilation failed on absent
+  `BotsRosterController` and header composables; both are drafted. Additional red-first checks
+  cover creation names, selection and sheet content. Shared roster surfaces, avatar rendering and
+  state components are under construction. NOT RUN: post-change test gate, full Debug/Release
+  suites, final assembly, discipline check and shell screenshots. The prior seven-test focused
+  result predates this follow-on; it does not prove the current worktree.
+- 2026-12-19: the Bots body is mounted through `WorkspaceTabContent.kt`; the synthetic bot-thread
+  dispatch and Quick prompt path were removed. Focused Debug runs passed 16 tests and later 21
+  tests including a Korean locale check and an 18-image demo render. Inspection found the
+  headless dialog placement did not honor its centered window gravity, and the first capture
+  sequence stacked sheets; the capture harness now places centered windows by their reported
+  gravity and dismisses each sheet before opening the next. The refreshed-roster and offline
+  create regressions are written and awaiting their red-first run. NOT RUN: current-worktree
+  full suites, final assembly, discipline check, final-head visual inspection or device UI.
+- Remaining live integration seams: roster subscription and retry (`apps/mobile/src/features/workspace/BotsTabScreen.tsx:406,433-444`),
+  bot creation with idempotency and model (`apps/mobile/src/features/goat-bot/MobileBotCreationForm.tsx:43-68`),
+  creation machine and avatar actions (`apps/mobile/src/features/workspace/BotsTabNewBotSheet.tsx:17-20`),
+  server model configuration (`apps/mobile/src/features/goat-bot/MobileNewBotModel.tsx:152`), and
+  the GoatBot/SettingsEnvironments destinations (`apps/mobile/src/features/workspace/BotsTabScreen.tsx:444-445,495-510`).
+  The native trunk has no Rust client-core binding, so the rules here are Kotlin rather than the
+  charter's Rust location. The preview implementation is not evidence of a live host implementation.
+- 2026-12-19: red-first Debug compilation exposed missing refresh, refusal/deadline,
+  create availability/idempotency, and avatar-state boundaries; they were implemented. The
+  subsequent focused run found three regressions (offline Create, catalog-loading precedence,
+  and opening after a machine disconnected), each fixed. The next focused run passed 33 tests
+  with no failures or skips. The demo capture harness produced 18 Light/Dark images; inspection
+  found sheet stacking, clipping, and Robolectric's incorrect centered-dialog origin, and the
+  harness was corrected. UI copy was sourced from RN locale catalogs; Kotlin owns these rules
+  because this native trunk has no Rust client-core binding.
+  NOT RUN: full Debug/Release suites, Debug assembly, discipline check on the final commit,
+  final-head screenshot inspection, live host, and device UI.
+- 2026-12-19: focused acceptance run passed 33 tests, then a 19-test follow-up passed after
+  accessibility and capture fixes. A new catalog-loading test reproduced the missing skeleton;
+  after the fix the catalog and avatar-color tests passed (3 tests, no failures or skips).
+  The headless capture positions centered dialogs using their window gravity because Robolectric
+  reports their origin as zero. No PNG is committed.
+  NOT RUN: full Debug/Release suites, Debug assembly, discipline check on the final head,
+  final-head image inspection, live host, and device UI.

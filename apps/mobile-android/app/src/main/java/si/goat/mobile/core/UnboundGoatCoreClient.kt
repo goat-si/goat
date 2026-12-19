@@ -72,16 +72,6 @@ class UnboundGoatCoreClient(
     override suspend fun removeHost(hostId: String): CoreActionResult =
         CoreActionResult.Unavailable(unboundReason)
 
-    override suspend fun launchBotQuickPrompt(
-        botId: String,
-        prompt: String,
-    ): Pair<CoreActionResult, String?> {
-        if (prompt.isBlank()) {
-            return CoreActionResult.Rejected("Enter a prompt to launch this bot.") to null
-        }
-        return CoreActionResult.Unavailable(unboundReason) to null
-    }
-
     override suspend fun createThread(
         title: String?,
         botId: String?,

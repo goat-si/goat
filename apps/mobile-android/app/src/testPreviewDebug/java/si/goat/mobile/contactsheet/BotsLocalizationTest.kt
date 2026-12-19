@@ -1,0 +1,33 @@
+package si.goat.mobile.contactsheet
+
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.material3.Text
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.core.BotRosterEntry
+import si.goat.mobile.ui.features.bots.BotsPairCard
+import si.goat.mobile.ui.features.bots.localizedBotStatus
+import si.goat.mobile.ui.theme.GoatNativeTheme
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "ko-w411dp-h891dp-xhdpi")
+class BotsLocalizationTest {
+    @Test fun pairingAndRosterStatusUseRnKoreanTranslations() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        controller.get().setContent { GoatNativeTheme {
+            androidx.compose.foundation.layout.Column {
+                BotsPairCard(onOpenPairing = {})
+                Text(localizedBotStatus(BotRosterEntry("id", "Helper", waiting = true), "Mac", 0).subtitle)
+            }
+        } }
+        val ui = ComposeWindowDriver()
+        ui.settle()
+        ui.assertShows("GOAT 기기를 연결해 보세요")
+        ui.assertShows("확인 필요 · Mac")
+        controller.pause().stop().destroy()
+    }
+}

@@ -15,3 +15,11 @@ fun botAvatarChoice(bot: BotRosterEntry): BotAvatarChoice {
     val name = bot.name.trim()
     return BotAvatarChoice.Picture(name.substring(0, Character.charCount(name.codePointAt(0))).uppercase())
 }
+
+/** RN packages/client-runtime/src/goatBot/botColor.ts:42-59. */
+fun botAvatarColor(bot: BotRosterEntry): Int? {
+    if (bot.isMain) return null
+    val value = bot.avatarColor ?: return null
+    if (!Regex("^#[0-9A-Fa-f]{6}$").matches(value)) return null
+    return (0xff000000L or value.substring(1).toLong(16)).toInt()
+}

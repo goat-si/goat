@@ -22,6 +22,15 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalContext
+import si.goat.mobile.core.BotRosterSnapshot
+import si.goat.mobile.core.GoatBotRosterClient
+import si.goat.mobile.core.FleetPreferences
+import si.goat.mobile.core.fleetMachines
+import si.goat.mobile.ui.features.bots.BotsTabState
+import si.goat.mobile.ui.features.bots.BotsTabHeaderTitle
+import si.goat.mobile.ui.features.bots.BotsTabHeaderTrailing
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,7 +63,6 @@ import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.pullrequests.PullRequestsScreen
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.features.bots.BotsScreen
-import si.goat.mobile.ui.features.bots.BotsViewModel
 import si.goat.mobile.ui.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxScreen
@@ -77,33 +87,6 @@ private enum class ActiveOverlay {
     DIFF,
 }
 
-internal enum class WorkspaceHeaderActionKind {
-    REFRESH_BOTS,
-    TOGGLE_THREAD_GROUPING,
-    MARK_ALL_INBOX_READ,
-    NONE,
-}
-
-/**
- * Pure per-tab trailing header action mapping (Audit-N1 P0-4).
- *
- * The leading account avatar already opens Account & Connections (Pairing/Hosts), so no tab ever
- * duplicates a Pairing or Settings trigger in the trailing slot.
- */
-internal fun resolveWorkspaceHeaderActionKind(
-    selectedTab: WorkspaceTab,
-    hasUnreadInboxDone: Boolean,
-): WorkspaceHeaderActionKind = when (selectedTab) {
-    WorkspaceTab.BOTS -> WorkspaceHeaderActionKind.REFRESH_BOTS
-    WorkspaceTab.THREADS -> WorkspaceHeaderActionKind.TOGGLE_THREAD_GROUPING
-    WorkspaceTab.INBOX -> if (hasUnreadInboxDone) {
-        WorkspaceHeaderActionKind.MARK_ALL_INBOX_READ
-    } else {
-        WorkspaceHeaderActionKind.NONE
-    }
-    WorkspaceTab.LIBRARY -> WorkspaceHeaderActionKind.NONE
-}
-
 internal fun isLibrarySectionNavigable(sectionId: LibrarySectionId): Boolean =
     sectionId in DEFAULT_NAVIGABLE_LIBRARY_SECTIONS
 
@@ -112,7 +95,6 @@ internal fun isLibrarySectionNavigable(sectionId: LibrarySectionId): Boolean =
  * compact <-> expanded layout transitions (Audit-N1 P0-7).
  */
 internal class WorkspaceTabViewModels(
-    val bots: BotsViewModel,
     val threads: ThreadsViewModel,
     val inbox: InboxViewModel,
     val library: LibraryViewModel,
@@ -140,9 +122,17 @@ fun GoatWorkspaceApp(
     var activeOverlay by rememberSaveable { mutableStateOf(ActiveOverlay.NONE) }
     var selectedThreadId by rememberSaveable { mutableStateOf<String?>(null) }
     var workspaceNotice by remember(coreClient) { mutableStateOf<String?>(null) }
-    val openThreadDispatch = remember { mutableStateOf<(String) -> Unit>({}) }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val botsState = remember(coreClient) { BotsTabState(coreClient,
+        FleetPreferences(context.getSharedPreferences("goat.fleet.ui", 0)), scope,
+        onOpenPairing = { activeOverlay = ActiveOverlay.PAIRING },
+        // RN Stack.tsx:815 GoatBot: destination arrives with the navigator lane.
+        onOpenBot = { _, _ -> }, appIsActive = { lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }) }
+    SideEffect { botsState.updateVisibility(selectedTab == WorkspaceTab.BOTS && activeOverlay == ActiveOverlay.NONE) }
 
-    // Hoist all 4 tab ViewModels at shell scope so tab switches, overlays, and width changes never
+
+    // Hoist tab ViewModels at shell scope so tab switches, overlays, and width changes never
     // destroy search queries, filters, draft inbox answers, or undo banners (Audit-N1 P0-7).
     val tabVmScope = remember(coreClient, cutoverStateFlow, biometricAuthorizer) {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -152,11 +142,6 @@ fun GoatWorkspaceApp(
     }
     val tabViewModels = remember(coreClient, cutoverStateFlow, biometricAuthorizer, tabVmScope) {
         WorkspaceTabViewModels(
-            bots = BotsViewModel(
-                coreClient = coreClient,
-                scope = tabVmScope,
-                onOpenThread = { threadId -> openThreadDispatch.value(threadId) },
-            ),
             threads = ThreadsViewModel(
                 coreClient = coreClient,
                 scope = tabVmScope,
@@ -229,7 +214,6 @@ fun GoatWorkspaceApp(
                 }
             }
         }
-        openThreadDispatch.value = openThread
 
         val createNewThread: () -> Unit = {
             scope.launch {
@@ -305,11 +289,12 @@ fun GoatWorkspaceApp(
         val showTopCutoverAlert = cutoverState is CutoverMigrationState.Incomplete ||
             cutoverState is CutoverMigrationState.Failed
 
-        val headerTrailingAction: (@Composable () -> Unit)? = buildHeaderTrailingAction(
+        val headerTrailingAction: (@Composable () -> Unit)? = if (selectedTab == WorkspaceTab.BOTS) {
+            { BotsTabHeaderTrailing { botsState.openNewBot(snapshot, (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()) } }
+        } else buildHeaderTrailingAction(
             selectedTab = selectedTab,
             threadsGroupingMode = threadsState.groupingMode,
             hasUnreadInboxDone = inboxState.hasUnreadDone,
-            onRefreshBots = tabViewModels.bots::refresh,
             onToggleThreadsGrouping = tabViewModels.threads::toggleGroupingMode,
             onMarkAllInboxRead = tabViewModels.inbox::markAllRead,
         )
@@ -330,6 +315,7 @@ fun GoatWorkspaceApp(
                 selectedTab = selectedTab,
                 selectedThreadId = selectedThreadId,
                 headerTrailingAction = headerTrailingAction,
+                botsState = botsState,
                 isPreviewDemoActive = isPreviewDemoActive,
                 onTogglePreviewDemo = onTogglePreviewDemo,
                 onSelectTab = { tab -> selectedTab = tab },
@@ -351,6 +337,7 @@ fun GoatWorkspaceApp(
                 onRetryCutover = onRetryCutover,
                 selectedTab = selectedTab,
                 headerTrailingAction = headerTrailingAction,
+                botsState = botsState,
                 isPreviewDemoActive = isPreviewDemoActive,
                 onTogglePreviewDemo = onTogglePreviewDemo,
                 onSelectTab = { tab -> selectedTab = tab },
@@ -361,49 +348,6 @@ fun GoatWorkspaceApp(
             )
         }
     }
-}
-
-private fun buildHeaderTrailingAction(
-    selectedTab: WorkspaceTab,
-    threadsGroupingMode: ThreadGroupingMode,
-    hasUnreadInboxDone: Boolean,
-    onRefreshBots: () -> Unit,
-    onToggleThreadsGrouping: () -> Unit,
-    onMarkAllInboxRead: () -> Unit,
-): (@Composable () -> Unit)? = when (resolveWorkspaceHeaderActionKind(selectedTab, hasUnreadInboxDone)) {
-    WorkspaceHeaderActionKind.REFRESH_BOTS -> {
-        {
-            WorkspaceHeaderIconButton(
-                imageVector = Icons.Rounded.Refresh,
-                contentDescription = "Refresh bots",
-                onClick = onRefreshBots,
-            )
-        }
-    }
-    WorkspaceHeaderActionKind.TOGGLE_THREAD_GROUPING -> {
-        {
-            val showingProjects = threadsGroupingMode == ThreadGroupingMode.BY_PROJECT
-            WorkspaceHeaderIconButton(
-                imageVector = if (showingProjects) {
-                    Icons.AutoMirrored.Outlined.FormatListBulleted
-                } else {
-                    Icons.Outlined.Folder
-                },
-                contentDescription = if (showingProjects) "Switch to flat list" else "Group by project",
-                onClick = onToggleThreadsGrouping,
-            )
-        }
-    }
-    WorkspaceHeaderActionKind.MARK_ALL_INBOX_READ -> {
-        {
-            WorkspaceHeaderIconButton(
-                imageVector = Icons.Outlined.DoneAll,
-                contentDescription = "Mark all read",
-                onClick = onMarkAllInboxRead,
-            )
-        }
-    }
-    WorkspaceHeaderActionKind.NONE -> null
 }
 
 @Composable
@@ -419,6 +363,7 @@ private fun CompactBottomBarWorkspace(
     onRetryCutover: () -> Unit,
     selectedTab: WorkspaceTab,
     headerTrailingAction: (@Composable () -> Unit)?,
+    botsState: BotsTabState,
     isPreviewDemoActive: Boolean,
     onTogglePreviewDemo: (() -> Unit)?,
     onSelectTab: (WorkspaceTab) -> Unit,
@@ -436,6 +381,12 @@ private fun CompactBottomBarWorkspace(
                 accountInitial = snapshot.accountInitial,
                 onOpenAccount = onOpenPairing,
                 trailingAction = headerTrailingAction,
+                titleSlot = if (selectedTab == WorkspaceTab.BOTS) {{
+                    val machines = snapshot.fleetMachines()
+                    BotsTabHeaderTitle(machines.find { it.id == botsState.fleetState.selectedMachineId }?.label,
+                        machines.count { it.status == si.goat.mobile.core.FleetStatus.ONLINE }, machines.size,
+                        machines.sumOf { it.waitingCount }, botsState.fleetState.selectedMachineId != null) { botsState.openFleet(snapshot) }
+                }} else null,
                 subRow = if (showTopCutoverAlert || workspaceNotice != null) {
                     {
                         WorkspaceHeaderBanners(
@@ -472,6 +423,7 @@ private fun CompactBottomBarWorkspace(
                 selectedTab = selectedTab,
                 coreClient = coreClient,
                 tabViewModels = tabViewModels,
+                botsState = botsState,
                 cutoverStateFlow = cutoverStateFlow,
                 onRetryCutover = onRetryCutover,
                 isPreviewDemoActive = isPreviewDemoActive,
@@ -500,6 +452,7 @@ private fun AdaptiveRailWorkspace(
     selectedTab: WorkspaceTab,
     selectedThreadId: String?,
     headerTrailingAction: (@Composable () -> Unit)?,
+    botsState: BotsTabState,
     isPreviewDemoActive: Boolean,
     onTogglePreviewDemo: (() -> Unit)?,
     onSelectTab: (WorkspaceTab) -> Unit,
@@ -535,6 +488,12 @@ private fun AdaptiveRailWorkspace(
                 accountInitial = snapshot.accountInitial,
                 onOpenAccount = onOpenPairing,
                 trailingAction = headerTrailingAction,
+                titleSlot = if (selectedTab == WorkspaceTab.BOTS) {{
+                    val machines = snapshot.fleetMachines()
+                    BotsTabHeaderTitle(machines.find { it.id == botsState.fleetState.selectedMachineId }?.label,
+                        machines.count { it.status == si.goat.mobile.core.FleetStatus.ONLINE }, machines.size,
+                        machines.sumOf { it.waitingCount }, botsState.fleetState.selectedMachineId != null) { botsState.openFleet(snapshot) }
+                }} else null,
                 subRow = if (showTopCutoverAlert || workspaceNotice != null) {
                     {
                         WorkspaceHeaderBanners(
@@ -553,6 +512,7 @@ private fun AdaptiveRailWorkspace(
                     selectedTab = selectedTab,
                     coreClient = coreClient,
                     tabViewModels = tabViewModels,
+                    botsState = botsState,
                     cutoverStateFlow = cutoverStateFlow,
                     onRetryCutover = onRetryCutover,
                     isPreviewDemoActive = isPreviewDemoActive,
@@ -585,91 +545,5 @@ private fun AdaptiveRailWorkspace(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun WorkspaceHeaderBanners(
-    cutoverState: CutoverMigrationState?,
-    workspaceNotice: String?,
-    onRetryCutover: () -> Unit,
-    onDismissNotice: () -> Unit,
-) {
-    Column(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        when (cutoverState) {
-            is CutoverMigrationState.Incomplete -> GoatFeedbackBanner(
-                message = "Cutover migration incomplete (${cutoverState.report.failures.size} key(s) pending).",
-                isWarning = true,
-                actionLabel = "Retry",
-                onAction = onRetryCutover,
-            )
-            is CutoverMigrationState.Failed -> GoatFeedbackBanner(
-                message = "Cutover migration failed (${cutoverState.errorCategory}).",
-                isDanger = true,
-                actionLabel = "Retry",
-                onAction = onRetryCutover,
-            )
-            else -> Unit
-        }
-        if (workspaceNotice != null) {
-            GoatFeedbackBanner(
-                message = workspaceNotice,
-                isWarning = true,
-                onDismiss = onDismissNotice,
-            )
-        }
-    }
-}
-
-@Composable
-private fun TabContentHost(
-    selectedTab: WorkspaceTab,
-    coreClient: GoatCoreClient,
-    tabViewModels: WorkspaceTabViewModels,
-    cutoverStateFlow: StateFlow<CutoverMigrationState>,
-    onRetryCutover: () -> Unit,
-    isPreviewDemoActive: Boolean,
-    onTogglePreviewDemo: (() -> Unit)?,
-    onOpenPairing: () -> Unit,
-    onOpenThread: (String) -> Unit,
-    onSelectLibrarySection: (LibrarySectionId?) -> Unit,
-) {
-    when (selectedTab) {
-        WorkspaceTab.BOTS -> BotsScreen(
-            coreClient = coreClient,
-            onOpenPairing = onOpenPairing,
-            onOpenThread = onOpenThread,
-            onSelectBot = { bot -> onOpenThread("bot:${bot.id}") },
-            viewModel = tabViewModels.bots,
-        )
-
-        WorkspaceTab.THREADS -> ThreadsScreen(
-            coreClient = coreClient,
-            onOpenPairing = onOpenPairing,
-            onOpenThread = onOpenThread,
-            viewModel = tabViewModels.threads,
-        )
-
-        WorkspaceTab.INBOX -> InboxScreen(
-            coreClient = coreClient,
-            onOpenPairing = onOpenPairing,
-            onOpenThread = onOpenThread,
-            viewModel = tabViewModels.inbox,
-        )
-
-        WorkspaceTab.LIBRARY -> LibraryScreen(
-            coreClient = coreClient,
-            cutoverStateFlow = cutoverStateFlow,
-            onRetryCutover = onRetryCutover,
-            onOpenPairing = onOpenPairing,
-            isPreviewDemoActive = isPreviewDemoActive,
-            onTogglePreviewDemo = onTogglePreviewDemo,
-            onSelectSectionCallback = onSelectLibrarySection,
-            navigableSections = DEFAULT_NAVIGABLE_LIBRARY_SECTIONS,
-            viewModel = tabViewModels.library,
-        )
     }
 }

@@ -1,0 +1,109 @@
+package si.goat.mobile.ui.features.bots
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import si.goat.mobile.core.*
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class BotsTabStateTest {
+    private class DeferredClient(private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base, GoatBotRosterClient {
+        val result = CompletableDeferred<CoreValueResult<BotRosterEntry>>()
+        override val botRoster: StateFlow<BotRosterSnapshot> = base.botRoster
+        fun takeOffline() { base.setPreviewWorkspace(base.workspace.value.copy(hosts = base.workspace.value.hosts.map { it.copy(isOnline = false) })) }
+        override fun selectBotRosterMachine(id: String?) = base.selectBotRosterMachine(id)
+        override fun botCreationAvailability(id: String) = base.botCreationAvailability(id)
+        override suspend fun retryBotRoster() = base.retryBotRoster()
+        override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String) = result.await()
+    }
+    @Test fun loadingCatalogDoesNotSuppressCreationWhenMachinesAlreadyExist() = runTest {
+        val client = DeferredClient()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { _, _ -> }, { true })
+        state.openNewBot(client.workspace.value.copy(isLoading = true), client.botRoster.value)
+        assertEquals(client.botRoster.value.environmentId, state.newBotOn)
+    }
+
+    @Test fun botTapUsesBotDestinationAndMemberErrorsStayInAnAlert() = runTest {
+        val client = DeferredClient()
+        val opened = mutableListOf<Pair<String?, String?>>()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { id, env -> opened.add(id to env) }, { true })
+        val roster = client.botRoster.value
+        state.openBot(BotRosterEntry("main", "GOAT", isMain = true), roster)
+        state.openBot(BotRosterEntry("member", "Helper"), roster.copy(error = "Unavailable"))
+        assertEquals(listOf(null to null), opened)
+        assertEquals(BotsAlert.Member("Helper", "Unavailable"), state.alert)
+        state.openBot(BotRosterEntry("member", "Helper"), roster.copy(error = null))
+        assertEquals("member" to roster.environmentId, opened.last())
+    }
+
+    @Test fun restoredFleetSelectionAlsoSelectsTheRoster() = runTest {
+        val client = DeferredClient()
+        val storage = InMemoryFleetKeyValueStore()
+        val second = client.workspace.value.hosts[1]
+        FleetSelectionStore(storage).select(second.id)
+        BotsTabState(client, storage, this, {}, { _, _ -> }, { true })
+        assertEquals(second.id, client.botRoster.value.environmentId)
+    }
+
+    @Test fun createOpensOnlyIfTheScreenAndMachineStayedTheSame() = runTest {
+        val client = DeferredClient()
+        val opened = mutableListOf<String?>()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { id, _ -> opened.add(id) }, { true })
+        state.updateVisibility(true)
+        state.openNewBot(client.workspace.value, client.botRoster.value)
+        state.create("Helper", "", "bean")
+        runCurrent()
+        state.updateVisibility(false)
+        state.updateVisibility(true)
+        client.result.complete(CoreValueResult.Success(BotRosterEntry("id", "Helper")))
+        runCurrent()
+        assertTrue(opened.isEmpty())
+    }
+    @Test fun lateCreateDoesNotCloseANewerSheet() = runTest {
+        val client = DeferredClient()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { _, _ -> }, { true })
+        state.updateVisibility(true)
+        state.openNewBot(client.workspace.value, client.botRoster.value)
+        state.create("Helper", "", "bean")
+        runCurrent()
+        state.newBotOn = null
+        state.openNewBot(client.workspace.value, client.botRoster.value)
+        client.result.complete(CoreValueResult.Success(BotRosterEntry("id", "Helper")))
+        runCurrent()
+        assertNotNull(state.newBotOn)
+    }
+
+    @Test fun createDoesNotOpenIfTheMachineIsNoLongerReadable() = runTest {
+        val client = DeferredClient()
+        val opened = mutableListOf<String?>()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { id, _ -> opened.add(id) }, { true })
+        state.updateVisibility(true)
+        state.openNewBot(client.workspace.value, client.botRoster.value)
+        state.create("Helper", "", "bean")
+        runCurrent()
+        client.takeOffline()
+        client.result.complete(CoreValueResult.Success(BotRosterEntry("id", "Helper")))
+        runCurrent()
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test fun createOnTheSameScreenCallsBotDestination() = runTest {
+        val client = DeferredClient()
+        val opened = mutableListOf<String?>()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { id, _ -> opened.add(id) }, { true })
+        state.updateVisibility(true)
+        state.openNewBot(client.workspace.value, client.botRoster.value)
+        state.create("Helper", "", "bean")
+        runCurrent()
+        client.result.complete(CoreValueResult.Success(BotRosterEntry("id", "Helper")))
+        runCurrent()
+        assertEquals(listOf("id"), opened)
+    }
+}

@@ -22,6 +22,12 @@ class BotRosterActionTest {
         assertEquals("You don't have permission to add bots on Mac", newBotUnavailable(ready.copy(canCreate = false)))
     }
 
+    @Test fun generatedNamesFillFirstAvailableGap() {
+        assertEquals("New bot", generatedBotName(emptyList()))
+        assertEquals("New bot 2", generatedBotName(listOf("New bot", "New bot 3")))
+        assertEquals("New bot 3", generatedBotName(listOf("New bot", "New bot 2")))
+    }
+
     @Test fun memberWithoutSessionReportsErrorButMainAndHealthyMembersOpen() {
         val member = BotRosterEntry("bot-1", "Helper")
         assertEquals(BotTapAction.Alert("Helper", "Disconnected"), botTapAction(member, "Disconnected", "machine-1"))

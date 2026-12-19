@@ -37,9 +37,6 @@ interface GoatCoreClient {
 
     suspend fun removeHost(hostId: String): CoreActionResult
 
-    // Bots
-    suspend fun launchBotQuickPrompt(botId: String, prompt: String): Pair<CoreActionResult, String?>
-
     // Threads
     suspend fun createThread(title: String? = null, botId: String? = null): Pair<CoreActionResult, String?>
 

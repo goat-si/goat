@@ -1,0 +1,128 @@
+package si.goat.mobile.ui.features.bots
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import si.goat.mobile.core.*
+
+internal sealed interface BotsAlert {
+    data class Member(val title: String, val message: String) : BotsAlert
+    data class NewBot(val roster: BotRosterSnapshot) : BotsAlert
+}
+
+/** RN features/workspace/BotsTabScreen.tsx:495-540, 625-676, 763-778. */
+internal class BotsTabState(
+    private val client: GoatCoreClient,
+    storage: FleetKeyValueStore,
+    private val scope: CoroutineScope,
+    private val onOpenPairing: () -> Unit,
+    private val onOpenBot: (String?, String?) -> Unit,
+    private val appIsActive: () -> Boolean,
+) {
+    private val fleet = FleetSelectionStore(storage)
+    private val pins = BotsRosterController(storage)
+    private val rosterClient get() = client as? GoatBotRosterClient
+    var fleetState by mutableStateOf(fleet.state); private set
+    var fleetSheetOpen by mutableStateOf(false)
+    var newBotOn by mutableStateOf<String?>(null)
+    private var newBotOrigin: String? = null
+    var alert by mutableStateOf<BotsAlert?>(null)
+    var sheetError by mutableStateOf<String?>(null)
+    var creating by mutableStateOf(false)
+    var refreshError by mutableStateOf<String?>(null)
+    var showAll by mutableStateOf(false)
+    var revision by mutableIntStateOf(0); private set
+    private var onBotsTab = false
+    private var navigationRevision = 0L
+    private var selectionRevision = 0L
+    private var sheetRevision = 0L
+    private var lastCreate: Pair<List<String>, String>? = null
+    fun updateVisibility(visible: Boolean) {
+        if (onBotsTab != visible) { onBotsTab = visible; navigationRevision++ }
+    }
+
+    init { synchronizeSelection(client.workspace.value) }
+    fun synchronizeSelection(snapshot: WorkspaceSnapshot) {
+        val id = fleetState.selectedMachineId ?: return
+        if (snapshot.hosts.any { it.id == id } && rosterClient?.botRoster?.value?.environmentId != id) {
+            when (val result = rosterClient?.selectBotRosterMachine(id)) {
+                is CoreActionResult.Rejected -> refreshError = result.message
+                is CoreActionResult.Unavailable -> refreshError = result.reason
+                is CoreActionResult.QueuedOffline -> refreshError = result.message
+                else -> Unit
+            }
+        }
+    }
+    fun openFleet(snapshot: WorkspaceSnapshot) {
+        if (snapshot.hosts.isEmpty()) onOpenPairing() else fleetSheetOpen = true
+    }
+    fun selectMachine(id: String?) {
+        when (val result = rosterClient?.selectBotRosterMachine(id)) {
+            is CoreActionResult.Rejected -> { refreshError = result.message; return }
+            is CoreActionResult.Unavailable -> { refreshError = result.reason; return }
+            is CoreActionResult.QueuedOffline -> { refreshError = result.message; return }
+            else -> Unit
+        }
+        fleet.select(id); fleetState = fleet.state; showAll = false; selectionRevision++
+    }
+    fun toggleMachinePin(id: String) { fleet.togglePin(id); fleetState = fleet.state }
+    fun sections(computer: String, entries: List<BotRosterEntry>): RosterSections =
+        revision.let { pins.sections(computer, entries, showAll) }
+    fun pin(computer: String, entries: List<BotRosterEntry>, id: String) { pins.pin(computer, entries, id); revision++ }
+    fun unpin(computer: String, entries: List<BotRosterEntry>, id: String) { pins.unpin(computer, entries, id); revision++ }
+    fun openBot(bot: BotRosterEntry, roster: BotRosterSnapshot) {
+        when (val action = botTapAction(bot, roster.error, roster.environmentId)) {
+            is BotTapAction.Alert -> alert = BotsAlert.Member(action.title, action.message)
+            is BotTapAction.Open -> onOpenBot(action.botId, action.rosterEnvironmentId)
+        }
+    }
+    fun openNewBot(snapshot: WorkspaceSnapshot, roster: BotRosterSnapshot) {
+        when (val action = newBotAction(snapshot.hosts.isEmpty() && (snapshot.isLoading || roster.catalogLoading), snapshot.hosts.isNotEmpty(), newBotUnavailable(roster))) {
+            NewBotAction.NoOp -> Unit
+            NewBotAction.Pair -> onOpenPairing()
+            is NewBotAction.Alert -> alert = BotsAlert.NewBot(roster)
+            NewBotAction.OpenSheet -> { sheetRevision++; lastCreate = null; creating = false; sheetError = null; newBotOrigin = roster.environmentId; newBotOn = roster.environmentId }
+        }
+    }
+    fun retry() { scope.launch {
+        try {
+            when (val result = rosterClient?.retryBotRoster()) {
+                CoreActionResult.Accepted -> refreshError = null
+                is CoreActionResult.Rejected -> refreshError = result.message
+                is CoreActionResult.Unavailable -> refreshError = result.reason
+                is CoreActionResult.QueuedOffline -> refreshError = result.message
+                null -> Unit
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { refreshError = error.message ?: error.toString() }
+    } }
+    fun create(name: String, purpose: String, avatar: String) {
+        val environment = newBotOn ?: return
+        val service = rosterClient ?: return
+        if (creating) return
+        creating = true; sheetError = null
+        val routeAtTap = navigationRevision
+        val selectionAtTap = selectionRevision
+        val sheetAtTap = sheetRevision
+        val payload = listOf(environment, name, purpose, avatar)
+        val requestId = lastCreate?.takeIf { it.first == payload }?.second ?: java.util.UUID.randomUUID().toString()
+        lastCreate = payload to requestId
+        scope.launch {
+            try {
+            when (val result = service.createBot(environment, name, purpose, avatar, requestId)) {
+                is CoreValueResult.Failure -> if (sheetAtTap == sheetRevision) sheetError = result.message
+                is CoreValueResult.Success -> if (sheetAtTap == sheetRevision) {
+                    newBotOn = null
+                    if (onBotsTab && appIsActive() && routeAtTap == navigationRevision && selectionAtTap == selectionRevision && newBotOrigin == environment && service.botRoster.value.environmentId == environment && client.workspace.value.hosts.any { it.id == environment && it.isOnline && !it.authExpired }) onOpenBot(result.value.id, null)
+                }
+            }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { if (sheetAtTap == sheetRevision) sheetError = error.message ?: "Couldn't create a bot. Try again." }
+            finally { if (sheetAtTap == sheetRevision) creating = false }
+        }
+    }
+}

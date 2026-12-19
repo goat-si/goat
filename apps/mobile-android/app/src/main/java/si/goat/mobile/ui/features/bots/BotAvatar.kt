@@ -8,12 +8,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.Dp
 import si.goat.mobile.ui.theme.GoatTheme
 
-internal data class BotArtPath(val data: String, val color: Color)
+internal data class BotArtPath(val data: String, val color: Color, val strokeWidth: Float? = null)
 internal data class BotAvatarArt(val left: Float, val top: Float, val width: Float, val height: Float,
     val scale: Float, val paths: List<BotArtPath>)
 
@@ -31,14 +34,18 @@ private fun composePath(ops: List<RosterPathOp>) = Path().apply {
 @Composable
 internal fun BotAvatar(art: BotAvatarArt, size: Dp, needsYou: Boolean, modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
-    val paths = remember(art) { art.paths.map { composePath(requireNotNull(RosterSvgPath.parse(it.data))) to it.color } }
+    val paths = remember(art) { art.paths.map { composePath(requireNotNull(RosterSvgPath.parse(it.data))) to it } }
     Canvas(modifier.size(size)) {
         val side = this.size.width * art.scale
         val dx = (this.size.width - side) / 2f
         val dy = (this.size.height - side) / 2f
         translate(dx, dy) {
             scale(side / art.width, side / art.height, Offset.Zero) {
-                translate(-art.left, -art.top) { paths.forEach { (path, color) -> drawPath(path, color) } }
+                translate(-art.left, -art.top) { paths.forEach { (path, item) ->
+                    val width = item.strokeWidth
+                    if (width == null) drawPath(path, item.color)
+                    else drawPath(path, item.color, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                } }
             }
         }
         if (needsYou) {

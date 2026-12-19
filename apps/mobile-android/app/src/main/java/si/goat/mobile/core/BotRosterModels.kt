@@ -8,8 +8,11 @@ data class BotRosterEntry(
     val name: String,
     val isMain: Boolean = false,
     val purpose: String? = null,
-    val avatar: String = "squircle",
+    val avatar: String = "",
+    val avatarColor: String? = null,
     val hasSession: Boolean = false,
+    val sessionArchived: Boolean = false,
+    val sessionDeleted: Boolean = false,
     val waiting: Boolean = false,
     val working: Boolean = false,
     val startedAtMs: Long? = null,
@@ -30,14 +33,25 @@ data class BotRosterSnapshot(
     val membersUnknown: Boolean = false,
     val catalogLoading: Boolean = false,
     val error: String? = null,
+    val refusedBy: String? = null,
+    val reading: Boolean = false,
+    val connecting: Boolean = false,
     val displayOnlyRefresh: Boolean = false,
-)
+    val canRetry: Boolean = false,
+) {
+    init { require(phase != BotRosterPhase.REFUSED || !refusedBy.isNullOrBlank()) }
+}
 
 /** RN features/workspace/BotsTabScreen.tsx:625-676, 822-917. */
+data class BotCreationAvailability(val canCreate: Boolean, val reason: String? = null)
+
 interface GoatBotRosterClient {
     val botRoster: StateFlow<BotRosterSnapshot>
-    suspend fun retryBotRoster()
-    suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String): CoreValueResult<BotRosterEntry>
+    fun selectBotRosterMachine(id: String?): CoreActionResult
+    fun botCreationAvailability(id: String): BotCreationAvailability
+    suspend fun retryBotRoster(): CoreActionResult
+    suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String,
+        requestId: String = java.util.UUID.randomUUID().toString()): CoreValueResult<BotRosterEntry>
 }
 
 data class RosterSections(
@@ -65,10 +79,13 @@ data class BotStatusLine(val needsYou: Boolean, val working: Boolean, val subtit
 
 /** RN features/workspace/BotsTabScreen.rosterStatus.ts:70-133. */
 fun botStatusLine(bot: BotRosterEntry, computer: String, nowMs: Long): BotStatusLine {
-    val needs = bot.waiting || bot.ownedAsks > 0
-    val working = !needs && bot.working
+    val sessionActive = !bot.sessionArchived && !bot.sessionDeleted
+    val waiting = sessionActive && bot.waiting
+    val needs = waiting || bot.ownedAsks > 0
+    val working = !needs && sessionActive && bot.working
+    val excerpt = if (sessionActive) bot.latestAnswer?.let(::botPlainLine).orEmpty() else ""
     val subtitle = when {
-        bot.waiting -> "Needs you · $computer"
+        waiting -> "Needs you · $computer"
         bot.ownedAsks == 1 -> "1 item needs you"
         bot.ownedAsks > 1 -> "${bot.ownedAsks} items need you"
         working -> {
@@ -81,7 +98,7 @@ fun botStatusLine(bot: BotRosterEntry, computer: String, nowMs: Long): BotStatus
             }
             "Working$duration · $computer"
         }
-        !bot.latestAnswer.isNullOrBlank() -> bot.latestAnswer.trim()
+        excerpt.isNotEmpty() -> excerpt
         bot.isMain -> "Main assistant"
         !bot.purpose.isNullOrBlank() -> bot.purpose.trim()
         else -> "Member bot"
@@ -127,4 +144,37 @@ fun newBotUnavailable(roster: BotRosterSnapshot): String? {
         !roster.canCreate -> "You don't have permission to add bots on $computer"
         else -> null
     }
+}
+
+/** RN features/goat-bot/goatBotPlainLine.ts:5-13. */
+fun botPlainLine(markdown: String): String = markdown
+    .replace(Regex("```[^\\n]*\\n?"), " ")
+    .replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+    .replace(Regex("(?m)^\\s{0,3}(#{1,6}\\s+|>\\s?|[-*+]\\s+|\\d+[.)]\\s+)"), "")
+    .replace(Regex("\\*\\*|__|~~|[*`]"), "")
+    .replace('|', ' ')
+    .replace(Regex("\\s+"), " ")
+    .trim()
+
+/** RN packages/goat2-client/src/shared/goatBotNames.ts:3-12. */
+fun generatedBotName(names: List<String>): String {
+    val used = names.toSet()
+    var index = 1
+    while (true) {
+        val candidate = if (index == 1) "New bot" else "New bot $index"
+        if (candidate !in used) return candidate
+        index++
+    }
+}
+
+/** RN features/workspace/BotsRosterPending.tsx:9-49. */
+fun rosterWaitExpired(elapsedMs: Long, reading: Boolean, connecting: Boolean): Boolean =
+    !reading && elapsedMs >= if (connecting) 45_000 else 3_000
+
+/** RN features/workspace/BotsTabScreen.tsx:430. */
+fun rosterFailure(roster: BotRosterSnapshot, timedOut: Boolean): String? = when {
+    roster.refusedBy != null -> "GOAT on ${roster.refusedBy} did not accept this device"
+    roster.error != null -> roster.error
+    timedOut -> "Bots did not answer in time."
+    else -> null
 }
