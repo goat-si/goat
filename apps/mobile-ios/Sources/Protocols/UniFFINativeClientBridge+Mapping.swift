@@ -6,11 +6,11 @@ extension UniFFINativeClientBridge {
     static func mapChangeBatch(_ batch: FfiNativeChangeBatch) -> (
         changes: [NativeClientChange],
         rpcResponseCount: UInt64,
-        socketUpdates: [(socketID: String, epoch: UInt64?)]
+        socketUpdates: [(environmentID: String, socketID: String, epoch: UInt64?)]
     ) {
         var mapped: [NativeClientChange] = []
         var rpcResponses: UInt64 = 0
-        var socketUpdates: [(socketID: String, epoch: UInt64?)] = []
+        var socketUpdates: [(environmentID: String, socketID: String, epoch: UInt64?)] = []
         mapped.reserveCapacity(batch.changes.count)
 
         for item in batch.changes {
@@ -36,7 +36,7 @@ extension UniFFINativeClientBridge {
                     errorMessage: errMsg
                 ))
             case .socketStateChanged(let envID, let socketID, let connected, let epoch, let closeCode, _):
-                socketUpdates.append((socketID: socketID, epoch: connected ? epoch : nil))
+                socketUpdates.append((environmentID: envID, socketID: socketID, epoch: connected ? epoch : nil))
                 let state = connected ? "connected" : "disconnected"
                 let detail = closeCode.map { "closeCode=\($0)" }
                 mapped.append(.socketStateChanged(environmentID: envID, socketID: socketID, state: state, detail: detail))
@@ -161,5 +161,90 @@ extension UniFFINativeClientBridge {
         case .runFailed, .runtimeError: return "run_failed"
         }
     }
+}
+#endif
+
+#if !canImport(GoatClientCore)
+extension UniFFINativeClientBridge {
+    public func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 {
+        throw GoatCoreError.coreBindingNotAttached(operation: "subscribeWake")
+    }
+    public func unsubscribeWake(token: UInt64) {}
+    public func drainChanges(maxItems: UInt32) -> NativeChangeBatch { NativeChangeBatch(changes: [], hasMore: false) }
+    public func setActiveSurface(_ surface: NativeClientSurface) {}
+    public func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { FfiBoundaryMetricsSnapshot() }
+    public func canonicalMethodName(_ method: String) -> String { method }
+    public func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "openManagedSocket")
+    }
+    public func closeManagedSocket(socketID: String, reason: String) {}
+    public func sendRawText(socketID: String, text: String) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "sendRawText")
+    }
+    public func sendRpcRequest(
+        socketID: String,
+        environmentID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String?,
+        timeoutMs: UInt64?
+    ) throws -> String {
+        throw GoatCoreError.coreBindingNotAttached(operation: "sendRpcRequest(\(method))")
+    }
+    public func subscribeTopic(
+        socketID: String,
+        environmentID: String,
+        topic: String,
+        paramsJSON: String?,
+        cursor: String?
+    ) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "subscribeTopic(\(topic))")
+    }
+    public func newPhoneIdentity() throws -> PenPhoneIdentityRecord {
+        throw GoatCoreError.coreBindingNotAttached(operation: "newPhoneIdentity")
+    }
+    public func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
+        throw GoatCoreError.coreBindingNotAttached(operation: "phoneIdentity")
+    }
+    public func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord {
+        throw GoatCoreError.coreBindingNotAttached(operation: "pairOpen")
+    }
+    public func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
+        throw GoatCoreError.coreBindingNotAttached(operation: "pairHttp")
+    }
+    public func pairClose(handleID: String) {}
+    public func shellSummary() -> NativeShellSummaryRecord? { nil }
+    public func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "queryShellCards")
+    }
+    public func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "listActivityItems")
+    }
+    public func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? { nil }
+    public func enqueueOutbox(
+        entryID: String, clientRequestID: String, environmentID: String, scopeID: String,
+        kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]
+    ) throws -> NativeOutboxEntryRecord {
+        throw GoatCoreError.coreBindingNotAttached(operation: "enqueueOutbox")
+    }
+    public func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "listOutbox")
+    }
+    public func ackOutboxDelivered(clientRequestID: String) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "ackOutboxDelivered")
+    }
+    public func cancelOutbox(entryID: String) throws -> Bool {
+        throw GoatCoreError.coreBindingNotAttached(operation: "cancelOutbox")
+    }
+    public func retryOutbox(entryID: String) throws -> Bool {
+        throw GoatCoreError.coreBindingNotAttached(operation: "retryOutbox")
+    }
+    public func pauseWrites() -> NativeLifecycleReport { NativeLifecycleReport(lifecycleGeneration: 0, openConnections: 0) }
+    public func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport {
+        throw GoatCoreError.coreBindingNotAttached(operation: "quiesceAndClose")
+    }
+    public func willEnterForeground() -> NativeLifecycleReport { NativeLifecycleReport(lifecycleGeneration: 0, openConnections: 0) }
+    public func didBecomeActive() -> NativeLifecycleReport { NativeLifecycleReport(lifecycleGeneration: 0, openConnections: 0) }
+    public func trimMemory() -> NativeTrimReport { NativeTrimReport(freedBytes: 0) }
 }
 #endif
