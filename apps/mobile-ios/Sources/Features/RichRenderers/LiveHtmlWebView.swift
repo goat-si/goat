@@ -41,6 +41,8 @@ public struct LiveHtmlWebView: View {
 
     @ObservedObject private var pool: LiveHtmlWebViewPoolCoordinator
     @State private var generatedSlotID: String = UUID().uuidString
+    /// This view copy's claim on its pool slot.
+    @State private var poolHolder = UUID()
     @State private var measuredHeight: CGFloat
     @State private var isReady: Bool = false
     @State private var crashRecovery = LiveHtmlCrashRecovery()
@@ -210,20 +212,20 @@ public struct LiveHtmlWebView: View {
         }
         .onAppear {
             if !fullscreen {
-                pool.acquire(slotID: slotKey)
+                pool.acquire(slotID: slotKey, holder: poolHolder)
             }
         }
         // A visual that leaves the screen frees its pool place, as RN unregisters an unmounted slot (#6703 review P2-3).
         .onDisappear {
             if !fullscreen {
-                pool.release(slotID: slotKey)
+                pool.release(slotID: slotKey, holder: poolHolder)
             }
         }
         .onChange(of: slotKey) { oldSlot, newSlot in
             if !fullscreen {
                 isReady = false
-                pool.release(slotID: oldSlot)
-                pool.acquire(slotID: newSlot)
+                pool.release(slotID: oldSlot, holder: poolHolder)
+                pool.acquire(slotID: newSlot, holder: poolHolder)
                 if let cached = pool.cachedHeight(for: newSlot) {
                     measuredHeight = LiveHtmlSecurityPolicy.clampContentHeight(cached, minHeight: minHeight, maxHeight: maxHeight)
                 }

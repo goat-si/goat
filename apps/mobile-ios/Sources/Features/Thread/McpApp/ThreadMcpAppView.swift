@@ -8,6 +8,8 @@ struct ThreadMcpAppView: View {
     @Environment(\.threadMcpAppFeedGeneration) private var feedGeneration
     @ObservedObject private var pool = LiveHtmlWebViewPoolCoordinator.shared
     @StateObject private var runtime: ThreadMcpAppRuntime
+    /// This view copy's claim on its pool slot.
+    @State private var poolHolder = UUID()
     let reference: GoatMcpAppReference
     private let slotID: String
 
@@ -49,7 +51,7 @@ struct ThreadMcpAppView: View {
             .onChange(of: scheme) { _, scheme in runtime.updateContext(palette: palette, dark: scheme == .dark, width: geometry.size.width) }
         }
         .frame(height: runtime.height)
-        .onAppear { pool.acquire(slotID: slotID) }
+        .onAppear { pool.acquire(slotID: slotID, holder: poolHolder) }
         .task(id: pool.isActive(slotID: slotID)) {
             if pool.isActive(slotID: slotID) { await runtime.start() } else { runtime.stop() }
         }
@@ -58,7 +60,7 @@ struct ThreadMcpAppView: View {
         .onChange(of: feedGeneration) { _, _ in Task { await runtime.refresh(reference: reference) } }
         .onDisappear {
             runtime.stop()
-            pool.release(slotID: slotID)
+            pool.release(slotID: slotID, holder: poolHolder)
         }
         .sheet(item: $runtime.confirmation, onDismiss: { runtime.sheetDismissed() }) { confirmation in
             ThreadMcpAppConfirmationView(confirmation: confirmation, answer: runtime.answer)
