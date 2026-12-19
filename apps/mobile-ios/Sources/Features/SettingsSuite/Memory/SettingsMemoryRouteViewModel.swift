@@ -9,6 +9,7 @@ public final class SettingsMemoryRouteViewModel {
 
     public private(set) var state: State
     public private(set) var snapshot: GoatCoreMemorySnapshot?
+    public private(set) var liveStatus: GoatCoreMemoryLiveStatus?
     public private(set) var errorMessage: String?
     public private(set) var chooserMachines: [SettingsMachineRecord] = []
     public var selectedTab: Tab = .overview
@@ -16,6 +17,9 @@ public final class SettingsMemoryRouteViewModel {
     public let params: [String: String]
     public let environmentID: String?
     private let client: any GoatCoreClientProtocol
+    @ObservationIgnored private var updatesTask: Task<Void, Never>?
+
+    deinit { updatesTask?.cancel() }
 
     public init(params: [String: String], machines: [SettingsMachineRecord], client: any GoatCoreClientProtocol) {
         self.params = params
@@ -44,14 +48,57 @@ public final class SettingsMemoryRouteViewModel {
             return
         }
         guard let environmentID, state == .loading || state == .failure else { return }
+        updatesTask?.cancel()
         state = .loading
         errorMessage = nil
         do {
-            snapshot = try await client.loadHostMemorySnapshot(environmentID: environmentID)
-            state = .connected
+            let stream = try await client.subscribeMemoryStatus(environmentID: environmentID)
+            try Task.checkCancellation()
+            await withCheckedContinuation { continuation in
+                updatesTask = Task { [weak self] in
+                    var responded = false
+                    do {
+                        for try await status in stream {
+                            guard !Task.isCancelled, let self else { break }
+                            try await self.refresh(environmentID: environmentID, status: status)
+                            self.state = .connected
+                            if !responded { responded = true; continuation.resume() }
+                        }
+                        if !responded {
+                            if !Task.isCancelled {
+                                self?.errorMessage = "Memory status ended before the host responded."
+                                self?.state = .failure
+                            }
+                            continuation.resume()
+                        }
+                    } catch {
+                        if !Task.isCancelled {
+                            self?.errorMessage = error.localizedDescription
+                            if self?.snapshot == nil { self?.state = .failure }
+                        }
+                        if !responded { continuation.resume() }
+                    }
+                }
+            }
+        } catch is CancellationError {
+            state = .loading
         } catch {
             errorMessage = error.localizedDescription
             state = .failure
         }
+    }
+
+    private func refresh(environmentID: String, status: GoatCoreMemoryLiveStatus) async throws {
+        let files = try await client.listMemoryFiles(environmentID: environmentID, includeConflicts: true)
+        try Task.checkCancellation()
+        liveStatus = status
+        snapshot = GoatCoreMemorySnapshot(status: nil, files: files, available: true)
+        errorMessage = nil
+    }
+
+    public func stop() {
+        updatesTask?.cancel()
+        updatesTask = nil
+        if state == .connected { state = .loading }
     }
 }

@@ -25,9 +25,9 @@ final class SettingsMemoryRouteSnapshotTests: XCTestCase {
             ("connected", ["environmentId": "synthetic-selected-tunnel"], [online])
         ]
         for (name, params, machines) in fixtures {
-            let model = SettingsMemoryRouteViewModel(params: params, machines: machines, client: PreviewGoatCoreClient())
-            await model.load()
             for scheme in [ColorScheme.light, .dark] {
+                let model = SettingsMemoryRouteViewModel(params: params, machines: machines, client: PreviewGoatCoreClient())
+                await model.load()
                 let palette = GoatColorPalette.resolved(for: scheme)
                 let root = NavigationStack { SettingsMemoryRouteView(model: model, canOpen: { _ in false }, onOpen: { _ in }) }
                     .environment(\.goatPalette, palette).tint(palette.focus.color)

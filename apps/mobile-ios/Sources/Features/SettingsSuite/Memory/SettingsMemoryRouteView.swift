@@ -47,6 +47,12 @@ public struct SettingsMemoryRouteView: View {
                 if let message = model.errorMessage { Text(message) }
                 Button("Try again") { Task { await model.load() } }
             case .connected:
+                if let message = model.errorMessage {
+                    Section {
+                        Text(message)
+                        Button("Try again") { model.stop(); Task { await model.load() } }
+                    }
+                }
                 Section {
                     Text("Memory · \(model.deviceLabel)")
                     Text("Plain Markdown files that GOAT remembers across conversations.")
@@ -62,6 +68,7 @@ public struct SettingsMemoryRouteView: View {
             }
         }
         .task { await model.load() }
+        .onDisappear { model.stop() }
     }
 }
 

@@ -42,6 +42,7 @@ struct SettingsMemoryRouteTests {
         await model.load()
         #expect(model.state == .connected)
         #expect(model.snapshot?.files.first?.path == "USER.md")
+        #expect(model.liveStatus?.enabled == true)
         #expect(SettingsMemoryRouteViewModel.Tab.allCases.map(\.rawValue) == ["Overview", "History", "Configure"])
     }
 
