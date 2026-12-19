@@ -71,4 +71,23 @@ struct SettingsMemoryRouteTests {
         #expect(model.snapshot?.files.isEmpty == true)
         model.stop()
     }
+
+    @Test func streamFailureHidesMemoryUntilRetry() async throws {
+        let client = PreviewGoatCoreClient()
+        let model = SettingsMemoryRouteViewModel(params: ["environmentId": "one"], machines: [online], client: client)
+        await model.load()
+        #expect(model.showsTabs)
+        client.forcedError = .rpcFailure(message: "test failure")
+        client.memorySettings.notifyFileChange(environmentID: "one")
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        // discipline-allow: test-fixed-sleep Bounded polling of an in-process stream; no child process is started.
+        while model.errorMessage == nil && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.errorMessage != nil && !model.showsTabs)
+        client.forcedError = nil
+        model.stop()
+        await model.load()
+        #expect(model.showsTabs)
+        model.stop()
+    }
 }
