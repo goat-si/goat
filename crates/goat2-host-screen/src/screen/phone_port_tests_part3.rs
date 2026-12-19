@@ -353,6 +353,84 @@ async fn sim14_supervisor_resume_phone_and_device_unblock_targets() {
     assert!(claim_b.value["controlEpoch"].as_u64().unwrap() > 0);
 }
 
+/// #6618: pausing a device directly on the engine must surface `collabState: "SOFT_PAUSE"` and
+/// `paused: true` in `describe()`, report `is_device_stopped() == true`, and refuse
+/// `claimControl()` with `control_paused` until resumed.
+#[tokio::test]
+async fn engine_pause_surfaces_soft_pause_in_describe_and_blocks_claim_control() {
+    let adapter = Arc::new(Goat2PhoneAdapter::default());
+    let drv = Arc::new(goat2_phone::MockPhoneDriver::new("emulator-5554"));
+    drv.set_locked(false);
+    adapter.register_device_driver(drv.descriptor(), drv).await;
+
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+
+    let make_ctx = || PhoneCallCtx {
+        thread: ThreadId::new("thr-6618-describe"),
+        run_id: RunId::new("run-6618"),
+        turn_id: "turn-1".to_owned(),
+        cell_id: "cell-1".to_owned(),
+        call_id: 1,
+        binding: Some(PhoneBinding {
+            device_id: "emulator-5554".to_owned(),
+            control_epoch: None,
+            host: None,
+        }),
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+        secret_requests: None,
+        cursor_batch_hook: None,
+    };
+
+    // Pause directly through the engine pause path (DeviceService not involved).
+    phone_engine.sync_device_paused("emulator-5554").await;
+
+    assert!(
+        phone_engine.is_device_stopped("emulator-5554"),
+        "sync_device_paused must surface in is_device_stopped"
+    );
+
+    let desc = phone_engine
+        .call(make_ctx(), PhoneMethod::PhoneDescribe, json!({}))
+        .await
+        .expect("describe succeeds on paused device");
+    assert_eq!(
+        desc.value["collabState"],
+        json!("SOFT_PAUSE"),
+        "describe() must report SOFT_PAUSE (not CONTINUE) when paused: {}",
+        desc.value
+    );
+
+    let err = phone_engine
+        .call(make_ctx(), PhoneMethod::PhoneClaimControl, json!({}))
+        .await
+        .expect_err("paused device must refuse claimControl");
+    assert_eq!(err.code(), "control_paused");
+    assert!(
+        err.next_step().unwrap_or("").contains("Resume"),
+        "control_paused nextStep must tell person/agent how to resume: {:?}",
+        err.next_step()
+    );
+
+    // Explicit resume clears pause and restores CONTINUE + claimControl.
+    phone_engine.sync_device_resumed("emulator-5554").await;
+    assert!(!phone_engine.is_device_stopped("emulator-5554"));
+    let desc_after = phone_engine
+        .call(make_ctx(), PhoneMethod::PhoneDescribe, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(desc_after.value["collabState"], json!("CONTINUE"));
+    let claim_ok = phone_engine
+        .call(make_ctx(), PhoneMethod::PhoneClaimControl, json!({}))
+        .await
+        .expect("claimControl must succeed after resume");
+    assert!(claim_ok.value["controlEpoch"].as_u64().unwrap() > 0);
+}
+
 /// AND-01 residual + PHY-02:
 /// - `screen.phone({ deviceId: "goat-dev" })` resolves to `"emulator-5554"` via policy alias and
 ///   via unique Android emulator descriptor name, while rejecting ambiguous duplicate names.

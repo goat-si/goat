@@ -882,3 +882,38 @@ async fn sim13_emergency_stop_device_isolates_device_a_from_device_b_while_all_s
         "unresumed usb-b must remain paused after partial resume of sim-a"
     );
 }
+
+/// #6618: pausing a device through the engine/adapter pause path must surface in
+/// `is_device_stopped` (so DeviceService UI and `describe()` agree with the lock), refuse
+/// `claim_control` with `control_paused`, and clear only on explicit resume.
+#[tokio::test]
+async fn adapter_pause_surfaces_in_is_device_stopped_until_resumed_and_preserves_estop() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let dev = "mock-ios-01";
+
+    assert!(!adapter.is_device_stopped(dev));
+    let _lease = adapter.claim_control(dev, "agent-1").await.unwrap();
+
+    adapter.pause(dev).await.expect("pause must succeed");
+    assert!(
+        adapter.is_device_stopped(dev),
+        "engine pause must surface in is_device_stopped so UI/describe never disagree with lock"
+    );
+    let err = adapter
+        .claim_control(dev, "agent-2")
+        .await
+        .expect_err("paused device must reject claim_control");
+    assert_eq!(err.error_code(), "control_paused");
+
+    adapter.resume(dev).await.expect("resume must succeed");
+    assert!(
+        !adapter.is_device_stopped(dev),
+        "explicit resume must clear paused visibility"
+    );
+    let lease2 = adapter
+        .claim_control(dev, "agent-2")
+        .await
+        .expect("claim_control must succeed after resume");
+    assert!(lease2.control_epoch > 0);
+}

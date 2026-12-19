@@ -134,6 +134,12 @@ pub struct Goat2PhoneAdapter {
     known_sidecar_devices: StdMutex<BTreeSet<String>>,
     /// Sidecar device IDs currently stopped via `emergency_stop_device` or `emergency_stop_all`.
     sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
+    /// Sidecar device IDs observed or explicitly placed in `paused` state (lowercase normalized)
+    /// so `is_device_stopped` and host UI overlays never disagree with the sidecar control lock.
+    sidecar_paused_devices: StdMutex<BTreeSet<String>>,
+    /// Optional host listener invoked when a device's pause/stop visibility changes so SSE
+    /// subscribers (such as `DeviceWorkspace`) refresh immediately without polling.
+    pause_state_listener: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Open `wait_auth` handoffs for sidecar devices (in-process devices keep theirs in the engine).
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
     /// Cached probe of capabilities bound to the live sidecar daemon instance identity.
@@ -206,12 +212,56 @@ impl Goat2PhoneAdapter {
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_paused_devices: StdMutex::new(BTreeSet::new()),
+            pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
             idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
             sensitive_denylist,
+        }
+    }
+
+    /// Registers a listener invoked whenever engine or sidecar pause/stop visibility transitions.
+    pub fn set_pause_state_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .pause_state_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(listener);
+    }
+
+    pub(super) fn notify_pause_state_changed(&self) {
+        let listener = self
+            .pause_state_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = listener {
+            cb();
+        }
+    }
+
+    pub(super) fn record_sidecar_paused(&self, device_id: &str, paused: bool) {
+        let key = device_id.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let was_stopped = self.is_device_stopped(device_id);
+        {
+            let mut set = self
+                .sidecar_paused_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if paused {
+                set.insert(key);
+            } else {
+                set.remove(&key);
+            }
+        }
+        let now_stopped = self.is_device_stopped(device_id);
+        if was_stopped != now_stopped {
+            self.notify_pause_state_changed();
         }
     }
 
@@ -297,6 +347,8 @@ impl Goat2PhoneAdapter {
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_paused_devices: StdMutex::new(BTreeSet::new()),
+            pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
@@ -500,6 +552,38 @@ impl Goat2PhoneAdapter {
             }
         };
         if use_sidecar && let Ok(mut val) = self.sidecar.describe(device_id).await {
+            if let Some(locks) = val.get("locks") {
+                match locks {
+                    Value::Array(items) => {
+                        for item in items {
+                            if let (Some(id), Some(paused)) = (
+                                item.get("deviceId").and_then(Value::as_str),
+                                item.get("paused").and_then(Value::as_bool),
+                            ) {
+                                self.record_sidecar_paused(id, paused);
+                            }
+                        }
+                    }
+                    Value::Object(map) => {
+                        for (key, entry) in map {
+                            if let Some(paused) = entry.get("paused").and_then(Value::as_bool) {
+                                let id = entry
+                                    .get("deviceId")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(key.as_str());
+                                self.record_sidecar_paused(id, paused);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(lock) = val.get("lock")
+                && let Some(paused) = lock.get("paused").and_then(Value::as_bool)
+                && let Some(id) = lock.get("deviceId").and_then(Value::as_str).or(device_id)
+            {
+                self.record_sidecar_paused(id, paused);
+            }
             let cached = self
                 .last_observed
                 .lock()

@@ -528,6 +528,14 @@ impl Goat2PhoneAdapter {
             receipt
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
+        if receipt.verdict == CommandVerdict::Refused
+            && matches!(
+                receipt.error_code.as_deref(),
+                Some("control_paused" | "device_paused" | "emergency_stopped")
+            )
+        {
+            self.record_sidecar_paused(&device_id, true);
+        }
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
             if let Some(leak) = crate::guards::detect_sensitive_surface_leak(
                 &self.sensitive_denylist,

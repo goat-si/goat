@@ -12,7 +12,11 @@ impl Goat2PhoneAdapter {
         let owner = owner.into();
         if self.use_sidecar_for(device_id).await {
             self.note_sidecar_device(device_id);
-            return self.sidecar.claim_control(device_id, &owner).await;
+            let res = self.sidecar.claim_control(device_id, &owner).await;
+            if matches!(res, Err(ControlLockDenied::Paused { .. })) {
+                self.record_sidecar_paused(device_id, true);
+            }
+            return res;
         }
         self.engine.claim_control(device_id, owner).await
     }
@@ -71,9 +75,19 @@ impl Goat2PhoneAdapter {
     /// Pauses `device_id` and bumps `control_epoch` to fence any in-flight writers.
     pub async fn pause(&self, device_id: &str) -> Result<u64, PhoneError> {
         if self.use_sidecar_for(device_id).await {
-            return self.sidecar.pause(device_id).await;
+            self.note_sidecar_device(device_id);
+            let res = self.sidecar.pause(device_id).await;
+            if res.is_ok() {
+                self.record_sidecar_paused(device_id, true);
+            }
+            return res;
         }
-        self.engine.pause(device_id).await
+        let was_stopped = self.is_device_stopped(device_id);
+        let res = self.engine.pause(device_id).await;
+        if res.is_ok() && !was_stopped && self.is_device_stopped(device_id) {
+            self.notify_pause_state_changed();
+        }
+        res
     }
 
     /// Resumes a paused device (stays read-only until control is re-granted).
@@ -91,6 +105,8 @@ impl Goat2PhoneAdapter {
     }
 
     pub(super) async fn clear_device_stopped_state(&self, device_id: &str) {
+        let was_stopped = self.is_device_stopped(device_id);
+        let was_global = self.privacy_curtain.is_global_curtain();
         let mut remaining_sidecar: Vec<String> = {
             let mut stopped = self
                 .sidecar_stopped_devices
@@ -99,6 +115,13 @@ impl Goat2PhoneAdapter {
             stopped.retain(|id| !id.eq_ignore_ascii_case(device_id));
             stopped.iter().cloned().collect()
         };
+        {
+            let key = device_id.trim().to_ascii_lowercase();
+            self.sidecar_paused_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+        }
         self.privacy_curtain.set_device_curtain(device_id, false);
         if self.privacy_curtain.is_global_curtain() {
             if remaining_sidecar.is_empty()
@@ -143,11 +166,17 @@ impl Goat2PhoneAdapter {
         // Always demote CommandEngine's global emergency-stop flag onto remaining paused local
         // devices even if a shared curtain gate was already demoted earlier.
         self.engine.demote_global_emergency_stop().await;
+        if was_stopped != self.is_device_stopped(device_id)
+            || was_global != self.privacy_curtain.is_global_curtain()
+        {
+            self.notify_pause_state_changed();
+        }
     }
 
     /// Resumes `device_id` without triggering unsolicited sidecar spawning when no sidecar is active.
     pub async fn resume_device_best_effort(&self, device_id: &str) -> Result<bool, PhoneError> {
-        if self.engine.has_local_device(device_id).await {
+        if self.engine.has_local_device(device_id).await || self.engine.is_device_paused(device_id)
+        {
             self.resume(device_id).await?;
             return Ok(true);
         }
@@ -178,6 +207,13 @@ impl Goat2PhoneAdapter {
             .collect();
         sidecar_targets.extend(
             self.sidecar_stopped_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned(),
+        );
+        sidecar_targets.extend(
+            self.sidecar_paused_devices
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .iter()
@@ -230,8 +266,14 @@ impl Goat2PhoneAdapter {
                 .sidecar_stopped_devices
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            let mut paused = self
+                .sidecar_paused_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             stopped.clear();
+            paused.clear();
             for id in &failed_ids {
+                paused.insert(id.trim().to_ascii_lowercase());
                 stopped.insert(id.clone());
                 self.privacy_curtain.set_device_curtain(id, true);
             }
@@ -244,6 +286,7 @@ impl Goat2PhoneAdapter {
             }));
         }
         self.privacy_curtain.set_global_curtain(false);
+        self.notify_pause_state_changed();
         if let Some(err) = first_err
             && !failed_ids.is_empty()
         {

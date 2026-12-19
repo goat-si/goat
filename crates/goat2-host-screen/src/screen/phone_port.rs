@@ -497,6 +497,10 @@ pub trait PhoneEngine: Send + Sync {
     /// [`RoutingPhoneEngine`] uses it; other engines drive this host's phones only.
     fn attach_remote_transport(&self, _transport: Arc<dyn RemotePhoneTransport>) {}
 
+    /// Attaches a host listener notified whenever the engine or sidecar changes pause/stop
+    /// visibility so UI surfaces (such as the Devices panel) update immediately over SSE.
+    fn attach_state_change_notifier(&self, _notifier: Arc<dyn Fn() + Send + Sync>) {}
+
     /// The control lease of `device_id` (None when this engine keeps none or cannot read it).
     async fn control_lease(&self, _device_id: &str) -> Option<PhoneControlLease> {
         None

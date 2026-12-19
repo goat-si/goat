@@ -54,8 +54,8 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "control_paused" | "device_paused" => (
             "control_paused",
-            "Phone is paused after human takeover or emergency stop.",
-            "Resume the device and re-claim control.",
+            "Phone is paused (operator pause, human takeover, or emergency stop); nothing was sent.",
+            "Ask the person to click Resume in the Devices panel (or resume from emergency stop), then call phone.observe() and phone.claimControl().",
         ),
         "emergency_stopped" => (
             "emergency_stopped",

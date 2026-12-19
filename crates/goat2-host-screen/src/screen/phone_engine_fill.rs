@@ -375,6 +375,9 @@ impl Goat2PhoneEngine {
                 ));
             }
         }
+        if self.is_device_stopped(&binding.device_id) {
+            return Err(refusal("control_paused"));
+        }
         let owner = format!("screen-cell:{}", ctx.thread.as_str());
         let lease = self
             .adapter
