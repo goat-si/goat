@@ -25,10 +25,22 @@ final class ThreadVisitTracker {
     /// RN visits at the wake when it is later than the last update (`threadVisits.ts:139-146`).
     static func visitedAt(updatedAt: Date?, wokeAt: Date?) -> Date? {
         switch (updatedAt, wokeAt) {
-        case let (update?, wake?): max(update, wake)
+        case let (update?, wake?): seconds(wake) > seconds(update) ? wake : update
         case let (update?, nil): update
         case let (nil, wake?): wake
         case (nil, nil): nil
+        }
+    }
+
+    /// Times are compared as plain `TimeInterval`s: no `Comparable` witness of `Date` is involved. A keeper gate on an
+    /// incrementally built stack crashed calling a null witness from the generic `Date.<=` here (#6737, pass 16).
+    private static func seconds(_ date: Date) -> TimeInterval { date.timeIntervalSinceReferenceDate }
+
+    private static func same(_ lhs: Date?, _ rhs: Date?) -> Bool {
+        switch (lhs, rhs) {
+        case let (left?, right?): seconds(left) == seconds(right)
+        case (nil, nil): true
+        default: false
         }
     }
 
@@ -63,7 +75,7 @@ final class ThreadVisitTracker {
 
     /// A scheduled wake took effect while the thread is shown (RN `wakeAwareVisitShell`).
     func woke(at wake: Date) {
-        if let known = wokeAt, known >= wake { return }
+        if let known = wokeAt, Self.seconds(known) >= Self.seconds(wake) { return }
         wokeAt = wake
         onShell(lastShell)
     }
@@ -85,8 +97,8 @@ final class ThreadVisitTracker {
             return
         }
         guard let visitTime else { return }
-        if let visited = lastDispatchedAt, visitTime <= visited { return }
-        let wakeIsLatest = wokeAt.map { wake in shell.updatedAt.map { wake > $0 } ?? true } ?? false
+        if let visited = lastDispatchedAt, Self.seconds(visitTime) <= Self.seconds(visited) { return }
+        let wakeIsLatest = wokeAt.map { wake in shell.updatedAt.map { Self.seconds(wake) > Self.seconds($0) } ?? true } ?? false
         let finishedRun = previous?.isRunning == true && !shell.isRunning
         let elapsed = lastDispatchTime.map { clock.now.timeIntervalSince($0) } ?? .infinity
         if finishedRun || wakeIsLatest || elapsed >= Self.throttleSeconds {
@@ -115,7 +127,7 @@ final class ThreadVisitTracker {
                 self.stop()
             case .failed:
                 // The next update of the thread tries again (RN retries a rejected visit later).
-                if self.active, self.lastDispatchedAt == dispatched { self.lastDispatchedAt = before }
+                if self.active, Self.same(self.lastDispatchedAt, dispatched) { self.lastDispatchedAt = before }
             }
         }
     }
