@@ -35,18 +35,7 @@ class SettingsSuiteViewModel(
     private val writeMutex = Mutex()
 
     init {
-        appThemeStore?.let { store ->
-            viewModelScope.launch {
-                store.preferences.collect { prefs ->
-                    state.update { it.copy(appTheme = SettingsAppTheme(prefs, store.dynamicColorAvailable)) }
-                }
-            }
-        }
-        appLocaleStore?.let { store ->
-            viewModelScope.launch {
-                store.locale.collect { locale -> state.update { it.copy(appLocale = locale) } }
-            }
-        }
+        observeSettingsSources(viewModelScope, state, appThemeStore, appLocaleStore)
     }
 
     fun load(preserveStatus: Boolean = false) {
@@ -68,7 +57,7 @@ class SettingsSuiteViewModel(
                             loadState = SettingsSuiteLoadState.Loaded(result.value),
                             actionErrorMessage = if (preserveStatus) current.actionErrorMessage else null,
                             interruptedMemoryUndo = interrupted ?: current.interruptedMemoryUndo,
-                        )
+                        ).withReconciledScope()
                     }
                     reconcileQueuedMemoryUndo(result.value)
                 }
@@ -379,7 +368,7 @@ class SettingsSuiteViewModel(
                                 it.copy(
                                     loadState = SettingsSuiteLoadState.Loaded(result.value),
                                     deviceRevokeNotice = if (revokingDevice != null) "Revoked ${revokingDevice.name}." else it.deviceRevokeNotice,
-                                )
+                                ).withReconciledScope()
                             }
                         }
                         is M4CResult.Failure -> state.update { it.copy(actionErrorMessage = result.error.message) }
@@ -553,7 +542,7 @@ class SettingsSuiteViewModel(
                     when (val result = call()) {
                         is M4CResult.Success -> {
                             ++loadGeneration
-                            state.update { onSuccess(it, result.value) }
+                            state.update { onSuccess(it, result.value).withReconciledScope() }
                         }
                         is M4CResult.Failure -> state.update { onFailure(it, result.error.message) }
                     }

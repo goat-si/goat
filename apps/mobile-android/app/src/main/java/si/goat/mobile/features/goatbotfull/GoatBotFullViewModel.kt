@@ -264,7 +264,10 @@ class GoatBotFullViewModel(
         edit { it.copy(actionErrorMessage = null, statusBannerMessage = null) }
     }
 
-    fun openHomeSheet() = edit { it.copy(homeSheetOpen = true, findOpen = false) }
+    // An error left in the chat stays there; the sheet alerts only for its own actions (RN MobileBotFollowedThread.tsx:48-50).
+    fun openHomeSheet() = edit { it.copy(homeSheetOpen = true, findOpen = false, actionErrorMessage = null) }
+
+    fun dismissActionError() = edit { it.copy(actionErrorMessage = null) }
 
     fun closeHomeSheet() {
         searchGeneration.incrementAndGet()
@@ -275,6 +278,7 @@ class GoatBotFullViewModel(
                 peekTaskId = null,
                 peekSearchHit = null,
                 peekLoading = false,
+                peekFailed = false,
                 peekData = null,
                 taskSearch = GoatBotTaskSearchUiState(),
             )
@@ -337,14 +341,14 @@ class GoatBotFullViewModel(
         val local = snap.workTasks.firstOrNull { it.taskId == taskId }
         val fallback = local?.let { GoatBotTaskPeek(it.taskId, it.activityPreview, it.threads) }
         val generation = peekGeneration.incrementAndGet()
-        edit { it.copy(peekTaskId = taskId, peekSearchHit = fromSearch, peekLoading = true, peekData = fallback) }
+        edit { it.copy(peekTaskId = taskId, peekSearchHit = fromSearch, peekLoading = true, peekFailed = false, peekData = fallback) }
         viewModelScope.launch {
             val loaded = service.loadTaskPeek(taskId)
             if (generation != peekGeneration.get()) return@launch
             edit { state ->
                 when (loaded) {
-                    is M4CResult.Success -> state.copy(peekLoading = false, peekData = loaded.value ?: state.peekData)
-                    is M4CResult.Failure -> state.copy(peekLoading = false)
+                    is M4CResult.Success -> state.copy(peekLoading = false, peekFailed = false, peekData = loaded.value ?: state.peekData)
+                    is M4CResult.Failure -> state.copy(peekLoading = false, peekFailed = true)
                 }
             }
         }
@@ -352,7 +356,7 @@ class GoatBotFullViewModel(
 
     fun closeTaskPeek() {
         peekGeneration.incrementAndGet()
-        edit { it.copy(peekTaskId = null, peekSearchHit = null, peekLoading = false, peekData = null) }
+        edit { it.copy(peekTaskId = null, peekSearchHit = null, peekLoading = false, peekFailed = false, peekData = null) }
     }
 
     fun openNewChat() {

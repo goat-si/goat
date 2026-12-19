@@ -13,6 +13,7 @@ enum class MigrationFailureReason {
     AUTHENTICATION_REQUIRED,
     KEY_NOT_FOUND,
     DECRYPTION_FAILED,
+    SCHEMA_VALIDATION_FAILED,
     PERSISTENCE_FAILED,
 }
 
@@ -166,6 +167,20 @@ class LegacyExpoSecureStoreMigrator(
                             if (decrypted.plaintext == REMOVED_STORAGE_VALUE) {
                                 skipped.add(logicalKey)
                                 continue
+                            }
+                            when (val schema = CatalogSchemaValidator.validate(logicalKey, decrypted.plaintext)) {
+                                is CatalogSchemaValidator.ValidationResult.Invalid -> {
+                                    failures.add(
+                                        MigrationFailure(
+                                            rawPrefKey = primary.rawPrefKey,
+                                            logicalKey = logicalKey,
+                                            reason = MigrationFailureReason.SCHEMA_VALIDATION_FAILED,
+                                            detail = schema.reason,
+                                        ),
+                                    )
+                                    continue
+                                }
+                                CatalogSchemaValidator.ValidationResult.Valid -> Unit
                             }
                             if (targetStore.putString(logicalKey, decrypted.plaintext)) {
                                 migrated.add(logicalKey)
