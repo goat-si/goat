@@ -276,10 +276,10 @@ public extension PreviewGoatCoreClient {
         try checkForcedError()
         return GoatCoreMemoryExternalSources(sources: [], supported: true)
     }
-    // apps/mobile/src/testing/memoryNativeHarness.tsx:495,649-675 advertises legacy Memory for this environment.
+    // apps/mobile/src/testing/memoryNativeHarness.tsx:494-495,894-907 advertises Memory on both synthetic environments.
     func loadMemoryReachability() async throws -> [String: Bool] {
         try checkForcedError()
-        return ["synthetic-selected-tunnel": true]
+        return ["synthetic-selected-tunnel": true, "synthetic-device": true]
     }
     func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot {
         try checkForcedError()
