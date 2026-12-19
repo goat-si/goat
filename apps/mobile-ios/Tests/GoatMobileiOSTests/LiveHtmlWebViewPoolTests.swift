@@ -235,4 +235,42 @@ final class LiveHtmlWebViewPoolTests: XCTestCase {
 
         XCTAssertEqual(pool.activeSlotIDs, ["b"], "offscreen holder must not restore until visible again")
     }
+
+    // MARK: - #6703 review P3 holder release tightening
+
+    func testUnknownHolderCannotReleaseSlotAcquiredWithoutHolderOrWithDifferentHolder() {
+        let pool = LiveHtmlWebViewPoolCoordinator(scheduler: FakeWebViewPoolScheduler())
+        let stranger = UUID()
+
+        pool.acquire(slotID: "solo")
+        pool.release(slotID: "solo", holder: stranger)
+        XCTAssertTrue(pool.isActive(slotID: "solo"), "an unknown holder must not release a slot acquired via one-argument acquire")
+
+        let owner = UUID()
+        pool.acquire(slotID: "owned", holder: owner)
+        pool.release(slotID: "owned", holder: stranger)
+        XCTAssertTrue(pool.isActive(slotID: "owned"), "an unknown holder must not release another holder's slot")
+
+        pool.release(slotID: "owned", holder: owner)
+        XCTAssertFalse(pool.isActive(slotID: "owned"), "releasing the real holder still frees the slot")
+    }
+
+    func testOneArgumentReleaseClearsTrackedHolders() {
+        let pool = LiveHtmlWebViewPoolCoordinator(scheduler: FakeWebViewPoolScheduler())
+        let first = UUID(), second = UUID()
+
+        pool.acquire(slotID: "slot", holder: first)
+        pool.release(slotID: "slot")
+        XCTAssertFalse(pool.isActive(slotID: "slot"))
+
+        pool.acquire(slotID: "slot", holder: second)
+        XCTAssertTrue(pool.isActive(slotID: "slot"))
+
+        pool.release(slotID: "slot", holder: second)
+        XCTAssertFalse(pool.isActive(slotID: "slot"), "one-argument release must clear stale holders so the next holder can release cleanly")
+
+        pool.transition(to: .background)
+        pool.transition(to: .normal)
+        XCTAssertTrue(pool.activeSlotIDs.isEmpty)
+    }
 }
