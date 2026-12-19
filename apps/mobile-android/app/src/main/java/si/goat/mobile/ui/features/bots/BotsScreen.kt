@@ -99,6 +99,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
         // RN BotsTabScreen.tsx:457-466, 784-787: scroll the final item above floating chrome.
         Spacer(Modifier.height(bottomClearance))
     }
+    if (!si.goat.mobile.ui.workspace.LocalWorkspacePaneVisible.current) return
     if (state.fleetSheetOpen) FleetSwitcherSheet(machines = machines, selectedId = state.fleetState.selectedMachineId,
         pinnedIds = state.fleetState.pinnedIds, recentIds = state.fleetState.recentIds, allowAllOption = true,
         onClose = { state.fleetSheetOpen = false }, onSelect = state::selectMachine, onPair = onOpenPairing, onTogglePin = state::toggleMachinePin)

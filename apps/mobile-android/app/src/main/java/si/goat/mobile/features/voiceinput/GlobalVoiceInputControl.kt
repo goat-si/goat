@@ -88,6 +88,8 @@ val LocalGlobalVoiceInputRegistry = staticCompositionLocalOf { GlobalVoiceInputR
 fun GlobalVoiceInputControl(
     modifier: Modifier = Modifier,
     registry: GlobalVoiceInputRegistry = GlobalVoiceInputRegistry.Default,
+    /** The host's floor for the pill's bottom offset (lane A1: the phone dock's height + 12 while it shows). */
+    minBottomOffset: Dp = 0.dp,
     content: @Composable () -> Unit,
 ) {
     val snapshot by registry.snapshot.collectAsState()
@@ -135,8 +137,11 @@ fun GlobalVoiceInputControl(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            bottom = edgePillBottomOffset(
-                                WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+                            bottom = maxOf(
+                                edgePillBottomOffset(
+                                    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+                                ),
+                                minBottomOffset,
                             ),
                         ),
                     contentAlignment = Alignment.BottomEnd,

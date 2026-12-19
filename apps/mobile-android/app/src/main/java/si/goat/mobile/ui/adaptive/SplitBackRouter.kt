@@ -98,10 +98,16 @@ internal class SplitBackRouter(
         val stack = navigator.stack
         val top = stack.lastOrNull()
         when {
-            top != null && top.route.presentation is GoatRoutePresentation.FormSheet -> sheetDismissRequests += 1
+            top != null && top.route.presentation is GoatRoutePresentation.FormSheet -> {
+                // Run the guard at dispatch time, even if a layout transition remounts the sheet.
+                if (!navigator.removalBlocked(top.key)) sheetDismissRequests += 1
+            }
             top != null -> {
                 val count = splitBackPopCount(stack)
-                repeat(count) { navigator.goBack() }
+                // Check the whole pop before changing the stack, including repeated thread entries.
+                if (stack.takeLast(count).asReversed().none { navigator.removalBlocked(it.key) }) {
+                    repeat(count) { navigator.goBack() }
+                }
             }
             else -> fallbackTab()?.let { navigator.selectTab(it) }
         }

@@ -32,10 +32,9 @@ import si.goat.mobile.ui.features.threads.ThreadsViewModel
 import si.goat.mobile.ui.features.threads.resolveThreadsConnectionBanner
 import si.goat.mobile.ui.features.threads.resolveThreadsEmptyPresentation
 import si.goat.mobile.ui.theme.GoatTokens
-import si.goat.mobile.ui.workspace.WorkspaceHeaderActionKind
 import si.goat.mobile.ui.workspace.WorkspaceTab
-import si.goat.mobile.ui.workspace.isLibrarySectionNavigable
-import si.goat.mobile.ui.workspace.resolveWorkspaceHeaderActionKind
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.ui.workspace.workspaceNavigableLibrarySections
 import java.io.File
 /**
  * Wave 7C-Android (Audit-N1) quality, security, and Recessed Precision PHIL-01..07 regression tests
@@ -44,28 +43,11 @@ import java.io.File
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave7CCoreTabsQualityTest {
     // ---- P0-4: No duplicate Pairing triggers in top bar ----
+
+    // The per-tab trailing buttons are each tab's own (RN WorkspaceTabHeader.tsx:63-91); the shell's refresh,
+    // grouping and mark-all-read header buttons were removed with pass-2 U1-20..22.
     @Test
     fun p0_4_workspaceHeaderHasNoDuplicatePairingTriggers() {
-        assertEquals(
-            WorkspaceHeaderActionKind.NONE,
-            resolveWorkspaceHeaderActionKind(WorkspaceTab.BOTS, hasUnreadInboxDone = false),
-        )
-        assertEquals(
-            WorkspaceHeaderActionKind.TOGGLE_THREAD_GROUPING,
-            resolveWorkspaceHeaderActionKind(WorkspaceTab.THREADS, hasUnreadInboxDone = false),
-        )
-        assertEquals(
-            WorkspaceHeaderActionKind.MARK_ALL_INBOX_READ,
-            resolveWorkspaceHeaderActionKind(WorkspaceTab.INBOX, hasUnreadInboxDone = true),
-        )
-        assertEquals(
-            WorkspaceHeaderActionKind.NONE,
-            resolveWorkspaceHeaderActionKind(WorkspaceTab.INBOX, hasUnreadInboxDone = false),
-        )
-        assertEquals(
-            WorkspaceHeaderActionKind.NONE,
-            resolveWorkspaceHeaderActionKind(WorkspaceTab.LIBRARY, hasUnreadInboxDone = true),
-        )
         val shell = source("ui/workspace/WorkspaceShell.kt")
         val headerCalls = Regex("""WorkspaceTabHeader\s*\([\s\S]*?\n\s*\)""").findAll(shell).toList()
         assertTrue("expected WorkspaceTabHeader usages in WorkspaceShell.kt", headerCalls.isNotEmpty())
@@ -380,13 +362,10 @@ class Wave7CCoreTabsQualityTest {
     @Test
     fun p0_7_tabViewModelsAreHoistedAtShellScopeAndNoDeadLibraryChevrons() =
         runTest(UnconfinedTestDispatcher()) {
-            // Only Library sections with real destinations are navigable.
-            assertTrue(isLibrarySectionNavigable(LibrarySectionId.PULL_REQUESTS))
-            assertTrue(isLibrarySectionNavigable(LibrarySectionId.ARCHIVE))
-            assertFalse(isLibrarySectionNavigable(LibrarySectionId.NOTES))
-            assertFalse(isLibrarySectionNavigable(LibrarySectionId.ARTIFACTS))
-            assertFalse(isLibrarySectionNavigable(LibrarySectionId.MEDIA_STUDIO))
-            assertFalse(isLibrarySectionNavigable(LibrarySectionId.USAGE))
+            // Only Library sections with a registered destination are navigable. Archive used to switch the
+            // Threads filter, a substitute RN does not have (LibraryTabScreen.tsx:383-385, pass-3 N1-03).
+            assertEquals(setOf(LibrarySectionId.PULL_REQUESTS), workspaceNavigableLibrarySections { true })
+            assertEquals(emptySet<LibrarySectionId>(), workspaceNavigableLibrarySections { it != GoatRouteName.PullRequests })
 
             // Hoisted ViewModels mutate state in place cleanly.
             val client = PreviewGoatCoreClient()
@@ -420,10 +399,10 @@ class Wave7CCoreTabsQualityTest {
             libraryVm.setPreviewDemoActive(true)
             assertTrue(libraryVm.uiState.value.isPreviewDemoActive)
 
-            val shell = source("ui/workspace/WorkspaceShell.kt")
+            val shell = source("ui/workspace/WorkspaceTabViewModelsHolder.kt")
             val libraryComponents = source("ui/features/library/LibraryComponents.kt")
             assertTrue(
-                "P0-7: WorkspaceShell must hoist all 4 tab ViewModels above overlay/tab branches",
+                "P0-7: the shell must hoist all 4 tab ViewModels above overlay/tab branches (now above recreation)",
                 shell.contains("WorkspaceTabViewModels") &&
                     shell.contains("BotsTabState(") &&
                     shell.contains("ThreadsViewModel(") &&
@@ -445,7 +424,8 @@ class Wave7CCoreTabsQualityTest {
             "ui/components/GoatCommonComponents.kt",
             "ui/workspace/WorkspaceShell.kt",
             "ui/workspace/WorkspaceTabHeader.kt",
-            "ui/workspace/WorkspaceNavChrome.kt",
+            "ui/workspace/WorkspaceMuseDock.kt",
+            "ui/workspace/AccountMenuPopover.kt",
             "ui/features/bots/BotsScreen.kt",
             "ui/features/bots/BotsRosterContent.kt",
             "ui/features/threads/ThreadsScreen.kt",
@@ -532,8 +512,12 @@ class Wave7CCoreTabsQualityTest {
 
         // Topbar icon buttons stay borderless with 48dp hit target and TalkBack contentDescription.
         assertFalse("DESIGN.md §3.4 NO 5: WorkspaceTabHeader icons stay borderless", header.contains(".border("))
-        assertTrue("WorkspaceTabHeader keeps 48dp touch targets", header.contains("GoatTokens.MinTouchTarget"))
-        assertTrue("WorkspaceTabHeader merges semantics with contentDescription", header.contains("mergeDescendants = true"))
+        // The header draws lane A4's shared header, avatar and circle buttons; their 48dp targets, button roles and
+        // spoken labels are checked on the rendered components (gallery ComponentSemanticsTest
+        // headerButtonsAreLabelledButtonsAndTheTitleIsAHeading).
+        assertTrue("WorkspaceTabHeader uses the shared tab header", header.contains("GoatTabHeader("))
+        assertTrue("WorkspaceTabHeader uses the shared account button", header.contains("GoatAccountAvatarButton("))
+        assertTrue("WorkspaceTabHeader icons use the shared circle button", header.contains("GoatHeaderCircleButton("))
     }
 
     private class ThrowingRefreshCoreClient(

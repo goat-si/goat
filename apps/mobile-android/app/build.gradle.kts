@@ -158,6 +158,10 @@ android {
             applicationId = "si.goat.goat2.native"
             manifestPlaceholders["appName"] = "GOAT 2 Native"
             manifestPlaceholders["appScheme"] = "goat2-native"
+            manifestPlaceholders["rnAppScheme"] = "goat2-preview"
+            // The same schemes for code: link parsing and the pairing helper text read them.
+            buildConfigField("String", "APP_SCHEME", "\"goat2-native\"")
+            buildConfigField("String", "RN_APP_SCHEME", "\"goat2-preview\"")
             buildConfigField("String", "GOAT_PEN_CHANNEL", "\"release\"")
             buildConfigField("String", "GOAT_APP_CHANNEL", "\"preview\"")
         }
@@ -168,6 +172,10 @@ android {
             applicationId = "si.goat.goat2.native.dev"
             manifestPlaceholders["appName"] = "GOAT 2 Native Dev"
             manifestPlaceholders["appScheme"] = "goat2-native-dev"
+            manifestPlaceholders["rnAppScheme"] = "goat2-dev"
+            // The same schemes for code: link parsing and the pairing helper text read them.
+            buildConfigField("String", "APP_SCHEME", "\"goat2-native-dev\"")
+            buildConfigField("String", "RN_APP_SCHEME", "\"goat2-dev\"")
             buildConfigField("String", "GOAT_PEN_CHANNEL", "\"dev\"")
             buildConfigField("String", "GOAT_APP_CHANNEL", "\"dev\"")
         }
@@ -180,6 +188,10 @@ android {
             applicationId = "si.goat.goat2.mobile.dev"
             manifestPlaceholders["appName"] = "GOAT 2 Dev"
             manifestPlaceholders["appScheme"] = "goat2-dev"
+            manifestPlaceholders["rnAppScheme"] = "goat2-dev"
+            // The same schemes for code (RN development identity, mobileAppIdentity.ts:21-27).
+            buildConfigField("String", "APP_SCHEME", "\"goat2-dev\"")
+            buildConfigField("String", "RN_APP_SCHEME", "\"goat2-dev\"")
             buildConfigField("String", "GOAT_PEN_CHANNEL", "\"dev\"")
             buildConfigField("String", "GOAT_APP_CHANNEL", "\"devCutover\"")
         }
@@ -190,6 +202,10 @@ android {
             applicationId = "si.goat.goat2.mobile"
             manifestPlaceholders["appName"] = "GOAT 2"
             manifestPlaceholders["appScheme"] = "goat2"
+            manifestPlaceholders["rnAppScheme"] = "goat2"
+            // The same schemes for code: link parsing and the pairing helper text read them.
+            buildConfigField("String", "APP_SCHEME", "\"goat2\"")
+            buildConfigField("String", "RN_APP_SCHEME", "\"goat2\"")
             buildConfigField("String", "GOAT_PEN_CHANNEL", "\"release\"")
             buildConfigField("String", "GOAT_APP_CHANNEL", "\"production\"")
         }

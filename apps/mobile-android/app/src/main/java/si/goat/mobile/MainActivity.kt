@@ -3,12 +3,15 @@ package si.goat.mobile
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.core.view.ViewCompat
+import androidx.core.view.doOnAttach
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -19,19 +22,18 @@ import si.goat.mobile.cutover.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.cutover.BiometricAuthorizationResult
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
 import si.goat.mobile.navigation.GoatDeepLink
-import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatShellViewModel
 import si.goat.mobile.navigation.open
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricOutcome
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.ui.workspace.WorkspaceTabViewModelsHolder
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.theme.GoatPaletteTheme
 import si.goat.mobile.ui.theme.GoatThemePaletteId
 import si.goat.mobile.ui.theme.GoatThemePalettes
 import si.goat.mobile.ui.workspace.GoatWorkspaceApp
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.ui.workspace.phoneOrientation
 
 class MainActivity : FragmentActivity() {
     /**
@@ -41,8 +43,8 @@ class MainActivity : FragmentActivity() {
     internal lateinit var activeCoreClient: GoatCoreClient
         private set
 
-    private var isDemoSession: Boolean = false
-    private var lastHandledDeepLinkUri: String? = null
+    private val workspace: WorkspaceTabViewModelsHolder by viewModels()
+    private lateinit var navigator: GoatNavigator
 
     /** Navigation state above activity recreation (rotation, system dark mode); it dies with the process like RN's. */
     private val shell: GoatShellViewModel by viewModels()
@@ -52,24 +54,41 @@ class MainActivity : FragmentActivity() {
     private val demoClients: DemoClientHolder by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        lastHandledDeepLinkUri = savedInstanceState?.getString(STATE_LAST_HANDLED_PAIRING_URI)
+        enableEdgeToEdge()
+        applyOrientation()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            // Register first so nested handlers and the workspace tab fallback take priority.
+            onBackPressedDispatcher.addCallback(this) {
+                if (!moveTaskToBack(true)) {
+                    isEnabled = false
+                    try {
+                        onBackPressedDispatcher.onBackPressed()
+                    } finally {
+                        isEnabled = true
+                    }
+                }
+            }
+        }
 
         val app = application as GoatNativeApplication
         // The demo client outlives activity recreation (rotation, dark mode) like the application's real client,
         // so screens keep their state and talk to the same data afterwards.
         val demoClient = demoClients.client ?: DemoLaunch.clientFor(intent, app.coreClient.penChannel)
             ?.also { demoClients.client = it }
-        isDemoSession = demoClient != null
         activeCoreClient = demoClient ?: app.coreClient
         if (demoClient != null) {
             GoatCoreLog.i("Active core client: PreviewGoatCoreClient (penChannel=${demoClient.penChannel.wireName}, reason=demo_intent_extra)")
         }
         val client = activeCoreClient
         val biometricAuthorizer = createInboxBiometricAuthorizer(AndroidBiometricApprovalAuthorizer(this))
-        handleIncomingDeepLinkIntent(intent)
+        navigator = workspace.navigator(shell.navigation, client, demoClient != null)
         attachSubscriptionUsageWidgetCoordinator(activity = this, coreClient = client)
+        // RN opens the launch link once per process (App.tsx:231-257, getInitialURL), not again on recreation.
+        if (!shell.launchLinkTaken) {
+            shell.launchLinkTaken = true
+            deliverLink(intent)
+        }
         setContent {
             val preferences by client.preferences.collectAsStateWithLifecycle()
             val darkTheme = when (preferences.themeMode) {
@@ -115,55 +134,40 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+        // The cold orientation change can dispatch the first insets before Compose attaches.
+        // Request the actual window geometry after content installation on every creation.
+        findViewById<android.view.View>(android.R.id.content).doOnAttach {
+            ViewCompat.requestApplyInsets(it)
+        }
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        lastHandledDeepLinkUri?.let { outState.putString(STATE_LAST_HANDLED_PAIRING_URI, it) }
-    }
-
+    /** A link delivered to the running app (launchMode singleTask). */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingDeepLinkIntent(intent)
+        deliverLink(intent)
     }
 
-    private fun handleIncomingDeepLinkIntent(incoming: Intent?) {
-        if (isDemoSession) return
-        if (incoming?.action != Intent.ACTION_VIEW) return
-        if (incoming.getBooleanExtra(EXTRA_PAIRING_INTENT_CONSUMED, false)) return
-        val rawUri = incoming.data?.toString()?.trim().orEmpty()
-        if (rawUri.isEmpty() || rawUri == lastHandledDeepLinkUri) return
-        val normalized = normalizeNativeDeepLinkUrl(rawUri)
-        val parsed = GoatDeepLink.parse(normalized) ?: return
-
-        lastHandledDeepLinkUri = rawUri
-        incoming.putExtra(EXTRA_PAIRING_INTENT_CONSUMED, true)
-        applyDeepLinkToShell(parsed)
+    private fun deliverLink(intent: Intent?) {
+        if (intent == null || (intent.action != Intent.ACTION_VIEW && intent.action != null)) return
+        val url = intent.dataString?.trim() ?: return
+        if (url.substringBefore(':').lowercase() !in GoatDeepLink.schemes) return
+        shell.navigation.deliverLink(normalizeNativeDeepLinkUrl(url))
     }
 
-    internal fun applyDeepLinkToShell(link: GoatDeepLink): Boolean {
-        val registry = GoatDestinationRegistry().apply {
-            registerWorkspaceDestinations(
-                coreClient = activeCoreClient,
-                draftStore = ThreadDraftStore(),
-                isPreviewDemoActive = isDemoSession,
-            ) { null }
-        }
-        val navigator = GoatNavigator(
-            state = shell.navigation,
-            registry = registry,
-            onUnregisteredRoute = { route ->
-                GoatCoreLog.w("Ignored deep link to unregistered route: ${route.name.rnName}")
-            },
-        )
-        return navigator.open(link)
+    internal fun applyDeepLinkToShell(link: GoatDeepLink): Boolean = navigator.open(link)
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        applyOrientation()
+    }
+
+    /** RN's Android rule (withAndroidTabletOrientation.cjs:13-20): phones portrait, tablets and multi-window free. */
+    private fun applyOrientation() {
+        requestedOrientation = phoneOrientation(resources.configuration.smallestScreenWidthDp, isInMultiWindowMode)
     }
 
     companion object {
-        private const val EXTRA_PAIRING_INTENT_CONSUMED = "si.goat.mobile.PAIRING_INTENT_CONSUMED"
-        private const val STATE_LAST_HANDLED_PAIRING_URI = "si.goat.mobile.LAST_HANDLED_PAIRING_URI"
-
         internal fun createInboxBiometricAuthorizer(
             delegate: si.goat.mobile.cutover.BiometricApprovalAuthorizer,
         ): InboxBiometricAuthorizer = InboxBiometricAuthorizer { reason ->

@@ -38,7 +38,7 @@ class FleetSelectionStore(private val storage: FleetKeyValueStore) {
         }
     }
     private val mutableState get() = shared.state
-    val stateFlow = shared.state.asStateFlow()
+    val stateFlow = shared.readOnlyState
     var state: FleetSelectionState
         get() = mutableState.value
         private set(value) { mutableState.value = value }
@@ -87,6 +87,7 @@ class FleetSelectionStore(private val storage: FleetKeyValueStore) {
 
     private class SharedState(initial: FleetSelectionState) {
         val state = MutableStateFlow(initial)
+        val readOnlyState = state.asStateFlow()
     }
 
     companion object {

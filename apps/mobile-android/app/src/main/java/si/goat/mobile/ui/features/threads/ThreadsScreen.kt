@@ -1,5 +1,8 @@
 package si.goat.mobile.ui.features.threads
 
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.activity.compose.BackHandler
+import si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,7 +38,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 @Composable
 fun ThreadsScreen(
     coreClient: GoatCoreClient,
-    onOpenPairing: () -> Unit,
+    onOpenPairing: (() -> Unit)?,
     onOpenThread: (String) -> Unit,
     viewModel: ThreadsViewModel? = null,
     modifier: Modifier = Modifier,
@@ -43,9 +46,8 @@ fun ThreadsScreen(
     val activeViewModel = viewModel ?: rememberLocalThreadsViewModel(coreClient)
     val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
-    // Lane A9 hook (lane A2 owns this file): saved new-thread drafts (RN pending drafts, pass 6 N7-204).
-    val pendingDrafts = si.goat.mobile.features.newtask.rememberNewTaskPendingDrafts(coreClient)
 
+    val pendingDrafts = si.goat.mobile.features.newtask.rememberNewTaskPendingDrafts(coreClient)
     if (state.allThreads.isEmpty() && pendingDrafts.isEmpty()) {
         ThreadsEmptyState(
             connectionState = state.connectionState,
@@ -59,11 +61,20 @@ fun ThreadsScreen(
         return
     }
 
+    // RN Back with Threads search open cancels the search before the return to Bots (ThreadsTabHeader.tsx:62-78);
+    // the system closes the keyboard on the first Back. Lane A2's header search replaces this with RN's search mode.
+    val focusManager = LocalFocusManager.current
+    BackHandler(enabled = state.searchQuery.isNotEmpty()) {
+        activeViewModel.updateSearchQuery("")
+        focusManager.clearFocus()
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(colors.screen),
-        contentPadding = PaddingValues(16.dp),
+        // RN's list clearance above the floating dock (BotsTabScreen.tsx:784); 16 outside the phone shell.
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = maxOf(16.dp, LocalWorkspaceDockClearance.current)),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (state.allThreads.isNotEmpty()) {
@@ -78,7 +89,6 @@ fun ThreadsScreen(
                 )
             }
         }
-
         if (pendingDrafts.isNotEmpty()) {
             item(key = "threads-pending-drafts", contentType = "pending-drafts") {
                 si.goat.mobile.features.newtask.NewTaskPendingDraftSection(coreClient, pendingDrafts)
@@ -123,7 +133,9 @@ fun ThreadsScreen(
 
         if (state.allThreads.isEmpty()) {
             item(key = "threads-empty-card", contentType = "empty") {
-                ThreadsEmptyCard(
+                ThreadsEmptyState(
+                    feedbackMessage = null,
+                    onDismissFeedback = activeViewModel::dismissFeedback,
                     connectionState = state.connectionState,
                     isLoading = state.isLoading,
                     onOpenPairing = onOpenPairing,
@@ -210,11 +222,30 @@ private fun ThreadsEmptyState(
     isLoading: Boolean,
     feedbackMessage: String?,
     onDismissFeedback: () -> Unit,
-    onOpenPairing: () -> Unit,
+    onOpenPairing: (() -> Unit)?,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val presentation = resolveThreadsEmptyPresentation(
+        connectionState = connectionState,
+        isLoading = isLoading,
+    )
+    val pairLabel = stringResource(R.string.action_pair_machine)
+    // Pairing shows only while its route is registered (the shell passes null until then).
+    val showPairing = presentation.showPairing && onOpenPairing != null
+    val (primaryLabel, onPrimaryClick, secondaryLabel, onSecondaryClick) = when {
+        presentation.showRetry && showPairing && presentation.retryIsPrimary ->
+            ThreadsActionSlots("Retry", onRetry, pairLabel, onOpenPairing)
+        presentation.showRetry && showPairing ->
+            ThreadsActionSlots(pairLabel, onOpenPairing, "Retry", onRetry)
+        presentation.showRetry ->
+            ThreadsActionSlots("Retry", onRetry, null, null)
+        showPairing ->
+            ThreadsActionSlots(pairLabel, onOpenPairing, null, null)
+        else -> ThreadsActionSlots(null, null, null, null)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -230,49 +261,18 @@ private fun ThreadsEmptyState(
                     onDismiss = onDismissFeedback,
                 )
             }
-            ThreadsEmptyCard(
-                connectionState = connectionState,
-                isLoading = isLoading,
-                onOpenPairing = onOpenPairing,
-                onRetry = onRetry,
+            GoatStateCard(
+                icon = if (presentation.isError) Icons.Outlined.ErrorOutline else Icons.Outlined.Forum,
+                headline = presentation.headline,
+                detail = presentation.detail,
+                primaryLabel = primaryLabel,
+                onPrimaryClick = onPrimaryClick,
+                secondaryLabel = secondaryLabel,
+                onSecondaryClick = onSecondaryClick,
+                isLoading = presentation.isLoading,
             )
         }
     }
-}
-
-@Composable
-private fun ThreadsEmptyCard(
-    connectionState: CoreConnectionState,
-    isLoading: Boolean,
-    onOpenPairing: () -> Unit,
-    onRetry: () -> Unit,
-) {
-    val presentation = resolveThreadsEmptyPresentation(
-        connectionState = connectionState,
-        isLoading = isLoading,
-    )
-    val pairLabel = stringResource(R.string.action_pair_machine)
-    val (primaryLabel, onPrimaryClick, secondaryLabel, onSecondaryClick) = when {
-        presentation.showRetry && presentation.showPairing && presentation.retryIsPrimary ->
-            ThreadsActionSlots("Retry", onRetry, pairLabel, onOpenPairing)
-        presentation.showRetry && presentation.showPairing ->
-            ThreadsActionSlots(pairLabel, onOpenPairing, "Retry", onRetry)
-        presentation.showRetry ->
-            ThreadsActionSlots("Retry", onRetry, null, null)
-        presentation.showPairing ->
-            ThreadsActionSlots(pairLabel, onOpenPairing, null, null)
-        else -> ThreadsActionSlots(null, null, null, null)
-    }
-    GoatStateCard(
-        icon = if (presentation.isError) Icons.Outlined.ErrorOutline else Icons.Outlined.Forum,
-        headline = presentation.headline,
-        detail = presentation.detail,
-        primaryLabel = primaryLabel,
-        onPrimaryClick = onPrimaryClick,
-        secondaryLabel = secondaryLabel,
-        onSecondaryClick = onSecondaryClick,
-        isLoading = presentation.isLoading,
-    )
 }
 
 private data class ThreadsActionSlots(

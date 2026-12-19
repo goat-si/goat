@@ -22,6 +22,7 @@ class PreviewGoatCoreClient private constructor(
     override val penChannel: PenChannel,
     private val pullRequestHosts: PreviewPullRequestHosts,
 ) : GoatCoreClient, FleetHubClient, GoatBotRosterClient,
+    Wave12GCloudCoreCalls by PreviewWave12GCloud(),
     GoatRichContentHost by PreviewRichContentHost(),
     PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestHosts),
     GitHostCalls by PreviewGitHostCalls(),

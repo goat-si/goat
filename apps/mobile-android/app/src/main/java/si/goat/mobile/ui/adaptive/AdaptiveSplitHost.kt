@@ -61,6 +61,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRoutePresentation
 import si.goat.mobile.navigation.GoatStackEntry
+import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.pairing.openAddEnvironment
 import si.goat.mobile.ui.theme.GoatTheme
@@ -309,6 +310,7 @@ private fun OverlayLayer(
                 isTop = entry.key == stackTop,
                 backProgress = if (entry.key == stackTop) router.popProgress else 0f,
                 dismissRequests = router.sheetDismissRequests,
+                blocksDismiss = { navigator.removalBlocked(entry.key) },
                 onDismissed = { navigator.dismissEntry(entry.key) },
             ) {
                 EntryContent(entry, navigator, router, holder, fill = false)
@@ -331,12 +333,20 @@ private fun EntryContent(
         }
     }
     CompositionLocalProvider(
+        LocalGoatEntryKey provides entry.key,
         LocalViewModelStoreOwner provides owner,
         LocalOnBackPressedDispatcherOwner provides router.ownerFor(entry.key),
     ) {
         holder.SaveableStateProvider(entry.key) {
             if (fill) {
-                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen)) { navigator.registry.Content(entry.route) }
+                val inset = if (entry.route.presentation is GoatRoutePresentation.Card) {
+                    Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                } else {
+                    Modifier
+                }
+                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen).then(inset)) {
+                    navigator.registry.Content(entry.route)
+                }
             } else {
                 navigator.registry.Content(entry.route)
             }

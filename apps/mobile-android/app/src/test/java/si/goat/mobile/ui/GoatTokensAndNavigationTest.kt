@@ -19,7 +19,6 @@ import si.goat.mobile.core.ThreadMessageKind
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.ui.theme.GoatTokens
 import si.goat.mobile.ui.workspace.WorkspaceTab
-import si.goat.mobile.ui.workspace.WorkspaceWindowLayout
 
 class GoatTokensAndNavigationTest {
 
@@ -125,22 +124,6 @@ class GoatTokensAndNavigationTest {
         assertFalse(WorkspaceTab.BOTS.showsAttentionBadge(3))
         assertFalse(WorkspaceTab.THREADS.showsAttentionBadge(3))
         assertFalse(WorkspaceTab.LIBRARY.showsAttentionBadge(3))
-    }
-
-    @Test
-    fun adaptiveWindowBreakpointsFollowMaterial3Thresholds() {
-        assertEquals(WorkspaceWindowLayout.COMPACT, WorkspaceWindowLayout.fromWidth(360.dp))
-        assertEquals(WorkspaceWindowLayout.COMPACT, WorkspaceWindowLayout.fromWidth(599.dp))
-        assertEquals(WorkspaceWindowLayout.MEDIUM, WorkspaceWindowLayout.fromWidth(600.dp))
-        assertEquals(WorkspaceWindowLayout.MEDIUM, WorkspaceWindowLayout.fromWidth(839.dp))
-        assertEquals(WorkspaceWindowLayout.EXPANDED, WorkspaceWindowLayout.fromWidth(840.dp))
-        assertEquals(WorkspaceWindowLayout.EXPANDED, WorkspaceWindowLayout.fromWidth(1200.dp))
-
-        assertFalse(WorkspaceWindowLayout.COMPACT.usesNavigationRail)
-        assertTrue(WorkspaceWindowLayout.MEDIUM.usesNavigationRail)
-        assertFalse(WorkspaceWindowLayout.MEDIUM.usesWideRail)
-        assertTrue(WorkspaceWindowLayout.EXPANDED.usesWideRail)
-        assertTrue(WorkspaceWindowLayout.EXPANDED.showsSplitDetailPane)
     }
 
     @Test

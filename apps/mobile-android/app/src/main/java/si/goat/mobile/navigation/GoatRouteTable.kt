@@ -13,13 +13,13 @@ sealed interface GoatRoutePresentation {
     data class Card(val animated: Boolean = true) : GoatRoutePresentation
 
     /**
-     * RN `formSheet`: a bottom sheet with its detents. Android sheets use a 28dp corner radius
+     * RN `formSheet`: a bottom sheet with its detents and grabber. Its look (corner radius, fill, grabber) is the
+     * native iOS app's sheet from lane A4's shared tokens (owner change 2026-12-19), not RN Android's 28dp radius
      * (`ANDROID_FORM_SHEET_OPTIONS`, Stack.tsx:78-81).
      */
     data class FormSheet(
         val detents: List<GoatSheetDetent>,
         val grabberVisible: Boolean,
-        val cornerRadiusDp: Int = ANDROID_SHEET_CORNER_RADIUS_DP,
     ) : GoatRoutePresentation
 
     /** RN `fullScreenModal`: fades up from the bottom (stackTransitionOptions.ts, Android branch). */
@@ -28,8 +28,6 @@ sealed interface GoatRoutePresentation {
     val isModal: Boolean get() = this !is Card
 
     companion object {
-        const val ANDROID_SHEET_CORNER_RADIUS_DP = 28
-
         /** RN `formSheetDetents(initial, androidExpanded = 0.92)` on Android (native/sheet-surface.ts:8-11). */
         fun rnFormSheet(initial: Float, expanded: Float = 0.92f): FormSheet =
             FormSheet(listOf(GoatSheetDetent.Fraction(initial), GoatSheetDetent.Fraction(expanded)), grabberVisible = true)
