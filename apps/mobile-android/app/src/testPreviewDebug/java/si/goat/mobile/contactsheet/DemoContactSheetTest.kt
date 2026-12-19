@@ -52,10 +52,14 @@ class DemoContactSheetTest {
     private fun captureWalk(theme: AppThemeMode): List<Pair<String, File>> {
         val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
             .putExtra(DemoLaunch.EXTRA_DEMO, true)
-        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        val frames = DeterministicWindowRecomposer()
+        return frames.withFrames {
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent)
+        try {
+        controller.setup()
         val activity = controller.get()
         runBlocking { activity.activeCoreClient.updateAppTheme(theme) }
-        val ui = ComposeWindowDriver()
+        val ui = ComposeWindowDriver(frames.clock)
         ui.settle()
         // Robolectric windows are not in touch mode, so Compose gives the first text field initial
         // keyboard focus. A phone does not, so drop it before the first capture.
@@ -75,8 +79,9 @@ class DemoContactSheetTest {
         }
 
         WALK.forEach { step -> step(ui, ::shot, ::back) }
-        controller.pause().stop().destroy()
-        return shots
+        shots
+        } finally { controller.pause().stop().destroy() }
+        }
     }
 
     /** Two rows of thumbnails at 1/[divisor] size: with both themes, Light on top and Dark below. */

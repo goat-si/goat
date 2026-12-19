@@ -7,8 +7,11 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -24,7 +27,8 @@ import org.robolectric.Shadows.shadowOf
  * nodes by their visible label the way an accessibility service would, and renders all windows
  * into one bitmap in z-order. Used for headless contact sheets on machines without an emulator.
  */
-internal class ComposeWindowDriver {
+internal class ComposeWindowDriver(private val frameClock: BroadcastFrameClock? = null) {
+    private var frameNanos = 0L
 
     fun rootViews(): List<View> {
         val globalClass = Class.forName("android.view.WindowManagerGlobal")
@@ -77,6 +81,14 @@ internal class ComposeWindowDriver {
         settle()
     }
 
+    fun type(label: String, text: String) {
+        val node = nodesByWindow().asReversed().asSequence().flatMap { it.asSequence() }
+            .firstOrNull { label in labelsOf(it) && it.config.getOrNull(SemanticsActions.SetText)?.action != null }
+            ?: throw AssertionError("No editable node labelled '$label'")
+        if (!node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))) throw AssertionError("Text input failed")
+        settle()
+    }
+
     /** Dismisses the topmost window that exposes a semantics Dismiss action (sheets, dialogs). */
     fun dismissTopmost() {
         val node = nodesByWindow().asReversed().asSequence()
@@ -104,7 +116,13 @@ internal class ComposeWindowDriver {
     /** Runs frames for [millis] of virtual time so navigation and sheet animations finish. */
     fun settle(millis: Long = 1_500) {
         val looper = shadowOf(Looper.getMainLooper())
-        repeat((millis / FRAME_MS).toInt()) { looper.idleFor(Duration.ofMillis(FRAME_MS)) }
+        repeat((millis / FRAME_MS).toInt()) {
+            Snapshot.sendApplyNotifications()
+            frameNanos += FRAME_MS * 1_000_000L
+            frameClock?.sendFrame(frameNanos)
+            looper.idleFor(Duration.ofMillis(FRAME_MS))
+        }
+        Snapshot.sendApplyNotifications()
         looper.idle()
     }
 

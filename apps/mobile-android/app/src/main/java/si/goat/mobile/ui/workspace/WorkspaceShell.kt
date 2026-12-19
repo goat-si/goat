@@ -57,6 +57,9 @@ import si.goat.mobile.ui.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.inbox.InboxViewModel
+import si.goat.mobile.ui.features.library.ArtifactViewer
+import si.goat.mobile.core.ArtifactRecord
+import si.goat.mobile.core.GoatArtifactsClient
 import si.goat.mobile.ui.features.library.LibraryScreen
 import si.goat.mobile.ui.features.library.LibrarySearchState
 import si.goat.mobile.ui.features.library.LibraryTabHeaderTrailing
@@ -75,6 +78,7 @@ private enum class ActiveOverlay {
     PAIRING,
     THREAD,
     PULL_REQUESTS,
+    ARTIFACT,
     DIFF,
 }
 
@@ -178,7 +182,14 @@ fun GoatWorkspaceApp(
         tabViewModels.library.setPreviewDemoActive(isPreviewDemoActive)
     }
 
+    var artifactRoute by rememberSaveable(stateSaver = ArtifactRouteSaver) { mutableStateOf<ArtifactRoute?>(null) }
+    var routeClient by remember { mutableStateOf(coreClient) }
     LaunchedEffect(coreClient) {
+        if (routeClient !== coreClient) {
+            artifactRoute = null
+            if (activeOverlay == ActiveOverlay.ARTIFACT) activeOverlay = ActiveOverlay.NONE
+            routeClient = coreClient
+        }
         selectedThreadId = null
         workspaceNotice = null
         if (activeOverlay == ActiveOverlay.THREAD) {
@@ -188,6 +199,7 @@ fun GoatWorkspaceApp(
 
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
+    val librarySearch = remember { LibrarySearchState() }
 
     BoxWithConstraints(
         modifier = modifier
@@ -207,6 +219,7 @@ fun GoatWorkspaceApp(
         val effectiveOverlay = when {
             activeOverlay == ActiveOverlay.PAIRING -> ActiveOverlay.PAIRING
             activeOverlay == ActiveOverlay.PULL_REQUESTS -> ActiveOverlay.PULL_REQUESTS
+            activeOverlay == ActiveOverlay.ARTIFACT && artifactRoute != null && routeClient === coreClient && coreClient is GoatArtifactsClient -> ActiveOverlay.ARTIFACT
             activeOverlay == ActiveOverlay.DIFF -> ActiveOverlay.DIFF
             activeOverlay == ActiveOverlay.THREAD &&
                 !windowLayout.showsSplitDetailPane &&
@@ -280,6 +293,13 @@ fun GoatWorkspaceApp(
             return@BoxWithConstraints
         }
 
+        if (effectiveOverlay == ActiveOverlay.ARTIFACT) {
+            val route = artifactRoute
+            val client = coreClient as? GoatArtifactsClient
+            if (route != null && client != null) ArtifactViewer(client, route.environmentId, route.machine, route.record, route.actions, connected = !snapshot.isOffline && snapshot.hosts.any { it.id == route.environmentId && it.isOnline }) { activeOverlay = ActiveOverlay.NONE }
+            return@BoxWithConstraints
+        }
+
         if (effectiveOverlay == ActiveOverlay.DIFF) {
             DiffViewerScreen(
                 threadId = selectedThreadId,
@@ -293,7 +313,6 @@ fun GoatWorkspaceApp(
         val showTopCutoverAlert = cutoverState is CutoverMigrationState.Incomplete ||
             cutoverState is CutoverMigrationState.Failed
 
-        val librarySearch = remember { LibrarySearchState() }
         val headerTrailingAction: (@Composable () -> Unit)? = if (selectedTab == WorkspaceTab.LIBRARY) ({ LibraryTabHeaderTrailing(librarySearch) }) else buildHeaderTrailingAction(
             selectedTab = selectedTab,
             threadsGroupingMode = threadsState.groupingMode,
@@ -326,6 +345,7 @@ fun GoatWorkspaceApp(
                 onOpenThread = openThread,
                 onCreateNewThread = createNewThread,
                 librarySearch = librarySearch,
+                onOpenArtifact = { environment, machine, record, actions -> artifactRoute = ArtifactRoute(environment, machine, record, actions); activeOverlay = ActiveOverlay.ARTIFACT },
             )
         } else {
             CompactBottomBarWorkspace(
@@ -347,6 +367,7 @@ fun GoatWorkspaceApp(
                 onOpenThread = openThread,
                 onCreateNewThread = createNewThread,
                 librarySearch = librarySearch,
+                onOpenArtifact = { environment, machine, record, actions -> artifactRoute = ArtifactRoute(environment, machine, record, actions); activeOverlay = ActiveOverlay.ARTIFACT },
             )
         }
     }
@@ -415,6 +436,7 @@ private fun CompactBottomBarWorkspace(
     onOpenThread: (String) -> Unit,
     onCreateNewThread: () -> Unit,
     librarySearch: LibrarySearchState,
+    onOpenArtifact: (String, String, ArtifactRecord, Boolean) -> Unit,
 ) {
     val colors = GoatTheme.colors
     Scaffold(
@@ -468,117 +490,14 @@ private fun CompactBottomBarWorkspace(
                 onOpenPairing = onOpenPairing,
                 onOpenThread = onOpenThread,
                 librarySearch = librarySearch,
+                onOpenArtifact = onOpenArtifact,
             )
         }
     }
 }
 
 @Composable
-private fun AdaptiveRailWorkspace(
-    windowLayout: WorkspaceWindowLayout,
-    snapshot: WorkspaceSnapshot,
-    coreClient: GoatCoreClient,
-    tabViewModels: WorkspaceTabViewModels,
-    draftStore: ThreadDraftStore,
-    cutoverState: CutoverMigrationState,
-    cutoverStateFlow: StateFlow<CutoverMigrationState>,
-    showTopCutoverAlert: Boolean,
-    workspaceNotice: String?,
-    onDismissWorkspaceNotice: () -> Unit,
-    onRetryCutover: () -> Unit,
-    selectedTab: WorkspaceTab,
-    selectedThreadId: String?,
-    headerTrailingAction: (@Composable () -> Unit)?,
-    isPreviewDemoActive: Boolean,
-    onTogglePreviewDemo: (() -> Unit)?,
-    onSelectTab: (WorkspaceTab) -> Unit,
-    onOpenPairing: () -> Unit,
-    onOpenThread: (String) -> Unit,
-    onCreateNewThread: () -> Unit,
-    librarySearch: LibrarySearchState,
-) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.screen)
-            .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        WorkspaceSideRail(
-            usesWideRail = windowLayout.usesWideRail,
-            selectedTab = selectedTab,
-            needsYouCount = snapshot.needsYouCount,
-            onSelectTab = onSelectTab,
-            onCreateNewThread = onCreateNewThread,
-        )
-
-        VerticalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-
-        Column(
-            modifier = Modifier
-                .weight(if (windowLayout.showsSplitDetailPane) 0.44f else 1f)
-                .fillMaxHeight(),
-        ) {
-            WorkspaceTabHeader(
-                title = stringResource(selectedTab.labelRes),
-                accountInitial = snapshot.accountInitial,
-                onOpenAccount = onOpenPairing,
-                trailingAction = headerTrailingAction,
-                subRow = if (showTopCutoverAlert || workspaceNotice != null) {
-                    {
-                        WorkspaceHeaderBanners(
-                            cutoverState = if (showTopCutoverAlert) cutoverState else null,
-                            workspaceNotice = workspaceNotice,
-                            onRetryCutover = onRetryCutover,
-                            onDismissNotice = onDismissWorkspaceNotice,
-                        )
-                    }
-                } else {
-                    null
-                },
-            )
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                TabContentHost(
-                    selectedTab = selectedTab,
-                    coreClient = coreClient,
-                    tabViewModels = tabViewModels,
-                    cutoverStateFlow = cutoverStateFlow,
-                    onRetryCutover = onRetryCutover,
-                    isPreviewDemoActive = isPreviewDemoActive,
-                    onTogglePreviewDemo = onTogglePreviewDemo,
-                    onOpenPairing = onOpenPairing,
-                    onOpenThread = onOpenThread,
-                    librarySearch = librarySearch,
-                )
-            }
-        }
-
-        if (windowLayout.showsSplitDetailPane) {
-            VerticalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-            Box(
-                modifier = Modifier
-                    .weight(0.56f)
-                    .fillMaxHeight(),
-            ) {
-                val activeId = selectedThreadId
-                if (activeId != null) {
-                    ThreadDetailScreen(
-                        threadId = activeId,
-                        coreClient = coreClient,
-                        onNavigateBack = null,
-                        draftStore = draftStore,
-                        isPreviewDemoActive = isPreviewDemoActive,
-                    )
-                } else {
-                    SplitDetailEmptyPane(onStartThread = onCreateNewThread)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WorkspaceHeaderBanners(
+internal fun WorkspaceHeaderBanners(
     cutoverState: CutoverMigrationState?,
     workspaceNotice: String?,
     onRetryCutover: () -> Unit,
@@ -614,7 +533,7 @@ private fun WorkspaceHeaderBanners(
 }
 
 @Composable
-private fun TabContentHost(
+internal fun TabContentHost(
     selectedTab: WorkspaceTab,
     coreClient: GoatCoreClient,
     tabViewModels: WorkspaceTabViewModels,
@@ -625,6 +544,7 @@ private fun TabContentHost(
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
     librarySearch: LibrarySearchState,
+    onOpenArtifact: (String, String, ArtifactRecord, Boolean) -> Unit,
 ) {
     when (selectedTab) {
         WorkspaceTab.BOTS -> BotsScreen(
@@ -653,6 +573,7 @@ private fun TabContentHost(
             coreClient = coreClient,
             search = librarySearch,
             onOpenPairing = onOpenPairing,
+            onOpenArtifact = onOpenArtifact,
         )
     }
 }

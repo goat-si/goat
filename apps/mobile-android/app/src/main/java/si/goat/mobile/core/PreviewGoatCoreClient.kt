@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, GoatLibraryClient, GoatMemoryClient {
+) : GoatCoreClient, GoatLibraryClient, GoatMemoryClient, GoatArtifactsClient by PreviewArtifactsStore() {
 
     override val libraryProjects: StateFlow<List<LibraryProject>> = MutableStateFlow(listOf(
         LibraryProject("host-mac-lan", "goat2", "goat2", "/work/goat2", 4),

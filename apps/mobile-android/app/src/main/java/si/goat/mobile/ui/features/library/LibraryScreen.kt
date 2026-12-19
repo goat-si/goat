@@ -9,7 +9,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -23,13 +22,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.*
+import si.goat.mobile.ui.components.GoatLibraryCard
+import si.goat.mobile.ui.components.GoatLibraryRow
+import si.goat.mobile.ui.components.GoatFilterPill
+import si.goat.mobile.ui.components.GoatLibraryChip
 
 /** RN features/workspace/LibraryTabScreen.tsx:325-334. */
 @Composable
 fun LibraryTabHeaderTrailing(state: LibrarySearchState) {
     val current by state.snapshot.collectAsStateWithLifecycle()
     IconButton(onClick = state::toggleSearch) {
-        Icon(if (current.searchOpen) Icons.Rounded.Close else Icons.Rounded.Search, contentDescription = "Filter library")
+        Icon(if (current.searchOpen) Icons.Rounded.Close else Icons.Rounded.Search, contentDescription = libraryText("Filter library"))
     }
 }
 
@@ -44,9 +47,11 @@ fun LibraryScreen(
     remoteMachines: Map<String, String> = emptyMap(),
     onOpenMachinePicker: (((String) -> Unit) -> Unit)? = null,
     onOpenProjectFiles: ((LibraryProject) -> Unit)? = null,
+    onOpenArtifact: ((String, String, ArtifactRecord, Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val current by search.snapshot.collectAsStateWithLifecycle()
+    val searchAccessibility = libraryText(current.segment.searchLabel)
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val library = coreClient as? GoatLibraryClient
     val capabilities by (library?.libraryPhoneCapabilities ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsStateWithLifecycle()
@@ -77,38 +82,41 @@ fun LibraryScreen(
             OutlinedTextField(
                 value = current.query,
                 onValueChange = { search.query = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { contentDescription = current.segment.searchLabel },
-                placeholder = { Text(current.segment.placeholder) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { contentDescription = searchAccessibility },
+                placeholder = { Text(libraryText(current.segment.placeholder)) },
                 singleLine = true,
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = if (current.query.isNotEmpty()) ({
-                    IconButton(onClick = { search.query = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") }
+                    IconButton(onClick = { search.query = "" }) { Icon(Icons.Rounded.Close, contentDescription = libraryText("Clear search")) }
                 }) else null,
             )
         }
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             LibrarySegment.entries.forEachIndexed { index, segment ->
-                SegmentedButton(selected = current.segment == segment, onClick = { search.segment = segment }, shape = SegmentedButtonDefaults.itemShape(index, LibrarySegment.entries.size)) { Text(segment.title) }
+                SegmentedButton(selected = current.segment == segment, onClick = { search.segment = segment }, shape = SegmentedButtonDefaults.itemShape(index, LibrarySegment.entries.size), icon = {}) { Text(libraryText(segment.title)) }
             }
         }
-        val label = host?.name ?: remoteName ?: "No machine"
+        val label = host?.name ?: remoteName ?: libraryText("No machine")
         val path = when (current.segment) {
             LibrarySegment.MEMORY -> "~/.goat2/memory"
-            LibrarySegment.ARTIFACTS -> "Artifacts"
-            LibrarySegment.FILES -> machineProjects.firstOrNull()?.workspaceRoot ?: "No workspace"
+            LibrarySegment.ARTIFACTS -> libraryText("Artifacts")
+            LibrarySegment.FILES -> machineProjects.firstOrNull()?.workspaceRoot ?: libraryText("No workspace")
         }
+        val machineAccessibility = libraryFormat("Library machine, {machine}. Double tap to change.", "machine" to label)
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("$path · $label", modifier = Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall)
-            if (host == null && remoteName == null) AssistChip(onClick = onOpenPairing, label = { Text("Pair machine") })
-            else if (hosts.size + remoteMachines.size > 1 && onOpenMachinePicker != null) AssistChip(onClick = { onOpenMachinePicker { id ->
+            Row(modifier = Modifier.weight(1f), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("$path · $label", maxLines = 1, style = MaterialTheme.typography.bodySmall)
+            }
+            if (host == null && remoteName == null) GoatFilterPill(label = libraryText("Pair machine"), selected = false, onClick = onOpenPairing)
+            else if (hosts.size + remoteMachines.size > 1 && onOpenMachinePicker != null) GoatLibraryChip(label = label, onClick = { onOpenMachinePicker { id ->
                 val browsable = hosts.any { it.id == id }
                 selection.choose(id, revision, browsable)
                 if (browsable) preferences.edit().putString("goat.library.machine.v1", id).apply()
                 selectionVersion++
-            } }, label = { Text(label) }, trailingIcon = { Icon(Icons.Rounded.ExpandMore, contentDescription = null) }, modifier = Modifier.semantics { contentDescription = "Library machine, ${label}. Double tap to change." })
-            else Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
-                Text(label, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
-            }
+            } }, modifier = Modifier.semantics { contentDescription = machineAccessibility })
+            else GoatLibraryChip(label)
         }
         when (current.segment) {
             LibrarySegment.FILES -> LibraryFiles(filtered, machineProjects.size, host?.name, remoteName != null, current.query, workspace.isLoading, onOpenPairing, onOpenProjectFiles)
@@ -116,7 +124,9 @@ fun LibraryScreen(
                 val caps = activeId?.let { capabilities[it] }
                 MemoryBrowser(coreClient as? GoatMemoryClient, host?.id, host?.name ?: remoteName, host?.isOnline == true && (library == null || caps?.supportsHostMemory != null), if (library == null) false else caps?.supportsHostMemory, caps?.supportsBotNotes == true, current.query, { search.segment = LibrarySegment.FILES }, onOpenPairing, !current.searchOpen, host?.isOnline == true)
             }
-            LibrarySegment.ARTIFACTS -> Box(Modifier.weight(1f))
+            LibrarySegment.ARTIFACTS -> Box(Modifier.weight(1f)) {
+                ArtifactsBrowser(coreClient as? GoatArtifactsClient, host?.id, host?.name ?: remoteName, host?.isOnline == true, remoteName != null, current.query, onOpenPairing, onOpenArtifact)
+            }
         }
     }
 }
@@ -135,20 +145,18 @@ private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: St
             }
         }
         else if (filtered.isNotEmpty()) items(filtered, key = { it.environmentId + ":" + it.projectId }) { project ->
-            val row: @Composable () -> Unit = {
-                ListItem(headlineContent = { Text(project.projectName) }, supportingContent = { Text("${project.workspaceRoot} · ${project.threadCount} ${if (project.threadCount == 1) "thread" else "threads"}") }, leadingContent = { Icon(Icons.Rounded.Folder, contentDescription = null) })
+            GoatLibraryRow(project.projectName, "${project.workspaceRoot} · ${project.threadCount} ${if (project.threadCount == 1) "thread" else "threads"}", modifier = Modifier.semantics { contentDescription = "Browse ${project.projectName}" }, onClick = onOpen?.let { { it(project) } }) {
+                Icon(Icons.Rounded.Folder, contentDescription = null)
             }
-            if (onOpen != null) Surface(onClick = { onOpen(project) }, modifier = Modifier.semantics { contentDescription = "Browse ${project.projectName}" }) { row() }
-            else row()
         } else item {
             when (libraryFilesEmptyState(machine != null, remote, count, query)) {
-                FilesEmptyState.REMOTE -> Text("Files are not available for this machine.")
-                else -> Card(modifier = Modifier.fillMaxWidth()) {
+                FilesEmptyState.REMOTE -> Text(libraryText("Files are not available for this machine."))
+                else -> GoatLibraryCard {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         when (libraryFilesEmptyState(machine != null, remote, count, query)) {
-                            FilesEmptyState.NO_MATCH -> { Text("No matching folders", style = MaterialTheme.typography.titleMedium); Text("No workspace folders match “${query.trim()}”.") }
-                            FilesEmptyState.EMPTY -> { Text("No workspace folders yet", style = MaterialTheme.typography.titleMedium); Text("Projects opened on $machine will appear here.") }
-                            FilesEmptyState.PAIR -> { Text("Pair a machine to browse files", style = MaterialTheme.typography.titleMedium); Text("Scan your desktop QR code to inspect workspace folders and files from your phone."); Button(onClick = onPair) { Text("Scan QR code") } }
+                            FilesEmptyState.NO_MATCH -> { Text(libraryText("No matching folders"), style = MaterialTheme.typography.titleMedium); Text(libraryFormat("No workspace folders match “{query}”.", "query" to query.trim())) }
+                            FilesEmptyState.EMPTY -> { Text(libraryText("No workspace folders yet"), style = MaterialTheme.typography.titleMedium); Text(libraryFormat("Projects opened on {machine} will appear here.", "machine" to machine.orEmpty())) }
+                            FilesEmptyState.PAIR -> { Text(libraryText("Pair a machine to browse files"), style = MaterialTheme.typography.titleMedium); Text(libraryText("Scan your desktop QR code to inspect workspace folders and files from your phone.")); Button(onClick = onPair) { Text(libraryText("Scan QR code")) } }
                             FilesEmptyState.REMOTE -> Unit
                         }
                     }
