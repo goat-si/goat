@@ -68,14 +68,15 @@ public struct PullRequestOverviewContentView: View {
                         HStack(spacing: 10) {
                             PullRequestStatusGlyphView(state: layer.state, isDraft: layer.isDraft, size: 14)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(PullRequestNumberFormatting.stackLayerTitle(number: layer.number, title: layer.title, headBranch: layer.headBranch)).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
-                                Text(layer.headBranch).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                                Text(PullRequestNumberFormatting.stackLayerPrimaryTitle(title: layer.title, headBranch: layer.headBranch)).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
+                                Text(PullRequestNumberFormatting.stackLayerDetail(number: layer.number, position: index + 1, total: stack.layers.count)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits().lineLimit(1)
                             }
                             Spacer(minLength: 4)
                             if layer.isCurrent {
                                 Text("Current").font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color)
                                     .padding(.horizontal, 8).padding(.vertical, 3).background(palette.groupedCard.color).clipShape(Capsule())
                             } else {
+                                Text(PullRequestNumberFormatting.stackLayerStatusLabel(state: layer.state, isDraft: layer.isDraft)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
                             }
                         }
@@ -234,9 +235,9 @@ public struct PullRequestOverviewContentView: View {
         let stackCount = stackEval.layers.count
         let blockedReason = detail.mergeBlockedReason ?? stackEval.blockedReason
         let canMerge = viewModel.canWrite && entry.state == .open && !isDraft && detail.autoMergeMethod == nil && entry.mergeability != .conflicting && blockedReason == nil && !viewModel.isPerformingAction
-        let mergeTitle = detail.autoMergeMethod.map { "Auto-merge pending (\($0.rawValue))" }
-            ?? (stackCount > 1 ? "\(method.rawValue) stack (\(stackCount))" : "Merge (\(method.rawValue))")
-        let mergeIcon = detail.autoMergeMethod != nil ? "clock" : "arrow.triangle.merge"
+        let mergePresentation = PullRequestMergeButtonPresentation.resolve(
+            mergeability: entry.mergeability, autoMergeMethod: detail.autoMergeMethod, method: method, stackCount: stackCount
+        )
         let mergeAction: PullRequestMutationAction = if let stack = viewModel.stack, !stackEval.heads.isEmpty {
             .mergeStack(stackNumber: stack.number, method: method, expectedHeads: stackEval.heads)
         } else {
@@ -263,7 +264,7 @@ public struct PullRequestOverviewContentView: View {
                 }
             } else {
                 HStack(spacing: 8) {
-                    GoatPrimaryButton(mergeTitle, systemImage: mergeIcon, isFullWidth: true, isDisabled: !canMerge) {
+                    GoatPrimaryButton(mergePresentation.title, systemImage: mergePresentation.systemImage, isFullWidth: true, isDisabled: !canMerge) {
                         viewModel.requestConfirmation(for: mergeAction)
                     }
                     Menu {

@@ -17,18 +17,22 @@ public struct LiveSurfaceClients: Sendable {
     }
 
     /// The clients this build has. Release: none yet (core bridge pending). DEBUG preview-demo launch: the preview
-    /// clients, so the simulator can open and record both screens.
+    /// clients, so the simulator can open and record both screens. Every reader gets the same clients, so the
+    /// floating control's counts and the screens it opens share one session (P12I-05).
     @MainActor public static var current: LiveSurfaceClients {
         #if DEBUG
-        if GoatPreviewDemoLaunch.isRequested() {
-            return LiveSurfaceClients(
-                device: PreviewDevicePreviewClient(followsRequestedThread: true, demoStreams: true),
-                browser: PreviewRemoteBrowserService()
-            )
-        }
+        if GoatPreviewDemoLaunch.isRequested() { return previewDemo }
         #endif
         return LiveSurfaceClients()
     }
+
+    #if DEBUG
+    /// The preview-demo clients, made once.
+    @MainActor static let previewDemo = LiveSurfaceClients(
+        device: PreviewDevicePreviewClient(followsRequestedThread: true, demoStreams: true),
+        browser: PreviewRemoteBrowserService()
+    )
+    #endif
 }
 
 /// What a launch asks the opened screen to show first. Deep links carry none and get the default.

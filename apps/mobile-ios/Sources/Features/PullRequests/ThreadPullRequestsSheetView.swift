@@ -188,29 +188,31 @@ public struct ThreadLinkedPullRequestRowView: View {
             }
         }
         .contextMenu {
-            Button(action: onCopyLink) {
-                Label("Copy link", systemImage: "link")
-            }
-
-            Button(action: onOpenInBrowser) {
-                Label("Open in browser", systemImage: "safari")
-            }
-
-            if canShowWatchAction {
-                Button(action: onToggleWatch) {
-                    Label(
-                        link.isWatching ? "Stop watching" : "Watch for changes",
-                        systemImage: link.isWatching ? "eye.slash" : "eye"
-                    )
+            Section(PullRequestNumberFormatting.targetSubtitle(number: link.number, repository: link.repository)) {
+                Button(action: onCopyLink) {
+                    Label("Copy link", systemImage: "link")
                 }
-            }
 
-            if link.canEdit {
-                Button(role: .destructive, action: onUnlink) {
-                    Label(
-                        link.source == "stack" ? "Dismiss from thread" : "Unlink from thread",
-                        systemImage: "xmark"
-                    )
+                Button(action: onOpenInBrowser) {
+                    Label("Open in browser", systemImage: "safari")
+                }
+
+                if canShowWatchAction {
+                    Button(action: onToggleWatch) {
+                        Label(
+                            link.isWatching ? "Stop watching" : "Watch for changes",
+                            systemImage: link.isWatching ? "eye.slash" : "eye"
+                        )
+                    }
+                }
+
+                if link.canEdit {
+                    Button(role: .destructive, action: onUnlink) {
+                        Label(
+                            link.source == "stack" ? "Dismiss from thread" : "Unlink from thread",
+                            systemImage: "xmark"
+                        )
+                    }
                 }
             }
         }

@@ -27,7 +27,7 @@ public struct ThreadAgentsRouteScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: closePlacement) {
                 // RN tints the header with the foreground ink (tintColorClassName "accent-foreground").
                 Button { navigator.goBack() } label: { Image(systemName: "xmark") }
                     .tint(palette.foreground.color)
@@ -38,6 +38,14 @@ public struct ThreadAgentsRouteScreen: View {
         .alert(model.stopFailureTitle, isPresented: Binding(get: { model.stopFailure != nil }, set: { if !$0 { model.stopFailure = nil } })) {
             Button("OK") { model.stopFailure = nil }
         } message: { Text(model.stopFailure ?? "") }
+    }
+
+    private var closePlacement: ToolbarItemPlacement {
+        #if os(iOS)
+        .topBarTrailing
+        #else
+        .confirmationAction
+        #endif
     }
 
     @ViewBuilder private var content: some View {
@@ -79,7 +87,7 @@ public struct ThreadAgentsRouteScreen: View {
         }
     }
 
-    private func row(_ agent: AgentSnapshot, now: Date, allowStop: Bool = true, workflowOpen: (() -> Void)? = nil) -> some View {
+    private func row(_ agent: AgentSnapshot, now: Date, allowStop: Bool = true, workflowOpen: (() -> Void)? = nil, workflowExpanded: Bool? = nil) -> some View {
         let resolved = model.row(for: agent, now: now)
         let stop: SubagentRowStop? = if allowStop, let target = resolved.stop, let confirmation = resolved.stopConfirmation {
             SubagentRowStop(confirmation: confirmation, stopping: model.stoppingAgentIDs.contains(agent.id)) {
@@ -87,27 +95,33 @@ public struct ThreadAgentsRouteScreen: View {
             }
         } else { nil }
         let childOpen: (() -> Void)? = resolved.openTarget.flatMap { target in
-            let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: target.environmentID, threadId: target.threadID)))
-            return navigator.registry.canDraw(route) ? { open(target) } : nil
+            navigator.canOpen(.thread) ? { open(target) } : nil
         }
         return SubagentRowView(row: resolved.model, elapsed: resolved.elapsedLabel, metadata: resolved.metadata,
-            openHint: workflowOpen == nil ? resolved.openHint : "Opens the current phase", onOpen: workflowOpen ?? childOpen, stop: stop)
+            openHint: workflowOpen == nil ? resolved.openHint : (workflowExpanded == true ? "Collapses the workflow" : "Opens the current phase"),
+            onOpen: workflowOpen ?? childOpen, stop: stop, workflowExpanded: workflowExpanded,
+            details: model.roster?.rowDetailsByAgentID[agent.id], providerDriver: agent.remoteHost == nil ? agent.driver : nil)
     }
 
     private func workflow(_ agent: AgentSnapshot, group: ThreadAgentWorkflowGroup, now: Date) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            row(agent, now: now, workflowOpen: group.phases.allSatisfy({ $0.members.isEmpty }) ? nil : {
+            row(agent, now: now, workflowOpen: group.phases.isEmpty ? nil : {
                 selectedPhases[group.workflowID] = nextThreadAgentPhase(group.phases, selected: selectedPhases[group.workflowID])
-            })
-            ScrollView(.horizontal) {
+            }, workflowExpanded: selectedPhases[group.workflowID] != nil)
+            ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
                     ForEach(group.phases) { phase in
                         Button {
                             selectedPhases[group.workflowID] = nextThreadAgentPhase(group.phases, selected: selectedPhases[group.workflowID], tapped: phase.id)
                         } label: {
-                            Label(phaseLabel(phase), systemImage: phaseSymbol(phase))
+                            Label(threadAgentPhaseLabel(phase), systemImage: phaseSymbol(phase))
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(palette.foreground.color)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(selectedPhases[group.workflowID] == phase.id ? palette.rowSelected.color : palette.groupedCard.color, in: Capsule())
+                        .accessibilityLabel(threadAgentPhaseAccessibilityLabel(phase))
                         .accessibilityAddTraits(selectedPhases[group.workflowID] == phase.id ? .isSelected : [])
                     }
                 }
@@ -123,7 +137,7 @@ public struct ThreadAgentsRouteScreen: View {
                     }
                 }
             }
-        }.padding(.vertical, 8)
+        }.padding(12).background(palette.card.color, in: RoundedRectangle(cornerRadius: 12)).padding(.vertical, 8)
     }
 
     private func phaseSymbol(_ phase: ThreadAgentWorkflowPhase) -> String {
@@ -132,12 +146,6 @@ public struct ThreadAgentsRouteScreen: View {
         if phase.members.contains(where: { $0.status == .failed }) { return "xmark.circle.fill" }
         if phase.members.allSatisfy({ $0.status == .completed }) { return "checkmark.circle.fill" }
         return "circle"
-    }
-
-    private func phaseLabel(_ phase: ThreadAgentWorkflowPhase) -> String {
-        let activeOrFailed = phase.members.contains { $0.status.isActive || $0.status == .idle || $0.status == .failed }
-        guard activeOrFailed else { return phase.title }
-        return "\(phase.members.filter { $0.status == .completed }.count)/\(phase.members.count) \(phase.title)"
     }
 
     private func open(_ target: AgentOpenTarget) {

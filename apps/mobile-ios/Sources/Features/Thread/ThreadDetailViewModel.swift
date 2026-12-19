@@ -22,6 +22,8 @@ public final class ThreadDetailViewModel {
     public var sendErrorMessage: String?
     /// Each increase asks the thread screen to dismiss the keyboard (RN `collapseComposer`).
     public internal(set) var keyboardDismissRequests = 0
+    /// Asks only the composer's own text view to give up the keyboard (RN `collapseComposer`).
+    public internal(set) var composerBlurRequests = 0
     public var isModelPickerPresented: Bool = false
     public var stagedAttachments: [ComposerAttachmentItem] = [] {
         didSet { persistDraft() }
@@ -181,6 +183,7 @@ public final class ThreadDetailViewModel {
 
     public var canSendDraft: Bool {
         isDetailLoaded
+            && !isComposerSlotHidden
             && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedAttachments.isEmpty)
             && !isSending
             && !isStagingAttachments
@@ -246,6 +249,8 @@ public final class ThreadDetailViewModel {
     @discardableResult
     public func sendDraft(action: ComposerSendAction = .primary) async -> Bool {
         guard !isSending, !isStagingAttachments else { return false }
+        // A pending question hides the composer (RN composerSlotHidden); its card takes the answer, nothing sends from here.
+        guard !isComposerSlotHidden else { return false }
         guard case .loaded(let loadedDetail) = loadState else {
             sendErrorMessage = "Cannot send while thread is not loaded."
             return false

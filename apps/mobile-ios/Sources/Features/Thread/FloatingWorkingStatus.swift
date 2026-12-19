@@ -135,11 +135,8 @@ struct FloatingWorkingStatus: Equatable {
         guard !input.draft, input.ready, let background = backgroundPresentation(input), !background.items.isEmpty else { return base }
         guard canFitBackground(input) else {
             if var base {
-                base.placement = .composerCard
-                base.secondaryAction = .stop
-                base.secondaryActionDisabled = !input.canOperateThread || input.stopping
-                base.secondaryActionLabel = input.stopping ? "Stopping..." : "Stop"
-                base.secondaryActionAccessibilityLabel = "Stop background work"
+                // RN keeps the base status in the capsule and moves only the work to the card
+                // (floating-working-status.ts:515-519).
                 base.cardBackgroundItems = background.items
                 return base
             }

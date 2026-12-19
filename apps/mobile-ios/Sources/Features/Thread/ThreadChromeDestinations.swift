@@ -18,6 +18,8 @@ public struct ThreadChromeDestinations {
     public var runProjectScript: ((String) -> Void)?
     /// Opens the branch's open change request (RN `useOpenPullRequest`); false when it could not be opened.
     public var openChangeRequest: ((String) -> Bool)?
+    /// The thread ref the routed Git actions record their feedback under (set by the navigator wiring).
+    public var gitActionsThread: GoatThreadRef?
     public var pullBranch: (() -> Void)?
     public var runGitAction: ((ThreadGitStackedAction) -> Void)?
     /// Default-branch confirmation (RN `GitConfirm` route).
@@ -94,6 +96,13 @@ public struct ThreadChromeDestinations {
 
     /// No destination wired yet.
     public static var none: ThreadChromeDestinations { ThreadChromeDestinations() }
+
+    /// The thread the Git action feedback is read under (P13G-03). The header's Git actions and the Git screens it
+    /// opens record under the route's thread ref, whose machine can be empty when the thread was opened before the
+    /// snapshot named it; the toast reads the same key. Without routed Git actions it is the resolved machine.
+    public func gitFeedbackThread(resolvedMachineID: String?, threadID: String) -> GoatThreadRef {
+        gitActionsThread ?? GoatThreadRef(environmentId: resolvedMachineID ?? "", threadId: threadID)
+    }
 
     /// These destinations for a thread in `projectId`: View PR opens in the app only when the thread names its
     /// project, as RN's `useOpenPullRequest` needs `thread.projectId`. An explicit `openChangeRequest` wins.

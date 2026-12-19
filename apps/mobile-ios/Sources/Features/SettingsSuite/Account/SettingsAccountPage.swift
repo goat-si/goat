@@ -13,11 +13,8 @@ public struct SettingsAccountPage: View {
         List {
             if model.phase == .noMachine {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(model.emptyTitle).font(.body.weight(.semibold)).foregroundStyle(palette.foreground.color)
-                        Text(model.emptyDetail).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                        Button(model.emptyAction, action: model.openPairing).font(.body)
-                    }
+                    SettingsAccountEmptyRow(title: model.emptyTitle, detail: model.emptyDetail, action: model.emptyAction,
+                                            pair: model.openPairing)
                     .listRowBackground(palette.groupedCard.color)
                 }
             }
@@ -31,10 +28,8 @@ public struct SettingsAccountPage: View {
             }
             if let error = model.errorMessage {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(error).font(.body).foregroundStyle(palette.danger.color)
-                        Button(model.retryTitle) { Task { await model.retry() } }
-                            .disabled(model.refreshDisabled)
+                    SettingsAccountErrorRow(error: error, retryTitle: model.retryTitle, retryDisabled: model.refreshDisabled) {
+                        Task { await model.retry() }
                     }
                     .listRowBackground(palette.groupedCard.color)
                 }
@@ -251,6 +246,42 @@ struct SettingsMeshDeviceRowView: View {
                 .accessibilityLabel("Revoke \(row.name)")
         }
         // Only the Revoke button starts the revoke confirmation, as in RN.
+        .buttonStyle(.settingsRowAction)
+    }
+}
+
+/// No paired machine: the pairing prompt (RN SettingsAccountRouteScreen.tsx no-machine state).
+struct SettingsAccountEmptyRow: View {
+    @Environment(\.goatPalette) private var palette
+    let title: String
+    let detail: String
+    let action: String
+    let pair: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.body.weight(.semibold)).foregroundStyle(palette.foreground.color)
+            Text(detail).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+            Button(action, action: pair).font(.body)
+        }
+        // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
+        .buttonStyle(.settingsRowAction)
+    }
+}
+
+/// The account status load error with its retry button.
+struct SettingsAccountErrorRow: View {
+    @Environment(\.goatPalette) private var palette
+    let error: String
+    let retryTitle: String
+    let retryDisabled: Bool
+    let retry: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(error).font(.body).foregroundStyle(palette.danger.color)
+            Button(retryTitle, action: retry)
+                .disabled(retryDisabled)
+        }
+        // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
         .buttonStyle(.settingsRowAction)
     }
 }

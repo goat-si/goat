@@ -97,7 +97,7 @@ final class ThreadFloatingControlTests: XCTestCase {
         floating = ThreadChromeDestinations.routed(through: nav, thread: ref).floating
         XCTAssertNil(floating.openQueue, "Queue waits for the composer lane's ThreadQueue screen")
         let openAgents = try? XCTUnwrap(floating.openAgents)
-        openAgents?()
+        openAgents?("")
         XCTAssertEqual(nav.presentations.last?.root, .threadAgents(ref))
     }
 
@@ -118,5 +118,40 @@ final class ThreadFloatingControlTests: XCTestCase {
         XCTAssertNil(model.agents)
         XCTAssertEqual(model.devicePreviewCount, 0)
         XCTAssertEqual(model.browserTabCount, 0)
+    }
+
+    /// P12A-04: RN reserves the control's coverage only while the capsule shows something; the scroll-to-end circle
+    /// alone floats over the feed without lifting its resting floor (ThreadDetailScreen.tsx:913-919).
+    func testCoverageIsReservedOnlyWhileTheCapsuleShows() {
+        XCTAssertFalse(ThreadFloatingControlLogic.reservesCoverage(FloatingControlState(), hasStatus: false))
+        XCTAssertFalse(ThreadFloatingControlLogic.reservesCoverage(FloatingControlState(showsScrollToEnd: true), hasStatus: false))
+        XCTAssertTrue(ThreadFloatingControlLogic.reservesCoverage(FloatingControlState(), hasStatus: true))
+        XCTAssertTrue(ThreadFloatingControlLogic.reservesCoverage(FloatingControlState(devicePreviewCount: 1), hasStatus: false))
+    }
+
+    /// P12A-08: a thread on a remote machine shows no queued count (RN ThreadDetailScreen.tsx:807, threadMachine.ts:6-21).
+    func testARemoteMachineThreadShowsNoQueue() {
+        XCTAssertTrue(ThreadFloatingControlLogic.isRemoteMachineThread("goat2-remote:cc-05:thr-remote-1"))
+        XCTAssertFalse(ThreadFloatingControlLogic.isRemoteMachineThread("thr-keychain"))
+        var input = everythingOpenable()
+        input.queuedCount = 2
+        input.isRemoteMachineThread = true
+        XCTAssertEqual(ThreadFloatingControlLogic.state(input).queuedCount, 0)
+    }
+
+    /// P12I-06: the Agents and Background work sheets open on the machine the thread resolved to, also when the route
+    /// that opened the thread named no machine (RN ThreadDetailScreen.tsx:1651-1657).
+    func testSheetsOpenOnTheResolvedMachine() {
+        let registry = GoatDestinationRegistry()
+        registry.register(.threadAgents) { _ in Text("Agents") }
+        registry.register(.threadBackgroundWork) { _ in Text("Background") }
+        let nav = GoatNavigator(registry: registry, onUnregisteredRoute: { _ in })
+        let unnamed = GoatThreadRef(environmentId: "", threadId: "t1")
+        let floating = ThreadChromeDestinations.routed(through: nav, thread: unnamed).floating
+        floating.openAgents?("mac-studio")
+        XCTAssertEqual(nav.presentations.last?.root, .threadAgents(GoatThreadRef(environmentId: "mac-studio", threadId: "t1")))
+        nav.dismissPresentation()
+        floating.openBackgroundWork?("mac-studio")
+        XCTAssertEqual(nav.presentations.last?.root, .threadBackgroundWork(GoatThreadRef(environmentId: "mac-studio", threadId: "t1")))
     }
 }

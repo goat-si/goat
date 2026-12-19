@@ -18,12 +18,20 @@ public struct ThreadBackgroundWorkRouteScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: closePlacement) {
                     Button { navigator.goBack() } label: { Image(systemName: "xmark") }
                         .tint(palette.foreground.color).accessibilityLabel("Close background work")
                 }
             }
             .task(id: model.retryID) { await model.listen() }
+    }
+
+    private var closePlacement: ToolbarItemPlacement {
+        #if os(iOS)
+        .topBarTrailing
+        #else
+        .confirmationAction
+        #endif
     }
 
     @ViewBuilder private var content: some View {

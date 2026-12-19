@@ -124,7 +124,7 @@ struct ThreadRowView: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default) { onOpen() }
         .threadRowPullRequestAction(pullRequest, open: onOpenPullRequest)
-        .threadRowDismissWokeAction(canDismissWoke && ThreadRowVoiceOver.showsWoke(row) && !isSlim) { onAction(.markRead) }
+        .threadRowDismissWokeAction(canDismissWoke && ThreadRowVoiceOver.showsWoke(row) && !isSlim) { onAction(.dismissWoke) }
         .contextMenu { ThreadRowMenuContent(entries: menu, onAction: onAction) }
         .swipeActions(edge: .trailing, allowsFullSwipe: swipe.primary != nil) {
             if let primary = swipe.primary {
@@ -247,7 +247,7 @@ struct ThreadRowView: View {
         }
         .foregroundStyle(palette.warning.color)
         if dismissible {
-            Button { onAction(.markRead) } label: {
+            Button { onAction(.dismissWoke) } label: {
                 label.padding(10).contentShape(Rectangle()).padding(-10)
             }
             .buttonStyle(.borderless)

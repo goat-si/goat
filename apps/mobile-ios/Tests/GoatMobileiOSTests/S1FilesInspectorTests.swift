@@ -134,6 +134,17 @@ final class S1FilesInspectorTests: XCTestCase {
         XCTAssertFalse(WorkspaceSidebarChoice.needsReassert(written: .doubleColumn, suppressed: false))
     }
 
+    /// RN's Files column header: "Files" with the project as its subtitle; a thread's column names the thread's project,
+    /// else "Files" (`thread-file-navigator-pane.tsx:205-206`, `ThreadRouteScreen.tsx:746`).
+    func testTheFilesColumnNamesTheProjectUnderItsTitle() async throws {
+        let workspace = await padWorkspace()
+        XCTAssertEqual(workspace.filesInspectorSubtitle(for: GoatFilesContext(ref)), "goat", "The thread's project")
+        let project = GoatFilesContext(environmentId: "mac-studio", projectId: "proj-pen", cwd: "/srv/pen", projectName: "pen")
+        XCTAssertEqual(workspace.filesInspectorSubtitle(for: project), "pen", "A project's files name the project")
+        let unknown = GoatFilesContext(GoatThreadRef(environmentId: "mac-studio", threadId: "thr-unknown"))
+        XCTAssertEqual(workspace.filesInspectorSubtitle(for: unknown), "Files", "RN falls back to Files")
+    }
+
     /// RN at 834 pt portrait (iPad Pro 11-inch): list column 280 (32% clamped to 280), column 334 (40%), page
     /// 834 - 280 - 334 = 220 < 320, so the sidebar steps aside (`lib/layout.ts:193-216,305-319,377-411`).
     func testAt834PointsTheColumnSendsTheSidebarAside() async throws {

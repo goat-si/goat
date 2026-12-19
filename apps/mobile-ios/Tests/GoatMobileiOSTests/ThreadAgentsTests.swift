@@ -113,7 +113,7 @@ extension ThreadAgentsTests {
         XCTAssertEqual(roster.workflowGroups.count, 1)
         let remote = try XCTUnwrap(roster.agents.first { $0.remoteHost != nil })
         let hostMap = roster.hostEnvironments
-        XCTAssertEqual(resolveAgentOpenTarget(remote, environmentID: "env", resolveHost: { hostMap[$0] })?.environmentID, "preview-studio")
+        XCTAssertEqual(resolveAgentOpenTarget(remote, environmentID: "env", resolveHost: { hostMap[$0] })?.environmentID, "macbookpro2")
     }
 }
 
@@ -144,5 +144,17 @@ extension ThreadAgentsTests {
         XCTAssertNil(nextThreadAgentPhase(phases, selected: "active"))
         XCTAssertEqual(nextThreadAgentPhase(phases, selected: "active", tapped: "failed"), "failed")
         XCTAssertNil(nextThreadAgentPhase(phases, selected: "failed", tapped: "failed"))
+    }
+
+    func testWorkflowSelectionSkipsQueuedPhaseWhenAnotherIsWorking() {
+        let phases: [ThreadAgentWorkflowPhase] = [
+            .init(id: "queued", title: "Queued", members: [agent(status: .pending)]),
+            .init(id: "working", title: "Working", members: [agent(status: .running)]),
+        ]
+        XCTAssertEqual(nextThreadAgentPhase(phases, selected: nil), "working")
+        XCTAssertEqual(threadAgentPhaseLabel(phases[0]), "Queued")
+        XCTAssertEqual(threadAgentPhaseAccessibilityLabel(phases[0]), "Queued phase, Queued")
+        XCTAssertEqual(threadAgentPhaseLabel(phases[1]), "0/1 Working")
+        XCTAssertEqual(threadAgentPhaseAccessibilityLabel(phases[1]), "Working phase, Working, 0/1 completed")
     }
 }

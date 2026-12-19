@@ -54,8 +54,10 @@ final class FloatingWorkingStatusTests: XCTestCase {
         XCTAssertEqual(status?.placement, .capsule)
         input.availableWidth = 100
         let narrow = FloatingWorkingStatus.resolve(input)
-        XCTAssertEqual(narrow?.placement, .composerCard)
-        XCTAssertEqual(narrow?.secondaryAction, .stop)
+        // RN keeps the Pi status in the capsule and moves only the work to the card (floating-working-status.ts:515-519).
+        XCTAssertEqual(narrow?.kind, .extensionStatus)
+        XCTAssertEqual(narrow?.placement, .capsule)
+        XCTAssertEqual(narrow?.cardBackgroundItems.map(\.label), ["Watching pull request #42"])
         input.pendingApproval = true
         XCTAssertNil(FloatingWorkingStatus.resolve(input))
     }

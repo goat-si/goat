@@ -79,6 +79,9 @@ public struct ThreadListLifecycle: Sendable, Equatable {
         self.operateScopePending = operateScopePending
     }
 
+    /// RN `wokeAt`: when the snooze ended, the time a Woke dismiss visits at. Nil when the client does not send it.
+    public var wokeAt: Date?
+
     public var isRemote: Bool { remoteMachineName != nil }
 }
 

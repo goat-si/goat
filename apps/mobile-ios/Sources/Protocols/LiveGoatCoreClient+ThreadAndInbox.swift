@@ -258,7 +258,12 @@ extension LiveGoatCoreClient {
         let outboxEntries = LiveGoatCoreClientProjections.projectOutboxEntries(outboxRecords)
         let summary = try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: nil)
         let config = lock.withLock { composerConfigByScopedThread[scoped] } ?? ComposerConfiguration()
-        let isStreaming = summary.runState == .running || activeMarkdown != nil
+        let isStreaming: Bool
+        if projected.sawRunLifecycle && !projected.hasOpenRun {
+            isStreaming = false
+        } else {
+            isStreaming = projected.hasOpenRun || summary.runState == .running || activeMarkdown != nil
+        }
         let cardMeta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
         let workspaceRoot = cardMeta?.workspaceRoot ?? summary.projectWorkspaceRoot
         let feedSource = LiveGoatCoreClientFeedProjection.projectFeedSource(

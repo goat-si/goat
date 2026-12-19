@@ -41,9 +41,15 @@ public struct ThreadDetailView: View {
     public var body: some View {
         ThreadComposerColumn {
             feedBody
-                // RN handleFeedTouchStart/End (ThreadDetailScreen.tsx:1393-1405): a tap on the feed, not a scroll,
-                // closes the keyboard; links and buttons in the feed still get their tap.
-                .simultaneousGesture(TapGesture().onEnded { viewModel.requestKeyboardDismissal() })
+                // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
+                // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
+                // their keyboard; links and buttons in the feed still get their tap. On iOS a UIKit recognizer, because
+                // SwiftUI's tap does not fire over the feed's selectable text views (pass 11 P11T-04).
+                #if canImport(UIKit)
+                .background(ThreadFeedTapRecognizer { viewModel.requestComposerBlur() })
+                #else
+                .simultaneousGesture(TapGesture().onEnded { viewModel.requestComposerBlur() })
+                #endif
                 // RN floats the working control over the feed above the composer and insets the list by its
                 // coverage (`ThreadDetailScreen.tsx:1603-1665`); the feed scrolls under the band.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -51,13 +57,14 @@ public struct ThreadDetailView: View {
                     ThreadFloatingControlBand(
                         state: ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background),
                         actions: floatingActions,
-                        status: background?.placement == .capsule ? background : nil,
+                        status: background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil },
                         statusMaxWidth: ThreadFloatingControlLogic.backgroundLabelMaxWidth(
                             availableWidth: Double(floatingWidth), control: floatingState, stopping: backgroundStopping
                         ),
                         onOpenStatus: openBackgroundWork,
                         onWidth: { floatingWidth = $0 }
                     )
+                    .threadFeedTapExcluded()
                 }
                 .overlay(alignment: .top) {
                     findBar
@@ -75,9 +82,10 @@ public struct ThreadDetailView: View {
         } pending: {
             // RN shows the background card first in the composer cards when the capsule has no room
             // (ComposerStatusBanners.tsx:374-392).
-            if let background = backgroundStatus, background.placement == .composerCard {
+            // A base status may keep the capsule while the work moves here (floating-working-status.ts:515-519).
+            if let background = backgroundStatus, !background.cardBackgroundItems.isEmpty {
                 ThreadBackgroundWorkCard(
-                    title: background.label,
+                    title: floating.backgroundWork.flatMap(presentThreadBackgroundWork)?.title ?? background.label,
                     items: background.cardBackgroundItems,
                     waiting: floating.backgroundWork?.items.contains(where: \.waiting) ?? false,
                     stopping: backgroundStopping,
@@ -90,6 +98,9 @@ public struct ThreadDetailView: View {
             // feed (ThreadQueuedMessages), so many long ones never take this capped slot from the feed.
             ThreadPendingRequestsView(viewModel: viewModel)
         } composer: {
+            // RN hides the composer slot while a question is pending; its card takes the answer
+            // (ThreadDetailScreen.tsx:944-947, ComposerSlot.tsx:31-43 display none). The bar stays mounted, so its draft,
+            // alerts and draft flush keep working; an approval alone keeps 'Decline with a message'.
             // Composer hooks (P8B1-03, P8B1-11). Media Studio comes from the composer's own navigator read (#6652);
             // Status, Fork and Clear stay nil until their screens and client calls exist, which hides their rows.
             ThreadComposerBarView(
@@ -97,14 +108,19 @@ public struct ThreadDetailView: View {
                 onOpenBoard: composerBoardOpener,
                 onOpenSideChat: sideChatOpener
             ) {
-                // RN ThreadDetailScreen.tsx:1319-1333: follow the end, close the keyboard, then scroll on the next turn so
-                // the scroll does not freeze the keyboard inset.
+                // RN ThreadDetailScreen.tsx:1319-1333: follow the end, close the keyboard, then scroll on the next
+                // turn so the scroll does not freeze the keyboard inset.
                 viewModel.markJumpedToBottom()
                 viewModel.requestKeyboardDismissal()
                 Task { @MainActor in
                     await Task.yield()
                     scrolledMessageID = viewModel.messages.last?.id
                 }
+            }
+            .threadComposerSlotHidden(viewModel.isComposerSlotHidden)
+            // A question that arrives while the composer is focused takes its keyboard away with it.
+            .onChange(of: viewModel.isComposerSlotHidden) { _, hidden in
+                if hidden { viewModel.requestComposerBlur() }
             }
         }
         .onChange(of: viewModel.keyboardDismissRequests) { _, _ in
@@ -188,7 +204,7 @@ public struct ThreadDetailView: View {
             scrolledMessageID = viewModel.messages.last?.id
             viewModel.markJumpedToBottom()
         }
-        .task(id: viewModel.threadID) {
+        .task(id: ThreadChromeReloadKey(threadID: viewModel.threadID, thread: gitActionThread, store: .shared)) {
             await chrome.load()
         }
         // Restarts once the loaded thread names its machine (RN reads agents for the resolved environment).
@@ -209,7 +225,7 @@ public struct ThreadDetailView: View {
 
     /// The thread the Git bridge records header actions under (`ThreadChromeDestinations.routed(thread:)`).
     private var gitActionThread: GoatThreadRef {
-        GoatThreadRef(environmentId: viewModel.machineID ?? "", threadId: viewModel.threadID)
+        resolvedDestinations.gitFeedbackThread(resolvedMachineID: viewModel.machineID, threadID: viewModel.threadID)
     }
 
     private var floatingTaskKey: String {
@@ -220,12 +236,16 @@ public struct ThreadDetailView: View {
         let entries = resolvedDestinations.floating
         var input = ThreadFloatingControlInput()
         input.isDraft = chrome.snapshot.isDraft
-        if case .loaded = viewModel.loadState { input.isReady = !viewModel.messages.isEmpty }
+        // RN `contentPresentationKind === "ready"`: the thread loaded and shows its feed, not the empty placeholder.
+        if case .loaded(let detail) = viewModel.loadState {
+            input.isReady = ThreadFeedPlaceholderView.loadedContent(for: detail) == nil
+        }
         input.followsEnd = viewModel.scrollState.isPinnedToBottom
         input.devicePreviewCount = floating.devicePreviewCount
         input.browserTabCount = floating.browserTabCount
         input.agents = floating.agents
         input.queuedCount = viewModel.outboxEntries.count
+        input.isRemoteMachineThread = ThreadFloatingControlLogic.isRemoteMachineThread(viewModel.threadID)
         input.canOpenDevicePreview = entries.openDevicePreview != nil
         input.canOpenBrowserPreview = entries.openBrowserPreview != nil
         input.canOpenAgents = entries.openAgents != nil
@@ -242,10 +262,12 @@ public struct ThreadDetailView: View {
         return FloatingControlActions(
             openDevicePreview: open(entries.openDevicePreview),
             openBrowserPreview: open(entries.openBrowserPreview),
-            openAgents: open(entries.openAgents),
+            openAgents: open(entries.openAgents.map { open in { open(floatingThread.environmentId) } }),
             openQueue: open(entries.openQueue),
             stop: stopBackgroundWork,
             scrollToEnd: {
+                // RN `handleScrollToEnd` plays a selection haptic (ThreadDetailScreen.tsx:1382-1383).
+                GoatHaptics.shared.trigger(.selectionTick)
                 scrolledMessageID = viewModel.messages.last?.id
                 viewModel.markJumpedToBottom()
             }
@@ -277,7 +299,8 @@ public struct ThreadDetailView: View {
 
     private var openBackgroundWork: () -> Void {
         let open = resolvedDestinations.floating.openBackgroundWork
-        return { viewModel.requestKeyboardDismissal(); open?() }
+        let environmentID = floatingThread.environmentId
+        return { viewModel.requestKeyboardDismissal(); open?(environmentID) }
     }
 
     private var stopBackgroundWork: () -> Void {
@@ -385,6 +408,7 @@ public struct ThreadDetailView: View {
                     : nil,
                 onClose: { chrome.closeFind() }
             )
+            .threadFeedTapExcluded()
             .padding(.horizontal, 12)
             .padding(.top, 8)
         }
