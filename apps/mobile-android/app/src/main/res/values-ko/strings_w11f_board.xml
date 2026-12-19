@@ -51,4 +51,8 @@
     <string name="w11f_board_handoff_details">인계 내용</string>
     <string name="w11f_board_open_thread">스레드 열기</string>
     <string name="w11f_board_back">뒤로</string>
+    <string name="w11f_board_manage_live_work">진행 중인 작업 관리</string>
+    <string name="w11f_board_stop">중지</string>
+    <string name="w11f_board_force_stop">강제 중지</string>
+    <string name="w11f_board_dismiss">닫기</string>
 </resources>

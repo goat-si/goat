@@ -51,4 +51,8 @@
     <string name="w11f_board_handoff_details">Détails du transfert</string>
     <string name="w11f_board_open_thread">Ouvrir le fil</string>
     <string name="w11f_board_back">Retour</string>
+    <string name="w11f_board_manage_live_work">Gérer le travail en cours</string>
+    <string name="w11f_board_stop">Arrêter</string>
+    <string name="w11f_board_force_stop">Forcer l’arrêt</string>
+    <string name="w11f_board_dismiss">Masquer</string>
 </resources>

@@ -51,4 +51,8 @@
     <string name="w11f_board_handoff_details">引き継ぎの詳細</string>
     <string name="w11f_board_open_thread">スレッドを開く</string>
     <string name="w11f_board_back">戻る</string>
+    <string name="w11f_board_manage_live_work">進行中の作業を管理</string>
+    <string name="w11f_board_stop">停止</string>
+    <string name="w11f_board_force_stop">強制停止</string>
+    <string name="w11f_board_dismiss">閉じる</string>
 </resources>

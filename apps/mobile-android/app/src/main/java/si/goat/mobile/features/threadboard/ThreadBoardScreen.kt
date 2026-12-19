@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
@@ -75,6 +76,8 @@ fun ThreadBoardSheet(
     onDismiss: () -> Unit,
     onOpenEvent: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
+    rescueClient: BoardRescueClient? = null,
+    onOpenThread: (String) -> Unit = {},
 ) {
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -89,7 +92,15 @@ fun ThreadBoardSheet(
             val wide = maxWidth >= GoatTokens.MediumBreakpoint + 100.dp
             Column(Modifier.fillMaxWidth().height(maxHeight * if (wide) 0.85f else 0.62f).imePadding()) {
                 BoardHeader(state, onDismiss)
-                ThreadBoardBody(viewModel, onOpenEvent, wide, Modifier.weight(1f))
+                ThreadBoardBody(
+                    viewModel = viewModel,
+                    onOpenEvent = onOpenEvent,
+                    wide = wide,
+                    modifier = Modifier.weight(1f),
+                    onDismiss = onDismiss,
+                    rescueClient = rescueClient,
+                    onOpenThread = onOpenThread,
+                )
             }
         }
     }
@@ -127,6 +138,9 @@ internal fun ThreadBoardBody(
     onOpenEvent: (Long) -> Unit,
     wide: Boolean,
     modifier: Modifier = Modifier,
+    onDismiss: () -> Unit = {},
+    rescueClient: BoardRescueClient? = null,
+    onOpenThread: (String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     if (state.isLoading) {
@@ -191,6 +205,24 @@ internal fun ThreadBoardBody(
             }
         }
         QuickSteer(state, viewModel)
+        if (state.showsRescueSection(hasExternalRescueClient = rescueClient != null)) {
+            ThreadBoardRescueSection(
+                state = state,
+                onOpenThread = { memberThreadId ->
+                    onDismiss()
+                    onOpenThread(memberThreadId)
+                },
+                onStop = { memberId -> viewModel.stopMember(memberId, clientOverride = rescueClient) },
+                onRequestForceStop = viewModel::requestForceStopMember,
+                onDismissForceStop = viewModel::dismissForceStopConfirmation,
+                onConfirmForceStop = { viewModel.confirmForceStopMember(clientOverride = rescueClient) },
+                onDismissAlert = viewModel::dismissRescueAlert,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .verticalScroll(rememberScrollState()),
+            )
+        }
     }
 }
 

@@ -225,6 +225,7 @@ internal fun BoardTextButton(
     description: String = label,
     enabled: Boolean = true,
     muted: Boolean = false,
+    danger: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
@@ -242,6 +243,7 @@ internal fun BoardTextButton(
             if (muted) BoardType.Badge else BoardType.CaptionStrong,
             color = when {
                 !enabled -> colors.foregroundTertiary
+                danger -> colors.danger
                 muted -> colors.foregroundMuted
                 else -> colors.foreground
             },

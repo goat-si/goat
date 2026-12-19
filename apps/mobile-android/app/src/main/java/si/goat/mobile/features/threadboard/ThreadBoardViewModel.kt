@@ -32,6 +32,14 @@ data class ThreadBoardUiState(
     val planSaving: Boolean = false,
     val planConflict: Boolean = false,
     val planFailed: Boolean = false,
+    val hasRescueClient: Boolean = false,
+    /** Active run id per member thread key (RN MobileBoardRescue.tsx:42-45 `shell?.runtime?.activeRunId`). */
+    val activeRunIds: Map<String, String> = emptyMap(),
+    /** Viewer permission for `orchestration.forceStopThread` (RN MobileBoardRescue.tsx:28-30). */
+    val forceStopAllowed: Boolean = false,
+    /** Host capability `environment.capabilities.threadForceStop` (RN MobileBoardRescue.tsx:47). */
+    val threadForceStopSupported: Boolean = false,
+    val rescue: BoardRescueState = BoardRescueState(),
 ) {
     /** MobileBoardOverview.tsx:76: three outcomes until expanded. */
     val visibleOutcomes: List<BoardOutcome>
@@ -143,6 +151,28 @@ data class ThreadBoardUiState(
     /** RN MobileBoardHost.tsx:103-113: sheet shows Try again when not loading and no snapshot is ready. */
     val showsLoadRetry: Boolean
         get() = loadState is ThreadBoardLoadState.Error
+
+    /** RN MobileBoardRescue.tsx:38-118: active member rows for Manage live work. */
+    val rescueRows: List<BoardRescueMemberRow>
+        get() = projectBoardRescueRows(
+            memberships = memberships,
+            remoteNodeId = remoteNodeId,
+            threadTitles = threadTitles,
+            activeRunIds = activeRunIds,
+            forceStopAllowed = forceStopAllowed,
+            threadForceStopSupported = threadForceStopSupported,
+            inFlightActions = rescue.inFlightActions,
+        )
+
+    /**
+     * RN MobileBoardHost.tsx:149-151: Manage live work mounts when the board is ready and the viewer can operate
+     * the thread (`canWrite`, independent of `plan.isReadOnly`), and on Android only when a rescue client is supplied.
+     */
+    fun showsRescueSection(hasExternalRescueClient: Boolean = false): Boolean =
+        isReady && canWrite && (hasRescueClient || hasExternalRescueClient)
+
+    val showsRescueSection: Boolean
+        get() = showsRescueSection(hasExternalRescueClient = false)
 }
 
 class ThreadBoardViewModel(
@@ -152,6 +182,7 @@ class ThreadBoardViewModel(
     private val newRequestId: () -> String = { java.util.UUID.randomUUID().toString() },
     threadId: String? = null,
     initialLoadState: ThreadBoardLoadState = ThreadBoardLoadState.Ready,
+    private val rescueClient: BoardRescueClient? = null,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(
         ThreadBoardUiState(
@@ -159,6 +190,7 @@ class ThreadBoardViewModel(
             canWrite = canWrite,
             threadId = threadId,
             loadState = initialLoadState,
+            hasRescueClient = rescueClient != null,
         ),
     )
     val uiState: StateFlow<ThreadBoardUiState> = _uiState.asStateFlow()
@@ -193,9 +225,12 @@ class ThreadBoardViewModel(
         channels: List<BoardChannel> = emptyList(),
         threadTitles: Map<String, String> = emptyMap(),
         plan: BoardPlanView = BoardPlanView(),
+        activeRunIds: Map<String, String>? = null,
+        forceStopAllowed: Boolean? = null,
+        threadForceStopSupported: Boolean? = null,
     ) {
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            val updated = current.copy(
                 loadState = ThreadBoardLoadState.Ready,
                 events = events,
                 receipts = receipts,
@@ -204,7 +239,29 @@ class ThreadBoardViewModel(
                 channelRecords = channels,
                 threadTitles = threadTitles,
                 plan = plan,
+                activeRunIds = activeRunIds ?: current.activeRunIds,
+                forceStopAllowed = forceStopAllowed ?: current.forceStopAllowed,
+                threadForceStopSupported = threadForceStopSupported ?: current.threadForceStopSupported,
             )
+            updated.copy(rescue = pruneStaleForceStopConfirmation(updated.rescue, updated.rescueRows))
+        }
+    }
+
+    /** Updates live thread run ids and force-stop permissions/capabilities (RN MobileBoardRescue.tsx:26-30,41-47). */
+    fun applyRescueContext(
+        activeRunIds: Map<String, String> = _uiState.value.activeRunIds,
+        forceStopAllowed: Boolean = _uiState.value.forceStopAllowed,
+        threadForceStopSupported: Boolean = _uiState.value.threadForceStopSupported,
+        threadTitles: Map<String, String> = _uiState.value.threadTitles,
+    ) {
+        _uiState.update { current ->
+            val updated = current.copy(
+                activeRunIds = activeRunIds,
+                forceStopAllowed = forceStopAllowed,
+                threadForceStopSupported = threadForceStopSupported,
+                threadTitles = threadTitles,
+            )
+            updated.copy(rescue = pruneStaleForceStopConfirmation(updated.rescue, updated.rescueRows))
         }
     }
 
@@ -386,5 +443,120 @@ class ThreadBoardViewModel(
     fun retryPlan() {
         _uiState.update { it.copy(planConflict = false, planFailed = false) }
         client.reload(_uiState.value.boardId)
+    }
+
+    /** RN MobileBoardRescue.tsx:64-82: interrupts the active run for one active board member. */
+    fun stopMember(memberId: String, clientOverride: BoardRescueClient? = null) {
+        val activeClient = clientOverride ?: rescueClient ?: return
+        val snapshot = _uiState.value
+        if (!snapshot.isReady || !snapshot.canWrite) return
+        val row = snapshot.rescueRows.firstOrNull { it.memberId == memberId } ?: return
+        val runId = row.activeRunId
+        if (!row.canStop || runId == null) return
+        val threadId = row.threadId
+        _uiState.update {
+            it.copy(
+                rescue = it.rescue.copy(
+                    inFlightActions = it.rescue.inFlightActions + (memberId to BoardRescueAction.STOP),
+                    pendingForceStop = if (it.rescue.pendingForceStop?.memberId == memberId) null else it.rescue.pendingForceStop,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            val result = try {
+                activeClient.stop(threadId, runId)
+            } catch (cancelled: CancellationException) {
+                _uiState.update { it.copy(rescue = it.rescue.copy(inFlightActions = it.rescue.inFlightActions - memberId)) }
+                throw cancelled
+            } catch (error: Exception) {
+                BoardRescueResult.Failure(error.message?.takeIf { it.isNotEmpty() } ?: error.toString())
+            }
+            _uiState.update { current ->
+                val nextInFlight = current.rescue.inFlightActions - memberId
+                val nextAlert = when (result) {
+                    is BoardRescueResult.Ok -> current.rescue.alert
+                    is BoardRescueResult.Failure -> BoardRescueAlert(
+                        action = BoardRescueAction.STOP,
+                        message = rescueFailureMessage(result.message),
+                    )
+                }
+                current.copy(rescue = current.rescue.copy(inFlightActions = nextInFlight, alert = nextAlert))
+            }
+        }
+    }
+
+    /** RN MobileBoardRescue.tsx:83-111: opens destructive confirmation before force-stopping a member's run. */
+    fun requestForceStopMember(memberId: String) {
+        val snapshot = _uiState.value
+        if (!snapshot.isReady || !snapshot.canWrite) return
+        val row = snapshot.rescueRows.firstOrNull { it.memberId == memberId } ?: return
+        val runId = row.activeRunId
+        if (!row.canForceStop || runId == null) return
+        _uiState.update {
+            it.copy(
+                rescue = it.rescue.copy(
+                    pendingForceStop = BoardRescueForceStopConfirmation(
+                        memberId = memberId,
+                        threadId = row.threadId,
+                        runId = runId,
+                    ),
+                ),
+            )
+        }
+    }
+
+    fun dismissForceStopConfirmation() {
+        _uiState.update { it.copy(rescue = it.rescue.copy(pendingForceStop = null)) }
+    }
+
+    /** RN MobileBoardRescue.tsx:99-109: executes forceStop after confirmation and surfaces failure alerts. */
+    fun confirmForceStopMember(clientOverride: BoardRescueClient? = null) {
+        val snapshot = _uiState.value
+        val pending = snapshot.rescue.pendingForceStop ?: return
+        val activeClient = clientOverride ?: rescueClient
+        val row = snapshot.rescueRows.firstOrNull { it.memberId == pending.memberId }
+        val eligible = activeClient != null &&
+            snapshot.isReady &&
+            snapshot.canWrite &&
+            row != null &&
+            row.canForceStop &&
+            row.activeRunId == pending.runId
+        if (!eligible) {
+            _uiState.update { it.copy(rescue = it.rescue.copy(pendingForceStop = null)) }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                rescue = it.rescue.copy(
+                    pendingForceStop = null,
+                    inFlightActions = it.rescue.inFlightActions + (pending.memberId to BoardRescueAction.FORCE_STOP),
+                ),
+            )
+        }
+        viewModelScope.launch {
+            val result = try {
+                activeClient!!.forceStop(pending.threadId, pending.runId)
+            } catch (cancelled: CancellationException) {
+                _uiState.update { it.copy(rescue = it.rescue.copy(inFlightActions = it.rescue.inFlightActions - pending.memberId)) }
+                throw cancelled
+            } catch (error: Exception) {
+                BoardRescueResult.Failure(error.message?.takeIf { it.isNotEmpty() } ?: error.toString())
+            }
+            _uiState.update { current ->
+                val nextInFlight = current.rescue.inFlightActions - pending.memberId
+                val nextAlert = when (result) {
+                    is BoardRescueResult.Ok -> current.rescue.alert
+                    is BoardRescueResult.Failure -> BoardRescueAlert(
+                        action = BoardRescueAction.FORCE_STOP,
+                        message = rescueFailureMessage(result.message),
+                    )
+                }
+                current.copy(rescue = current.rescue.copy(inFlightActions = nextInFlight, alert = nextAlert))
+            }
+        }
+    }
+
+    fun dismissRescueAlert() {
+        _uiState.update { it.copy(rescue = it.rescue.copy(alert = null)) }
     }
 }
