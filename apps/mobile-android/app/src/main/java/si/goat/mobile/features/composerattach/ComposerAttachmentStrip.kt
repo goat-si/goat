@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import si.goat.mobile.R
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.ui.features.thread.DEFAULT_THUMBNAIL_MAX_DIMENSION_PX
@@ -249,11 +251,12 @@ private fun AttachmentRemoveBadge(
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val removeLabel = stringResource(R.string.a8_composer_remove_attachment_a11y, attachmentName)
     Box(
         modifier = modifier
             .size(36.dp)
             .clickable(role = Role.Button, onClick = onRemove)
-            .semantics { contentDescription = "Remove $attachmentName" },
+            .semantics { contentDescription = removeLabel },
         contentAlignment = Alignment.TopEnd,
     ) {
         Box(

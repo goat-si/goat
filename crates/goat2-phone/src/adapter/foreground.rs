@@ -418,7 +418,8 @@ impl Goat2PhoneAdapter {
             .await
         {
             Ok((r, peer)) if r.verdict == CommandVerdict::Confirmed => (r, peer),
-            Ok((r, _)) => {
+            Ok((mut r, _)) => {
+                crate::refusal::normalize_policy_denied_receipt(&mut r);
                 let code = r.error_code.as_deref();
                 if is_unreadable_foreground_code(code) {
                     let unread = ForegroundUnread::classify(code, None, observe_started.elapsed());

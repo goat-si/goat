@@ -4,6 +4,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import si.goat.mobile.core.NoteDocumentItem
 import si.goat.mobile.core.NoteOutboxRow
 import si.goat.mobile.ui.theme.GoatTheme
@@ -52,13 +54,15 @@ internal fun NoteUnsavedDialog(
     val colors = GoatTheme.colors
     AlertDialog(
         onDismissRequest = onKeepEditing,
-        title = { Text("Unsaved note") },
-        text = { Text("Save your edits on this phone before leaving, or discard them.") },
+        title = { Text(stringResource(R.string.a8_notes_unsaved_title)) },
+        text = { Text(stringResource(R.string.a8_notes_unsaved_message)) },
         confirmButton = {
-            TextButton(onClick = onDiscard) { Text("Discard edits", color = colors.danger) }
+            TextButton(onClick = onDiscard) {
+                Text(stringResource(R.string.a8_notes_discard_edits), color = colors.danger)
+            }
         },
         dismissButton = {
-            TextButton(onClick = onKeepEditing) { Text("Keep editing") }
+            TextButton(onClick = onKeepEditing) { Text(stringResource(R.string.a8_notes_keep_editing)) }
         },
     )
 }
@@ -71,15 +75,15 @@ internal fun NoteDiscardDraftDialog(
     val colors = GoatTheme.colors
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("Discard saved edits?") },
-        text = {
-            Text("This removes this phone's draft. It does not delete a note already saved on the hub.")
-        },
+        title = { Text(stringResource(R.string.a8_notes_discard_saved_edits_title)) },
+        text = { Text(stringResource(R.string.a8_notes_discard_saved_edits_message)) },
         confirmButton = {
-            TextButton(onClick = onDiscard) { Text("Discard", color = colors.danger) }
+            TextButton(onClick = onDiscard) {
+                Text(stringResource(R.string.a8_notes_discard), color = colors.danger)
+            }
         },
         dismissButton = {
-            TextButton(onClick = onCancel) { Text("Cancel") }
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.a8_notes_cancel)) }
         },
     )
 }
@@ -93,13 +97,15 @@ internal fun NoteDeleteDialog(
     val colors = GoatTheme.colors
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("Delete note?") },
-        text = { Text("“$title” will be removed from Notes on the hub.") },
+        title = { Text(stringResource(R.string.a8_notes_delete_note_title)) },
+        text = { Text(stringResource(R.string.a8_notes_delete_note_message, title)) },
         confirmButton = {
-            TextButton(onClick = onDelete) { Text("Delete", color = colors.danger) }
+            TextButton(onClick = onDelete) {
+                Text(stringResource(R.string.a8_notes_delete), color = colors.danger)
+            }
         },
         dismissButton = {
-            TextButton(onClick = onCancel) { Text("Cancel") }
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.a8_notes_cancel)) }
         },
     )
 }

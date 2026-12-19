@@ -283,7 +283,7 @@ pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract
 // CRITICAL ARG-ORDER TRAP: phone.type(target, text) is TARGET FIRST, TEXT SECOND — OPPOSITE of tab.type(text, target) and app.type(text, target)! target must be an @eN ref, { ref, snapshotId? }, or obs.ref(n) handle (never { x, y }).
 // Methods:
 // - phone.describe(): device geometry, orientation, lock/control state (0 args).
-// - phone.observe({ includeMedia?, screenshot?, maxElements? }): maxElements 1..512; returns { snapshotId, elements, ..., ref(idOrIndex) }. Always observe before tapping or typing.
+// - phone.observe({ includeMedia?, screenshot?, maxElements? }): maxElements 1..512; returns { snapshotId, elements, ..., ref(idOrIndex) }. Always observe before tapping or typing. Multiple screenshots in one cell keep only the latest unless returned or passed to screen.emitImage(obs) (dropped count reported in screenshotsDropped / screenshotHint).
 // - phone.tap(target): accepts "@eN", { ref: "@eN", snapshotId? }, obs.ref(n), or { x, y }.
 // - phone.type(target, text): target first, text second; verify Korean/CJK IME text via phone.observe({ screenshot: true }) before submit.
 // - phone.swipe({ x, y }, { x, y }, { durationMs?, motion?: "flick" | "place", edge?: "none" | "top" | "bottom" | "left" | "right" }): durationMs 1..30000.

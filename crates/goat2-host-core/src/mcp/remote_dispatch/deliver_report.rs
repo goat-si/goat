@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 6); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use goat2_host_peer::rpc::remote_partition;
 
 // discipline-allow: suppression-reason moved unchanged out of remote_dispatch.rs (PART_HOT W3 slice 6); the peer report carries this many fields.
 #[allow(clippy::too_many_arguments)]
@@ -18,6 +19,7 @@ pub async fn handle_deliver_origin_report(
     source: OriginReportSource,
     idempotency_key: Option<String>,
     files: AgentFiles,
+    full_peer: bool,
 ) -> SurfaceResult {
     if !valid_id_token(&correlation_id) || !valid_id_token(remote_thread_id.as_str()) {
         return SurfaceResult::err(
@@ -155,9 +157,18 @@ pub async fn handle_deliver_origin_report(
             false,
         );
     }
-    if dispatched.report_delivery != ReportDeliveryMode::Wake
-        && !wakes_without_delivery(source, status)
-    {
+    let req_key = if let Some(k) = idempotency_key {
+        format!("remote-report:{correlation_id}:key:{k}")
+    } else if let Some(seq) = sequence {
+        format!("remote-report:{correlation_id}:seq:{seq}")
+    } else if let Some(rid) = &run_id {
+        format!("remote-complete:{correlation_id}:{}", rid.as_str())
+    } else {
+        format!("remote-report:{correlation_id}:{}", new_id("rpt"))
+    };
+    let quiet = dispatched.report_delivery != ReportDeliveryMode::Wake
+        && !wakes_without_delivery(source, status);
+    if quiet && dispatched.report_delivery != ReportDeliveryMode::Inbox {
         return SurfaceResult::ok(json!({
             "delivered": false,
             "suppressed": true,
@@ -169,16 +180,6 @@ pub async fn handle_deliver_origin_report(
         .remote_dispatch()
         .pause_point(&format!("origin-report-admit:{correlation_id}"))
         .await;
-
-    let req_key = if let Some(k) = idempotency_key {
-        format!("remote-report:{correlation_id}:key:{k}")
-    } else if let Some(seq) = sequence {
-        format!("remote-report:{correlation_id}:seq:{seq}")
-    } else if let Some(rid) = &run_id {
-        format!("remote-complete:{correlation_id}:{}", rid.as_str())
-    } else {
-        format!("remote-report:{correlation_id}:{}", new_id("rpt"))
-    };
 
     // Deduplicate against origin thread's log.
     {
@@ -212,6 +213,28 @@ pub async fn handle_deliver_origin_report(
         }
     }
 
+    // B-14: an inbox launch's routine report without files goes to the launcher's board
+    // (enrolling the remote thread there) and wakes nobody; else, or if the board cannot take
+    // it, it wakes below. After the log check, so a report that woke the origin stays its wake.
+    let origin = &dispatched.origin_thread_id;
+    let parts = (
+        remote_partition(full_peer),
+        crate::bot::capabilities::board_partition(host, origin),
+    );
+    let report = (summary.as_str(), req_key.as_str());
+    if quiet
+        && granted.is_none()
+        && host
+            .board()
+            .inbox_report((origin, &remote_thread_id), parts, status, report)
+            .await
+    {
+        if is_terminal_report(status) {
+            (host.inner.mesh.remote_dispatch()).settle_awaited(host, &correlation_id);
+        }
+        let answer = json!({"delivered": true, "delivery": "inbox", "originThreadId": origin});
+        return SurfaceResult::ok(answer);
+    }
     let framed = frame_remote_report_block(
         &dispatched.remote_peer_name,
         &correlation_id,

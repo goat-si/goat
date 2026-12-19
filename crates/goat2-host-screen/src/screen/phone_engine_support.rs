@@ -221,6 +221,7 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "driver_busy"
         | "input_busy"
         | "window_offscreen_transition"
+        | "window_not_ready"
         | "uiautomation_connect_failed"
         | "deadline_exceeded"
         | "developer_mode_disabled" => code,
@@ -356,6 +357,8 @@ pub(super) fn map_receipt(
                         .detail
                         .get("code")
                         .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| goat2_phone::extract_embedded_policy_subcode(&receipt.detail))
                         .unwrap_or_default(),
                 ),
                 Some(code) => code,

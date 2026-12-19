@@ -79,7 +79,7 @@ const COMPLETION_WAKE_RETRY_BACKOFFS: [Duration; 6] = [
 const COMPLETION_WAKE_RETRY_MAX: Duration = Duration::from_secs(60);
 /// How long an unreachable origin keeps a pending completion wake (v1 tracks an unreachable host
 /// for 24 h: `apps/server/src/remoteReports/remoteDispatchOutage.ts:20-24` @ 916b5ccc1b2).
-const COMPLETION_WAKE_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
+use goat2_host_ports::mcp::completion_rules::COMPLETION_WAKE_DEADLINE;
 /// Keep cards for seven days after the most recent remote start, regardless of completion.
 const REMOTE_CARD_HOLD_SECS: i64 = 7 * 24 * 60 * 60;
 /// Most launched-child machines handed to the mesh at once (newest launches first); the mesh links
@@ -513,8 +513,8 @@ pub mod artifact_transfer;
 #[path = "completion_gate.rs"]
 pub mod completion_gate;
 use completion_gate::{
-    AwaitedResult, CompletionGate, RunEndDecision, completion_wakes, due_held_completion,
-    gate_run_end, is_terminal_report, recheck_after, wakes_without_delivery,
+    AwaitedResult, CompletionGate, RunEndDecision, completion_delivered, completion_wakes,
+    due_held_completion, gate_run_end, is_terminal_report, recheck_after, wakes_without_delivery,
 };
 
 mod completion;

@@ -239,6 +239,9 @@ async fn explicit_chrome_engine_never_silently_falls_back_to_builtin() {
         EngineSelection::Default,
         "mac",
     );
+    router.set_chrome_authorizer(Arc::new(
+        crate::screen::engines::chrome_authorizer::TestChromeAuthorizer,
+    ));
 
     let thread = ThreadId::new("thr-strict");
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -426,6 +429,9 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
         EngineSelection::Default,
         "mac",
     );
+    router.set_chrome_authorizer(Arc::new(
+        crate::screen::engines::chrome_authorizer::TestChromeAuthorizer,
+    ));
     let thread = ThreadId::new("thr-e4");
     let deadline = Instant::now() + Duration::from_secs(3);
 
@@ -981,6 +987,9 @@ async fn review_r1_p1_3_routing_tab_port_forwards_upload_roots_to_external_engin
         EngineSelection::Default,
         "mac",
     );
+    router.set_chrome_authorizer(Arc::new(
+        crate::screen::engines::chrome_authorizer::TestChromeAuthorizer,
+    ));
     let thread = ThreadId::new("thr-p1-3");
     let deadline = Instant::now() + Duration::from_secs(2);
     let opened = router

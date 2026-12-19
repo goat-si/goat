@@ -414,8 +414,9 @@ pub(super) async fn handle_agent_attachment_prepare(
                     false,
                 );
             }
-            // An origin that takes no wakes gets no files (the report is answered as suppressed).
-            let done = if dispatched.report_delivery != ReportDeliveryMode::Wake {
+            // An origin that takes no reports gets no files (answered as suppressed); an inbox
+            // report with files wakes it with them (B-14).
+            let done = if dispatched.report_delivery == ReportDeliveryMode::None {
                 true
             } else {
                 let wanted = format!("remote-report:{correlation_id}:{key}");

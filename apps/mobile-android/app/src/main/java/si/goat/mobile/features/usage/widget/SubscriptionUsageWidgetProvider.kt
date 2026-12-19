@@ -76,6 +76,7 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
         fun defaultWidgetAppScheme(channel: String = BuildConfig.GOAT_APP_CHANNEL): String =
             when (channel) {
                 "production" -> "goat2"
+                "devCutover" -> "goat2-dev"
                 "dev" -> "goat2-native-dev"
                 else -> "goat2-native"
             }

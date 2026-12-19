@@ -106,6 +106,8 @@ function createHarness(options: {
   targets?: ChromeDebuggerTargetInfo[];
   attachError?: Error;
   chrome?: FakeChromeDebugger;
+  sensitiveProbeResult?: unknown;
+  sensitiveProbeError?: boolean;
   sendCommandHandler?: (
     target: ChromeDebuggee,
     method: string,
@@ -156,6 +158,22 @@ function createHarness(options: {
       params?: Record<string, unknown>,
     ): Promise<Record<string, unknown> | undefined> => {
       sentCommands.push({ target, method, ...(params !== undefined ? { params } : {}) });
+      if (
+        method === "Runtime.evaluate" &&
+        typeof params?.["expression"] === "string" &&
+        params["expression"].includes("__goat2SensitiveSurfaceProbe")
+      ) {
+        if (options.sensitiveProbeError === true) throw new Error("probe unavailable");
+        return {
+          result: {
+            value: options.sensitiveProbeResult ?? {
+              pageKind: null,
+              targetKind: null,
+              hasSecretInputs: false,
+            },
+          },
+        };
+      }
       if (options.chrome) {
         return options.chrome.sendCommand(target, method);
       }
@@ -945,5 +963,85 @@ describe("debugger: Accessibility password redaction", () => {
     expect(root.node.value.value).toBe("\u2022".repeat(8));
     const other = (await h.dbg.sendCommand(10, "DOM.describeNode")) as { nodes: Array<{ value: { value: string } }> };
     expect(other.nodes[0]?.value.value).toBe("\u25CF".repeat(13));
+  });
+});
+
+describe("CDP sensitive surface refusals", () => {
+  function tabsAt(url: string): Map<number, chrome.tabs.Tab> {
+    return new Map([
+      [
+        10,
+        {
+          id: 10,
+          windowId: 1,
+          url,
+          title: "Fixture",
+          active: true,
+          pinned: false,
+          incognito: false,
+          discarded: false,
+        },
+      ],
+    ]);
+  }
+
+  it("refuses actions on payment and checkout pages before delivering input", async () => {
+    const h = createHarness({ tabs: tabsAt("https://example.test/checkout") });
+    await expect(
+      h.dbg.sendCommand(10, "Input.dispatchMouseEvent", { type: "mousePressed", x: 20, y: 20 }),
+    ).rejects.toMatchObject({ code: "sensitive_surface", nothingSent: true });
+    expect(h.sentCommands.filter((c) => c.method === "Input.dispatchMouseEvent")).toHaveLength(0);
+  });
+
+  it("refuses script and click actions on OAuth authorization pages", async () => {
+    const h = createHarness({
+      tabs: tabsAt("https://example.test/oauth/authorize?client_id=local&response_type=code"),
+    });
+    await expect(
+      h.dbg.sendCommand(10, "Runtime.evaluate", { expression: "document.getElementById('allow').click()" }),
+    ).rejects.toMatchObject({ code: "sensitive_surface", nothingSent: true });
+    expect(
+      h.sentCommands.filter(
+        (c) =>
+          c.method === "Runtime.evaluate" &&
+          c.params?.["expression"] !== undefined &&
+          !String(c.params["expression"]).includes("__goat2SensitiveSurfaceProbe"),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("refuses typing into password, one-time-code, secret, payment card and unreadable framed targets", async () => {
+    for (const targetKind of ["secret_input", "one_time_code", "payment_input", "unverifiable_frame"] as const) {
+      const h = createHarness({ sensitiveProbeResult: { pageKind: null, targetKind, hasSecretInputs: true } });
+      await expect(h.dbg.sendCommand(10, "Input.insertText", { text: "refused" })).rejects.toMatchObject({
+        code: "sensitive_surface",
+        nothingSent: true,
+      });
+      expect(h.sentCommands.filter((c) => c.method === "Input.insertText")).toHaveLength(0);
+    }
+  });
+
+  it("refuses script fills when secret inputs are present and fails closed when inspection fails", async () => {
+    const withSecrets = createHarness({
+      sensitiveProbeResult: { pageKind: null, targetKind: null, hasSecretInputs: true },
+    });
+    await expect(
+      withSecrets.dbg.sendCommand(10, "Runtime.evaluate", {
+        expression: "document.getElementById('password').value = 'x'",
+      }),
+    ).rejects.toMatchObject({ code: "sensitive_surface", nothingSent: true });
+
+    const failedProbe = createHarness({ sensitiveProbeError: true });
+    await expect(failedProbe.dbg.sendCommand(10, "Input.insertText", { text: "x" })).rejects.toMatchObject({
+      code: "sensitive_surface",
+      nothingSent: true,
+    });
+    expect(failedProbe.sentCommands.filter((c) => c.method === "Input.insertText")).toHaveLength(0);
+  });
+
+  it("allows input to an ordinary field after a safe probe", async () => {
+    const h = createHarness();
+    await expect(h.dbg.sendCommand(10, "Input.insertText", { text: "ordinary" })).resolves.toEqual({});
+    expect(h.sentCommands.filter((c) => c.method === "Input.insertText")).toHaveLength(1);
   });
 });

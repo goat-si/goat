@@ -313,6 +313,7 @@ export function FleetMode(props: {
           subpage={detailsState.subpage}
           onSetHome={resolveLiveFleetHubCallbacks()?.onSetHome}
           onStepDown={resolveLiveFleetHubCallbacks()?.onStepDown}
+          onSetVoters={resolveLiveFleetHubCallbacks()?.onSetVoters}
           onSelect={(machineId) => setDetailsState({ open: true, machineId })}
           onSubpageChange={(subpage) => setDetailsState((prev) => ({ ...prev, subpage }))}
         />

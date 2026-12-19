@@ -368,6 +368,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ChannelOAuthCompleteInput>(&mut files, "ChannelOAuthCompleteInput");
     schema_file::<BotChannelOp>(&mut files, "BotChannelOp");
     schema_file::<BotChannelResult>(&mut files, "BotChannelResult");
+    schema_file::<crate::bot_api::BotApiOp>(&mut files, "BotApiOp");
+    schema_file::<crate::bot_api::BotApiResult>(&mut files, "BotApiResult");
+    schema_file::<crate::bot_api::BotApiPostRequest>(&mut files, "BotApiPostRequest");
+    schema_file::<crate::bot_api::BotApiMessageResponse>(&mut files, "BotApiMessageResponse");
     schema_file::<OwnerProfile>(&mut files, "OwnerProfile");
     schema_file::<AccountState>(&mut files, "AccountState");
     schema_file::<EntitlementSnapshot>(&mut files, "EntitlementSnapshot");
@@ -457,6 +461,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ConnectorApprovalPreview>(&mut files, "ConnectorApprovalPreview");
     schema_file::<ConnectorsSnapshot>(&mut files, "ConnectorsSnapshot");
     schema_file::<ConnectorApprovalDecisionRequest>(&mut files, "ConnectorApprovalDecisionRequest");
+    schema_file::<ConnectorToolTierUpdateRequest>(&mut files, "ConnectorToolTierUpdateRequest");
+    schema_file::<ConnectorDefaultWriteTierRequest>(&mut files, "ConnectorDefaultWriteTierRequest");
+    schema_file::<BotReadOnlyAllowRecord>(&mut files, "BotReadOnlyAllowRecord");
     schema_file::<ApprovalOrigin>(&mut files, "ApprovalOrigin");
     schema_file::<BoardEvent>(&mut files, "BoardEvent");
     schema_file::<BoardMembership>(&mut files, "BoardMembership");

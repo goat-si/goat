@@ -38,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NotesEnvironmentAccess
@@ -69,6 +72,7 @@ import si.goat.mobile.ui.theme.GoatTokens
 @Composable
 fun NotesDestination(coreClient: GoatCoreClient) {
     val navigator = LocalGoatNavigator.current
+    val context = LocalContext.current
     val colors = GoatTheme.colors
     val workspace by coreClient.workspace.collectAsState()
     val environments = workspace.hosts
@@ -86,7 +90,7 @@ fun NotesDestination(coreClient: GoatCoreClient) {
             .imePadding(),
     ) {
         DomainHeader(
-            title = "Notes",
+            title = stringResource(R.string.a8_notes_title),
             onBack = { navigator.goBack() },
             showBottomBorder = true,
         )
@@ -99,7 +103,7 @@ fun NotesDestination(coreClient: GoatCoreClient) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "Notes live on the selected hub. Edits save on this phone before syncing.",
+                text = stringResource(R.string.a8_notes_hub_subtitle),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
@@ -158,8 +162,8 @@ fun NotesDestination(coreClient: GoatCoreClient) {
                 }
             } else {
                 DomainEmptyState(
-                    title = "Connect a hub",
-                    message = "Pair with your hub to read and edit notes.",
+                    title = stringResource(R.string.a8_notes_connect_hub_title),
+                    message = stringResource(R.string.a8_notes_connect_hub_message),
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -178,6 +182,7 @@ private fun EnvironmentNotesSection(
     onErrorChange: (String?) -> Unit,
 ) {
     val navigator = LocalGoatNavigator.current
+    val context = LocalContext.current
     val colors = GoatTheme.colors
     val outboxController = remember(coreClient) { NotesOutboxRegistry.controllerFor(coreClient) }
     val outbox by outboxController.rows.collectAsState()
@@ -196,7 +201,7 @@ private fun EnvironmentNotesSection(
 
     LaunchedEffect(coreClient, environmentId, hostOnline) {
         runCatching { outboxController.restore() }
-            .onFailure { err -> onErrorChange(notesErrorMessage(err)) }
+            .onFailure { err -> onErrorChange(notesErrorMessage(err).resolve(context.resources)) }
 
         when (val accessResult = coreClient.loadNotesEnvironmentAccess(environmentId)) {
             is CoreValueResult.Success -> access = accessResult.value.copy(
@@ -231,11 +236,11 @@ private fun EnvironmentNotesSection(
     fun createNote() {
         val canonical = validateNotePath(path)
         if (canonical == null) {
-            onErrorChange("Use note.md or folder/note.md without hidden or empty path segments.")
+            onErrorChange(context.getString(R.string.a8_notes_invalid_path))
             return
         }
         if (rows.any { it.path == canonical }) {
-            onErrorChange("A note with this path already exists. Open it from the list.")
+            onErrorChange(context.getString(R.string.a8_notes_duplicate_path))
             return
         }
         onErrorChange(null)
@@ -246,7 +251,7 @@ private fun EnvironmentNotesSection(
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (!connected) {
             GoatFeedbackBanner(
-                message = "Offline drafts stay on this phone and sync when this connection has edit access.",
+                message = stringResource(R.string.a8_notes_offline_banner),
                 isWarning = true,
             )
         }
@@ -256,8 +261,8 @@ private fun EnvironmentNotesSection(
                     DomainTextField(
                         value = path,
                         onValueChange = onPathChange,
-                        placeholder = "folder/note.md",
-                        accessibilityLabel = "New note path",
+                        placeholder = stringResource(R.string.a8_notes_path_placeholder),
+                        accessibilityLabel = stringResource(R.string.a8_notes_new_path_a11y),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.None,
@@ -265,7 +270,7 @@ private fun EnvironmentNotesSection(
                         ),
                     )
                     DomainButton(
-                        label = "Create note",
+                        label = stringResource(R.string.a8_notes_create_note),
                         tone = DomainButtonTone.Secondary,
                         enabled = path.trim().isNotEmpty(),
                         onClick = ::createNote,
@@ -275,7 +280,7 @@ private fun EnvironmentNotesSection(
             }
         } else {
             Text(
-                text = "This connection has read-only access.",
+                text = stringResource(R.string.a8_notes_read_only),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
@@ -290,7 +295,7 @@ private fun EnvironmentNotesSection(
         }
         feedError?.let { message ->
             GoatFeedbackBanner(
-                message = "$message Saved edits remain on this phone.",
+                message = stringResource(R.string.a8_notes_feed_error_saved, message),
                 isDanger = true,
             )
         }
@@ -299,7 +304,7 @@ private fun EnvironmentNotesSection(
         }
         if (feed?.truncated == true) {
             Text(
-                text = "The hub returned a partial list.",
+                text = stringResource(R.string.a8_notes_partial_list),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
@@ -311,8 +316,8 @@ private fun EnvironmentNotesSection(
             }
             rows.isEmpty() && feed != null -> {
                 DomainEmptyState(
-                    title = "No notes yet.",
-                    message = "Create a note above to save it on this phone and sync with your hub.",
+                    title = stringResource(R.string.a8_notes_empty_title),
+                    message = stringResource(R.string.a8_notes_empty_message),
                 )
             }
             else -> {
@@ -320,7 +325,7 @@ private fun EnvironmentNotesSection(
                     rows.forEachIndexed { index, row ->
                         if (index == 0 || rows[index - 1].group != row.group) {
                             Text(
-                                text = row.group,
+                                text = row.group.resolve(),
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 color = colors.foreground,
                                 modifier = Modifier
@@ -353,7 +358,8 @@ private fun NoteListCard(
     onClick: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
-    val syncLabel = noteSyncLabel(row.sync)
+    val syncLabel = noteSyncLabel(row.sync)?.resolve()
+    val statusLabel = stringResource(localizeNoteStatus(row.status))
     Surface(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
@@ -389,7 +395,7 @@ private fun NoteListCard(
                 )
             }
             Text(
-                text = "${localizeNoteStatus(row.status)} · ${row.path}",
+                text = "$statusLabel · ${row.path}",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -429,7 +435,7 @@ private fun NotesLoadingSkeleton() {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            text = "Connecting to the hub…",
+            text = stringResource(R.string.a8_notes_connecting),
             style = MaterialTheme.typography.bodyMedium,
             color = colors.foregroundMuted,
         )

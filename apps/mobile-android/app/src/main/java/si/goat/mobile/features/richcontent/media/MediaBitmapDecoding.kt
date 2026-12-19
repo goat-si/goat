@@ -1,0 +1,238 @@
+package si.goat.mobile.features.richcontent.media
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.view.View
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import si.goat.mobile.features.mediaviewer.LightboxMath
+import java.io.ByteArrayInputStream
+
+/** RN `MAX_SVG_XML_BYTES` (`MarkdownImage.tsx:46`). */
+internal const val MAX_SVG_XML_BYTES: Int = 2 * 1024 * 1024
+
+/**
+ * Dispatcher used by media composables when loading and decoding image bytes. Defaults to
+ * [Dispatchers.IO] in production; unit tests may override it for deterministic execution.
+ */
+internal val LocalMediaDecodeDispatcher = staticCompositionLocalOf<CoroutineDispatcher> {
+    Dispatchers.IO
+}
+
+/**
+ * Decodes raster image bytes off the main thread using two-pass `BitmapFactory` bounds checking and
+ * EXIF orientation correction so large attachments never cause OOMs.
+ */
+internal suspend fun decodeBoundedBitmap(
+    bytes: ByteArray,
+    maxDimensionPx: Int = LightboxMath.DEFAULT_DECODE_MAX_DIMENSION_PX,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Bitmap? = withContext(dispatcher) {
+    if (bytes.isEmpty()) return@withContext null
+    runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDimensionPx)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+            ?: return@runCatching null
+        applyExifOrientation(decoded, bytes)
+    }.getOrNull()
+}
+
+private fun applyExifOrientation(bitmap: Bitmap, bytes: ByteArray): Bitmap {
+    val orientation = runCatching {
+        ByteArrayInputStream(bytes).use { stream ->
+            ExifInterface(stream).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+            matrix.setRotate(180f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.setRotate(-90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+        else -> return bitmap
+    }
+    return runCatching {
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (rotated !== bitmap) bitmap.recycle()
+        rotated
+    }.getOrDefault(bitmap)
+}
+
+/** True when the payload represents an SVG image. */
+internal fun isSvgPayload(nameOrSource: String, mimeType: String?, bytes: ByteArray?): Boolean {
+    if (normalizeMimeType(mimeType) == "image/svg+xml") return true
+    if (isSvgImageSource(nameOrSource)) return true
+    if (bytes != null && bytes.isNotEmpty() && bytes.size <= MAX_SVG_XML_BYTES) {
+        val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8).trimStart()
+        if (head.startsWith("<svg", ignoreCase = true) ||
+            (head.startsWith("<?xml", ignoreCase = true) && head.contains("<svg", ignoreCase = true))
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
+/** Decodes SVG XML up to [MAX_SVG_XML_BYTES]; returns null when invalid or oversized. */
+internal fun decodeSvgXml(bytes: ByteArray): String? {
+    if (bytes.isEmpty() || bytes.size > MAX_SVG_XML_BYTES) return null
+    val xml = bytes.toString(Charsets.UTF_8)
+    return if (xml.contains("<svg", ignoreCase = true)) xml else null
+}
+
+/**
+ * Renders an inline SVG inside a locked-down [WebView] (JavaScript disabled, file/content/network
+ * access blocked, transparent background).
+ */
+@Composable
+internal fun LockedDownSvgView(
+    svgXml: String,
+    contentDescriptionText: String,
+    modifier: Modifier = Modifier,
+) {
+    val wrappedHtml = buildSvgWrapperHtml(svgXml)
+    val semanticsModifier = if (contentDescriptionText.isNotEmpty()) {
+        modifier.semantics { contentDescription = contentDescriptionText }
+    } else {
+        modifier
+    }
+    LockedDownStaticWebView(
+        html = wrappedHtml,
+        transparent = true,
+        zoomControls = false,
+        modifier = semanticsModifier,
+    )
+}
+
+/**
+ * Renders an HTML attachment preview inside a locked-down [WebView] (JavaScript disabled,
+ * file/content/network access blocked, pinch zoom enabled).
+ */
+@Composable
+internal fun LockedDownHtmlView(
+    html: String,
+    modifier: Modifier = Modifier,
+) {
+    LockedDownStaticWebView(
+        html = html,
+        transparent = false,
+        zoomControls = true,
+        modifier = modifier,
+    )
+}
+
+private fun buildSvgWrapperHtml(svgXml: String): String =
+    """<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<style>
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+svg { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; display: block; }
+</style>
+</head>
+<body>$svgXml</body>
+</html>"""
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun LockedDownStaticWebView(
+    html: String,
+    transparent: Boolean,
+    zoomControls: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            WebView(context).apply {
+                if (transparent) {
+                    setBackgroundColor(Color.TRANSPARENT)
+                }
+                if (!zoomControls) {
+                    isClickable = false
+                    isFocusable = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    setOnTouchListener { _, _ -> false }
+                }
+                settings.apply {
+                    javaScriptEnabled = false
+                    domStorageEnabled = false
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    blockNetworkLoads = true
+                    blockNetworkImage = true
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    setSupportZoom(zoomControls)
+                    builtInZoomControls = zoomControls
+                    displayZoomControls = false
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): Boolean = true
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse = WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        ByteArrayInputStream(ByteArray(0)),
+                    )
+                }
+            }
+        },
+        update = { webView ->
+            if (webView.tag != html) {
+                webView.tag = html
+                webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+            }
+        },
+        onRelease = { webView ->
+            webView.stopLoading()
+            webView.destroy()
+        },
+    )
+}
