@@ -71,20 +71,43 @@ public struct NewTaskPendingDraft: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// The row's tag.
-    public var statusLabel: String { isSending ? "Not sent" : "Draft" }
+    /// The row's tag (RN `thread-list-v2-items.tsx:205, 215`).
+    /// `"Not sent"` is kept only for native-only unresolved submissions that `newThreadEnqueueStatus` never confirmed
+    /// in the outbox (RN commits its outbox synchronously before returning, so it has no equivalent state).
+    public var statusLabel: String {
+        switch state {
+        case .draft: return "Draft"
+        case .queuedForReconnect: return "Sends on reconnect"
+        case .uploadFailed: return "Upload failed"
+        case .unresolvedSubmission: return "Not sent"
+        }
+    }
 
-    /// RN offers Discard on drafts only.
-    public var canDiscard: Bool { !isSending }
+    /// RN offers Discard on drafts (including a draft whose fleet upload failed). A pending creation uses Delete,
+    /// and an unresolved submission has no removal from the list so its saved ids/attachments are never lost.
+    public var canDiscard: Bool {
+        switch state {
+        case .draft, .uploadFailed(_, .none, _): return true
+        case .queuedForReconnect, .uploadFailed(_, .some, _), .unresolvedSubmission: return false
+        }
+    }
 
-    /// RN offers Delete on queued/upload-failed pending creations (`usePendingTaskListActions.ts:63-99`).
-    public var canDelete: Bool { false }
+    /// RN offers Delete on queued and upload-failed pending creations (`usePendingTaskListActions.ts:63-99`).
+    public var canDelete: Bool {
+        switch state {
+        case .queuedForReconnect, .uploadFailed(_, .some, _): return true
+        case .draft, .uploadFailed(_, .none, _), .unresolvedSubmission: return false
+        }
+    }
 
     /// Whether swipe/context-menu removal is offered on this row.
     public var canRemove: Bool { canDiscard || canDelete }
 
     /// RN shows Retry when upload failed (`thread-list-v2-items.tsx:275-287`).
-    public var canRetryUpload: Bool { false }
+    public var canRetryUpload: Bool {
+        if case .uploadFailed = state { return true }
+        return false
+    }
 
     public var destructiveActionLabel: String? {
         if canDiscard { return "Discard" }
@@ -150,16 +173,50 @@ public enum NewTaskPendingDrafts {
         "new-thread-\(messageId)"
     }
 
+    /// Maps a draft record and its resolved outbox/upload state to an Unsent row state, or nil when RN hides it
+    /// (`isQueuedCreationSending`, `pending-new-tasks-model.ts:95-124`).
+    public static func resolveState(
+        for record: NewTaskDraftRecord,
+        submissionState: NewTaskPendingSubmissionState?
+    ) -> NewTaskPendingDraftState? {
+        switch submissionState {
+        case .sendingNow:
+            return nil
+        case .outboxCommitted(let threadRef, let outboxEntryID, let connected, let canOperate, let outboxStatus, let waitReason):
+            if waitReason == .uploadRetryExhausted {
+                let message: String? = if case .failed(let detail) = outboxStatus { detail } else { nil }
+                return .uploadFailed(threadRef: threadRef, outboxEntryID: outboxEntryID, message: message)
+            }
+            if case .failed(let detail) = outboxStatus {
+                return .uploadFailed(threadRef: threadRef, outboxEntryID: outboxEntryID, message: detail)
+            }
+            if outboxStatus == .sending {
+                return nil
+            }
+            if connected && canOperate && outboxStatus != .queued {
+                return nil
+            }
+            return .queuedForReconnect(threadRef: threadRef, outboxEntryID: outboxEntryID)
+        case .uploadFailed(let threadRef, let outboxEntryID, let message):
+            return .uploadFailed(threadRef: threadRef, outboxEntryID: outboxEntryID, message: message)
+        case .unresolved, nil:
+            return record.pendingSubmission != nil ? .unresolvedSubmission : .draft
+        }
+    }
+
     /// Drafts and pending creations with a project and something typed or attached.
+    /// RN lists drafts before pending creations, newest first within each group (`pending-new-tasks-model.ts:157-162`),
+    /// and hides creations currently sending (`pending-new-tasks-model.ts:120-124`).
     public static func rows(
         from records: [NewTaskDraftRecord],
         submissionStates: [String: NewTaskPendingSubmissionState] = [:]
     ) -> [NewTaskPendingDraft] {
-        _ = submissionStates
-        return records.compactMap { record -> NewTaskPendingDraft? in
+        records.compactMap { record -> NewTaskPendingDraft? in
             guard let environmentId = record.environmentId, !environmentId.isEmpty,
                   let projectId = record.projectId, !projectId.isEmpty,
-                  hasUserContent(record) else { return nil }
+                  hasUserContent(record),
+                  let state = resolveState(for: record, submissionState: submissionStates[record.draftId])
+            else { return nil }
             return NewTaskPendingDraft(
                 draftId: record.draftId,
                 environmentId: environmentId,
@@ -167,10 +224,16 @@ public enum NewTaskPendingDrafts {
                 title: PreviewGoatCoreClient.unsentThreadTitle(text: record.text, attachmentCount: record.attachments.count),
                 branch: record.workspace.branch?.name,
                 updatedAt: record.updatedAt,
-                isSending: record.pendingSubmission != nil
+                state: state
             )
         }
-        .sorted { ($0.updatedAt, $1.id) > ($1.updatedAt, $0.id) }
+        .sorted { left, right in
+            let leftIsDraft = left.canDiscard
+            let rightIsDraft = right.canDiscard
+            if leftIsDraft != rightIsDraft { return leftIsDraft }
+            if left.updatedAt != right.updatedAt { return left.updatedAt > right.updatedAt }
+            return left.id < right.id
+        }
     }
 
     /// RN `composerDraftHasUserContent`.
@@ -193,9 +256,13 @@ public enum NewTaskPendingDrafts {
         }
     }
 
-    /// RN `openPendingTask` (`usePendingTaskListActions.ts:21-38`): the draft route with its draft id.
+    /// RN `openPendingTask` (`usePendingTaskListActions.ts:21-38`): pending creations open their thread; drafts and
+    /// unresolved submissions open the draft route with its draft id.
     public static func route(for draft: NewTaskPendingDraft) -> GoatRoute {
-        .thread(.draft(GoatThreadDraft(
+        if let ref = draft.threadRef {
+            return .thread(.existing(ref))
+        }
+        return .thread(.draft(GoatThreadDraft(
             environmentId: draft.environmentId,
             projectId: draft.projectId,
             defaultMachine: false,
@@ -262,7 +329,40 @@ public final class NewTaskPendingDraftList {
 
     /// Queries `newThreadEnqueueStatus`, environment connection/operate gate and draft live state for pending records.
     public func refreshSubmissionStates() async {
-        _ = (client, environmentGateLookup, draftLiveStateLookup)
+        let records = store.records
+        var next: [String: NewTaskPendingSubmissionState] = [:]
+        for record in records {
+            switch draftLiveStateLookup(record.draftId) {
+            case .submitting:
+                next[record.draftId] = .sendingNow
+                continue
+            case .uploadFailed(let message):
+                next[record.draftId] = .uploadFailed(threadRef: nil, outboxEntryID: nil, message: message)
+                continue
+            case .idle:
+                break
+            }
+            guard let pending = record.pendingSubmission else { continue }
+            if let existing = submissionStates[record.draftId],
+               case .outboxCommitted(_, _, _, _, let status, let reason) = existing,
+               reason == .uploadRetryExhausted || status != nil {
+                next[record.draftId] = existing
+                continue
+            }
+            if let client, let committed = try? await client.newThreadEnqueueStatus(messageId: pending.messageId) {
+                let envId = record.environmentId ?? committed.environmentId
+                let gate = environmentGateLookup(envId)
+                next[record.draftId] = .outboxCommitted(
+                    threadRef: committed,
+                    outboxEntryID: NewTaskPendingDrafts.outboxEntryID(forMessageId: pending.messageId),
+                    environmentConnected: gate.connected,
+                    canOperate: gate.canOperate
+                )
+            } else {
+                next[record.draftId] = .unresolved
+            }
+        }
+        submissionStates = next
         reload()
     }
 
@@ -279,22 +379,56 @@ public final class NewTaskPendingDraftList {
     public func discard(_ draft: NewTaskPendingDraft) {
         guard draft.canDiscard, store.record(draft.draftId)?.pendingSubmission == nil else { return }
         store.remove(draft.draftId)
+        submissionStates.removeValue(forKey: draft.draftId)
         onDiscarded(draft.draftId)
         reload()
     }
 
-    /// RN Delete (`usePendingTaskListActions.ts:63-99`): removes a queued pending task from the outbox.
+    /// RN Delete (`usePendingTaskListActions.ts:63-99`): removes a queued pending task from the outbox via
+    /// `cancelOutboxMessage`. Never fakes success when no client is attached or the outbox call throws.
     @discardableResult
     public func deletePendingTask(_ draft: NewTaskPendingDraft) async -> String? {
-        _ = draft
-        return "The pending task could not be removed."
+        guard draft.canDelete, let entryID = draft.outboxEntryID, let client else {
+            return "The pending task could not be removed."
+        }
+        do {
+            try await client.cancelOutboxMessage(entryID: entryID)
+        } catch {
+            let trimmed = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "The pending task could not be removed." : trimmed
+        }
+        if store.record(draft.draftId) != nil {
+            store.remove(draft.draftId)
+        }
+        submissionStates.removeValue(forKey: draft.draftId)
+        onDiscarded(draft.draftId)
+        reload()
+        return nil
     }
 
-    /// RN Retry (`thread-list-v2-items.tsx:275-287`): retries an upload-failed draft or outbox creation.
+    /// RN Retry (`thread-list-v2-items.tsx:275-287`): retries an upload-failed outbox entry via `retryOutboxMessage`,
+    /// or retries failed fleet draft uploads via the draft view model's `retry(attachmentId:)`.
     @discardableResult
     public func retryUpload(_ draft: NewTaskPendingDraft) async -> String? {
-        _ = (draft, retryDraftUploadHandler)
-        return "Upload could not be retried."
+        guard draft.canRetryUpload else { return "Upload could not be retried." }
+        if let entryID = draft.outboxEntryID {
+            guard let client else { return "Upload could not be retried." }
+            do {
+                _ = try await client.retryOutboxMessage(entryID: entryID)
+                submissionStates.removeValue(forKey: draft.draftId)
+                await refreshSubmissionStates()
+                return nil
+            } catch {
+                let trimmed = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? "Upload could not be retried." : trimmed
+            }
+        }
+        guard retryDraftUploadHandler(draft.draftId) else {
+            return "Upload could not be retried."
+        }
+        submissionStates.removeValue(forKey: draft.draftId)
+        reload()
+        return nil
     }
 
     /// Dispatches Discard (draft) or Delete (pending creation).

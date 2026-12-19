@@ -82,13 +82,22 @@ public struct ThreadsTabView: View {
         .background(palette.screen.color)
         .overlay(alignment: .bottom) { undoToast }
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
-        .alert("Discard draft?", isPresented: Binding(
+        .alert(draftToDiscard?.destructiveAlertTitle ?? "Discard draft?", isPresented: Binding(
             get: { draftToDiscard != nil }, set: { if !$0 { draftToDiscard = nil } }
         ), presenting: draftToDiscard) { draft in
             Button("Cancel", role: .cancel) {}
-            Button("Discard", role: .destructive) { workspace.pendingNewTaskDrafts?.discard(draft) }
+            Button(draft.destructiveActionLabel ?? "Discard", role: .destructive) {
+                Task {
+                    if let error = await workspace.pendingNewTaskDrafts?.remove(draft) {
+                        viewModel.alert = ThreadsAlert(
+                            title: draft.canDelete ? "Could not delete pending task" : "Could not discard draft",
+                            message: error
+                        )
+                    }
+                }
+            }
         } message: { draft in
-            Text("“\(draft.title)” will be removed.")
+            Text(draft.destructiveAlertMessage ?? "“\(draft.title)” will be removed.")
         }
         .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
         .onChange(of: workspace.snapshot, initial: true) { _, snapshot in viewModel.noteWorkspace(snapshot) }
@@ -118,6 +127,9 @@ public struct ThreadsTabView: View {
         }
         .task {
             await viewModel.loadTerminals(client: workspace.client)
+        }
+        .task(id: pendingStatusRefreshKey) {
+            await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
         }
     }
 
@@ -211,7 +223,14 @@ public struct ThreadsTabView: View {
                                 projectTitle: workspace.pendingNewTaskDrafts?.projectTitle(for: draft),
                                 machineLabel: machines.count > 1 ? machines.first { $0.id == draft.environmentId }?.name : nil,
                                 onOpen: { workspace.pendingNewTaskDrafts?.open(draft) },
-                                onDiscard: { draftToDiscard = draft }
+                                onDiscard: { draftToDiscard = draft },
+                                onRetryUpload: draft.canRetryUpload ? {
+                                    Task {
+                                        if let error = await workspace.pendingNewTaskDrafts?.retryUpload(draft) {
+                                            viewModel.alert = ThreadsAlert(title: "Upload failed", message: error)
+                                        }
+                                    }
+                                } : nil
                             )
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
@@ -406,6 +425,13 @@ public struct ThreadsTabView: View {
         await viewModel.loadPage(fetch: hostFetch)
         await viewModel.refreshRowData(threads: threads, client: workspace.client)
         await viewModel.loadTerminals(client: workspace.client)
+    }
+
+    /// Refreshes outbox/upload status whenever the saved drafts or machine connectivity change.
+    private var pendingStatusRefreshKey: String {
+        let machineKey = machines.map { "\($0.id):\($0.status.rawValue)" }.joined(separator: ",")
+        let draftKey = (workspace.pendingNewTaskDrafts?.drafts ?? []).map(\.draftId).joined(separator: ",")
+        return "\(machineKey)|\(draftKey)"
     }
 
     /// Quiet connection subtitle shown only when connectivity is not healthy (`PHIL-02`).
