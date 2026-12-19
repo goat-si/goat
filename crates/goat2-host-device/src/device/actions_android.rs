@@ -162,7 +162,8 @@ pub(crate) async fn read_shell(serial: &str, args: &[&str]) -> Option<String> {
 /// The device screen as PNG from `adb exec-out screencap -p`, run as the adb shell user: Android
 /// blanks every `FLAG_SECURE` layer in such a capture.
 pub(crate) async fn screencap_png_result(serial: &str) -> Result<Vec<u8>, DeviceError> {
-    let out = adb(serial, &["exec-out", "screencap", "-p"], "screencap").await?;
+    super::operations::validate_udid(serial)?;
+    let out = adb(serial, &["exec-out", "screencap", "-p"], "screenshot").await?;
     if !out.status.success() {
         let stderr =
             super::operations::bound_diagnostics(String::from_utf8_lossy(&out.stderr).trim());

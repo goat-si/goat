@@ -781,15 +781,37 @@ pub async fn screenshot(
     .await
 }
 
+const MAX_HUB_ERROR_BODY_BYTES: usize = 4096;
+const HUB_ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn read_bounded_error_body(mut resp: reqwest::Response) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let deadline = tokio::time::Instant::now() + HUB_ERROR_BODY_TIMEOUT;
+    while buf.len() < MAX_HUB_ERROR_BODY_BYTES {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                let take = chunk.len().min(MAX_HUB_ERROR_BODY_BYTES - buf.len());
+                buf.extend_from_slice(&chunk[..take]);
+            }
+            _ => break,
+        }
+    }
+    buf
+}
+
 fn extract_hub_error_detail(body: &[u8]) -> Option<String> {
     if body.is_empty() {
         return None;
     }
-    let slice = &body[..body.len().min(4096)];
+    let slice = &body[..body.len().min(MAX_HUB_ERROR_BODY_BYTES)];
     if let Ok(json) = serde_json::from_slice::<serde_json::Value>(slice) {
         for key in ["error", "message"] {
             if let Some(msg) = json.get(key).and_then(serde_json::Value::as_str) {
-                let trimmed = msg.trim();
+                let trimmed = msg.trim().trim_end_matches('.');
                 if !trimmed.is_empty() {
                     return Some(bound_diagnostics(trimmed));
                 }
@@ -797,7 +819,7 @@ fn extract_hub_error_detail(body: &[u8]) -> Option<String> {
         }
     }
     let text = String::from_utf8_lossy(slice);
-    let trimmed = text.trim();
+    let trimmed = text.trim().trim_end_matches('.');
     (!trimmed.is_empty()).then(|| bound_diagnostics(trimmed))
 }
 
@@ -831,11 +853,7 @@ where
             }
             Ok(Ok(resp)) => {
                 let status = resp.status();
-                let body = tokio::time::timeout(SCREENSHOT_TIMEOUT, resp.bytes())
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .unwrap_or_default();
+                let body = read_bounded_error_body(resp).await;
                 let message = match extract_hub_error_detail(&body) {
                     Some(detail) => {
                         format!("Device hub rejected screenshot with HTTP {status}: {detail}.")
@@ -863,32 +881,48 @@ where
             )),
         };
 
-    let raw_bytes = match hub_result {
-        Ok(bytes) => bytes,
+    match hub_result {
+        Ok(bytes) => screenshot_from_png_bytes(&bytes),
         Err(hub_err)
             if matches!(
                 device.platform,
                 DevicePlatform::Ios | DevicePlatform::Android
             ) && hub_err.reason == "hub_rejected" =>
         {
-            match fallback().await {
+            let fallback_name = match device.platform {
+                DevicePlatform::Ios => "simctl",
+                DevicePlatform::Android => "adb screencap",
+            };
+            let bytes = match fallback().await {
                 Ok(bytes) => bytes,
                 Err(fallback_err) => {
+                    let fb_msg = fallback_err.message.trim().trim_end_matches('.');
                     return Err(DeviceError::operation_failed(
                         "screenshot",
                         "hub_rejected",
                         format!(
-                            "{} Direct fallback also failed: {}. Call device.list / device.open to check the device, or use screen.phone() observe({{ screenshot: true }}).",
-                            hub_err.message, fallback_err.message
+                            "{} Direct {fallback_name} fallback also failed: {fb_msg}. Verify the device is booted and reachable, then retry.",
+                            hub_err.message
                         ),
                         true,
                     ));
                 }
-            }
+            };
+            screenshot_from_png_bytes(&bytes).map_err(|_| {
+                DeviceError::operation_failed(
+                    "screenshot",
+                    "hub_rejected",
+                    format!(
+                        "{} Direct {fallback_name} fallback returned {} bytes without a complete PNG. Verify the device is booted and unlocked, then retry.",
+                        hub_err.message,
+                        bytes.len()
+                    ),
+                    true,
+                )
+            })
         }
-        Err(err) => return Err(err),
-    };
-    screenshot_from_png_bytes(&raw_bytes)
+        Err(err) => Err(err),
+    }
 }
 
 pub(crate) fn screenshot_from_png_bytes(raw_bytes: &[u8]) -> Result<DeviceScreenshot, DeviceError> {
@@ -1201,11 +1235,56 @@ mod tests {
             err.message
         );
         assert!(
-            err.message.contains("screen.phone()") || err.message.contains("device.open"),
+            !err.message.contains(".."),
+            "must not emit double periods: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("Verify the device is booted"),
             "missing actionable guidance: {}",
             err.message
         );
 
+        let empty_err =
+            screenshot_with_fallback(&http, &origin, &android_dev, || async move { Ok(vec![]) })
+                .await
+                .expect_err("empty fallback output must fail");
+        assert!(
+            empty_err.message.contains("ffmpeg not found"),
+            "empty fallback dropped hub reason: {}",
+            empty_err.message
+        );
+        assert!(
+            empty_err
+                .message
+                .contains("adb screencap fallback returned 0 bytes"),
+            "empty fallback misattributed cause: {}",
+            empty_err.message
+        );
+
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn hub_error_detail_extraction_and_screencap_serial_validation_are_bounded_and_safe() {
+        assert_eq!(extract_hub_error_detail(b""), None);
+        assert_eq!(
+            extract_hub_error_detail(br#"{"message":"stream unavailable."}"#).as_deref(),
+            Some("stream unavailable")
+        );
+        assert_eq!(
+            extract_hub_error_detail(b"plain text failure.").as_deref(),
+            Some("plain text failure")
+        );
+        let oversized = vec![b'x'; MAX_HUB_ERROR_BODY_BYTES + 512];
+        let bounded = extract_hub_error_detail(&oversized).expect("oversized text bounded");
+        assert!(bounded.len() <= 2048);
+
+        for bad in ["-flag", "../bad", "emulator 5690", ""] {
+            let err = super::super::actions_android::screencap_png_result(bad)
+                .await
+                .expect_err("invalid serial must be rejected");
+            assert_eq!(err.code, "invalid_request", "{bad}: {err:?}");
+        }
     }
 }
