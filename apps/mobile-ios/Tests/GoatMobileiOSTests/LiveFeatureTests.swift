@@ -76,4 +76,29 @@ final class LiveFeatureTests: XCTestCase {
             XCTFail("No writes after grant loss")
         } catch { XCTAssertEqual(bridge.recordedPenHttpRequests.count, 2) }
     }
+
+    func testOperateOnlyAllowsToggleButNeverDeleteOrRotate() async throws {
+        let (live, bridge) = try await client()
+        live.frames.botSettings.handleFrame("phone_hello", root: ["scopes": ["orchestration:operate"]], environmentID: "B")
+        bridge.rpcResponder = { _, _ in (true, #"{"scheduledTask":{"scheduledTaskId":"task","enabled":true}}"#, nil) }
+        try await live.setScheduledTaskEnabled(environmentID: "B", taskID: "task", enabled: true)
+        do { try await live.deleteRoutine(environmentID: "B", id: "task"); XCTFail("delete without grant") } catch {}
+        do { _ = try await live.rotateWebhookSecret(environmentID: "B", id: "task"); XCTFail("rotation without grant") } catch {}
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method.contains("scheduled_task") }.map(\.method), ["update_scheduled_task"])
+    }
+
+    func testAccountCannotRevokeDevicesFromAnOlderSocket() async throws {
+        let (live, bridge) = try await client()
+        let service = await LiveSettingsAccountService(live)
+        bridge.penHttpRequestHandler = { _ in PenHttpUploadResponse(status: 200,
+            body: #"{"authenticated":true,"account":{"accountId":"acct"},"revoked":true}"#) }
+        _ = try await service.loadStatus(machineID: "B")
+        live.frames.botSettings.handleFrame("phones", root: ["phones": [["id": "one", "name": "Phone"]]], environmentID: "B")
+        let rows = try await service.loadMeshDevices(machineID: "B")
+        let id = try XCTUnwrap(rows.first?.id)
+        live.lock.withLock { live.socketIDByEnv["B"] = "new-socket" }
+        _ = try await service.loadStatus(machineID: "B")
+        do { try await service.revokeMeshDevice(machineID: "B", deviceID: id); XCTFail("stale device") } catch {}
+        XCTAssertFalse(bridge.recordedPenHttpRequests.contains { $0.path.hasSuffix("/revoke") })
+    }
 }
