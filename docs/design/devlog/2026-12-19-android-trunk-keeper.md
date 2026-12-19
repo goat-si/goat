@@ -164,3 +164,21 @@ empty "New thread" (`ui/workspace/WorkspaceShell.kt:498`; RN opens the GOAT Bot 
 (`ui/features/pairing/PairingChrome.kt:93`), which headless renders cannot show. Phone Use notes: `device.screenshot`
 answered HTTP 503; a transient privacy curtain on every sheet open makes `waitStable` refuse and later calls in the
 cell answer `policy_denied`; only the last screenshot of a cell is stored unless each is passed to `screen.emitImage`.
+
+## Batch 3 (#6577, #6600, #6611, #6619, #6605)
+
+- Merged on coordinator MERGE after the hosted Native Android job (and UI screenshot where asked) was green on the
+  named head and the local gate passed on the merge result: #6577 (A4 look), #6600 (A13 Usage), #6611 (A5 pairing
+  follow-up), #6619 (A10 pass-4, head `35a3bfec9e9`, trunk `8a5858bcc7`), #6605 (A4 PR 2, head `b7873eccc66`, trunk
+  `d8123ac490`). Gate at `d8123ac490`: 711 tests in each of previewDebug, devDebug, productionDebug and previewRelease, 0
+  failures, 1 skipped; 15 contact-sheet classes, 0 failures; `assemblePreviewDebug` built.
+- The hosted Native iOS job failed on #6619 and on the integration PR #6575:
+  `Wave8FLocalizationCompletenessTests.testExactParityBetweenCatalogAndGoatL10nKeysAcrossAllDomains` requires the shared
+  `apps/mobile-ios/Resources/Localizable.xcstrings` and `GoatL10nKey` to match 1:1, and A10 (#6565, #6619) added 45
+  `adaptive_*` and `palette_*` keys to the catalog only. `e105ede41c` adds the 45 cases with their English catalog
+  values to `apps/mobile-ios/Sources/DesignSystem/GoatL10n.swift`. Rule for Android lanes: a key added to the shared catalog
+  also gets its `GoatL10nKey` case and `defaultValue`.
+- Shared-machine Gradle rule (coordinator, after a lidge incident): never run a bare `./gradlew --stop`, it stops other
+  lanes' daemons mid-build. The keeper's gate now runs with a private registry
+  (`-Dorg.gradle.daemon.registry.base=<scratch dir>`) and stops only that registry's daemons; it also waits for load per
+  core to drop to 1.5 before it starts.

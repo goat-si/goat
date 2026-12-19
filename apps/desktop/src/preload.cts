@@ -189,6 +189,7 @@ const PREVIEW_CHANNELS = {
   PREVIEW_ANNOTATION_CAPTURED_CHANNEL: "desktop:preview-annotation-captured",
   PREVIEW_PICK_STATE_CHANNEL: "desktop:preview-pick-state",
   PREVIEW_CLEAR_COOKIES_CHANNEL: "desktop:preview-clear-cookies",
+  PREVIEW_SET_COOKIES_CHANNEL: "desktop:preview-set-cookies",
   PREVIEW_CLEAR_CACHE_CHANNEL: "desktop:preview-clear-cache",
   PREVIEW_CERT_TRUST_LIST_CHANNEL: "desktop:preview-cert-trust-list",
   PREVIEW_CERT_TRUST_REVOKE_CHANNEL: "desktop:preview-cert-trust-revoke",

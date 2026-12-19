@@ -328,6 +328,7 @@ impl SandboxPolicy {
 
         validate_network_policy(&self.network)?;
         validate_env_policy(&self.env)?;
+        crate::egress_fence::validate_managed_egress_env(&self.network, &self.env)?;
         validate_resource_limits(&self.limits, self.allow_fork)?;
 
         Ok(())
@@ -361,6 +362,12 @@ impl SandboxPolicy {
         for (key, value) in &self.env.set {
             result.insert(key.clone(), value.clone());
         }
+
+        crate::egress_fence::apply_managed_egress_env_fence(
+            &self.network,
+            &self.env.set,
+            &mut result,
+        )?;
 
         Ok(result)
     }

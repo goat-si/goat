@@ -292,6 +292,9 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
 }
 
 public enum GoatBotChatCopy {
+    /// RN unresolved roster with a retry (GoatBotRouteScreen.tsx:270-285).
+    public static let rosterSyncing = "Syncing your bots and recent activity."
+    public static let tryAgain = "Try again"
     /// RN close confirmation (MobileBotChatSwitcher.tsx:177-181).
     public static let closeTitle = "Close this chat?"
     public static let closeMessage = "You can reopen it later."

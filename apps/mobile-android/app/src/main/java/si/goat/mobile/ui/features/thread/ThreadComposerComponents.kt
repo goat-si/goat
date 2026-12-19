@@ -51,6 +51,7 @@ import si.goat.mobile.ui.components.GoatGlyphRenderingMode
 import si.goat.mobile.ui.components.GoatProviderGlyph
 import si.goat.mobile.ui.components.GoatProviderKind
 import si.goat.mobile.ui.components.GoatSemanticBadge
+import si.goat.mobile.ui.adaptive.adaptiveComposerInput
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -276,7 +277,8 @@ internal fun ThreadComposerBar(
                     focusedTextColor = colors.foreground,
                     unfocusedTextColor = colors.foreground,
                 ),
-                modifier = Modifier.weight(1f),
+                // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
+                modifier = Modifier.weight(1f).adaptiveComposerInput(),
             )
 
             if (state.isStreaming) {

@@ -67,6 +67,7 @@ fn ctx(repo: &Path, wts: &Path, threads: Vec<BoundThread>) -> InventoryContext {
         threads,
         project_roots: vec![repo.to_path_buf()],
         managed_roots: vec![wts.to_path_buf()],
+        managed_repos_root: None,
         managed_records: vec![],
     }
 }

@@ -73,7 +73,7 @@ class WorkspaceNavigationRobolectricTest {
      */
     @Test
     fun navigatorBehaviorInTheRunningApp() {
-        backFromTheDiffReturnsToThePullRequestListThenTheTab()
+        backFromThePullRequestReturnsToTheListThenTheTab()
         aCancelledBackGestureKeepsThePageAndACompletedOnePopsIt()
         anOpenThreadSurvivesRecreationAndBackReturnsToTheList()
         aSheetRouteOpensAtItsDetentAndBackOrTheScrimClosesIt()
@@ -125,16 +125,18 @@ class WorkspaceNavigationRobolectricTest {
         val controller = launch()
         ui.click("Library")
         ui.click("Pull Requests")
-        ui.click("#6436")
-        ui.click("Inspect Diff (18 files)")
-        ui.assertShows("Changed files")
+        ui.click("Android inline review and decisions")
+        ui.click("Activity")
+        ui.assertShows("All activity")
         controller.recreate()
         removeWindowsExcept(keep = controller.get().window.decorView)
         ui.settle()
-        ui.assertShows("Changed files")
+        // The pull request keeps its selected tab across recreation: the demo client survives it and the card's
+        // holders live in its stack entry.
+        ui.assertShows("All activity")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
-        ui.assertShows("fix(relay): tighten reconnect backoff jitter")
+        ui.assertShows("All PRs")
         controller.pause().stop().destroy()
         removeWindowsExcept(keep = null)
     }
@@ -204,7 +206,7 @@ class WorkspaceNavigationRobolectricTest {
         removeWindowsExcept(keep = null)
     }
 
-    private fun backFromTheDiffReturnsToThePullRequestListThenTheTab() {
+    private fun backFromThePullRequestReturnsToTheListThenTheTab() {
         val controller = launch()
         val dispatcher = controller.get().onBackPressedDispatcher
         fun back() {
@@ -213,12 +215,12 @@ class WorkspaceNavigationRobolectricTest {
         }
         ui.click("Library")
         ui.click("Pull Requests")
-        ui.click("#6436")
-        ui.click("Inspect Diff (18 files)")
-        ui.assertShows("Changed files")
-        // PullRequestsScreen closes its detail before it opens the diff, so Back lands on the list.
+        ui.assertShows("Pull requests")
+        ui.click("Android inline review and decisions")
+        ui.assertShows("Overview")
+        // The pull request is a card over the list (Stack.tsx:718-724), so Back lands on the list.
         back()
-        ui.assertShows("fix(relay): tighten reconnect backoff jitter")
+        ui.assertShows("All PRs")
         back()
         ui.assertShows("Workspace library")
         controller.pause().stop().destroy()

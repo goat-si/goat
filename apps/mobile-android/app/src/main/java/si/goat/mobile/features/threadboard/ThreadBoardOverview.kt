@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -33,6 +34,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.resolve
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -50,19 +53,19 @@ internal fun BoardOverviewCard(
     val plan = state.plan
     BoardCard(radius = GoatTokens.PairingCardRadius) {
         BoardCardSection {
-            BoardSectionLabel("Goal")
+            BoardSectionLabel(stringResource(R.string.w11f_board_goal))
             plan.goal?.title?.takeIf { it.isNotEmpty() }?.let { BoardText(it, BoardType.SectionTitle) }
             plan.goal?.line?.takeIf { it.isNotEmpty() }?.let { BoardText(it, BoardType.Caption, muted = true) }
         }
         BoardHairline()
         BoardCardSection(spacing = 8.dp) {
-            BoardSectionLabel("Outcomes")
+            BoardSectionLabel(stringResource(R.string.w11f_board_outcomes))
             state.visibleOutcomes.forEach { outcome -> OutcomeRow(outcome, onOpenEvent) }
             if (state.showsAllOutcomesButton) {
-                BoardTextButton("Show all outcomes", onClick = viewModel::expandOutcomes)
+                BoardTextButton(stringResource(R.string.w11f_board_show_all_outcomes), onClick = viewModel::expandOutcomes)
             }
             if (plan.isReadOnly) {
-                BoardText(BOARD_READ_ONLY_MESSAGE, BoardType.Caption, muted = true)
+                BoardText(BOARD_READ_ONLY_MESSAGE.resolve(), BoardType.Caption, muted = true)
             } else if (state.showsAddOutcome) {
                 AddOutcomeRow(state, viewModel)
             }
@@ -71,15 +74,15 @@ internal fun BoardOverviewCard(
         if (members.isNotEmpty()) {
             BoardHairline()
             BoardCardSection(spacing = 6.dp) {
-                BoardSectionLabel("Members")
+                BoardSectionLabel(stringResource(R.string.w11f_board_members))
                 members.forEach { MemberRow(it, state.threadTitles[it.threadKey]) }
             }
         }
         if (state.showsPlanTryAgain) {
             BoardHairline()
             BoardCardSection {
-                state.planConflictMessage?.let { BoardText(it, BoardType.Caption) }
-                BoardTextButton("Try again", onClick = viewModel::retryPlan)
+                state.planConflictMessage?.let { BoardText(it.resolve(), BoardType.Caption) }
+                BoardTextButton(stringResource(R.string.w11f_board_try_again), onClick = viewModel::retryPlan)
             }
         }
     }
@@ -90,8 +93,9 @@ private fun OutcomeRow(outcome: BoardOutcome, onOpenEvent: (Long) -> Unit) {
     val colors = GoatTheme.colors
     val status = outcome.status ?: BoardOutcomeStatus.WAITING
     val hot = status == BoardOutcomeStatus.WORKING || status == BoardOutcomeStatus.NEEDS_YOU
+    val statusLabel = boardOutcomeStatusLabel(status).resolve()
     val meta = buildList {
-        add(boardOutcomeStatusLabel(status))
+        add(statusLabel)
         outcome.channel?.removePrefix("#")?.takeIf { it.isNotEmpty() }?.let { add("#$it") }
         outcome.hostNames.forEach { add("@$it") }
     }.joinToString(" · ")
@@ -102,22 +106,23 @@ private fun OutcomeRow(outcome: BoardOutcome, onOpenEvent: (Long) -> Unit) {
             BoardText(meta, BoardType.Badge, color = if (hot) colors.focus else colors.foregroundMuted)
         }
         outcome.latestSeq?.let { seq ->
-            BoardTextButton("#$seq", description = "Go to #$seq", muted = true, onClick = { onOpenEvent(seq) })
+            BoardTextButton("#$seq", description = stringResource(R.string.w11f_board_go_to_seq, seq), muted = true, onClick = { onOpenEvent(seq) })
         }
     }
 }
 
 @Composable
 private fun AddOutcomeRow(state: ThreadBoardUiState, viewModel: ThreadBoardViewModel) {
+    val addOutcomeLabel = stringResource(R.string.w11f_board_add_outcome)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         BoardInlineField(
             value = state.outcomeDraft,
             onValueChange = viewModel::updateOutcomeDraft,
-            placeholder = "Add outcome",
+            placeholder = addOutcomeLabel,
             enabled = !state.planSaving,
             modifier = Modifier.weight(1f),
         )
-        BoardTextButton("Add outcome", enabled = state.canAddOutcome, onClick = viewModel::addOutcome)
+        BoardTextButton(addOutcomeLabel, enabled = state.canAddOutcome, onClick = viewModel::addOutcome)
     }
 }
 
@@ -131,7 +136,7 @@ private fun MemberRow(member: BoardMembership, title: String?) {
             BoardText(name, BoardType.CaptionMedium, modifier = Modifier.weight(1f), maxLines = 1)
             StatusDot(if (status == BoardMemberStatus.WORKING) colors.foreground else colors.foregroundTertiary, 6.dp)
             BoardText(
-                boardMemberStatusLabel(status),
+                boardMemberStatusLabel(status).resolve(),
                 BoardType.Badge,
                 color = if (status == BoardMemberStatus.WORKING) colors.focus else colors.foregroundMuted,
             )

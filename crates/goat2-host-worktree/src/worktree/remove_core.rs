@@ -133,6 +133,11 @@ pub async fn remote_default_branch(git: &Git, repo: &Path, remote: &str) -> Opti
     {
         return Some(b.to_string());
     }
+    // R4 P1-2: never run unguarded network `git ls-remote` on managed bare repositories; fail
+    // closed when local `refs/remotes/<remote>/HEAD` is unavailable.
+    if git.allows_explicit_bare_root(repo) {
+        return None;
+    }
     let listed = line(git, repo, &["ls-remote", "--symref", remote, "HEAD"], 15).await?;
     listed.lines().find_map(|l| {
         let rest = l.strip_prefix("ref: refs/heads/")?;
@@ -185,17 +190,23 @@ pub async fn branch_blocker(
                 )));
             }
             if let Some(r) = &remote {
-                // A remote that cannot be asked counts as having the branch (fail closed, v1).
-                let on_remote = match line(
-                    git,
-                    repo,
-                    &["ls-remote", "--heads", r, &format!("refs/heads/{branch}")],
-                    15,
-                )
-                .await
-                {
-                    Some(out) => !out.trim().is_empty(),
-                    None => true,
+                // R4 P1-2: never run unguarded network `git ls-remote` on managed bare repositories;
+                // treat the branch as possibly default (fail closed).
+                let on_remote = if git.allows_explicit_bare_root(repo) {
+                    true
+                } else {
+                    // A remote that cannot be asked counts as having the branch (fail closed, v1).
+                    match line(
+                        git,
+                        repo,
+                        &["ls-remote", "--heads", r, &format!("refs/heads/{branch}")],
+                        15,
+                    )
+                    .await
+                    {
+                        Some(out) => !out.trim().is_empty(),
+                        None => true,
+                    }
                 };
                 if on_remote {
                     return Some(BranchRefusal::Default(format!(

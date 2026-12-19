@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,6 +43,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import si.goat.mobile.ui.components.GoatFeedbackBanner
+import si.goat.mobile.ui.components.GoatHairline
 import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.components.GoatStateCard
 import si.goat.mobile.ui.theme.GoatTheme
@@ -110,7 +110,7 @@ fun MemoryScreen(
                 onRefresh = { viewModel.launchLoad() },
             )
 
-            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
+            GoatHairline()
 
             Column(
                 modifier = Modifier

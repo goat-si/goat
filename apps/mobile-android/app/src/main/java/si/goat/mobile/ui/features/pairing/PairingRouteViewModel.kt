@@ -131,9 +131,11 @@ class PairingRouteViewModel(
                 intent = intent,
                 copy = pairingScreenCopy(intent),
                 pairingReady = snapshot.loaded,
+                hostAttached = snapshot.attached,
                 hasAccount = snapshot.hasAccount,
                 networkOffline = snapshot.networkOffline,
-                hubError = snapshot.hubError,
+                // Without a pairing host the page says so once, where RN shows the saved hub's error.
+                hubError = if (snapshot.attached) snapshot.hubError else PairingHost.NOT_ATTACHED,
             )
         }
         maybeAutoConnect()
@@ -496,7 +498,7 @@ class PairingRouteViewModel(
 
     private suspend fun cancelRunningPen() = penFlow.cancelRunning()
 
-    private suspend fun refreshPenMachines() = penFlow.refreshMachines()
+    private suspend fun refreshPenMachines() = if (connections.attached) penFlow.refreshMachines() else null
 
     fun onPenCodeInput(value: String) = _state.update { it.copy(penCodeInput = value) }
 

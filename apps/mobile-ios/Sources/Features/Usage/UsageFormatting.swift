@@ -1,0 +1,199 @@
+import Foundation
+
+/// Copy and number shapes from `packages/shared/src/usageFormat.ts` and the limits rows.
+public enum UsageFormatting {
+    public static func formatTokens(_ value: Int) -> String {
+        formatTokens(Double(value))
+    }
+
+    /// `usageFormat.ts:71-84`.
+    public static func formatTokens(_ value: Double) -> String {
+        if abs(value.rounded()).isLess(than: 1_000) {
+            return formatCount(value.rounded())
+        }
+        var scaled = value / 1_000
+        var unit = 0
+        let suffixes = ["K", "M", "B", "T"]
+        while abs(Double(trimNumber(scaled)) ?? 0) >= 1_000 && unit < suffixes.count - 1 {
+            scaled /= 1_000
+            unit += 1
+        }
+        return trimNumber(scaled) + suffixes[unit]
+    }
+
+    /// `usageFormat.ts:61-63`, en-US dollars.
+    public static func formatUsd(_ value: Double) -> String {
+        guard value.isFinite else { return "$0.00" }
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.numberStyle = .currency
+        formatter.currencyCode = "USD"
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        return formatter.string(from: NSNumber(value: value)) ?? "$0.00"
+    }
+
+    /// `usageFormat.ts:91-98`.
+    public static func formatPercent(_ share: Double, digits: Int = 1) -> String {
+        let percent = share * 100
+        let smallest = pow(10, Double(-digits))
+        if percent > 0 && percent < smallest {
+            return "<" + fixed(smallest, digits: digits) + "%"
+        }
+        let largest = 100 - smallest
+        if percent < 100 && percent > largest {
+            return ">" + fixed(largest, digits: digits) + "%"
+        }
+        return fixed(percent, digits: digits) + "%"
+    }
+
+    /// `usageFormat.ts:65-67`.
+    public static func formatCount(_ value: Double) -> String {
+        let rounded = Int(value.rounded())
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.numberStyle = .decimal
+        return formatter.string(from: NSNumber(value: rounded)) ?? String(rounded)
+    }
+
+    public static func formatCount(_ value: Int) -> String {
+        formatCount(Double(value))
+    }
+
+    /// `usageFormat.ts:108-124`.
+    public static func formatDayShort(_ day: String) -> String {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3, (1...12).contains(parts[1]) else { return day }
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        return "\(months[parts[1] - 1]) \(parts[2])"
+    }
+
+    public static func formatDayLong(_ day: String) -> String {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = .gmt
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: day) else { return day }
+        parser.dateFormat = "EEE, MMM d, yyyy"
+        return parser.string(from: date)
+    }
+
+    /// `usageDuration.ts:5-12`.
+    public static func formatDuration(_ ms: Double) -> String {
+        let remaining = max(0, ms)
+        let day: Double = 86_400_000
+        let hour: Double = 3_600_000
+        let minute: Double = 60_000
+        let days = Int((remaining / day).rounded(.down))
+        let hours = Int((remaining.truncatingRemainder(dividingBy: day) / hour).rounded(.down))
+        let minutes = Int((remaining.truncatingRemainder(dividingBy: hour) / minute).rounded(.down))
+        if days > 0 { return "\(days)d \(hours)h" }
+        if hours > 0 { return "\(hours)h \(minutes)m" }
+        return "\(minutes)m"
+    }
+
+    /// `usageLimits.ts:629-631`.
+    public static func percentLeft(usedPercent: Double) -> Int {
+        let clamped = min(100, max(0, usedPercent))
+        return Int((100 - clamped).rounded())
+    }
+
+    /// `UsageQuotaRow.tsx:39`.
+    public static func percentLeftLabel(_ percent: Int) -> String {
+        "\(percent)% left"
+    }
+
+    /// `UsageQuotaRow.tsx:32-35`.
+    public static func quotaResetSuffix(delayMs: Double) -> String? {
+        guard delayMs.isFinite else { return nil }
+        if delayMs <= 0 { return "↻ 0m" }
+        if delayMs < 60_000 { return "↻ <1m" }
+        return "↻ \(formatDuration(delayMs))"
+    }
+
+    /// `UsageLimitsSection.tsx:221-234`.
+    public static func resetCreditOutcome(_ outcome: UsageResetCreditOutcome) -> String {
+        switch outcome {
+        case .reset:
+            return "Reset applied. Your windows have cleared."
+        case .nothingToReset:
+            return "Nothing to reset right now."
+        case .noCredit:
+            return "No reset credit left."
+        case .alreadyRedeemed:
+            return "That credit was already redeemed."
+        }
+    }
+
+    /// `UsageQuotaRow.tsx:10-12`.
+    public static func maskedAccount(_ email: String) -> String {
+        guard let match = email.wholeMatch(of: /([^@\s])[^@\s]*@([^@\s]+)/) else {
+            return "••••••@••••••"
+        }
+        return "\(match.1)•••@\(match.2)"
+    }
+
+    /// `UsageLimitsPooled.tsx:114`.
+    public static func freesIn(releaseAt: Date?) -> String {
+        guard let releaseAt else { return "Release time unknown" }
+        return freesIn(durationMs: releaseAt.timeIntervalSinceNow * 1000)
+    }
+
+    public static func freesIn(durationMs: Double) -> String {
+        "Frees in \(formatDuration(durationMs))"
+    }
+
+    private static func fixed(_ value: Double, digits: Int) -> String {
+        String(format: "%." + String(digits) + "f", value)
+    }
+
+    /// `usageFormat.ts:86-89`.
+    static func trimNumber(_ value: Double) -> String {
+        let magnitude = abs(value)
+        let digits = magnitude >= 100 ? 0 : magnitude >= 10 ? 1 : 2
+        let formatted = String(format: "%." + String(digits) + "f", value)
+        guard let dot = formatted.firstIndex(of: ".") else { return formatted }
+        let fraction = formatted[formatted.index(after: dot)...]
+        if fraction.allSatisfy({ $0 == "0" }) {
+            return String(formatted[..<dot])
+        }
+        return formatted
+    }
+}
+
+public enum UsageResetCreditOutcome: String, Sendable, Equatable {
+    case reset
+    case nothingToReset
+    case noCredit
+    case alreadyRedeemed
+}
+
+/// `packages/shared/src/resetCreditChoices.ts:45-62` for a single banked credit.
+public struct UsageResetCreditChoice: Sendable, Equatable {
+    public var summary: String
+    public var actionLabel: String
+    public var confirmTitle: String
+    public var confirmDescription: String
+    public var availableCount: Int
+
+    public static func banked(count: Int, expiresIn: String?) -> UsageResetCreditChoice {
+        let summary: String
+        if count == 0 {
+            summary = "No reset credits banked"
+        } else {
+            let noun = count == 1 ? "reset credit" : "reset credits"
+            if let expiresIn {
+                summary = "\(count) \(noun) banked · next expires in \(expiresIn)"
+            } else {
+                summary = "\(count) \(noun) banked"
+            }
+        }
+        return UsageResetCreditChoice(
+            summary: summary,
+            actionLabel: "Use reset",
+            confirmTitle: "Use a reset credit?",
+            confirmDescription: "This redeems one credit on your account and clears the current rate-limit windows. It cannot be undone.",
+            availableCount: count
+        )
+    }
+}

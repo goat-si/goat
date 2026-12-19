@@ -12,7 +12,7 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { useProviderCall } from "./context.tsx";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
 import { openProviders } from "./navigation.ts";
-import { DOT_COLOR, addedProviders, providerState, title, titleParts, iconOf } from "./view.ts";
+import { addedProviders, title, titleParts, iconOf } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
 import { FAINT, INK, LINE, MUTED, Logo, text } from "./ui.tsx";
@@ -26,23 +26,11 @@ import { EffortSlider } from "./EffortSliders.tsx";
 import { FooterDropdown, PersistentButton, shortEffortLabel } from "./composerChoices.tsx";
 import { SpeedGlyph } from "./composerGlyphs.tsx";
 import { effortStepSelection } from "./ComposerEffortPopover.tsx";
+import { needsYou, StatusDot, type NeedsYou } from "./modelPickerStatus.tsx";
 import "./composerControls.css";
 
 /** Default choices whose name says nothing on its own: the footer shows the option's name instead. */
 const GENERIC_DEFAULT = /^(standard|default|normal|none|auto)$/i;
-
-export const needsYou = (e: ServerProviderEntry | undefined) => {
-  const need = e ? providerState(e).need : "none";
-  return need === "sign-in" || need === "install" || need === "repair" ? need : null;
-};
-
-type NeedsYou = NonNullable<ReturnType<typeof needsYou>>;
-
-/** v1 ProviderInstanceIcon statusDot: 8px, top-left, ringed in the surface colour behind it. The Providers screen's
- * colours: red for Needs repair, blue for a setup step (sign in, install; issue 4258). */
-export function StatusDot({ ring, need, corner = "logo" }: { ring: string; need: NeedsYou; corner?: "logo" | "tile" }) {
-  return <span data-status-dot={need} aria-hidden="true" style={{ backgroundColor: DOT_COLOR[need === "repair" ? "red" : "blue"], borderRadius: 99, boxShadow: ring + " 0px 0px 0px 2px", height: 7, position: "absolute", width: 7, ...(corner === "tile" ? { right: 2, top: 2 } : { right: -3, top: -3 }) }} />;
-}
 
 /**
  * The 3-column model picker (v23): provider rail, the raised list card with its dropdown footer, and the effort fader.

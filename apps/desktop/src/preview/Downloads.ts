@@ -2,7 +2,8 @@
 // Pure TypeScript with injectable filesystem/clock ports so every path-sanitization, collision, progress,
 // cancellation, and history-retention rule is unit-testable under `node:test`.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { rawFsSync } from "../updates/rawFs.ts";
+const { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } = rawFsSync;
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
 import type { DesktopPreviewDownloadRecord, DesktopPreviewDownloadState } from "./previewContracts.ts";

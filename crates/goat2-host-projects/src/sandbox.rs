@@ -14,6 +14,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+pub use goat2_sandbox::{
+    ContainerBindMountSpec, ContainerLifecycleGate, ContainerMountError, ContainerStartGuard,
+    VerifiedBindMount,
+};
 use goat2_sandbox::{EnvPolicy, NetworkPolicy, ResourceLimits, SandboxError, SandboxPolicy};
 #[cfg(unix)]
 use goat2_sandbox::{MAX_POLICY_BYTES, is_dangerous_env_key};
@@ -477,6 +481,12 @@ pub fn build_workspace_policy(
     }
 
     let mut env_set = BTreeMap::new();
+    if let SandboxExecutionMode::EnforceProxyOnly { proxy_port } = config.mode {
+        let proxy_url = goat2_sandbox::managed_egress_proxy_url(proxy_port);
+        for &key in goat2_sandbox::MANAGED_EGRESS_PROXY_KEYS {
+            env_set.insert(key.to_owned(), proxy_url.clone());
+        }
+    }
     if let Some(temp_dir) = &config.sandbox_temp_dir {
         if !write_paths.contains(temp_dir) {
             write_paths.push(temp_dir.clone());

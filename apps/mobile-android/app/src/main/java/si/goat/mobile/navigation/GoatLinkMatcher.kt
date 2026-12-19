@@ -1,6 +1,8 @@
 package si.goat.mobile.navigation
 
 import java.net.URLDecoder
+// Hook for Wave 11F (N5-203/N5-205): ThreadBrowserPreview surface type.
+import si.goat.mobile.features.remotebrowser.RemoteBrowserSurface
 
 /** Matches a link path against the RN `linking` patterns in [GoatRouteName.linkingPath]. */
 internal object GoatLinkMatcher {
@@ -100,8 +102,18 @@ internal object GoatLinkMatcher {
             GoatRouteName.NewTaskAttachment -> p["attachmentId"]?.let { GoatRoute.NewTaskAttachment(it) }
             GoatRouteName.NewTaskThreadSettings -> GoatRoute.NewTaskThreadSettings
             GoatRouteName.ThreadTerminal -> ref()?.let { GoatRoute.ThreadTerminal(it) }
-            GoatRouteName.ThreadDevicePreview -> ref()?.let { GoatRoute.ThreadDevicePreview(it) }
-            GoatRouteName.ThreadBrowserPreview -> ref()?.let { GoatRoute.ThreadBrowserPreview(it) }
+            // Hook for Wave 11F (N5-203/N5-205): parse deviceKey (RN DevicePreviewRouteScreen.tsx:61-83).
+            GoatRouteName.ThreadDevicePreview -> ref()?.let {
+                GoatRoute.ThreadDevicePreview(it, deviceKey = query["deviceKey"]?.ifEmpty { null })
+            }
+            // Hook for Wave 11F (N5-203/N5-205): parse tabId and surface (RN BrowserPreviewRouteScreen.tsx:71-108).
+            GoatRouteName.ThreadBrowserPreview -> ref()?.let {
+                GoatRoute.ThreadBrowserPreview(
+                    ref = it,
+                    tabId = query["tabId"]?.ifEmpty { null },
+                    surface = if (query["surface"] == "desktop") RemoteBrowserSurface.DESKTOP else RemoteBrowserSurface.BROWSER,
+                )
+            }
             GoatRouteName.ThreadReview -> ref()?.let { GoatRoute.ThreadReview(it) }
             GoatRouteName.ThreadReviewComment -> ref()?.let { GoatRoute.ThreadReviewComment(it) }
             GoatRouteName.ProjectFiles -> {

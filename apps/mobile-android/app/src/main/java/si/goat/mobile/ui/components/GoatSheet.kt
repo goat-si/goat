@@ -20,6 +20,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetDefaults
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -229,6 +231,7 @@ fun GoatModalSheet(
     sheetState: SheetState = rememberModalBottomSheetState(),
     title: String? = null,
     onClose: (() -> Unit)? = null,
+    properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = GoatTheme.colors
@@ -246,6 +249,8 @@ fun GoatModalSheet(
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = SheetScrimAlpha),
         dragHandle = { GoatSheetGrabber() },
+        // Guarded flows pass shouldDismissOnBackPress = false and block the scrim themselves.
+        properties = properties,
     ) {
         if (title != null) {
             GoatSheetHeader(

@@ -269,6 +269,9 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
         "schedule.delivery_list" => {
             serde_json::from_value::<schedule::ScheduleDeliveryListArgs>(args.clone()).map(|_| ())
         }
+        "schedule.test_filter" => {
+            serde_json::from_value::<schedule::ScheduleTestFilterArgs>(args.clone()).map(|_| ())
+        }
         "scheduler.status" => {
             serde_json::from_value::<schedule::SchedulerStatusArgs>(args.clone()).map(|_| ())
         }

@@ -25,7 +25,8 @@ vi.mock("../surfaces.ts", async (importOriginal) => {
   return { ...actual, V1ComposerEditor: forwardRef<V1ComposerEditorHandle, React.ComponentProps<typeof actual.V1ComposerEditor>>((props, ref) => <actual.V1ComposerEditor {...props} ref={(value) => { editor = value; if (typeof ref === "function") ref(value); else if (ref) ref.current = value; }} />) };
 });
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { DEFAULT_HOST_SETTINGS } from "@goat2/client";
 import { newChatStarter } from "../mux/newChatTerminal.ts";
 import { ThreadColumn } from "./ThreadMode.tsx";
@@ -269,6 +270,7 @@ async function enter(host: HTMLElement) {
   });
 }
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("interaction mode composer", () => {
   it("does not offer a local workspace save for a remote plan when thread IDs collide", async () => {
     const machine = { nodeId: "remote-node", name: "Remote" };

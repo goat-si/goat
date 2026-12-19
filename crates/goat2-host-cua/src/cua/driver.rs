@@ -38,6 +38,8 @@ mod reply;
 mod session;
 mod start;
 mod stdio_start;
+#[cfg(unix)]
+pub(crate) mod unix_socket_guard;
 
 #[cfg(unix)]
 use self::child_process::*;

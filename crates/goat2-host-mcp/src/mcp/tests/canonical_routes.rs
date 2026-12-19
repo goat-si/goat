@@ -206,6 +206,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "schedule.delete"
                 | "schedule.run"
                 | "schedule.delivery_list"
+                | "schedule.test_filter"
                 | "scheduler.status"
                 | "decision.request"
                 | "html.preview"

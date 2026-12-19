@@ -15,7 +15,12 @@ import kotlinx.coroutines.flow.StateFlow
  */
 interface DevicePreviewSource {
     val devices: StateFlow<List<DevicePreview>?>
+    /** The device-list load failure to show with Retry, or null. */
+    val loadError: StateFlow<String?>
     val client: DevicePreviewClient
+
+    /** Retries loading the host's device list after a [loadError] (RN `state.refresh`). */
+    fun retryLoad()
 
     /** Starts streaming the selected device's frames into [viewModel]; closing the handle stops the stream. */
     fun connect(threadId: String, viewModel: DevicePreviewViewModel): AutoCloseable
@@ -29,20 +34,36 @@ interface DevicePreviewSource {
 fun DevicePreviewDestination(
     threadId: String,
     source: DevicePreviewSource,
+    initialDeviceKey: String? = null,
     onClose: () -> Unit,
 ) {
-    val viewModel: DevicePreviewViewModel = viewModel(key = "device-preview:$threadId") {
-        DevicePreviewViewModel(client = source.client, threadId = threadId)
+    val normalizedInitialKey = initialDeviceKey?.ifEmpty { null }
+    val viewModel: DevicePreviewViewModel = viewModel(
+        key = "device-preview:$threadId:${normalizedInitialKey.orEmpty()}",
+    ) {
+        DevicePreviewViewModel(
+            client = source.client,
+            threadId = threadId,
+            initialDeviceKey = normalizedInitialKey,
+        )
     }
     val devices by source.devices.collectAsState()
+    val loadError by source.loadError.collectAsState()
     LaunchedEffect(viewModel, devices) {
         val loaded = devices ?: return@LaunchedEffect
         viewModel.setDevices(loaded)
         if (threadDevicePreviews(loaded, threadId).isEmpty()) onClose()
     }
+    LaunchedEffect(viewModel, loadError) {
+        viewModel.setLoadError(loadError)
+    }
     DisposableEffect(source, threadId, viewModel) {
         val feed = source.connect(threadId, viewModel)
         onDispose { feed.close() }
     }
-    DevicePreviewScreen(viewModel = viewModel, onClose = onClose)
+    DevicePreviewScreen(
+        viewModel = viewModel,
+        onClose = onClose,
+        onRetryLoad = source::retryLoad,
+    )
 }

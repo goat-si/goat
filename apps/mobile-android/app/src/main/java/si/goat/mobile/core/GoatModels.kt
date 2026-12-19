@@ -93,6 +93,8 @@ data class ThreadSummary(
     val isRunning: Boolean = false,
     val pullRequestState: PullRequestBadgeState? = null,
     val pullRequestNumber: Int? = null,
+    /** The thread's current pull request link (RN resolveThreadCurrentPullRequestLink), what Ctrl+Shift+C copies first. */
+    val pullRequestUrl: String? = null,
     val environmentId: String = "",
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,

@@ -9,6 +9,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
@@ -30,12 +31,18 @@ class MainActivity : ComponentActivity() {
     /** Navigation state above activity recreation (rotation, system dark mode); it dies with the process like RN's. */
     private val shell: GoatShellViewModel by viewModels()
 
+    /** Holds the debug demo client above activity recreation; always empty in release (no demo launch). */
+    private val demoClients: DemoClientHolder by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         val app = application as GoatNativeApplication
-        val demoClient = DemoLaunch.clientFor(intent, app.coreClient.penChannel)
+        // The demo client outlives activity recreation (rotation, dark mode) like the application's real client,
+        // so screens keep their state and talk to the same data afterwards.
+        val demoClient = demoClients.client ?: DemoLaunch.clientFor(intent, app.coreClient.penChannel)
+            ?.also { demoClients.client = it }
         activeCoreClient = demoClient ?: app.coreClient
         val client = activeCoreClient
         setContent {
@@ -83,4 +90,9 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+/** The debug demo client of one activity task, kept across configuration changes. */
+class DemoClientHolder : ViewModel() {
+    var client: GoatCoreClient? = null
 }

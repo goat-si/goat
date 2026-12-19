@@ -1,0 +1,84 @@
+# Wave 11F N5-209 strings for devicepreview and remotebrowser (RN en.json exact English).
+# Format: <resource_name>\t<RN English exactly>
+
+# Device preview (features/devicepreview/*)
+w11f_device_live_access_off	This machine does not share its phones and simulators with other devices.
+w11f_device_live_access_view_only	View only. This machine lets other devices watch its phones and simulators but not control them.
+w11f_device_could_not_send_action	Could not send device action. Try again.
+w11f_device_could_not_shut_down	Could not shut down device
+w11f_device_hide_controls	Hide device controls
+w11f_device_close_preview	Close device preview
+w11f_device_devices	Devices
+w11f_device_home	Home
+w11f_device_show_controls	Show device controls
+w11f_device_options	Device options
+w11f_device_back	Back
+w11f_device_app_switcher	App switcher
+w11f_device_rotate	Rotate device
+w11f_device_shutting_down	Shutting down…
+w11f_device_shut_down	Shut down device
+w11f_device_connecting	Connecting to device...
+w11f_device_retry	Retry
+
+# Remote browser & automation strip (features/remotebrowser/*)
+w11f_remote_computer_use_active	Computer use active
+w11f_remote_controlling_target	Controlling {target}
+w11f_remote_stopping_ellipsis	Stopping…
+w11f_remote_emergency_stop	Emergency stop
+w11f_remote_computer_use_stopped	Computer use stopped
+w11f_remote_resume_on_desktop	Resume on desktop
+w11f_remote_could_not_stop_computer_use	Could not stop computer use.
+w11f_remote_browser	Browser
+w11f_remote_desktop	Desktop
+w11f_remote_close_browser	Close browser
+w11f_remote_tabs	Tabs
+w11f_remote_selected	Selected
+w11f_remote_you_are_controlling	You are controlling
+w11f_remote_tap_release_when_done	Tap Release control when done.
+w11f_remote_agent_cursor	Agent cursor
+w11f_remote_loading	Loading
+w11f_remote_enter_url	Enter a URL
+w11f_remote_address	Address
+w11f_remote_go	Go
+w11f_remote_address_unsupported	Enter an http or https URL.
+w11f_remote_address_too_long	This address is too long.
+w11f_remote_stopping	Stopping...
+w11f_remote_stop_screen_control	Stop screen control
+w11f_remote_stop_browser_control	Stop browser control
+w11f_remote_release_control	Release control
+w11f_remote_take_control	Take control
+w11f_remote_back	Back
+w11f_remote_forward	Forward
+w11f_remote_reload_page	Reload page
+w11f_remote_type_into_browser	Type into the browser...
+w11f_remote_type_text	Type text...
+w11f_remote_send	Send
+w11f_remote_unavailable_private	Hidden for privacy while sensitive content is on screen.
+w11f_remote_unavailable_person_in_control	A person is in control
+w11f_remote_unavailable_stopped	Live view stopped.
+w11f_remote_unavailable_tab_closed	This tab was closed.
+w11f_remote_unavailable_window_closed	The window is closed.
+w11f_remote_unavailable_waiting_tab	Waiting for browser tab...
+w11f_remote_unavailable_waiting_window	Waiting for the agent's window...
+w11f_remote_unavailable_screen_recording	Allow Screen Recording on the host to view live frames.
+w11f_remote_unavailable_app_not_approved	This app is not approved for the agent.
+w11f_remote_unavailable_browser_not_enabled	Live browser view is not enabled on this host.
+w11f_remote_unavailable_not_supported	Live view is not supported on this host.
+w11f_remote_unavailable_remote_unsupported	Update the paired host to view live frames from remote machines.
+w11f_remote_unavailable_permission_denied	This device does not have permission to view live frames.
+w11f_remote_live_access_off_desktop	This machine does not share its desktop with other devices.
+w11f_remote_live_access_off_browser	This machine does not share its browser tabs with other devices.
+w11f_remote_live_access_view_only_desktop	View only. This machine lets other devices watch its desktop but not control it.
+w11f_remote_live_access_view_only_browser	View only. This machine lets other devices watch its browser tabs but not control them.
+w11f_remote_live_access_revoked	Live access on this machine changed. Open the live view again.
+w11f_remote_unavailable_disconnected	Browser viewer stopped. Reconnect to try again.
+w11f_remote_unavailable_load_failed	Browser viewer could not load. Reconnect to try again.
+w11f_remote_browser_control_stopped	Browser control stopped. The conversation keeps going. Resume on desktop.
+w11f_remote_stop_disclosure_local	Stop pauses all agent control of browsers, screens and devices on this machine right away. The conversation keeps going. Resume on desktop.
+w11f_remote_stop_disclosure_machine	Stop pauses all agent control of browsers, screens and devices on {machine} right away. The conversation keeps going. Resume on desktop.
+w11f_remote_another_viewer_in_control	Another viewer is in control.
+w11f_remote_no_permission_take_control	This device does not have permission to take control.
+w11f_remote_live_control_not_enabled	Live control is not enabled on this host.
+w11f_remote_could_not_open_address	Could not open this address
+w11f_remote_could_not_stop_browser_control	Could not stop browser control.
+w11f_remote_stopped_control_may_be_held	Stopped, but control may still be held.
