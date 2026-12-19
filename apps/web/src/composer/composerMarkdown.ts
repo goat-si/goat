@@ -20,6 +20,7 @@ import {
 } from "./composerChipNodes.tsx";
 import { unescapeReadableLinkLabel } from "./composerChipLinks.ts";
 import { matchTabRecordForMarkdownLink } from "./composerContextRecords.ts";
+import { scanInlineChips } from "./composerMarkdownLinear.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 export type ComposerSendShortcut = ClientSettings["sendShortcut"];
@@ -263,14 +264,11 @@ const INLINE_CODE_PATTERN = /(`[^`\n]+`)/g;
 const INLINE_EMPHASIS_PATTERN =
   /(\*\*[^*\n]+?\*\*|~~[^~\n]+?~~|\*(?!\s)[^*\n]+?(?<!\s)\*)/g;
 
-// Inline chip token patterns (never emit or parse `goat-context://` URIs):
+// Inline chip tokens (never emit or parse `goat-context://` URIs):
 // 1. Markdown links (guarded against `![...]` images): [Thread: <title>](thread:<id>), [basename](relative/path)
 //    Note: ordinary HTTP(S) links `[label](https?://...)` stay editable plain text on Markdown re-hydration.
 // 2. Model mentions: model:<instanceId>/<modelSlug>
 // 3. Skill mentions: $goat:<folder> or message-invocable built-ins ($goat-discipline, $goat-docs) ONLY
-const INLINE_CHIP_PATTERN =
-  /(?<!!)\[((?:\\.|[^\]\n])+?)\]\(([^\s)\n]+)\)|(?:^|[\s(["'])(model:([A-Za-z0-9._-]+)\/([A-Za-z0-9._:@-]+))(?=$|[\s.,;:!?)}\]"'])|(?:^|[\s(["'])(\$([A-Za-z0-9][A-Za-z0-9._:-]*))(?=$|[\s.,;:!?)}\]"'])/g;
-
 function parseEmphasisToJson(text: string, richText: boolean): JSONContent[] {
   if (text.length === 0) return [];
   if (!richText) {
@@ -437,17 +435,15 @@ function parseNonCodeSegment(
   }
   const nodes: JSONContent[] = [];
   let cursor = 0;
-  INLINE_CHIP_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = INLINE_CHIP_PATTERN.exec(text)) !== null) {
-    const full = match[0];
-    const linkLabel = match[1];
-    const linkHref = match[2];
-    const modelSource = match[3];
-    const modelInstanceId = match[4];
-    const modelSlug = match[5];
-    const skillSource = match[6];
-    const skillName = match[7];
+  for (const match of scanInlineChips(text)) {
+    const full = match.full;
+    const linkLabel = match.captures[0];
+    const linkHref = match.captures[1];
+    const modelSource = match.captures[2];
+    const modelInstanceId = match.captures[3];
+    const modelSlug = match.captures[4];
+    const skillSource = match.captures[5];
+    const skillName = match.captures[6];
 
     if (linkLabel !== undefined && linkHref !== undefined) {
       // Never convert Markdown image syntax `![alt](path)` into `!` + chip.
