@@ -28,7 +28,7 @@ pub use goat2_host_peer::hello::{HelloCheck, HelloError, PeerHello, read_hello, 
 
 /// Cards held per remote machine (the most recently active; the client learns of the rest through
 /// `remotesTruncated`).
-pub const REMOTE_CARDS_CAP: usize = 5_000;
+pub const REMOTE_CARDS_CAP: usize = 1_500;
 
 /// The remote card cache in a host's data dir (FLEET-WIRE-2 Plane ②).
 pub const REMOTE_CARDS_FILE: &str = "remote_cards.sqlite";
@@ -133,11 +133,12 @@ impl RemoteLinks {
                 node_id: saved.node_id.clone(),
                 name: saved.name.unwrap_or(saved.node_id),
             };
-            if let Err(error) = hub.hydrate_detached(
+            if let Err(error) = hub.hydrate_detached_with_omitted(
                 machine,
                 Epoch::new(saved.cursor.remote_epoch),
                 saved.cursor.remote_seq,
                 cards,
+                saved.cursor.omitted_count,
             ) {
                 tracing::warn!(%error, "could not hydrate remote card cache");
             }

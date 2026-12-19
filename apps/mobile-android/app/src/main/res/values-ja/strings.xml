@@ -1,0 +1,359 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_bots">ボット</string>
+    <string name="tab_threads">スレッド</string>
+    <string name="tab_inbox">受信トレイ</string>
+    <string name="tab_library">ライブラリ</string>
+    <string name="action_new_thread">新しいスレッド</string>
+    <string name="action_pair_machine">マシンをペアリング</string>
+    <string name="action_open_account">アカウントと接続</string>
+    <string name="action_back">戻る</string>
+
+    <!-- Common Actions -->
+    <string name="action_send">送信</string>
+    <string name="action_cancel">キャンセル</string>
+    <string name="action_save">保存</string>
+    <string name="action_delete">削除</string>
+    <string name="action_retry">再試行</string>
+    <string name="action_refresh">更新</string>
+    <string name="action_search">検索</string>
+    <string name="action_copy">コピー</string>
+    <string name="action_share">共有</string>
+    <string name="action_close">閉じる</string>
+    <string name="action_done">完了</string>
+    <string name="action_edit">編集</string>
+    <string name="action_add">追加</string>
+    <string name="action_remove">削除</string>
+    <string name="action_confirm">確認</string>
+    <string name="action_continue">続行</string>
+    <string name="action_connect">接続</string>
+    <string name="action_disconnect">切断</string>
+    <string name="action_dismiss">閉じる</string>
+    <string name="action_undo">元に戻す</string>
+    <string name="action_open">開く</string>
+    <string name="action_apply">適用</string>
+
+    <!-- Common States & Errors -->
+    <string name="common_loading">読み込み中</string>
+    <string name="common_offline">オフライン</string>
+    <string name="common_online">オンライン</string>
+    <string name="common_error">エラー</string>
+    <string name="common_copied">コピー済み</string>
+    <string name="common_saved">保存済み</string>
+    <string name="common_all">すべて</string>
+    <string name="common_none">なし</string>
+    <string name="common_unknown">不明</string>
+    <string name="common_today">今日</string>
+    <string name="common_yesterday">昨日</string>
+    <string name="common_just_now">たった今</string>
+    <string name="common_active">有効</string>
+    <string name="common_current">現在</string>
+    <string name="error_generic">エラーが発生しました。</string>
+    <string name="error_with_message">エラー: %1$s</string>
+    <string name="error_access_denied">アクセスが拒否されました</string>
+    <string name="error_expired">期限切れ</string>
+    <string name="error_failed">失敗</string>
+    <string name="error_computer_offline">コンピューターはオフラインです</string>
+    <string name="error_host_unreachable">コンピューターに到達できないかスリープ中です</string>
+    <string name="error_check_connection">ホスト接続を確認して再試行してください。</string>
+    <string name="error_request_timed_out">リクエストがタイムアウトしました。</string>
+    <string name="error_not_found">見つかりません</string>
+
+    <!-- Threads -->
+    <string name="threads_title">スレッド</string>
+    <string name="threads_search_placeholder">スレッドを検索</string>
+    <string name="threads_all_hosts">すべてのホスト</string>
+    <string name="threads_pinned">固定</string>
+    <string name="threads_archived">アーカイブ済み</string>
+    <string name="threads_archived_title">アーカイブ済みスレッド</string>
+    <string name="threads_archived_count">アーカイブ済み（%1$d）</string>
+    <string name="threads_unread">未読</string>
+    <string name="threads_empty">スレッドはまだありません</string>
+    <string name="threads_open">スレッドを開く</string>
+    <string name="threads_archive">アーカイブ</string>
+    <string name="threads_unarchive">アーカイブ解除</string>
+    <string name="threads_pin">固定</string>
+    <string name="threads_unpin">ピン留めを解除</string>
+    <string name="threads_load_more">さらに読み込む</string>
+    <string name="threads_latest">最新</string>
+    <string name="threads_on_host">%1$s のスレッド</string>
+    <string name="threads_streaming_response">応答をストリーミング中</string>
+
+    <!-- Bots -->
+    <string name="bots_title">ボット</string>
+    <string name="bots_all">すべてのボット</string>
+    <string name="bots_shared">共有</string>
+    <string name="bots_new">ボットを作成</string>
+    <string name="bots_add_custom">カスタムボットを追加</string>
+    <string name="bots_activity">ボットのアクティビティ</string>
+    <string name="bots_name_label">ボット：%1$s</string>
+    <string name="bots_bindings_count">ボットの割り当て (%1$d)</string>
+    <string name="bots_alerts_on_host">%1$sのボット通知</string>
+    <string name="bots_quick_prompt">クイックプロンプト</string>
+    <string name="bots_quick_starters">クイックスタート</string>
+    <string name="bots_status_idle">待機中</string>
+    <string name="bots_status_running">実行中</string>
+
+    <!-- Inbox -->
+    <string name="inbox_title">受信トレイ</string>
+    <string name="inbox_needs_you">対応が必要</string>
+    <string name="inbox_snoozed">スヌーズ中</string>
+    <string name="inbox_approve">承認</string>
+    <string name="inbox_deny">拒否</string>
+    <string name="inbox_answer">回答</string>
+    <string name="inbox_answer_to_continue">続行するには回答してください</string>
+    <string name="inbox_snooze">スヌーズ</string>
+    <string name="inbox_unsnooze">スヌーズ解除</string>
+    <string name="inbox_mark_read">既読にする</string>
+    <string name="inbox_mark_all_read">すべて既読にする</string>
+    <string name="inbox_approval_needed">承認が必要</string>
+    <string name="inbox_approval_needed_on_host">%1$s で承認が必要です。</string>
+    <string name="inbox_awaiting_approval">承認待ち</string>
+    <string name="inbox_write_answer_placeholder">回答を入力…</string>
+    <string name="inbox_inspect_live_run">ライブ実行を確認</string>
+    <string name="inbox_requires_biometric">Face ID が必要です</string>
+
+    <!-- Library -->
+    <string name="library_title">ライブラリ</string>
+    <string name="library_workspace_title">ワークスペースライブラリ</string>
+    <string name="library_connected_machines">接続中のマシン</string>
+    <string name="library_connected">接続済み</string>
+    <string name="library_clear_cache">キャッシュを消去</string>
+    <string name="library_clear_caches">キャッシュを消去</string>
+    <string name="library_clear_cached_data_size">%1$s のキャッシュデータを消去</string>
+    <string name="library_switch_manage">切り替え / 管理</string>
+    <string name="library_no_paired_machines">ペアリングされたマシンがまだありません。コンピューターをペアリングしてボットとスレッドを同期しましょう。</string>
+
+    <!-- Pairing -->
+    <string name="pairing_title">GOAT 2 ホストをペアリング</string>
+    <string name="pairing_add_host">ホストを追加</string>
+    <string name="pairing_scan_qr">QRコードをスキャン</string>
+    <string name="pairing_paste_link">ペアリングリンクを貼り付け</string>
+    <string name="pairing_code_label">ペアリングコード</string>
+    <string name="pairing_code_value">コード: %1$s</string>
+    <string name="pairing_expired">ペアリングリンクまたはコードの有効期限切れ</string>
+    <string name="pairing_checking_status">ペアリング状態を確認しています…</string>
+    <string name="pairing_cancel">ペアリングをキャンセル</string>
+    <string name="pairing_connect_via_link">リンクで接続</string>
+    <string name="pairing_connect_with_code">コードで接続</string>
+    <string name="pairing_remove_host">ホストを削除</string>
+    <string name="pairing_retry_migration">移行を再試行</string>
+
+    <!-- Composer -->
+    <string name="composer_placeholder">返信、@メンション、または /コマンド</string>
+    <string name="composer_stop">停止</string>
+    <string name="composer_attachments">添付ファイル</string>
+    <string name="composer_attach_file">ファイルを添付</string>
+    <string name="composer_settings_title">コンポーザー設定</string>
+    <string name="composer_offline_outbox">オフライン · 送信トレイ</string>
+    <string name="composer_cancel_queued">キュー内のメッセージをキャンセル</string>
+    <string name="composer_copy_code_block">コードブロックをコピー</string>
+    <string name="composer_queued_notice">メッセージは待機し、現在のターンが終わってから実行されます。</string>
+    <string name="composer_queue_failed">メッセージをキューに追加できませんでした。もう一度お試しください。</string>
+
+    <!-- Model Picker -->
+    <string name="model_picker_model">モデル</string>
+    <string name="model_picker_choose_model">モデルを選択</string>
+    <string name="model_picker_effort">推論レベル</string>
+    <string name="model_picker_reasoning_effort">推論レベル</string>
+    <string name="model_picker_execution_mode">実行モード</string>
+    <string name="model_picker_runtime_mode">実行モード</string>
+    <string name="model_picker_provider">プロバイダー</string>
+    <string name="model_picker_all_providers">すべてのプロバイダー</string>
+    <string name="model_picker_default">デフォルト</string>
+    <string name="model_picker_backup_models">バックアップモデル</string>
+    <string name="model_picker_effort_low">低</string>
+    <string name="model_picker_effort_medium">中</string>
+    <string name="model_picker_effort_high">高</string>
+
+    <!-- Usage -->
+    <string name="usage_title">使用状況</string>
+    <string name="usage_tokens">トークン</string>
+    <string name="usage_cached_input">キャッシュ入力</string>
+    <string name="usage_cache_read">キャッシュ読取</string>
+    <string name="usage_cache_write">キャッシュ書込</string>
+    <string name="usage_cache_savings">キャッシュ節約額</string>
+    <string name="usage_cost">コスト</string>
+    <string name="usage_session">セッション</string>
+    <string name="usage_across_sessions">%1$d セッション</string>
+    <string name="usage_cached_copy_time">キャッシュ済みのコピー · %1$s</string>
+    <string name="usage_resets_time">%1$sにリセット</string>
+    <string name="usage_context_window">コンテキストウィンドウ</string>
+
+    <!-- Diff Viewer -->
+    <string name="diff_title">差分ビューアー</string>
+    <string name="diff_copy_hunk">ハンクをコピー</string>
+    <string name="diff_refresh">差分を更新</string>
+    <string name="diff_no_changes">変更なし</string>
+    <string name="diff_binary_badge">バイナリ</string>
+    <string name="diff_unified">統合</string>
+    <string name="diff_split">分割</string>
+    <string name="diff_files_changed_count">変更されたファイル: %1$d</string>
+
+    <!-- Files Browser -->
+    <string name="files_title">ファイル</string>
+    <string name="files_refresh">ファイルを更新</string>
+    <string name="files_search_placeholder">ファイルを検索</string>
+    <string name="files_copy_path">パスをコピー</string>
+    <string name="files_too_large_preview">保持されたオリジナルは大きすぎてプレビューできません。</string>
+    <string name="files_close_preview">ファイルプレビューを閉じる</string>
+    <string name="files_empty_directory">空のディレクトリ</string>
+
+    <!-- Terminal -->
+    <string name="terminal_title">ターミナル</string>
+    <string name="terminal_command">コマンド</string>
+    <string name="terminal_new_session">新しいターミナルセッション</string>
+    <string name="terminal_clear_scrollback">スクロールバックを消去</string>
+    <string name="terminal_scrollback_cleared">スクロールバックを消去しました。下にコマンドを入力してください。</string>
+    <string name="terminal_kill_session">セッションを終了</string>
+    <string name="terminal_run_command_placeholder">シェルコマンドを実行…</string>
+    <string name="terminal_run">実行</string>
+
+    <!-- Pull Requests -->
+    <string name="pr_title">プルリクエスト</string>
+    <string name="pr_status_open">開く</string>
+    <string name="pr_status_merged">マージ済み</string>
+    <string name="pr_status_closed">クローズ済み</string>
+    <string name="pr_status_draft">ドラフト</string>
+    <string name="pr_checks_passed">チェック成功</string>
+    <string name="pr_checks_failed">チェック失敗</string>
+    <string name="pr_merge">マージ</string>
+    <string name="pr_actions">操作</string>
+    <string name="pr_approve_and_send">承認して送信</string>
+    <string name="pr_refresh_before_merge">マージする前にスタックを更新してください。</string>
+    <string name="pr_request_changes">変更をリクエスト</string>
+    <string name="pr_no_checks">チェック実行はまだ報告されていません。</string>
+    <string name="pr_no_comments">レビューコメントはまだありません。</string>
+
+    <!-- Git Write -->
+    <string name="gitwrite_title">Git 書き込み</string>
+    <string name="gitwrite_branch">ブランチ</string>
+    <string name="gitwrite_worktree">ワークツリー</string>
+    <string name="gitwrite_create_worktree">ワークツリーを作成</string>
+    <string name="gitwrite_commit">コミット</string>
+    <string name="gitwrite_commit_message">コミットメッセージ</string>
+    <string name="gitwrite_discard_changes">変更を破棄</string>
+    <string name="gitwrite_branches_worktrees">ブランチとワークツリー</string>
+    <string name="gitwrite_switch_branch">ブランチを切り替え</string>
+    <string name="gitwrite_create_branch">ブランチを作成</string>
+    <string name="gitwrite_amend_commit">直前のコミットを修正</string>
+    <string name="gitwrite_staged_changes">ステージ済みの変更</string>
+    <string name="gitwrite_working_tree">作業ツリー</string>
+    <string name="gitwrite_applying_change">Git の変更を適用中…</string>
+
+    <!-- Notes -->
+    <string name="notes_title">ノート</string>
+    <string name="notes_preview">プレビュー</string>
+    <string name="notes_delete">メモを削除</string>
+    <string name="notes_empty">まだノートがありません</string>
+    <string name="notes_new">新しいノート</string>
+    <string name="notes_title_placeholder">ノートのタイトル</string>
+    <string name="notes_body_placeholder">Markdown 本文</string>
+    <string name="notes_add_tag">タグを追加</string>
+    <string name="notes_revision_conflict">リビジョンの競合が検出されました</string>
+    <string name="notes_nothing_to_preview">プレビューする内容がまだありません。</string>
+
+    <!-- Memory -->
+    <string name="memory_title">メモリ</string>
+    <string name="memory_plural">メモリ一覧</string>
+    <string name="memory_refresh">メモリを更新</string>
+    <string name="memory_read_only">読み取り専用</string>
+    <string name="memory_edit">メモリを編集</string>
+    <string name="memory_field_title">タイトル</string>
+    <string name="memory_search_placeholder">メモリを検索</string>
+    <string name="memory_incomplete_search">メモリ検索が不完全です</string>
+    <string name="memory_retry_scan">スキャンを再試行</string>
+    <string name="memory_tags_label">タグ</string>
+
+    <!-- Media Studio -->
+    <string name="media_studio_title">メディアスタジオ</string>
+    <string name="media_studio_prompt">プロンプト</string>
+    <string name="media_studio_generate">生成</string>
+    <string name="media_studio_kind_image">画像</string>
+    <string name="media_studio_kind_video">動画</string>
+    <string name="media_studio_kind_audio">音声</string>
+    <string name="media_studio_aspect_ratio">アスペクト比</string>
+    <string name="media_studio_generating">生成中…</string>
+    <string name="media_studio_gallery">ギャラリー</string>
+    <string name="media_studio_active_jobs">実行中のジョブ</string>
+    <string name="media_studio_asset_preview">アセットプレビュー</string>
+    <string name="media_studio_delete_asset">アセットを削除</string>
+
+    <!-- Live View -->
+    <string name="live_view_title">ライブビュー</string>
+    <string name="live_view_badge_live">ライブ</string>
+    <string name="live_view_take_control">操作を開始</string>
+    <string name="live_view_emergency_stop">緊急停止</string>
+    <string name="live_view_forward">進む</string>
+    <string name="live_view_access_on_machine">%1$sのライブアクセス</string>
+    <string name="live_view_controlling_target">%1$s を操作中</string>
+    <string name="live_view_not_enabled">このホストではライブ制御が有効になっていません。</string>
+    <string name="live_view_release">制御を終了</string>
+    <string name="live_view_redacted_input">マスク入力</string>
+
+    <!-- Settings -->
+    <string name="settings_title">設定</string>
+    <string name="settings_appearance">外観</string>
+    <string name="settings_theme_light">ライト</string>
+    <string name="settings_theme_dark">ダーク</string>
+    <string name="settings_theme_system">システム</string>
+    <string name="settings_language">言語</string>
+    <string name="settings_privacy">プライバシー</string>
+    <string name="settings_account">アカウント</string>
+    <string name="settings_sign_out">ログアウト</string>
+    <string name="settings_sign_in">サインイン</string>
+    <string name="settings_interface">インターフェイス</string>
+    <string name="settings_options">オプション</string>
+    <string name="settings_decisions">決定</string>
+    <string name="settings_lock_screen_privacy">ロック画面のプライバシー</string>
+    <string name="settings_protected_apps">保護されたアプリ</string>
+    <string name="settings_privacy_and_security">プライバシーとセキュリティ</string>
+
+    <!-- Machines -->
+    <string name="machines_title">マシン</string>
+    <string name="machines_all">すべてのマシン</string>
+    <string name="machines_choose">マシンを選択</string>
+    <string name="machines_home">ホーム</string>
+    <string name="machines_reconnect">再接続</string>
+    <string name="machines_forget">忘れる</string>
+    <string name="machines_connecting">接続中…</string>
+    <string name="machines_connections_title">マシンと接続</string>
+    <string name="machines_set_home">ホームに設定</string>
+    <string name="machines_re_add">再追加</string>
+    <string name="machines_recently_forgotten">最近削除したマシン</string>
+
+    <!-- Fleet Control -->
+    <string name="fleet_title">フリート</string>
+    <string name="fleet_control_title">ボットとフリート管理</string>
+    <string name="fleet_run_now">今すぐ実行</string>
+    <string name="fleet_pause">一時停止</string>
+    <string name="fleet_resume">再開</string>
+    <string name="fleet_schedule">スケジュール</string>
+    <string name="fleet_scheduled_tasks">スケジュールタスク</string>
+    <string name="fleet_load_tasks_failed">スケジュール済みタスクを読み込めませんでした。</string>
+    <string name="fleet_last_run">前回の実行</string>
+    <string name="fleet_active_bots">アクティブなボット</string>
+    <string name="fleet_scheduled_runs">予定された実行</string>
+
+    <!-- Notifications -->
+    <string name="notifications_title">通知</string>
+    <string name="notifications_allow">通知を許可</string>
+    <string name="notifications_enable">通知を有効にする</string>
+    <string name="notifications_system_settings_hint">システム設定で GOAT の通知を許可してください。</string>
+    <string name="notifications_quiet_hours">サイレント時間</string>
+    <string name="notifications_bypass_quiet_hours">確認依頼はサイレント時間をバイパス</string>
+    <string name="notifications_delivery_quiet_hours">配信とサイレント時間</string>
+    <string name="notifications_empty">通知はありません</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics_title">診断</string>
+    <string name="diagnostics_copy">診断情報をコピー</string>
+    <string name="diagnostics_crash_log_unavailable">クラッシュログを利用できません</string>
+    <string name="diagnostics_version">バージョン</string>
+    <string name="diagnostics_delete_versions_confirm">%1$sとその%2$d個のバージョンを削除しますか？</string>
+    <string name="diagnostics_runtime_health">ランタイムと接続の正常性</string>
+    <string name="diagnostics_volatile_cache">一時キャッシュとストレージ</string>
+    <string name="diagnostics_clear_volatile_cache">一時キャッシュを消去</string>
+    <string name="diagnostics_export_bundle">バンドルを書き出す</string>
+    <string name="diagnostics_no_recent_logs">最近の診断ログはありません。</string>
+</resources>

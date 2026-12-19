@@ -50,6 +50,13 @@ pub(crate) struct Follows {
 }
 
 impl Follows {
+    /// Releases the spare capacity of every bot's followed list.
+    pub(crate) fn shrink_to_fit(&mut self) {
+        for rows in self.by_bot.values_mut() {
+            rows.shrink_to_fit();
+        }
+    }
+
     /// Sets one bot's whole followed list, every row in the host's order (one thread may be followed for two tasks). A
     /// list equal to the held one tells nothing; otherwise the bot is told, and every thread whose rows of this bot
     /// changed (followed, unfollowed, or a row's task, status, pull request or done-when changed).

@@ -88,14 +88,14 @@ impl SidecarHttpClient {
         let payload = serde_json::to_vec(message)
             .map_err(|err| SidecarError::Serialization(self.redact(&err.to_string())))?;
         if payload.len() > self.config.max_http_body_bytes {
-            return Err(SidecarError::BodyTooLarge {
+            return Err(SidecarError::RequestTooLarge {
                 limit: self.config.max_http_body_bytes,
             });
         }
 
         let path = self.config.endpoint.join_path(&self.config.outbound_path);
         let resp = self
-            .unary_request(
+            .unary_request_with(
                 "POST",
                 &path,
                 &[
@@ -104,6 +104,7 @@ impl SidecarHttpClient {
                 ],
                 Some(&payload),
                 self.config.request_timeout,
+                true,
             )
             .await?;
 
@@ -114,12 +115,12 @@ impl SidecarHttpClient {
             });
         }
 
+        // A 2xx is an acceptance whatever its body says: an acknowledgement that is not JSON
+        // only carries no metadata (an error here would make the caller send the reply again).
         let body = if resp.body.iter().all(|b| b.is_ascii_whitespace()) {
             None
         } else {
-            let parsed = serde_json::from_slice::<serde_json::Value>(&resp.body)
-                .map_err(|err| SidecarError::Serialization(self.redact(&err.to_string())))?;
-            Some(parsed)
+            serde_json::from_slice::<serde_json::Value>(&resp.body).ok()
         };
 
         Ok(SidecarOutboundAck {
@@ -235,6 +236,21 @@ impl SidecarHttpClient {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<RawHttpResponse, SidecarError> {
+        self.unary_request_with(method, path, extra_headers, body, timeout, false)
+            .await
+    }
+
+    /// `oversized_body_ok`: a response body over the limit is dropped (the status is kept), for
+    /// a caller that already acted on the status (an accepted outbound message).
+    async fn unary_request_with(
+        &self,
+        method: &str,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        timeout: Duration,
+        oversized_body_ok: bool,
+    ) -> Result<RawHttpResponse, SidecarError> {
         let mut reader = self.connect_loopback().await?;
         tokio::time::timeout(timeout, async {
             self.write_request(reader.get_mut(), method, path, extra_headers, body)
@@ -242,12 +258,16 @@ impl SidecarHttpClient {
             let head = read_response_head(&mut reader, self.config.max_http_header_bytes).await?;
             check_status_security(head.status)?;
             let mut body_stream = HttpBodyStream::new(reader, head.framing);
-            let bytes = body_stream
+            let bytes = match body_stream
                 .read_all_bounded(
                     self.config.max_http_body_bytes,
                     self.config.max_http_header_bytes,
                 )
-                .await?;
+                .await
+            {
+                Err(SidecarError::BodyTooLarge { .. }) if oversized_body_ok => Vec::new(),
+                other => other?,
+            };
             Ok(RawHttpResponse {
                 status: head.status,
                 body: bytes,

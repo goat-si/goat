@@ -457,3 +457,7 @@ fn push_is_on_unless_opted_out() {
 mod project_pages {
     include!("project_pages_tests.rs");
 }
+
+mod fleet_scale_100 {
+    include!("fleet_scale_100_tests.rs");
+}

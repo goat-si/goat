@@ -33,7 +33,8 @@ fn elements_clear_if_present(detail: &Value, required: bool) -> bool {
 }
 
 /// Privacy flags of a capture answer (`layers`: the top level and its `detail`, when present).
-/// The privacy curtain is GOAT's own pause (`control_disabled`); a secure screen or secure
+/// A privacy curtain withholds the picture (`privacy_curtain_active`, retryable; never
+/// `control_disabled`, which is the person's setting); a secure screen or secure
 /// field is the device saying it shows secrets (`device_locked`); a flag no layer clears is not
 /// known (`lock_state_unknown`). Every outcome but `Ok` withholds agent pixels.
 fn check_capture_flags(layers: &[&Value], elements_required: bool) -> Result<(), PhysicalIosError> {
@@ -50,7 +51,7 @@ fn check_capture_flags(layers: &[&Value], elements_required: bool) -> Result<(),
             .any(|v| v.as_bool() == Some(false))
     };
     if raised("privacyCurtainActive") {
-        return Err(PhysicalIosError::ControlDisabled);
+        return Err(PhysicalIosError::PrivacyCurtainActive);
     }
     let elements_ok = layers
         .iter()
@@ -86,7 +87,7 @@ impl NativeRustIosBackend {
     }
 
     pub(super) async fn capture_observe_png(&self, dev_id: &str) -> Option<Vec<u8>> {
-        let epoch = self.pixel_epoch(dev_id)?;
+        let epoch = self.pixel_epoch(dev_id).ok()?;
         let png = self.capture_observe_png_raw(dev_id).await?;
         self.pixels_still_allowed(dev_id, epoch).then_some(png)
     }
@@ -236,8 +237,8 @@ impl NativeRustIosBackend {
         };
         let dev_id = self.resolve_stream_device_id(&canonical).await?;
         let hevc = self.adapter().supports_hevc_stream(&dev_id).await;
-        if source == super::InputSource::Agent && self.pixel_epoch(&dev_id).is_none() {
-            return Err(PhysicalIosError::ControlDisabled);
+        if source == super::InputSource::Agent {
+            self.pixel_epoch(&dev_id)?;
         }
         if self.requires_video_upgrade(&dev_id) {
             return Err(PhysicalIosError::UnsupportedIosVersion);
@@ -326,6 +327,7 @@ impl NativeRustIosBackend {
                             PhysicalIosError::DeviceLocked
                         }
                         Some("lock_state_unknown") => PhysicalIosError::LockStateUnknown,
+                        Some("privacy_curtain_active") => PhysicalIosError::PrivacyCurtainActive,
                         _ => PhysicalIosError::UpstreamError("observation not confirmed".into()),
                     });
                 }
@@ -390,7 +392,7 @@ impl NativeRustIosBackend {
         dev_id: &str,
     ) -> Result<Vec<u8>, PhysicalIosError> {
         if self.adapter().privacy_curtain().is_active(dev_id) {
-            return Err(PhysicalIosError::ControlDisabled);
+            return Err(PhysicalIosError::PrivacyCurtainActive);
         }
         let (shot_res, daemon_lock) = tokio::join!(
             self.uds_call_optional(
@@ -464,9 +466,11 @@ impl NativeRustIosBackend {
             )
             .await?;
         if receipt.get("verdict").and_then(Value::as_str) != Some("confirmed") {
-            return Err(PhysicalIosError::UpstreamError(
-                "observation not confirmed".into(),
-            ));
+            // An older daemon without `screenshot`: a curtain refusal is still the curtain (#6351).
+            return Err(match receipt.get("errorCode").and_then(Value::as_str) {
+                Some("privacy_curtain_active") => PhysicalIosError::PrivacyCurtainActive,
+                _ => PhysicalIosError::UpstreamError("observation not confirmed".into()),
+            });
         }
         let mut detail = receipt.get("detail").cloned().unwrap_or(Value::Null);
         let b64 = detail

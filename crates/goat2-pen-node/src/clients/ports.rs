@@ -1,8 +1,10 @@
 //! The seams lane P2-H reads other lanes' state through, so this lane works in its own files: the goat2 registration
 //! of lane P2-E ([`Registrations`]), the account state of lane P2-G ([`AccountPort`]), the paths to a member for the
-//! room key exchange ([`PeerPaths`], lanes P2-C and P2-F) and the member sessions of lane P2-D a node revocation closes
-//! ([`MemberSessions`]). Each has a default that answers as Go answers with that state empty; the P2-2b integrator
-//! implements them over the lanes' own state.
+//! room key exchange ([`PeerPaths`], lanes P2-C and P2-F), the member sessions of lane P2-D a node revocation closes
+//! ([`MemberSessions`]) and the answer to a phone's direct-address ask ([`DirectAddrs`], lane P2-F). Each has a
+//! default that answers as Go answers with that state empty; the P2-2b integration implements them over the lanes' own
+//! state (`Services::client_registrations`, `account::AccountClients`, [`MemberSessions`] for P2-D's `Sessions`,
+//! [`super::addrs::DirectAnswer`], and `wiring`'s peer paths).
 //!
 //! Atomicity. Go checks a registration, reserves a phone slot and tracks the handshake under one lock
 //! (`serviceBook.mu`). Here the registration lives behind [`Registrations`] and the slots and handshakes in this lane,
@@ -235,6 +237,9 @@ pub trait AccountPort: Send + Sync {
     }
     /// Takes the account lock (`acctSave`).
     fn lock(&self) -> Box<dyn AccountLock + '_>;
+    /// `notifyPushRevokeForDevicesAsync` (`account.go:2505-2523`): the program's list dropped these client ids; the
+    /// account prunes them from its push devices and tells the push gateway. Nothing without an account lane.
+    fn notify_push_revoke(&self, _device_ids: &[String]) {}
 }
 
 /// No account lane: Go's answers for a node that never signed in, with a lock of its own.
@@ -277,4 +282,18 @@ impl MemberSessions for NoMemberSessions {
     fn kick(&self, _node_id: &str) -> usize {
         0
     }
+}
+
+/// Lane P2-D's live member sessions (`kickLiveSessionsByNodeID`, `revocation.go:602-629`).
+impl MemberSessions for crate::sessions::Sessions {
+    fn kick(&self, node_id: &str) -> usize {
+        self.kick_members(node_id)
+    }
+}
+
+/// What a phone's direct-address ask is answered with (`serveAddrs`): one record, `directaddrs.EncodeWithRelays` of
+/// this node's direct candidates and the relays a phone may dial. Without it the ask is not served (P2-D answers 4401,
+/// as a node older than 1.5).
+pub trait DirectAddrs: Send + Sync {
+    fn answer<'a>(&'a self, core: &'a Core) -> BoxFuture<'a, Result<Vec<u8>, String>>;
 }

@@ -302,22 +302,21 @@ impl Account {
     pub(crate) fn pending_of(&self, card: &Card, c: &Claim, at: i64) -> Result<Pending, String> {
         let noise = decode_key(&card.c.noise_pub)?;
         let fp = fingerprint(&noise);
-        Ok(Pending {
-            id: fp.get(..9).unwrap_or(&fp).to_owned(),
-            fingerprint: fp,
-            name: card.c.name.clone(),
-            node_id: card.c.node_id.clone(),
-            sign_pub: card.c.sign_pub.clone(),
-            email: c.email.clone(),
-            sub: c.sub.clone(),
-            account_id: c.account_id.clone(),
-            kid: c.kid.clone(),
-            issuer: c.issuer.clone(),
-            assertion: c.hash.clone(),
-            at,
-            card: Some(card.clone()),
-            ..Pending::default()
-        })
+        let mut p = Pending::default();
+        p.id = fp.get(..9).unwrap_or(&fp).to_owned();
+        p.fingerprint = fp;
+        p.name = card.c.name.clone();
+        p.node_id = card.c.node_id.clone();
+        p.sign_pub = card.c.sign_pub.clone();
+        p.email = c.email.clone();
+        p.sub = c.sub.clone();
+        p.account_id = c.account_id.clone();
+        p.kid = c.kid.clone();
+        p.issuer = c.issuer.clone();
+        p.assertion = c.hash.clone();
+        p.at = at;
+        p.card = Some(card.clone());
+        Ok(p)
     }
 
     /// `queueRequest`: keeps an account join while the mesh is locked; its id.
@@ -327,7 +326,7 @@ impl Account {
         self.admission.pending.add(p.clone(), now)?;
         self.log_queued(&p);
         self.refresh_ls_extras();
-        Ok(p.id)
+        Ok(p.id.clone())
     }
 
     pub(crate) fn log_queued(&self, p: &Pending) {

@@ -235,6 +235,7 @@ mod tests {
                 dedupe: None,
                 filters: None,
                 allow_checks_without_pull_request: None,
+                capture_mode: None,
             }
         }
 
@@ -417,6 +418,7 @@ mod tests {
         for full in [
             serde_json::json!({"type": "webhook", "deliveryMode": "post", "signature": null}),
             serde_json::json!({"type": "webhook", "deliveryMode": "post", "filters": []}),
+            serde_json::json!({"type": "webhook", "deliveryMode": "post", "captureMode": true}),
             serde_json::json!({"type": "webhook"}),
         ] {
             assert!(!trigger(full.clone()).is_routing_only(), "{full}");
@@ -444,6 +446,7 @@ mod tests {
                     dedupe: None,
                     filters: None,
                     allow_checks_without_pull_request: None,
+                    capture_mode: None,
                 },
                 webhook_routing: Some(StoredWebhookRouting {
                     semantic_filter: Some(StoredSemanticFilter {

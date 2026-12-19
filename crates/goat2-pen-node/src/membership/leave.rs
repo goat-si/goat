@@ -4,7 +4,9 @@
 //!
 //! Owner: lane P2-B (membership). Ports `pen/internal/daemon/ops.go:67-187` (`leave`, `FinishLeave`,
 //! `FinishLeaveOrEmpty`, `removeNodeFiles`, `ErrNotLeaving`). The account steps of Go's leave (the login service's
-//! `Forget` and the push-revoke of the account's devices) do nothing here: D7a refuses every home with account state.
+//! `Forget` and the push revocation of this node's devices, `ops.go:118-137`) are the account lane's
+//! ([`super::AccountHooks::leaving`]), run after the uplinks stop and before the left marker is written; without the
+//! account lane there are none.
 
 use std::sync::Arc;
 
@@ -96,6 +98,10 @@ impl Membership {
             }
         }
         self.core.stop_uplinks(halt::LEFT);
+        // ops.go:118-137: the registry stops offering this node and its devices are revoked, before the keys go.
+        if let Some(h) = self.account_hooks() {
+            h.leaving().await;
+        }
         // The keys go under the mesh writer, which the D7a fail-closed transition also takes: a node that failed
         // closed during the push (a refused batch may carry revocations) keeps its keys and reports why.
         let _writer = self.core.mesh.lock().unwrap_or_else(|e| e.into_inner());

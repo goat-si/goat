@@ -1,0 +1,10 @@
+#include "Base.xcconfig"
+
+// Side-by-side preview identity (M2-M4): installs alongside RN si.goat.goat2.mobile
+// without colliding on URL schemes, Keychain access groups, or App Groups.
+PRODUCT_BUNDLE_IDENTIFIER = si.goat.goat2.native
+GOAT_DISPLAY_NAME = GOAT 2 Native
+GOAT_URL_SCHEME = goat2-native
+GOAT_PEN_CHANNEL = release
+GOAT_KEYCHAIN_ACCESS_GROUP = $(AppIdentifierPrefix)si.goat.goat2.native
+GOAT_APP_GROUP_ID = group.si.goat.goat2.native

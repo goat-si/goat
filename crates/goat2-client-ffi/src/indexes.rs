@@ -7,9 +7,14 @@
 //! change in the core fails this build.
 
 use crate::error::ClientCoreError;
+use crate::shell_store_ffi::{
+    FfiCacheShellCardKey, FfiCardQueryCursor, FfiCardQueryFilter, FfiShellCardRecord,
+    FfiShellCardsPage, FfiShellSummary,
+};
 use goat2_client_core::{
-    CardIndexes as CoreCardIndexes, ChildCard, FollowedThread, FollowedThreadKey, HeldCard,
-    IndexNotifications, IndexSizes, LaunchedBy, NodeCardCount,
+    CardIndexes as CoreCardIndexes, CardQueryCursor, CardQueryFilter, ChildCard, ChildCardsPage,
+    ChildCardsSummary, FollowedThread, FollowedThreadKey, HeldCard, IndexNotifications, IndexSizes,
+    LaunchedBy, NodeCardCount, ShellCardKey,
 };
 use std::sync::{Arc, Mutex};
 
@@ -46,6 +51,23 @@ pub struct ChildCard {
 pub struct HeldCard {
     pub rev: u64,
     pub card: ChildCard,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChildCardsSummary {
+    pub total: u64,
+    pub running: u64,
+    pub waiting: u64,
+    pub failed: u64,
+    pub done: u64,
+    pub latest_activity_at: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChildCardsPage {
+    pub cards: Vec<HeldCard>,
+    pub next_cursor: Option<u64>,
+    pub total: u64,
 }
 
 #[uniffi::remote(Record)]
@@ -167,6 +189,75 @@ impl CardIndexes {
     /// The children listed under `parent_thread_id` (any encoding of a remote id), in card-map order.
     pub fn child_cards(&self, parent_thread_id: String) -> Result<Vec<HeldCard>, ClientCoreError> {
         self.with(|indexes| indexes.child_cards(&parent_thread_id))
+    }
+
+    /// How many children `parent_thread_id` lists, by work status, and their newest activity. Copies no card: use it
+    /// for a collapsed group header instead of `child_cards`.
+    pub fn child_cards_summary(
+        &self,
+        parent_thread_id: String,
+    ) -> Result<ChildCardsSummary, ClientCoreError> {
+        self.with(|indexes| indexes.child_cards_summary(&parent_thread_id))
+    }
+
+    /// Up to `limit` (1..=256) children of `parent_thread_id` after `after` (`None`: from the start), in `child_cards`
+    /// order. Pass the page's `next_cursor` back as `after` until it is `None`. Only the page crosses the FFI.
+    pub fn child_cards_page(
+        &self,
+        parent_thread_id: String,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<ChildCardsPage, ClientCoreError> {
+        self.with(|indexes| indexes.child_cards_page(&parent_thread_id, after, limit))
+    }
+
+    /// Memory pressure: releases the indexes' spare capacity. Nothing held or pending changes.
+    pub fn trim_memory(&self) -> Result<(), ClientCoreError> {
+        self.with(CoreCardIndexes::shrink_to_fit)
+    }
+
+    /// Delta-upserts shell cards into the secondary indexed view; identical cards are skipped.
+    /// Returns how many cards were inserted or modified.
+    pub fn upsert_shell_cards(
+        &self,
+        cards: Vec<FfiShellCardRecord>,
+    ) -> Result<u64, ClientCoreError> {
+        let core_cards = cards.into_iter().map(Into::into).collect();
+        self.with(|indexes| indexes.upsert_shell_cards(core_cards))
+    }
+
+    /// Removes shell cards by `(machine_id, thread_id)`. Returns how many cards were removed.
+    pub fn remove_shell_cards(
+        &self,
+        keys: Vec<FfiCacheShellCardKey>,
+    ) -> Result<u64, ClientCoreError> {
+        let core_keys: Vec<ShellCardKey> = keys.into_iter().map(Into::into).collect();
+        self.with(|indexes| indexes.remove_shell_cards(&core_keys))
+    }
+
+    /// Removes every shell card from the secondary indexed view.
+    pub fn clear_shell_cards(&self) -> Result<(), ClientCoreError> {
+        self.with(CoreCardIndexes::clear_shell_cards)
+    }
+
+    /// Cursor-paged indexed query over held shell cards, sorted deterministically by
+    /// `updated_at_ms DESC, thread_id ASC, machine_id ASC`.
+    pub fn query_cards(
+        &self,
+        filter: FfiCardQueryFilter,
+        cursor: Option<FfiCardQueryCursor>,
+        limit: u32,
+    ) -> Result<FfiShellCardsPage, ClientCoreError> {
+        let core_filter = CardQueryFilter::from(&filter);
+        let core_cursor = cursor.as_ref().map(CardQueryCursor::from);
+        self.with(|indexes| {
+            FfiShellCardsPage::from(indexes.query_cards(&core_filter, core_cursor.as_ref(), limit))
+        })
+    }
+
+    /// Global and per-machine shell card counts in O(machines).
+    pub fn shell_summary(&self) -> Result<FfiShellSummary, ClientCoreError> {
+        self.with(|indexes| FfiShellSummary::from(indexes.shell_summary()))
     }
 
     /// The card `thread_id` on machine `node_id`.

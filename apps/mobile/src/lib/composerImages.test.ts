@@ -75,6 +75,21 @@ vi.mock("expo-file-system", () => ({
         : null;
     }
 
+    open() {
+      const entry = files.get(this.uri);
+      if (!entry || entry.deleted) throw new Error("missing file");
+      const data = Buffer.from(entry.base64, "base64");
+      let offset = 0;
+      return {
+        readBytes: async (length: number) => {
+          const slice = data.subarray(offset, offset + length);
+          offset += slice.byteLength;
+          return new Uint8Array(slice);
+        },
+        close: () => undefined,
+      };
+    }
+
     async copy(destination: { readonly uri: string }): Promise<void> {
       const entry = files.get(this.uri);
       if (!entry) throw new Error("missing file");
@@ -100,7 +115,11 @@ vi.mock("expo-file-system", () => ({
       files.set(this.uri, { base64: "", deleted: false });
     }
 
-    write(text: string): void {
+    write(text: string, options?: { encoding?: string }): void {
+      if (options?.encoding === "base64") {
+        files.set(this.uri, { base64: text, deleted: false });
+        return;
+      }
       files.set(this.uri, { base64: "", deleted: false, text });
     }
 
@@ -208,10 +227,14 @@ describe("oversized pasted images", () => {
     expect(result.images).toEqual([
       expect.objectContaining({
         mimeType: "image/png",
-        dataUrl: "data:image/png;base64,cmVuZGVyZWQ=",
-        previewUri: "data:image/png;base64,cmVuZGVyZWQ=",
+        fileUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.png",
+        previewUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.png",
       }),
     ]);
+    expect(result.images[0]?.dataUrl).toBeUndefined();
+    expect(files.get("file:///documents/t3-composer-attachments/attachment-id-pasted-image.png")?.base64).toBe(
+      "cmVuZGVyZWQ=",
+    );
   });
 });
 
@@ -243,10 +266,12 @@ describe("native pasted image cleanup", () => {
       expect.objectContaining({
         name: "pasted-image.jpeg",
         mimeType: "image/jpeg",
-        dataUrl: "data:image/jpeg;base64,aGVsbG8=",
-        previewUri: "data:image/jpeg;base64,aGVsbG8=",
+        fileUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.jpeg",
+        previewUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.jpeg",
       }),
     ]);
+    expect(attachments[0]?.dataUrl).toBeUndefined();
+    expect(files.get(attachments[0]!.fileUri!)?.base64).toBe("aGVsbG8=");
     expect(files.get(uri)?.deleted).toBe(false);
   });
 
@@ -264,10 +289,12 @@ describe("native pasted image cleanup", () => {
       expect.objectContaining({
         name: "pasted-image.jpeg",
         mimeType: "image/jpeg",
-        dataUrl: "data:image/jpeg;base64,cmVuZGVyZWQ=",
-        previewUri: "data:image/jpeg;base64,cmVuZGVyZWQ=",
+        fileUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.jpeg",
+        previewUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.jpeg",
       }),
     ]);
+    expect(attachments[0]?.dataUrl).toBeUndefined();
+    expect(files.get(attachments[0]!.fileUri!)?.base64).toBe("cmVuZGVyZWQ=");
     expect(files.get("file:///cache/rendered.jpeg")?.deleted).toBe(true);
     expect(files.get(uri)?.deleted).toBe(false);
   });
@@ -301,12 +328,17 @@ describe("native pasted image cleanup", () => {
     const {
       attachments: [attachment],
     } = await convertPastedImagesToAttachments({ uris: [uri], existingCount: 0 });
-    expect(attachment?.previewUri).toBe("data:image/png;base64,cmVuZGVyZWQ=");
+    expect(attachment?.dataUrl).toBeUndefined();
+    expect(attachment?.fileUri).toBe(
+      "file:///documents/t3-composer-attachments/attachment-id-pasted-image.png",
+    );
+    expect(attachment?.previewUri).toBe(attachment?.fileUri);
+    expect(files.get(attachment!.fileUri!)?.base64).toBe("cmVuZGVyZWQ=");
     expect(files.get("file:///cache/rendered.png")?.deleted).toBe(true);
     expect(files.get(uri)?.deleted).toBe(false);
   });
 
-  it("converts owned files to data-backed previews and deletes the source", async () => {
+  it("converts owned files to file-backed attachments and deletes the source", async () => {
     const uri =
       "file:///private/var/mobile/Containers/Data/Application/app/tmp/t3-composer-paste/id.png";
     files.set(uri, { base64: "aGVsbG8=", deleted: false });
@@ -318,10 +350,12 @@ describe("native pasted image cleanup", () => {
 
     expect(attachments).toEqual([
       expect.objectContaining({
-        dataUrl: "data:image/png;base64,aGVsbG8=",
-        previewUri: "data:image/png;base64,aGVsbG8=",
+        fileUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.png",
+        previewUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.png",
       }),
     ]);
+    expect(attachments[0]?.dataUrl).toBeUndefined();
+    expect(files.get(attachments[0]!.fileUri!)?.base64).toBe("aGVsbG8=");
     expect(files.get(uri)?.deleted).toBe(true);
   });
 
@@ -342,8 +376,11 @@ describe("native pasted image cleanup", () => {
     expect(attachments[0]).toMatchObject({
       name: "pasted-image.gif",
       mimeType: "image/gif",
-      dataUrl: `data:image/gif;base64,${base64}`,
+      fileUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.gif",
+      previewUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.gif",
     });
+    expect(attachments[0]?.dataUrl).toBeUndefined();
+    expect(files.get(attachments[0]!.fileUri!)?.base64).toBe(base64);
     expect(files.get(nativeGif)?.deleted).toBe(true);
     expect(files.get(photoLibraryGif)?.deleted).toBe(false);
     expect(files.get(unrelatedFile)?.deleted).toBe(false);
@@ -395,8 +432,13 @@ describe("native pasted image cleanup", () => {
     const result = await convertPastedImagesToAttachments({ uris: [gone, kept], existingCount: 0 });
 
     expect(result.attachments).toEqual([
-      expect.objectContaining({ dataUrl: "data:image/png;base64,aGVsbG8=" }),
+      expect.objectContaining({
+        fileUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.png",
+        previewUri: "file:///documents/t3-composer-attachments/attachment-id-pasted-image.png",
+      }),
     ]);
+    expect(result.attachments[0]?.dataUrl).toBeUndefined();
+    expect(files.get(result.attachments[0]!.fileUri!)?.base64).toBe("aGVsbG8=");
     expect(result.error).toBe("Could not read a pasted image.");
   });
 

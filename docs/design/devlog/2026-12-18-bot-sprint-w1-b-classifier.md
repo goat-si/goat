@@ -59,7 +59,7 @@ A webhook-triggered scheduled task can:
   given field replaces the stored one, `null` clears it, omitted fields are kept. Routing arrives inside `schedule`,
   so the existing privilege ceiling of `schedule.update` applies. These fields take effect on MCP once the
   `Unshipped::WebhookSchedule` switch is lifted by its owning lane; the runtime, storage and `schedule.test_filter`
-  work now.
+  work now. #6383 has since lifted the switch (see the merge section below).
 - The classifier fails closed (no model, model not provably tool-free, timeout, call failure, malformed answer): the
   delivery is recorded as `filtered` with the reason. It passes only when the model says it matches with at least
   `minConfidence` (default 0.7), and it runs only after the JSON-path filters pass.
@@ -111,6 +111,32 @@ A webhook-triggered scheduled task can:
   Fixed in a follow-up commit on top of `83f6b0680a` with red-to-green tests (the two redaction tests fail with
   the fixes disabled and pass with them).
 
+## Merge with #6383 (inbound webhook routines, 2026-12-19)
+
+The PR branch took one merge of `origin/goat2` (`96ba69dc85`, which includes #6383) on top of `b803849d72`, with no
+rebase. Seven files conflicted. Each resolution keeps both sides:
+
+- `ScheduleTriggerInput` and the `schedule.create` / `schedule.update` input schemas carry `captureMode` next to
+  `semanticFilter` and `deliveryMode`. A trigger that sets `captureMode` is a full trigger write, so it is never
+  treated as a routing-only update.
+- `ScheduledTaskService` keeps the routine write guard and the gateway endpoint sync after commit (create, update),
+  and keeps the routing write, its `check_routing` validation and the locked routing patch inside the same store lock.
+  A webhook create returns the view read after the sync, as #6383 does.
+- The webhook intake settles a prior admission first, then refuses team routines, then handles capture mode, and only
+  then renders, classifies and posts or runs. A captured request is never classified, posted or run (0 LLM). For a
+  `post` task the stored sample preview is the bounded, redacted post text.
+- The request log #6383 stores per delivery records the post text for `post` and the run prompt for `run`, and no
+  rendered text for a filtered delivery (JSON filter or semantic filter).
+- `goat2-host-core` keeps `peer_schedule_webhook_refusal` from #6383 and the routing patch helpers from B-06.
+- `resolve_gate_context` moved next to `resolve_new_thread_defaults` in `runner/thread_defaults.rs`, keeping
+  `runner/dispatch.rs` at 875 lines after #6383 and B-07 grew it.
+- Test fixtures gained the new fields (`capture_mode`, `scheme`, `request`). The signed-routine dry-run fixture now
+  saves a signing secret, which #6383 requires.
+
+New regression test: `capture_mode_skips_the_classifier_and_the_post` (scheduler). With the capture preview switched
+back to the run renderer it fails, and it passes with the merge resolution. A trigger with `captureMode` is also
+checked as a full trigger in `routing_only_triggers_and_patches_from_mcp_input`.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -140,7 +166,6 @@ squash only changed two synthetic test tokens to runtime-built strings and resol
 ## Open Gaps
 
 - Board target for `post` (needs untrusted host-relayed board posts in `goat2-board`).
-- MCP create/update of webhook tasks waits on `Unshipped::WebhookSchedule` (another lane).
 - Desktop/web UI and contracts for the routing (apps/web is another lane's).
 - The semantic filter needs an isolated background model (Claude today); a Codex-only host holds events back.
 - The webhook consumer handles deliveries one at a time, so a slow classifier call (up to 60 s) delays later deliveries.

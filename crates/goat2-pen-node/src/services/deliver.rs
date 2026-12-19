@@ -116,8 +116,9 @@ impl Services {
             return;
         };
         let gate: Abort = Gate::new();
+        let identity = || member_line(core, remote_noise, &reg.name);
         let (mut tcp, commit) = match self
-            .deliver_to(core, &reg, remote_noise, Arc::clone(&gate))
+            .deliver_to(core, &reg, Arc::clone(&gate), identity)
             .await
         {
             Ok(d) => d,
@@ -168,14 +169,16 @@ impl Services {
         }
     }
 
-    /// `deliverTo` for a member: the connection committed to `reg` after line 3, and its commit (dropping it
-    /// uncommits). `gate` is what the registration's end closes; line 3 passes it.
+    /// `deliverTo` (`services.go:347-404`): the connection committed to `reg` after line 3, and its commit (dropping it
+    /// uncommits). `gate` is what the registration's end closes; line 3 passes it. `identity` renders line 3's `J` once
+    /// the delivery is committed (`memberLine` for a member, lane P2-H's `commitClient` for a client); its error ends
+    /// the delivery and uncommits it.
     pub(crate) async fn deliver_to<'a>(
         &'a self,
         core: &Core,
         reg: &Arc<Reg>,
-        remote_noise: &str,
         gate: Abort,
+        identity: impl FnOnce() -> Result<String, DeliveryError>,
     ) -> Result<(TcpStream, Committed<'a>), DeliveryError> {
         let addr = SocketAddr::from(([127, 0, 0, 1], reg.port));
         let mut c = match timeout(self.limits.delivery_dial, TcpStream::connect(addr)).await {
@@ -221,8 +224,9 @@ impl Services {
             book: &self.book,
             reg: Arc::clone(reg),
             key,
+            armed: true,
         };
-        let j = member_line(core, remote_noise, &reg.name)?;
+        let j = identity()?;
         let b = service_mac(
             &*reg.key,
             &format!("{proto}-svc/1 pen"),
@@ -282,10 +286,22 @@ pub(crate) struct Committed<'a> {
     book: &'a Book,
     reg: Arc<Reg>,
     key: u64,
+    /// Cleared by [`Committed::detach`]: the new owner uncommits.
+    armed: bool,
 }
 
 impl Drop for Committed<'_> {
     fn drop(&mut self) {
-        self.book.uncommit(&self.reg, self.key);
+        if self.armed {
+            self.book.uncommit(&self.reg, self.key);
+        }
+    }
+}
+
+impl Committed<'_> {
+    /// The registration and the delivery's key, for an owner that outlives the borrow (it uncommits them itself).
+    pub(crate) fn detach(mut self) -> (Arc<Reg>, u64) {
+        self.armed = false;
+        (Arc::clone(&self.reg), self.key)
     }
 }

@@ -941,7 +941,7 @@ mod channel_priority_tests {
     use super::*;
 
     #[test]
-    fn discord_and_telegram_sources_map_to_human_priority() {
+    fn external_channel_sources_map_to_human_priority() {
         let discord = InputSource::Discord {
             connection_id: "d1".into(),
             guild_id: Some("g1".into()),
@@ -957,10 +957,18 @@ mod channel_priority_tests {
             user_id: "u1".into(),
             message_id: "m1".into(),
         };
+        let sidecar = InputSource::Sidecar {
+            slot_id: "relay-1".into(),
+            sender_id: "sender-1".into(),
+            conversation_id: None,
+            event_key: "event-1".into(),
+        };
         assert!(discord.is_human());
         assert!(telegram.is_human());
+        assert!(sidecar.is_human());
         assert_eq!(priority_of(&discord), Priority::Human);
         assert_eq!(priority_of(&telegram), Priority::Human);
+        assert_eq!(priority_of(&sidecar), Priority::Human);
         assert_eq!(priority_of(&InputSource::System), Priority::Background);
     }
 }

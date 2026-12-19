@@ -902,6 +902,41 @@ describe("prepareTurnAttachments", () => {
       }),
     );
   });
+
+  it("forwards throttled Pen upload progress events and finishes at 100% without duplicating 1", async () => {
+    const penTarget = {
+      _tag: "Goat2PenConnectionTarget",
+      environmentId,
+      label: "Mac Studio",
+      connectionId: "pen:aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      noisePub: "B".repeat(43),
+      relays: ["wss://relay.example"],
+      phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    };
+    mocks.readAtom.mockReturnValue(
+      Option.some({ target: penTarget, httpBaseUrl: "http://pen.invalid" }),
+    );
+    mocks.penUploadFile.mockReset().mockImplementation(
+      async (input: { onProgress?: (event: { bytesSent: number; totalBytes: number }) => void }) => {
+        input.onProgress?.({ bytesSent: 256, totalBytes: 1024 });
+        input.onProgress?.({ bytesSent: 768, totalBytes: 1024 });
+        input.onProgress?.({ bytesSent: 1024, totalBytes: 1024 });
+        return { status: 204, headers: {}, contentType: "", body: "" };
+      },
+    );
+
+    const progress: Array<number> = [];
+    const result = await prepareTurnAttachments({
+      environmentId,
+      attachments: [fileBackedImage],
+      supportsImageUploads: true,
+      onUploadProgress: (_, value) => progress.push(value),
+    });
+
+    expect(result.status).toBe("ready");
+    expect(progress).toEqual([0.25, 0.75, 1]);
+  });
 });
 
 describe("releasePendingAttachmentUploads", () => {

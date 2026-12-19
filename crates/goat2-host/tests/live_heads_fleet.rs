@@ -21,7 +21,8 @@ use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host::ws::WsOptions;
 use goat2_host::ws::peer::{
-    Peer, PeerAccess, PeerCapability, PeerIo, peer_io, peer_router, serve_peers,
+    MESH_CAP_LIVE_HEADS, Peer, PeerAccess, PeerCapability, PeerIo, peer_io, peer_router,
+    serve_peers,
 };
 use goat2_mesh::link::LinkError;
 use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
@@ -366,9 +367,21 @@ async fn an_unlinked_machines_running_threads_reach_the_hubs_fleet_feed_with_no_
         .await
         .unwrap();
     assert!(status.live_heads.is_some());
+    // The hub held this status's slow-changing part (from the probes): the worker sent the rest
+    // and the hub filled it back in.
+    assert!(
+        status.capabilities.iter().any(|c| c == MESH_CAP_LIVE_HEADS),
+        "{:?}",
+        status.capabilities
+    );
     let row = fleet_frame_with(&mut ws, |w| head_ids(w).len() == 3).await;
     assert_eq!(head_ids(&row).len(), 3, "{row}");
     assert_eq!(pen_links.live_heads_pulls(), 3);
+    assert_eq!(
+        pen_links.live_heads_delta_pulls(),
+        1,
+        "the hub held a recent version: the pull carried only what changed"
+    );
     assert_eq!(pen_links.mux_stats().dials, 1);
     assert_eq!(
         opens.load(std::sync::atomic::Ordering::SeqCst) - opened_before,

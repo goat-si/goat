@@ -3,7 +3,7 @@ import { AsyncResult } from "effect/reactivity";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
-import type { ThreadListV2LaunchGroupState } from "./threadListV2LaunchFold";
+import { THREAD_LIST_V2_LAUNCH_PAGE, type ThreadListV2LaunchGroupState } from "./threadListV2LaunchFold";
 
 const NO_EXPANDED: Readonly<Record<string, boolean>> = {};
 const NO_KEYS: ReadonlySet<string> = new Set();
@@ -11,12 +11,12 @@ const NO_KEYS: ReadonlySet<string> = new Set();
 // Home and the thread sidebar read one session, so "+N more" and a collapse made while a folded
 // thread is selected agree between them. A collapse lasts while some list has that thread selected.
 interface LaunchGroupSession {
-  readonly showAll: ReadonlySet<string>;
+  readonly limits: ReadonlyMap<string, number>;
   /** Groups collapsed above a selected thread, by that thread's key. */
   readonly routeCollapsed: ReadonlyMap<string, ReadonlySet<string>>;
 }
 const NO_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map();
-let session: LaunchGroupSession = { showAll: NO_KEYS, routeCollapsed: NO_ROUTES };
+let session: LaunchGroupSession = { limits: new Map(), routeCollapsed: NO_ROUTES };
 const listeners = new Set<() => void>();
 function setSession(next: LaunchGroupSession) {
   session = next;
@@ -44,7 +44,7 @@ function forgetUnselectedRoutes() {
 /** Tests start each case from a fresh session. */
 export function resetThreadListV2LaunchGroupSession() {
   selections.clear();
-  setSession({ showAll: NO_KEYS, routeCollapsed: NO_ROUTES });
+  setSession({ limits: new Map(), routeCollapsed: NO_ROUTES });
 }
 
 const withKey = (record: Readonly<Record<string, boolean>>, key: string, on: boolean) =>
@@ -80,7 +80,7 @@ export function useThreadListV2LaunchGroups(selectedThreadKey: string | null) {
       : (current.routeCollapsed.get(selectedThreadKey) ?? NO_KEYS);
   const state: ThreadListV2LaunchGroupState = {
     expanded,
-    showAll: current.showAll,
+    limits: current.limits,
     routeCollapsed,
   };
   return {
@@ -90,6 +90,11 @@ export function useThreadListV2LaunchGroups(selectedThreadKey: string | null) {
     toggle: (parentKey: string, isExpanded: boolean, onRoute: boolean) => {
       if (!loaded) return;
       const next = !isExpanded;
+      if (!next && session.limits.has(parentKey)) {
+        const limits = new Map(session.limits);
+        limits.delete(parentKey);
+        setSession({ ...session, limits });
+      }
       if (onRoute && selectedThreadKey !== null) {
         const keys = new Set(routeCollapsed);
         if (next) keys.delete(parentKey);
@@ -109,8 +114,11 @@ export function useThreadListV2LaunchGroups(selectedThreadKey: string | null) {
         }),
       });
     },
-    showAll: (parentKey: string) =>
-      setSession({ ...session, showAll: new Set([...session.showAll, parentKey]) }),
+    showAll: (parentKey: string) => {
+      const limits = new Map(session.limits);
+      limits.set(parentKey, (limits.get(parentKey) ?? THREAD_LIST_V2_LAUNCH_PAGE) + THREAD_LIST_V2_LAUNCH_PAGE);
+      setSession({ ...session, limits });
+    },
     /** Remembers groups opened for a selected folded thread, so they stay open after it. */
     reveal: (keys: readonly string[]) => {
       if (!loaded || keys.length === 0) return;

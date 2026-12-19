@@ -325,23 +325,9 @@ impl Service {
                 | "machine.color_set"
         ) || control_extended::is_write_path(path)
         {
-            let target = if path == "machine.trust" {
-                let decoded: api::MachineTrustArgs =
-                    decode_or_invalid!(args.clone(), e, std::convert::identity);
-                Some(format!("{}:{}", decoded.pen_node_id, decoded.device_id))
-            } else if matches!(
-                path,
-                "environment.settings_update"
-                    | "provider.set_enabled"
-                    | "provider.update"
-                    | "provider.set_default"
-                    | "provider.check"
-            ) {
-                args.get("host")
-                    .and_then(Value::as_str)
-                    .map(|host| format!("mcp_host:{host}"))
-            } else {
-                control_extended::write_gate_target(path, &args)
+            let target = match authorize::control_write_gate_target(path, &args, e) {
+                Ok(t) => t,
+                Err(res) => return res,
             };
             if let Err(result) = self
                 .host

@@ -62,7 +62,7 @@ vi.mock("../../components/ComposerAttachmentStrip", () => ({
 }));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: () => null }));
 vi.mock("../../lib/composerImages", () => ({
-  pickComposerImages: vi.fn(),
+  pickComposerDraftImages: vi.fn(),
   convertPastedImagesToAttachments: vi.fn(),
 }));
 vi.mock("../../state/use-composer-drafts", () => ({

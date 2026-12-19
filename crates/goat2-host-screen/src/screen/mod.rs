@@ -14,6 +14,7 @@ pub mod headless_browser;
 pub mod journal;
 pub mod live_control;
 pub mod live_frames;
+pub mod login_handoff_guard;
 pub(crate) mod phone_cursor;
 pub mod phone_port;
 pub mod proof_recorder;

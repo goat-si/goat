@@ -380,7 +380,16 @@ pub(crate) async fn status(handle: &TabHandle) -> Value {
             handle.with_tab(|t| t.unknown_effect = false);
             ok_value(value, false)
         }
-        Err(_) => refused("tab_closed"),
+        Err(_) => match handle
+            .browser
+            .probe_tab_liveness(&handle.tab_id, handle.deadline)
+            .await
+        {
+            super::stability::TabLiveness::Gone => refused("tab_closed"),
+            super::stability::TabLiveness::Alive | super::stability::TabLiveness::Unknown => {
+                refused("unavailable")
+            }
+        },
     }
 }
 

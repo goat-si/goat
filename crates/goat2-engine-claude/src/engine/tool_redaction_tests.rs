@@ -214,11 +214,12 @@ fn redact_value_scrubs_credential_keys_rules_json_patterns_and_session_tokens() 
 fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end() {
     let session_tok = "goat-session-tok-123";
     let extra_secret = "q7Zx91LmPp44UnshapedNeedle";
+    let assigned_secret = "svc-assign-secret-88";
     let (inner, mut rx) = test_inner_with_events(session_tok, &[extra_secret]);
     let edit_input = json!({
         "file_path": "/repo/.env.local",
         "old_string": format!("OLD_MCP={session_tok}\n"),
-        "new_string": format!("SVC_TOKEN={extra_secret}\n")
+        "new_string": format!("EXTRA_NOTE={extra_secret}\nSVC_TOKEN={assigned_secret}\n")
     });
 
     let mut turn = Turn {
@@ -298,16 +299,12 @@ fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end()
     }
     assert_eq!(patches.len(), 4, "expected 2 ItemStarted + 2 ItemCompleted");
     for patch in &patches {
-        assert!(
-            !patch.contains(session_tok),
-            "session token leaked: {patch}"
-        );
-        assert!(
-            !patch.contains(extra_secret),
-            "extra needle leaked: {patch}"
-        );
+        for secret in [session_tok, extra_secret, assigned_secret] {
+            assert!(!patch.contains(secret), "secret leaked: {patch}");
+        }
         assert!(patch.contains("-OLD_MCP=[redacted]"), "{patch}");
-        assert!(patch.contains("+SVC_TOKEN=[redacted]"), "{patch}");
+        assert!(patch.contains("+EXTRA_NOTE=[redacted]"), "{patch}");
+        assert!(patch.contains("+SVC_TOKEN=[REDACTED]"), "{patch}");
     }
 
     // Re-check 64 KiB cap if session-needle replacement grows a patch past the limit.

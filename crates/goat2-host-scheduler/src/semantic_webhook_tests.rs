@@ -125,6 +125,7 @@ fn webhook_schedule(filters: Option<Vec<StoredWebhookFilter>>) -> StoredSchedule
         dedupe: None,
         filters,
         allow_checks_without_pull_request: None,
+        capture_mode: None,
     }
 }
 
@@ -559,6 +560,7 @@ async fn post_mode_restart_and_missing_target_do_not_post() {
         firing_accepted: Some(false),
         missing_fields: Vec::new(),
         error: None,
+        request: None,
     };
     {
         let mut store = host
@@ -899,6 +901,7 @@ async fn a_stale_post_snapshot_is_refused_at_the_claim() {
             firing_accepted: Some(false),
             missing_fields: Vec::new(),
             error: None,
+            request: None,
         };
         service
             .store()
@@ -1054,5 +1057,59 @@ async fn a_webhook_run_is_refused_at_dispatch_when_the_task_changed() {
     );
     assert!(admits_input(&host, &thread).is_empty());
     assert_eq!(run_started(&host, &thread), 0);
+    host.shutdown().await;
+}
+
+/// Capture mode (B-03) on a filtered post task (B-06): the sample is kept with the post preview,
+/// and the request is never classified, posted or run (0 LLM).
+#[tokio::test]
+async fn capture_mode_skips_the_classifier_and_the_post() {
+    let (dir, host) = open_host().await;
+    let cwd = dir.path().display().to_string();
+    let thread = start_thread(&host, "capture", &cwd).await;
+    let prompt = "Status {{body.status}} auth={{headers.authorization}}";
+    let task_id = create_task(
+        &host,
+        "Capture post",
+        prompt,
+        Some(thread.as_str()),
+        StoredSchedule::Webhook {
+            signature: None,
+            max_delivery_age_minutes: None,
+            dedupe: None,
+            filters: None,
+            allow_checks_without_pull_request: None,
+            capture_mode: Some(true),
+        },
+        Some(StoredWebhookRouting {
+            semantic_filter: Some(StoredSemanticFilter {
+                instruction: "a failed deploy".into(),
+                min_confidence: 0.5,
+            }),
+            delivery_mode: StoredWebhookDeliveryMode::Post,
+        }),
+        &cwd,
+    );
+    let calls = install(&host, Ok(verdict(true, 1.0)));
+    let mut pending = delivery(&task_id, "whdel-capture", r#"{"status":"failed"}"#);
+    pending.received_at_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() + 1_000;
+    host.scheduled_tasks()
+        .accept_webhook(&host, &pending)
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "capture never classifies");
+    assert_eq!(notices(&host, &thread), 0, "capture never posts");
+    assert!(admits_input(&host, &thread).is_empty());
+    assert_eq!(run_started(&host, &thread), 0);
+    let service = host.scheduled_tasks();
+    let row = service
+        .get_delivery(&task_id, "whdel-capture", None)
+        .unwrap();
+    assert_eq!(row.outcome, "captured");
+    let (expected, _) = webhook_template::render_post(prompt, &pending);
+    assert_eq!(row.rendered_prompt.as_deref(), Some(expected.as_str()));
+    assert!(!expected.contains("raw-secret"));
+    let task = service.get_task(&task_id).unwrap().unwrap();
+    assert!(!task.schedule.capture_armed(), "capture switches off");
     host.shutdown().await;
 }

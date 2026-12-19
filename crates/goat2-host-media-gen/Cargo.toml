@@ -42,6 +42,9 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+goat2-engine-codex.workspace = true
+
 [dev-dependencies]
 axum.workspace = true
 goat2-host-store.workspace = true

@@ -1,7 +1,7 @@
 //! The ticker and the dispatch of one firing into a bound or fresh thread. Split out of
 //! scheduled_tasks/runner.rs (Wave F).
 
-use super::thread_defaults::resolve_new_thread_defaults;
+use super::thread_defaults::{resolve_gate_context, resolve_new_thread_defaults};
 use super::*;
 
 /// A webhook delivery carried by a firing: its id (the firing id and input key) and the task and
@@ -519,7 +519,7 @@ impl Runner {
                     let view = updated_task
                         .map(|t| t.to_view())
                         .unwrap_or_else(|| task.to_view());
-                    Ok(RunNowOutcome {
+                    let outcome = RunNowOutcome {
                         scheduled_task_id: task.id,
                         firing_id,
                         thread_id: task.bound_thread_id.unwrap_or_default(),
@@ -527,7 +527,9 @@ impl Runner {
                         run_id: None,
                         dispatch_status: "accepted".to_owned(),
                         task: view,
-                    })
+                    };
+                    note_routine_fired(host, &outcome, &task.title, webhook_id, automatic);
+                    Ok(outcome)
                 }
                 crate::team_routines::TeamRoutineRunStatus::Failed => {
                     let err_msg = record
@@ -831,7 +833,7 @@ impl Runner {
             .card(&target_tid)
             .map(|card| format!("[{}](goat-thread://v1/{})", card.title, card.id));
 
-        Ok(RunNowOutcome {
+        let outcome = RunNowOutcome {
             scheduled_task_id: task.id,
             firing_id,
             thread_id: target_tid.as_str().to_owned(),
@@ -839,39 +841,35 @@ impl Runner {
             run_id: run_id_str,
             dispatch_status: "accepted".to_owned(),
             task: view,
-        })
+        };
+        note_routine_fired(host, &outcome, &task.title, webhook_id, automatic);
+        Ok(outcome)
     }
 }
 
-pub(crate) fn resolve_gate_context(
+/// Outbound webhooks (B-07): a firing that reached its thread or ran its team routine.
+fn note_routine_fired(
     host: &Host,
-    task: &TaskRecord,
-) -> (String, goat2_contracts::RuntimeMode) {
-    let bound_card = task
-        .bound_thread_id
-        .as_deref()
-        .and_then(|id| host.store().card(&ThreadId::new(id.to_owned())));
-    let project_cwd = if !task.project_id.trim().is_empty() && task.project_id != "default" {
-        host.forge_state()
-            .projects()
-            .as_ref()
-            .ok()
-            .and_then(|projects| projects.get(&ProjectId::new(task.project_id.clone()), false))
-            .map(|p| p.workspace_root.as_str().to_owned())
+    outcome: &RunNowOutcome,
+    title: &str,
+    webhook_id: Option<&str>,
+    automatic: bool,
+) {
+    let trigger = if webhook_id.is_some() {
+        "webhook"
+    } else if automatic {
+        "schedule"
     } else {
-        None
+        "manual"
     };
-    let cwd = bound_card
-        .as_ref()
-        .map(|c| c.resolved_cwd().to_owned())
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| task.creator_cwd.clone().filter(|s| !s.trim().is_empty()))
-        .or(project_cwd)
-        .unwrap_or_else(|| host.options().default_cwd.clone());
-    let mode = bound_card
-        .as_ref()
-        .map(|c| c.engine.runtime_mode.clone())
-        .or_else(|| task.creator_runtime_mode.clone())
-        .unwrap_or(goat2_contracts::RuntimeMode::ApprovalRequired);
-    (cwd, mode)
+    host.outbound_webhooks()
+        .routine_fired(crate::gateway::outbound_webhooks::RoutineFiring {
+            task_id: &outcome.scheduled_task_id,
+            task_name: title,
+            firing_id: &outcome.firing_id,
+            thread_id: &outcome.thread_id,
+            run_id: outcome.run_id.as_deref(),
+            dispatch_status: &outcome.dispatch_status,
+            trigger,
+        });
 }

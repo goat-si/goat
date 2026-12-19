@@ -15,6 +15,8 @@ import { useLaunchGroups, type LaunchGroups } from "../components/sidebar/useLau
 
 /** Launched threads one "+N more" adds to an open group (the sidebar sections page by the same step). */
 export const LAUNCH_GROUP_PAGE_COUNT = 50;
+/** Groups that may hold "+N more" pages at once; a collapse already drops its group, this bounds the rest. */
+const MAX_PAGED_GROUPS = 1024;
 
 /** Extra pages each open group shows, by launcher key; absent means the short list. */
 let pagesShown: ReadonlyMap<string, number> = new Map();
@@ -77,6 +79,8 @@ export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
   fold: Pick<LaunchFold<T>, "childrenByParentKey" | "parentKeyByKey">,
   routeThreadKey: string | null,
   summaries: ReadonlyMap<string, { readonly attention: number }>,
+  /** Asks the host for more of a group's launched threads (launch_pages/1) when the loaded ones run short. */
+  loadMore?: (parentKey: string) => void,
 ): LaunchGroupsWithShowMore<T> {
   const groups = useLaunchGroups(fold, routeThreadKey);
   const pages = useSyncExternalStore(subscribe, read, read);
@@ -93,8 +97,18 @@ export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
     },
     showAll: (parentKey) => {
       const children = fold.childrenByParentKey.get(parentKey) ?? [];
-      if (shownChildren(parentKey).length >= children.length) return;
-      setPagesShown(new Map([...pagesShown, [parentKey, (pagesShown.get(parentKey) ?? 0) + 1]]));
+      if (children.length - shownChildren(parentKey).length < LAUNCH_GROUP_PAGE_COUNT) loadMore?.(parentKey);
+      const next = new Map(pagesShown);
+      const count = (next.get(parentKey) ?? 0) + 1;
+      next.delete(parentKey);
+      next.set(parentKey, count);
+      // Oldest first: drop groups left open longest ago and families that are gone.
+      for (const key of next.keys()) {
+        if (next.size <= MAX_PAGED_GROUPS) break;
+        if (key !== parentKey) next.delete(key);
+      }
+      for (const key of next.keys()) if (key !== parentKey && !fold.childrenByParentKey.has(key)) next.delete(key);
+      setPagesShown(next);
     },
     shownChildren,
   };

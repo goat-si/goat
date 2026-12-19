@@ -12,11 +12,18 @@
 //! - Observed text, attributes and values pass [redact]; screenshots are masked in Rust by
 //!   [png_mask] before they leave the host, and refused when masking cannot be verified.
 
+pub(crate) mod ax_format;
 pub(crate) mod browser;
+pub(crate) mod browser_external;
+pub(crate) mod browser_state;
+#[cfg(test)]
+mod capabilities_ax_download_tests;
+pub(crate) mod download_filename;
 pub(crate) mod dynamic_secrets;
 pub(crate) mod egress;
 pub(crate) mod evaluate_guard;
 pub(crate) mod events;
+pub(crate) mod fetch_fence;
 pub(crate) mod guard;
 pub mod lifecycle;
 pub(crate) mod ops;
@@ -55,6 +62,7 @@ pub use port::{DirectCdpConfig, DirectCdpTabPort};
 #[cfg(test)]
 mod e1_abstraction_tests;
 pub(crate) mod process;
+pub(crate) mod profile_lock;
 pub(crate) mod redact;
 #[cfg(test)]
 mod review_r1_tests;
@@ -69,19 +77,36 @@ mod review_r7_tests;
 #[cfg(test)]
 mod review_r9_tests;
 pub(crate) mod scripts;
+#[cfg(test)]
+mod security_fetch_webauthn_tests;
+#[cfg(test)]
+mod security_redaction_tests;
+pub(crate) mod sensitive_redaction;
 pub(crate) mod socks;
+pub(crate) mod stability;
+pub(crate) mod stability_recovery;
+#[cfg(test)]
+mod stability_transport_tests;
 pub(crate) mod tab;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod transport;
+pub(crate) mod webauthn;
 #[cfg(test)]
 mod wiring_tests;
 pub(crate) mod witness;
 
+pub use ax_format::{
+    AxFormatOptions, EvalTimerRegistry, FormattedAxTree, apply_exact_numeric_values,
+    format_ax_tree_bounded,
+};
+pub use download_filename::{MAX_DOWNLOAD_FILENAME_BYTES, sanitize_download_filename};
 pub use lifecycle::{
     ChromeExtensionLifecycle, ExternalTabSummary, HeadlessChromiumLifecycle, LifecycleError,
     TabLifecycleAdapter,
 };
+pub use sensitive_redaction::{SNAPSHOT_REDACTED, redact_snapshot_form_value};
+pub use stability::{BrowserOwnership, TabLiveness};
 pub use transport::{
     CdpError, CdpTarget, CdpTransport, NativeMessagingCdpTransport, TransportDetachReason,
     TransportEvent, WsCdpTransport,

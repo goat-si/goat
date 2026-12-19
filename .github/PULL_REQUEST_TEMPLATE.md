@@ -8,7 +8,7 @@
 
 - List the exact commands you ran (for example `cargo fmt --check`, `cargo check --workspace --all-targets --locked`, `cargo test --locked -p <crate>`, `python3 scripts/check-layers.py --manifests`, `pnpm -r typecheck`, `pnpm check:ratchets`) and their results.
 - Name any checks deliberately not run and why. Never describe an unrun suite as passing.
-- UI changes require a screenshot or short video in this description: drag it here; never commit screenshots to the branch. A maintainer may add the `ui-screenshot-waived` label or comment “no UI change” (then re-run the check); authors cannot waive their own PR by comment.
+- UI changes require a screenshot or short video in this description: drag it here; never commit screenshots to the branch. A maintainer may add the `ui-screenshot-waived` label or comment “no UI change” (then re-run the check); authors cannot waive their own PR by comment. Production changes under `apps/mobile` (into `goat2`) and under `apps/mobile-ios` or `apps/mobile-android` (any base) count only with an upload from the current head made by `scripts/pr-evidence-upload.sh` (native: the changed screen in Light and Dark), and only the label waives them, for PRs with zero runtime change.
 
 ## Checklist
 

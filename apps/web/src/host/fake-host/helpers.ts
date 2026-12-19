@@ -103,6 +103,9 @@ export function redactFrame(frame: ClientFrame): ClientFrame {
     return { ...frame, server };
   }
   if (frame.type === "create_secret" || frame.type === "rotate_secret") return { ...frame, value: "<redacted>" };
+  if (frame.type === "bot_channel" && frame.request.op === "upsert_sidecar_slot" && frame.request.slot.bearerToken !== undefined) {
+    return { ...frame, request: { ...frame.request, slot: { ...frame.request.slot, bearerToken: "<redacted>" } } };
+  }
   if (frame.type === "proactive_action" && frame.action.action === "update_discord_token" && frame.action.token !== undefined) {
     return { ...frame, action: { action: "update_discord_token", token: "<redacted>" } };
   }
@@ -210,7 +213,7 @@ export function demoWorkspace(root: string, strategy: WorkspaceStrategy, threadI
   if (strategy.type === "worktree") {
     const hex = Array.from(threadId).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, "0").slice(0, 8);
     const name = root.split("/").filter(Boolean).at(-1) ?? "project";
-    return { mode: "worktree", root, worktreePath: `/Users/you/.goat2/worktrees/${name}-${hex}`, branch: strategy.branch ?? `goat/${hex}`, baseRef: strategy.baseRef, managed: true, preparation: "ready" };
+    return { mode: "worktree", root, worktreePath: `/Users/you/.goat2/worktrees/${name}-${hex}`, branch: strategy.branch ?? `goat/${hex}`, baseRef: strategy.baseRef ?? "HEAD", managed: true, preparation: "ready" };
   }
   if (strategy.type === "existing_worktree") {
     return { mode: "worktree", root, worktreePath: strategy.worktreePath, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: "ready" };

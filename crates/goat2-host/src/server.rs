@@ -315,6 +315,7 @@ async fn start_inner(
         }
         Err(e) => return Err(format!("thread store: {e}").into()),
     };
+    goat2_host_mesh::pen_node::init_from_settings(&data_dir); // the host that won the lock: GOAT_PEN_IMPL, then Labs penImpl
     let previous = read_host_json(&host_json);
     let stall = StallRecorder::open(&data_dir).map_err(|e| format!("stall log: {e}"))?;
     let ticker_stall = stall.clone();
@@ -578,6 +579,7 @@ async fn start_inner(
 
     let (gateway_router, gateway_store) =
         crate::gateway::production(&host, ui_token.clone()).map_err(|e| format!("gateway: {e}"))?;
+    let outbound_router = host.start_outbound_webhooks(ui_token.clone())?;
     // Test remotes and the mesh debug routes (debug builds only, logged; R-D S10). Real remotes come from the mesh
     // in a later slice.
     let test_remotes = crate::remote_links::test_remotes_from_env()?;
@@ -679,6 +681,7 @@ async fn start_inner(
     let wire = || axum::middleware::from_fn(goat2_host_ws::http_wire::snapshot);
     let app = Router::new()
         .merge(gateway_router)
+        .merge(outbound_router)
         .route(
             "/health",
             get(move |headers: axum::http::HeaderMap| {

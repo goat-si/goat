@@ -445,7 +445,7 @@ pub(super) fn child_worktree_strategy(
         .and_then(goat2_contracts::GitRefName::parse)
         .unwrap_or_else(|| goat2_contracts::GitRefName::parse("HEAD").expect("HEAD is valid"));
     goat2_contracts::WorkspaceStrategy::Worktree {
-        base_ref,
+        base_ref: Some(base_ref),
         branch: None,
         start_from_origin: Some(false),
         submodules: None,

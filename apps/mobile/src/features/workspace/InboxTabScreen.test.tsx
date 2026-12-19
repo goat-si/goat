@@ -60,8 +60,10 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
-  View: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  View: (props: { children?: ReactNode; testID?: string; className?: string }) => (
+    <div data-testid={props.testID} className={props.className}>
+      {props.children}
+    </div>
   ),
   ScrollView: (props: {
     children?: ReactNode;
@@ -586,6 +588,11 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
     expect(expanded1?.textContent).toContain("pnpm release --dry-run");
     expect(expanded1?.textContent).toContain("Allow once");
     expect(expanded1?.textContent).toContain("Decline");
+    // The command sits on a flat recessed tray inside the card, never a second bordered card (PHIL-01).
+    const detailTray = host.querySelector('[data-testid="inbox-approval-detail-item-1"]');
+    expect(detailTray?.textContent).toContain("pnpm release --dry-run");
+    expect(detailTray?.className.split(/\s+/)).not.toContain("border");
+    expect(detailTray?.className).not.toMatch(/\bborder-border\b/);
 
     // Secondary Open thread link navigates to thread
     const openLink = host.querySelector(

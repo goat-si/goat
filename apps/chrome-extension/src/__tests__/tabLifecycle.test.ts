@@ -433,4 +433,59 @@ describe("urlGuard: dual-side fail-closed URL, SSRF, CWS, UNC, blocked-hosts, an
       });
     }
   });
+
+  it("activates a tab via updateTab(tabId, { active: true }) without focusing any window and refuses closed/discarded/restricted tabs", async () => {
+    const h = createLifecycleHarness();
+    const updateCalls: Array<{ tabId: number; props: { readonly active?: boolean } }> = [];
+    const apiWithUpdate: TabLifecycleChromeApi = {
+      ...h.api,
+      updateTab: async (tabId, props) => {
+        updateCalls.push({ tabId, props });
+        const existing = h.tabs.get(tabId);
+        if (!existing) return null;
+        const next = { ...existing, ...(props.active !== undefined ? { active: props.active } : {}) };
+        h.tabs.set(tabId, next);
+        return next;
+      },
+    };
+    const mgr = new TabLifecycleManager(apiWithUpdate, h.urlGuard, {
+      emitTabUpdated: () => {},
+      emitTabRemoved: () => {},
+      onTabDraggedOut: async () => {},
+    });
+
+    const opened = await mgr.openTab("thread-focus", "https://example.com/bg");
+    expect(opened.active).toBe(false);
+
+    await mgr.activateTab(opened.externalTabId);
+    expect(updateCalls).toEqual([{ tabId: opened.externalTabId, props: { active: true } }]);
+    expect(h.tabs.get(opened.externalTabId)?.active).toBe(true);
+
+    h.tabs.set(888, {
+      id: 888,
+      windowId: 1,
+      url: "https://example.com/discarded",
+      title: "Discarded",
+      active: false,
+      pinned: false,
+      incognito: false,
+      discarded: true,
+    });
+    await expect(mgr.activateTab(888)).rejects.toMatchObject({ code: "tab_discarded" });
+    await expect(mgr.activateTab(9999)).rejects.toMatchObject({ code: "tab_closed" });
+
+    const failingMgr = new TabLifecycleManager(
+      {
+        ...h.api,
+        updateTab: async () => {
+          throw new Error("Tabs cannot be edited right now");
+        },
+      },
+      h.urlGuard,
+      { emitTabUpdated: () => {}, emitTabRemoved: () => {}, onTabDraggedOut: async () => {} },
+    );
+    await expect(failingMgr.activateTab(opened.externalTabId)).rejects.toMatchObject({
+      code: "cdp_error",
+    });
+  });
 });

@@ -61,6 +61,8 @@ pub struct Settings {
     pub now: Clock,
     pub zero_relay_anonymous: bool,
     pub strict_relay_entitlement: bool,
+    /// [`Options::honour_accounts`]: D7a is lifted for account state.
+    pub honour_accounts: bool,
     pub pq_mode: PqMode,
     pub limits: ControlLimits,
     pub version: String,
@@ -103,6 +105,22 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Go's `Features`, then `DirectServeFeature` (`statusFeatures`, `pen/internal/daemon/boundinvite.go:20-28`).
+const GO_FEATURES: [&str; 12] = [
+    "invite.subject/1",
+    "invite.cancel/1",
+    "invite.mint/1",
+    "invite.status/1",
+    "direct.set/1",
+    "direct.mode/1",
+    "service.dial/1",
+    "join.code.relay/1",
+    "join.code.magicdns/1",
+    "service.dial.direct/1",
+    "service.dial.primary/1",
+    "direct.serve/1",
+];
+
 impl Core {
     pub(crate) fn new(opts: &Options, keys: NodeKeys, config: Config, mesh: MeshFile) -> Self {
         let view = Arc::new(mesh.set.compute_view());
@@ -115,6 +133,7 @@ impl Core {
                 now: Arc::clone(&opts.now),
                 zero_relay_anonymous: opts.zero_relay_anonymous,
                 strict_relay_entitlement: opts.strict_relay_entitlement,
+                honour_accounts: opts.honour_accounts,
                 pq_mode: opts.pq_mode,
                 limits: opts.limits.clone(),
                 version: opts.version.clone(),
@@ -240,12 +259,38 @@ impl Core {
         self.ports.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// The features `status` advertises: only what lanes installed (D9).
+    /// The account lane's gate, only on a node that honours account state ([`Options::honour_accounts`]) and only
+    /// once the gate is installed: both are needed before the runtime lifts D7a (the commit check, the sign-out
+    /// fail-closed) or follows the gate's uplink decisions. A gate on a node without the flag (an embedder that keeps
+    /// D7a) and the flag without a gate (before the account lane is installed) both keep P2-A's rules.
+    pub fn account_gate(&self) -> Option<std::sync::Arc<dyn super::ports::AccountGate>> {
+        if !self.settings.honour_accounts {
+            return None;
+        }
+        self.ports().accounts
+    }
+
+    /// Whether D7a is lifted on this node now ([`Core::account_gate`] is present).
+    pub fn honours_accounts(&self) -> bool {
+        self.account_gate().is_some()
+    }
+
+    /// The features `status` advertises: only what lanes installed (D9), in the order of Go's list
+    /// (`statusFeatures`, `boundinvite.go:20-28`) whatever order the lanes installed them in; a feature Go does not
+    /// list keeps its place after Go's.
     pub fn features(&self) -> Vec<String> {
-        self.features
+        let mut fs = self
+            .features
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone();
+        fs.sort_by_key(|f| {
+            GO_FEATURES
+                .iter()
+                .position(|g| g == f)
+                .unwrap_or(GO_FEATURES.len())
+        });
+        fs
     }
 
     pub(crate) fn add_feature(&self, f: &str) {

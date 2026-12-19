@@ -8,6 +8,12 @@ android {
   namespace 'expo.modules.goatthreadfeed'
   compileSdk rootProject.ext.compileSdkVersion
 
+  sourceSets {
+    main {
+      java.srcDirs += ['../../../../../native/android/libs/goat-thread-feed-core/src/main/java']
+    }
+  }
+
   testOptions {
     unitTests.includeAndroidResources = true
   }
@@ -27,7 +33,6 @@ dependencies {
   implementation 'androidx.webkit:webkit:1.11.0'
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'org.robolectric:robolectric:4.16.1'
-  // The test mounts the view under a React Native context, as the app does.
   testImplementation 'com.facebook.react:react-android'
 }
 

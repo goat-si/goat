@@ -191,6 +191,18 @@ function SelectedItemDetail({
     requestIdOverride?: string,
   ) => {
     if (submitting) return;
+    const hostHasAuthRequestId =
+      meta.hostItem === undefined ||
+      Boolean(meta.hostItem.pending?.requestId?.trim()) ||
+      Boolean(meta.hostItem.dock?.requestId?.trim());
+    if (
+      requestIdOverride === undefined &&
+      decisionView === null &&
+      liveOpen === null &&
+      (meta.truncated || !hostHasAuthRequestId)
+    ) {
+      return;
+    }
     setSubmitting(true);
     setError(null);
     const result = await resolveInboxSubmission({

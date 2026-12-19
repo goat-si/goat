@@ -1,5 +1,6 @@
-//! Defaults for a scheduled firing that starts a fresh thread: folder, model and runtime mode
-//! (moved out of runner/dispatch.rs to keep that file under the file-size ratchet).
+//! Defaults for a scheduled firing: the folder, model and runtime mode of a fresh thread, and the
+//! folder and runtime mode a gate script or team routine runs with (moved out of
+//! runner/dispatch.rs to keep that file under the file-size ratchet).
 
 use super::*;
 
@@ -95,4 +96,37 @@ pub(crate) fn resolve_new_thread_defaults(
         runtime_mode,
         project_id_opt,
     ))
+}
+
+pub(crate) fn resolve_gate_context(
+    host: &Host,
+    task: &TaskRecord,
+) -> (String, goat2_contracts::RuntimeMode) {
+    let bound_card = task
+        .bound_thread_id
+        .as_deref()
+        .and_then(|id| host.store().card(&ThreadId::new(id.to_owned())));
+    let project_cwd = if !task.project_id.trim().is_empty() && task.project_id != "default" {
+        host.forge_state()
+            .projects()
+            .as_ref()
+            .ok()
+            .and_then(|projects| projects.get(&ProjectId::new(task.project_id.clone()), false))
+            .map(|p| p.workspace_root.as_str().to_owned())
+    } else {
+        None
+    };
+    let cwd = bound_card
+        .as_ref()
+        .map(|c| c.resolved_cwd().to_owned())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| task.creator_cwd.clone().filter(|s| !s.trim().is_empty()))
+        .or(project_cwd)
+        .unwrap_or_else(|| host.options().default_cwd.clone());
+    let mode = bound_card
+        .as_ref()
+        .map(|c| c.engine.runtime_mode.clone())
+        .or_else(|| task.creator_runtime_mode.clone())
+        .unwrap_or(goat2_contracts::RuntimeMode::ApprovalRequired);
+    (cwd, mode)
 }

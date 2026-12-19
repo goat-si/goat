@@ -10,6 +10,7 @@ import {
   activeRustPenAdapter,
   type RustPenNativeModule,
 } from "./penTransportBridge";
+import { claimPenActiveScope, resetPenActiveScopeForTests } from "./penActiveScope";
 
 const bindings = vi.hoisted(() => ({ expo: vi.fn(), pen: vi.fn() }));
 vi.mock("../native/lazyNativeModules", () => ({
@@ -424,5 +425,95 @@ describe("penTransportBridge", () => {
     expect(overflowCloses).toEqual([1008]);
 
     adapter.disposeForTests();
+  });
+  it("sends the focused environment's open sockets and thread to the native batcher, and follows opens and closes", async () => {
+    const { native, emit } = createFakeNative();
+    const setScope = vi.fn((_ids: readonly string[], _thread: string | null) => true);
+    const clearScope = vi.fn(() => true);
+    const adapter = createRustPenAdapter({ ...native, penSetActiveScope: setScope, penClearActiveScope: clearScope });
+    const open = async (requestId: string, nodeId: string, environmentId?: string) => {
+      const pending = adapter.openSocket({
+        nodeId,
+        noisePub: "pub",
+        relays: ["wss://relay.example"],
+        noiseKey: "priv",
+        service: "goat2",
+        path: "/ws",
+        timeoutMs: 15_000,
+        requestId,
+        ...(environmentId !== undefined ? { environmentId } : {}),
+      });
+      const call = vi.mocked(native.penOpenSocket).mock.calls.at(-1)![0];
+      emit("onPenSocketOpen", { socketId: call.socketId, generation: call.generation, path: "relay" });
+      return { socketId: await pending, generation: call.generation };
+    };
+    const a = await open("ra", "node-a", "env-a");
+    // Nothing focused yet: native is never told about a scope it does not have.
+    expect(setScope).not.toHaveBeenCalled();
+    expect(clearScope).not.toHaveBeenCalled();
+
+    adapter.setActiveScope({ environmentId: "env-a", threadId: "t1" });
+    expect(setScope).toHaveBeenLastCalledWith([a.socketId], "t1");
+    // The same scope again is not re-sent.
+    adapter.setActiveScope({ environmentId: "env-a", threadId: "t1" });
+    expect(setScope).toHaveBeenCalledTimes(1);
+
+    // Another machine's socket stays out; a second socket of the environment (by node id fallback) joins.
+    await open("rb", "node-b", "env-b");
+    expect(setScope).toHaveBeenCalledTimes(1);
+    adapter.setActiveScope({ environmentId: "node-c", threadId: "t2" });
+    expect(setScope).toHaveBeenLastCalledWith([], "t2");
+    const c = await open("rc", "node-c");
+    expect(setScope).toHaveBeenLastCalledWith([c.socketId], "t2");
+    emit("onPenSocketClose", { socketId: c.socketId, generation: c.generation, code: 1006, reason: "", clean: false });
+    expect(setScope).toHaveBeenLastCalledWith([], "t2");
+
+    adapter.setActiveScope(null);
+    adapter.setActiveScope(null);
+    expect(clearScope).toHaveBeenCalledTimes(1);
+    adapter.disposeForTests();
+  });
+
+  it("keeps working on a native build without the scope export or when it throws", async () => {
+    const { native } = createFakeNative();
+    const without = createRustPenAdapter(native);
+    expect(() => without.setActiveScope({ environmentId: "e", threadId: "t" })).not.toThrow();
+    without.disposeForTests();
+    const failing = vi.fn(() => {
+      throw new Error("native failure");
+    });
+    const adapter = createRustPenAdapter({ ...native, penSetActiveScope: failing, penClearActiveScope: () => true });
+    expect(() => adapter.setActiveScope({ environmentId: "e", threadId: "t" })).not.toThrow();
+    // A failed send is retried on the next change instead of being remembered as applied.
+    adapter.setActiveScope({ environmentId: "e", threadId: "t" });
+    expect(failing).toHaveBeenCalledTimes(2);
+    adapter.disposeForTests();
+  });
+
+  it("the resolved adapter follows the focused-thread registry", async () => {
+    const { native } = createFakeNative();
+    const setScope = vi.fn((_ids: readonly string[], _thread: string | null) => true);
+    const clearScope = vi.fn(() => true);
+    const expo = { requireOptionalNativeModule: () => ({ ...native, penSetActiveScope: setScope, penClearActiveScope: clearScope }) };
+    bindings.expo.mockResolvedValue(expo);
+    bindings.pen.mockResolvedValue({ isMachineSocketCapEnforced: () => false });
+    const releaseEarly = claimPenActiveScope({ environmentId: "env", threadId: "early" });
+    try {
+      expect(await resolveRustPenAdapter()).not.toBeNull();
+      expect(setScope).toHaveBeenLastCalledWith([], "early");
+      const release = claimPenActiveScope({ environmentId: "env", threadId: "t9" });
+      expect(setScope).toHaveBeenLastCalledWith([], "t9");
+      release();
+      expect(setScope).toHaveBeenLastCalledWith([], "early");
+      releaseEarly();
+      expect(clearScope).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseEarly();
+      resetRustPenAdapterCacheForTests();
+      resetPenActiveScopeForTests();
+    }
+    claimPenActiveScope({ environmentId: "env", threadId: "after-reset" });
+    expect(setScope).not.toHaveBeenCalledWith([], "after-reset");
+    resetPenActiveScopeForTests();
   });
 });

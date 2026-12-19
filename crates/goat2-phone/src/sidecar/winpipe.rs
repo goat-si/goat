@@ -230,9 +230,7 @@ pub(super) async fn winpipe_roundtrip(
                 "Windows named pipe sidecar response exceeded 8 MiB line limit".to_owned(),
             ));
         }
-        let resp = serde_json::from_slice::<super::UdsResponse>(&line).map_err(|e| {
-            PhoneError::Transport(format!("malformed Windows named pipe JSON response: {e}"))
-        })?;
+        let resp = super::uds::parse_uds_response(&line)?;
         Ok((resp, actual_peer))
     })
     .await

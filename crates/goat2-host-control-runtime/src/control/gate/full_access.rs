@@ -1,0 +1,80 @@
+//! The full-access shortcut of the control-plane write gate (owner 2026-12-18): which gates
+//! full-access lifts only for a run the person stands behind, and the same-run Decline and mode
+//! re-checks every full-access shortcut makes before a write passes without a card.
+
+use tokio::sync::OwnedMutexGuard;
+
+use super::{GatePolicy, declined, request_id_for_scope, unavailable};
+use crate::api::{Caller, SurfaceResult};
+use crate::core::Host;
+
+/// The gates `RuntimeMode::FullAccess` lifted on 2026-12-18: they skip the approval card only
+/// for a run the person stands behind ([crate::grants::full_access_person_run]), so a scheduled
+/// run, an unattended wake, an untrusted bot or an unverified agent dispatch in full-access still
+/// asks. Gates that already ran directly in full-access keep doing so for every full-access
+/// caller.
+pub(super) fn lifted_for_person(path: &str, target: Option<&str>) -> bool {
+    matches!(path, "bot.create" | "bot.update" | "machine.trust")
+        || (path == "provider.login" && target.is_some_and(|t| t.starts_with("aside:")))
+}
+
+/// Passes a full-access write without a card unless the person declined this tool earlier in the
+/// run (before raising the thread to full-access, inside a code cell, or for another payload or
+/// `clientRequestId`), or the thread left full-access while this was checked.
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the gate's refusal type, as in gate.rs
+pub(super) async fn shortcut(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    policy: &GatePolicy,
+    fenced: OwnedMutexGuard<()>,
+) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
+    let cloned_host = host.clone();
+    let thread = caller.thread_id.clone();
+    let run = caller.run_id.clone();
+    let base = request_id_for_scope(&thread, &run, &policy.scope);
+    let summary = policy.summary.clone();
+    let tool = path.to_owned();
+    let (fenced, is_declined) = tokio::task::spawn_blocking(move || {
+        // The gate view keeps request ids, runs and code-cell paths but drops card titles, so the
+        // title match reads the full log, and only when this run declined anything.
+        let declined = cloned_host
+            .gate_logs()
+            .with_events(cloned_host.store().as_ref(), &thread, |events| {
+                (
+                    crate::grants::declined_in_run(
+                        events.iter().copied(),
+                        &run,
+                        &base,
+                        None,
+                        |p| p == tool,
+                    ),
+                    crate::grants::run_declined_any_approval(events.iter().copied(), &run),
+                )
+            })
+            .map_err(|_| ())
+            .and_then(|(by_scope, any)| {
+                if by_scope || !any {
+                    return Ok(by_scope);
+                }
+                let lines = cloned_host.store().read_after(&thread, 0).map_err(|_| ())?;
+                Ok(crate::grants::declined_in_run(
+                    lines.iter().map(|l| &l.event),
+                    &run,
+                    &base,
+                    Some(&summary),
+                    |p| p == tool,
+                ))
+            });
+        (fenced, declined)
+    })
+    .await
+    .map_err(|_| unavailable())?;
+    if is_declined.map_err(|_| unavailable())? {
+        return Err(declined(&policy.scope));
+    }
+    if !crate::grants::full_access_mode_now(host, &caller.thread_id) {
+        return Err(crate::grants::mode_changed());
+    }
+    Ok(fenced)
+}

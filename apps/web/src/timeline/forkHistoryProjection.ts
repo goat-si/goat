@@ -34,6 +34,7 @@ export function createForkHistoryProjection() {
     addresses: new Map([...inherited.addresses, ...child.addresses]),
     runs: new Map([...inherited.runs, ...child.runs]),
     decorationKeys: new Map([...inherited.decorationKeys, ...child.decorationKeys]),
+    answeredRequestIds: new Set([...inherited.answeredRequestIds, ...child.answeredRequestIds]),
   } : null);
   const project = cacheLast((child: ProjectedThread, composed: ReturnType<typeof combine>, threadId: string) => composed ? {
     ...child,
@@ -41,6 +42,7 @@ export function createForkHistoryProjection() {
     runs: child.runs.map((run) => ({ ...run, runId: qualifyHistoryId(threadId, run.runId) })),
     activeRunId: child.activeRunId === null ? null : qualifyHistoryId(threadId, child.activeRunId),
     retryablePreparationRunIds: new Set([...child.retryablePreparationRunIds].map((id) => qualifyHistoryId(threadId, id))),
+    answeredRequestIds: composed.answeredRequestIds,
   } : child);
   const images = cacheLast((composed: ReturnType<typeof combine>, inherited: InheritedHistory | null, original: ReturnType<typeof screenCellImagesByToolItem>, threadId: string, lines: Goat2ThreadInput["lines"]) => {
     if (!composed || !inherited) return original;

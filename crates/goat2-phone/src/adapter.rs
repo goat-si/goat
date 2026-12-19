@@ -302,6 +302,11 @@ impl Goat2PhoneAdapter {
         self.sidecar.cached_hevc_support(device_id)
     }
 
+    /// Cached Developer Mode status reported by the sidecar during discovery (`None` when unknown).
+    pub fn cached_developer_mode(&self, device_id: &str) -> Option<bool> {
+        self.sidecar.cached_developer_mode(device_id)
+    }
+
     /// Returns `true` when `device_id` is registered as an in-process local driver.
     pub async fn has_local_device(&self, device_id: &str) -> bool {
         self.engine.has_local_device(device_id).await
@@ -742,8 +747,10 @@ impl Goat2PhoneAdapter {
 mod actions;
 mod foreground;
 mod gestures;
+mod home_escape;
 mod idempotency;
 mod input;
+mod open_app;
 mod state;
 
 /// Wait steps a batch must run through [`Goat2PhoneAdapter::act_with_options`] rather than in one

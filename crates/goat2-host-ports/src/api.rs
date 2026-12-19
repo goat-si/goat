@@ -717,6 +717,15 @@ pub trait WsHost: Send + Sync + 'static {
     fn live_heads_digest(&self) -> Option<goat2_mesh::live_heads::LiveHeadDigest> {
         None
     }
+    /// Every live heads delta after `(store_epoch, digest_seq)` under this machine's id, oldest first, while the
+    /// tracker still keeps them all (the `live_heads` mux op with `liveHeadsSince`). None: answer the whole digest.
+    fn live_heads_deltas_since(
+        &self,
+        _store_epoch: u64,
+        _digest_seq: u64,
+    ) -> Option<Vec<goat2_mesh::live_heads::LiveHeadDelta>> {
+        None
+    }
     /// The providers list as it is now, without subscribing (subscribing starts the initial
     /// probes).
     fn current_providers(&self) -> crate::providers::ProviderList {
@@ -817,6 +826,12 @@ pub trait WsHost: Send + Sync + 'static {
     /// sent as `host_status.botChannels`. Default-off (`false`) in Cycle 2.
     fn serves_bot_channels(&self) -> bool {
         false
+    }
+    /// True when this host serves the loopback sidecar slot ops of `bot_channel`: sent as
+    /// `host_status.sidecars`. The unified `bot_channel` command carries them, so a host serves
+    /// them exactly when it serves that command.
+    fn serves_sidecars(&self) -> bool {
+        self.serves_bot_channels()
     }
     /// True when this host resolves remote `@thread` composer context records
     /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads: sent as

@@ -79,11 +79,14 @@ impl Runner {
             content_type: None,
             body_bytes: delivery.body.len() as u64,
             outcome: "pending".into(),
-            signature_verified: true,
+            signature_verified: !goat2_host_ports::scheduled_tasks::is_owner_webhook(
+                &delivery.delivery_id,
+            ),
             pending_window: Some(true),
             firing_accepted: Some(false),
             missing_fields: Vec::new(),
             error: None,
+            request: None,
         };
         let (state, target) = self
             .store()
@@ -127,6 +130,14 @@ impl Runner {
             )?;
             return Ok(());
         };
+        if goat2_host_ports::scheduled_tasks::edit::is_team_routine_prompt(&task.prompt) {
+            self.finish_webhook_delivery(
+                &delivery.delivery_id,
+                false,
+                Some("team routines cannot be triggered by webhooks yet"),
+            )?;
+            return Ok(());
+        }
         let filters = match &task.schedule {
             StoredSchedule::Webhook { filters, .. } => filters.as_deref().unwrap_or(&[]),
             _ => unreachable!(),
@@ -135,6 +146,43 @@ impl Runner {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let is_email = crate::email_trigger::is_email_webhook_delivery(delivery);
         let post = routing.delivery_mode == StoredWebhookDeliveryMode::Post;
+        // Capture mode keeps the first fresh request received after it was armed (the durable
+        // arming time; `updated_at_ms` only for a capture armed by an older host) as a sample,
+        // never runs, classifies or posts it (0 LLM) and switches itself off. A request queued
+        // before arming, or one already admitted before a restart, takes the normal path.
+        let armed_at = if task.schedule.capture_armed() {
+            self.store()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .capture_armed_at(&task.id)?
+                .or(Some(task.updated_at_ms))
+        } else {
+            None
+        };
+        if armed_at.is_some_and(|at| target.is_none() && received_at_ms >= at) {
+            // The sample previews what this task would deliver: the bounded post for `post`.
+            let (rendered, missing) = if post {
+                webhook_template::render_post(&task.prompt, delivery)
+            } else {
+                webhook_template::render(&task.prompt, delivery, &nonce)
+            };
+            let log = goat2_host_ports::scheduled_tasks::WebhookRequestLog::from_pending(
+                delivery,
+                Some(&rendered),
+            );
+            let now = self.now_ms();
+            let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+            store.capture_webhook(
+                &delivery.delivery_id,
+                &task.id,
+                &log,
+                &missing,
+                delivery.headers.get("content-type").map(String::as_str),
+                now,
+            )?;
+            store.prune_deliveries(&task.id)?;
+            return Ok(());
+        }
         // One renderer per delivery: a post never builds the (unbounded) framed run prompt.
         let (prompt, missing) = if is_email {
             match crate::email_trigger::adapt_email_webhook_delivery(
@@ -184,6 +232,11 @@ impl Runner {
         let filtered = json_filtered || semantic_reason.is_some();
         {
             let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+            let log = goat2_host_ports::scheduled_tasks::WebhookRequestLog::from_pending(
+                delivery,
+                (!filtered).then_some(prompt.as_str()),
+            );
+            store.record_webhook_request(&delivery.delivery_id, &log)?;
             store.prepare_webhook(
                 &delivery.delivery_id,
                 &missing,
@@ -193,6 +246,7 @@ impl Runner {
             if let Some(reason) = semantic_reason.as_deref() {
                 store.record_webhook_filter_reason(&delivery.delivery_id, reason)?;
             }
+            store.prune_deliveries(&task.id)?;
         }
         if filtered {
             return Ok(());

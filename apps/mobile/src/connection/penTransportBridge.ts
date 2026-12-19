@@ -1,4 +1,5 @@
 import type * as PenModule from "./penNativeTypes";
+import { currentPenActiveScope, subscribePenActiveScope, type PenActiveScope } from "./penActiveScope";
 import { loadExpo } from "../native/lazyNativeModules";
 import { MAX_ACTIVE_SOCKETS, isMachineSocketCapEnforced } from "./penSocketCap";
 import { CODEC_SCHEMA_BINARY_V1 } from "./transportNegotiation";
@@ -16,6 +17,8 @@ import { CODEC_SCHEMA_BINARY_V1 } from "./transportNegotiation";
  * - SchemaBinary native adapter (`offerSchemaBinary` / `sendSchemaBinary`).
  * - Bounded 8 MiB FIFO early-event buffer between `onPenSocketOpen` and listener registration.
  * - Independent close/open settlement if native ever drops `onPenSocketClose`.
+ * - The active scope (penActiveScope.ts): the open sockets of the focused thread's environment and
+ *   the thread id go to the native frame batcher, which batches everything else on a longer window.
  */
 
 const NATIVE_MODULE = "GoatPenRs";
@@ -96,6 +99,9 @@ export interface RustPenNativeModule {
   readonly penClearDirectAddrs: () => void;
   /** The relays compiled into this build's channel (goat2-client-ffi pen_compiled_relays); absent before L1-E. */
   readonly penCompiledRelays?: () => string[];
+  /** The sockets and thread on screen for the native frame batcher; absent on an older GoatPenRs. */
+  readonly penSetActiveScope?: (socketIds: readonly string[], threadId: string | null) => boolean;
+  readonly penClearActiveScope?: () => boolean;
   readonly addListener: (
     eventName:
       | "onPenSocketOpen"
@@ -137,6 +143,11 @@ export type RustPenSocketAdapter = Pick<
    * `penSendBinary`; Rust refuses it on any other route and above 16 KiB. Absent on a native build without the export.
    */
   readonly sendSpeech?: (socketId: string, pcmBase64: string) => Promise<void>;
+  /**
+   * Tells native which thread is on screen (null: none). Its environment's open sockets and the thread keep the short
+   * batching window; re-sent whenever such a socket opens or closes. A no-op on a native build without the export.
+   */
+  readonly setActiveScope: (scope: PenActiveScope | null) => void;
   readonly disposeForTests: () => void;
 };
 
@@ -144,6 +155,7 @@ interface SocketSlot {
   readonly socketId: string;
   readonly requestId: string;
   readonly generation: number;
+  readonly environmentId: string;
   opened: boolean;
   closed: boolean;
   path: PenModule.SocketPathKind;
@@ -296,6 +308,34 @@ export function createRustPenAdapter(
     string,
     Set<(event: RustPenActivityEvent) => void>
   >();
+  let activeScope: PenActiveScope | null = null;
+  // What native last accepted: undefined = unknown, null = no scope (native starts there), else the
+  // [socketIds, threadId] JSON.
+  let appliedScope: string | null | undefined = null;
+
+  function applyActiveScope(): void {
+    const set = native.penSetActiveScope;
+    const clear = native.penClearActiveScope;
+    if (typeof set !== "function" || typeof clear !== "function") return;
+    try {
+      if (activeScope === null) {
+        if (appliedScope === null) return;
+        appliedScope = clear() ? null : undefined;
+        return;
+      }
+      const environmentId = activeScope.environmentId;
+      const socketIds = [...slotsBySocketId.values()]
+        .filter((slot) => slot.opened && !slot.closed && slot.environmentId === environmentId)
+        .map((slot) => slot.socketId)
+        .sort();
+      const key = JSON.stringify([socketIds, activeScope.threadId]);
+      if (key === appliedScope) return;
+      appliedScope = set(socketIds, activeScope.threadId) ? key : undefined;
+    } catch {
+      // Scope only tunes batching; a native failure leaves every frame on the default window.
+      appliedScope = undefined;
+    }
+  }
 
   function clearSlotTimers(slot: SocketSlot): void {
     if (slot.openWatchdog !== undefined) {
@@ -335,6 +375,7 @@ export function createRustPenAdapter(
     if (slot.closed) return;
     slot.closed = true;
     clearSlotTimers(slot);
+    if (slot.opened) applyActiveScope();
     if (socketIdByRequestId.get(slot.requestId) === slot.socketId) {
       socketIdByRequestId.delete(slot.requestId);
     }
@@ -394,6 +435,7 @@ export function createRustPenAdapter(
     const resolve = slot.openResolve;
     slot.openResolve = undefined;
     slot.openReject = undefined;
+    applyActiveScope();
     resolve?.(slot.socketId);
   });
 
@@ -485,6 +527,7 @@ export function createRustPenAdapter(
           socketId,
           requestId,
           generation,
+          environmentId: options.environmentId ?? options.nodeId,
           opened: false,
           closed: false,
           path: "",
@@ -674,6 +717,11 @@ export function createRustPenAdapter(
       };
     },
 
+    setActiveScope(scope) {
+      activeScope = scope === null ? null : { environmentId: scope.environmentId, threadId: scope.threadId };
+      applyActiveScope();
+    },
+
     disposeForTests() {
       subOpen.remove();
       subMessage.remove();
@@ -711,6 +759,13 @@ export function createRustPenAdapter(
 }
 
 let cachedAdapter: RustPenSocketAdapter | null | undefined;
+let stopFollowingActiveScope: (() => void) | undefined;
+
+function followActiveScope(adapter: RustPenSocketAdapter): void {
+  stopFollowingActiveScope?.();
+  stopFollowingActiveScope = subscribePenActiveScope((scope) => adapter.setActiveScope(scope));
+  adapter.setActiveScope(currentPenActiveScope());
+}
 
 /**
  * Lazily resolves the linked `GoatPenRs` Rust Pen transport adapter.
@@ -727,10 +782,12 @@ export async function resolveRustPenAdapter(): Promise<RustPenSocketAdapter | nu
       return null;
     }
     // Two opens can finish loading Expo together. Only one adapter owns the event subscriptions.
-    cachedAdapter = createRustPenAdapter(mod, {
+    const adapter = createRustPenAdapter(mod, {
       machineSocketLimit: () => isMachineSocketCapEnforced() ? MAX_ACTIVE_SOCKETS : null,
     });
-    return cachedAdapter;
+    cachedAdapter = adapter;
+    followActiveScope(adapter);
+    return adapter;
   } catch {
     // The other dial may already own the native subscriptions and must keep
     // receiving invalidations even if this lookup completed with an error.
@@ -745,6 +802,8 @@ export function activeRustPenAdapter(): RustPenSocketAdapter | null {
 }
 
 export function resetRustPenAdapterCacheForTests(): void {
+  stopFollowingActiveScope?.();
+  stopFollowingActiveScope = undefined;
   cachedAdapter?.disposeForTests();
   cachedAdapter = undefined;
 }

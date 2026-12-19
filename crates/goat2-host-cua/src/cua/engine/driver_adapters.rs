@@ -159,6 +159,19 @@ impl ObserveDriver for ObserveVia<'_> {
     async fn sleep_ms(&self, ms: i64) {
         tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
     }
+    /// #5973. On Windows a driver window_id is the window's handle: once it names no window,
+    /// the window is closed whatever the driver's refusal says.
+    fn window_gone(&self, window_id: u64) -> Option<bool> {
+        #[cfg(windows)]
+        {
+            Some(crate::cua::uipi::window_owner_pid(window_id).is_none())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = window_id;
+            None
+        }
+    }
 }
 
 /// The driver as the launch path reads it.

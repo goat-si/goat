@@ -766,7 +766,7 @@ const mainIpc = createMainIpcHandlers({
   windowLoader: () => windowLoader,
   threadPopoutWindow: { preload: join(HERE, "preload.cjs"), windowBackgroundFile, safeMode: isSafeModeLaunch(process.argv),
     icon: process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined,
-    isQuittingForUpdate, zoom: (direction, popout) => zoomAppWindow(direction, popout, allAppWindows, process.platform) },
+    isQuittingForUpdate, zoom: (direction, popout) => zoomAppWindow(direction, popout, allAppWindows, process.platform), idleReclaim },
   revealReturn, reveal,
   exitFullscreen: (target) => fullscreenExit.exitAllFullscreen(target),
   subsystemsInstalled: () => subsystemsInstalled,
@@ -880,6 +880,11 @@ const boot = () => {
       showStartupFailure({ app, dialog, clipboard }, DISPLAY_NAME, detail);
       return;
     }
+    // Kick off login-shell discovery and passkey bridge startup immediately while the rest of ready runs.
+    const { startHost, restartHost } = beginDesktopHostStart({
+      log, shellEnvironment, hostEnv, externalLauncher, passkeyBridgeServer,
+      shippedHostVersionReady, supervisor, mainWindow, DATA_DIR,
+    });
     // BD-202: pin defaultSession to native UA and set global Clean Chromium app.userAgentFallback before browser partitions start.
     lazy.applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
     cuaSafetyBridge.start();
@@ -890,16 +895,19 @@ const boot = () => {
     // Making this app the OS default for its schemes (LaunchServices / registry writes) does not route this run's links
     // (open-url and argv are handled below): it waits for the first paint (SB-01).
     afterFirstPaint.run("protocol-client registration", () => registerProtocolClients({ IS_DEV_CHANNEL, scheme, log }));
+    afterFirstPaint.run("snapshot shortcut", () => macSnapShotIpc.syncShortcut());
     // Install local dev self-signed cert override before any guest attaches.
     app.on("certificate-error", (event, contents, url, error, certificate, callback, isMainFrame) => {
       browserSessions.handleCertificateError(event, contents, url, error, certificate, callback, isMainFrame);
     });
-    // The first preview config awaits its partition and handlers before a guest attaches (preview/ipc.ts).
-    // A chat-only window needs no persistent browser partition.
-    const { startHost, restartHost } = beginDesktopHostStart({
-      log, shellEnvironment, hostEnv, externalLauncher, passkeyBridgeServer,
-      shippedHostVersionReady, supervisor, mainWindow, DATA_DIR,
-    });
+    desktopUpdaterBackend.configure();
+    const queuedStartupUrls = pendingOpenUrls.splice(0);
+    handleOpenUrl = mainIpc.openIncomingUrl;
+    handleOpenFile = mainIpc.deliverOpenFile;
+    for (const url of queuedStartupUrls) mainIpc.openIncomingUrl(url);
+    openLaunchArguments(process.argv, mainIpc.openIncomingUrl, true);
+    if (liveAppWindows().length === 0) createWindow();
+    // The first window is loading: menu, tray and system-wake hooks build while its renderer starts (SB-01).
     const applicationMenuActions = desktopMenuActions({
       DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost,
       zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow, applicationUrl,
@@ -908,16 +916,6 @@ const boot = () => {
     });
     refreshApplicationMenu = () => configureApplicationMenu(applicationMenuActions);
     refreshApplicationMenu();
-    desktopUpdaterBackend.configure();
-    macSnapShotIpc.syncShortcut();
-    const queuedStartupUrls = pendingOpenUrls.splice(0);
-    handleOpenUrl = mainIpc.openIncomingUrl;
-    handleOpenFile = mainIpc.deliverOpenFile;
-    for (const url of queuedStartupUrls) mainIpc.openIncomingUrl(url);
-    openLaunchArguments(process.argv, mainIpc.openIncomingUrl, true);
-    if (liveAppWindows().length === 0) createWindow();
-    // The first window is loading: the tray and the system-wake hooks are built while its renderer starts (SB-01). No
-    // tray feed can come before this: it comes from the page over IPC, on a later turn.
     desktopTray = installDesktopTraySafe({
       DISPLAY_NAME, pickTrayAction, liveAppWindows, stopAllComputerUseFromMain,
       onComputerUseCleared: () => desktopTray?.updateComputerUse(null),

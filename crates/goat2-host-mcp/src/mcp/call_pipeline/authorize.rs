@@ -216,3 +216,37 @@ impl Service {
         None
     }
 }
+
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP pipeline's response envelope
+pub(super) fn control_write_gate_target(
+    path: &str,
+    args: &Value,
+    e: &Value,
+) -> Result<Option<String>, SurfaceResult> {
+    if path == "machine.trust" {
+        let decoded: api::MachineTrustArgs = serde_json::from_value(args.clone())
+            .map_err(|err| invalid_args(e, args, err.to_string()))?;
+        Ok(Some(format!(
+            "{}:{}",
+            decoded.pen_node_id, decoded.device_id
+        )))
+    } else if path == "machine.forget" {
+        let decoded: api::MachineForgetArgs = serde_json::from_value(args.clone())
+            .map_err(|err| invalid_args(e, args, err.to_string()))?;
+        Ok(Some(decoded.node_id))
+    } else if matches!(
+        path,
+        "environment.settings_update"
+            | "provider.set_enabled"
+            | "provider.update"
+            | "provider.set_default"
+            | "provider.check"
+    ) {
+        Ok(args
+            .get("host")
+            .and_then(Value::as_str)
+            .map(|host| format!("mcp_host:{host}")))
+    } else {
+        Ok(control_extended::write_gate_target(path, args))
+    }
+}

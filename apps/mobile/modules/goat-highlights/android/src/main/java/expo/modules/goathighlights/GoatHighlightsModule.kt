@@ -1,37 +1,53 @@
 package expo.modules.goathighlights
 
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.res.Configuration
 import expo.modules.kotlin.jni.ArrayBuffer
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
+/** Thin Expo adapter over :goat-highlights-core's [HighlightsNative] JNI bridge. */
 class GoatHighlightsModule : Module() {
+  private var registeredContext: Context? = null
+  private val memoryCallbacks = object : ComponentCallbacks2 {
+    override fun onTrimMemory(level: Int) {
+      if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        HighlightsNative.trimMemory()
+      }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+      HighlightsNative.trimMemory()
+    }
+  }
+
   override fun definition() = ModuleDefinition {
     Name("GoatHighlights")
 
+    OnCreate {
+      val context = appContext.reactContext?.applicationContext
+      if (context != null) {
+        context.registerComponentCallbacks(memoryCallbacks)
+        registeredContext = context
+      }
+    }
+
+    OnDestroy {
+      registeredContext?.unregisterComponentCallbacks(memoryCallbacks)
+      registeredContext = null
+      HighlightsNative.trimMemory()
+    }
+
     Function("tokenize") { source: String, language: Int ->
-      HighlightsNative.tokenize(source, language)
+      HighlightsNative.tokenize(source, language)?.let { ArrayBuffer(it) }
+    }
+
+    Function("trimMemory") {
+      HighlightsNative.trimMemory()
     }
   }
-}
-
-internal object HighlightsNative {
-  init {
-    System.loadLibrary("goathighlights")
-  }
-
-  // The records live in the lexer's memory until its next run.
-  @Synchronized
-  fun tokenize(source: String, language: Int): ArrayBuffer? {
-    val count = nativeTokenize(source.toByteArray(Charsets.UTF_8), language)
-    if (count < 0) return null
-    val records = ByteBuffer.allocateDirect(count * Int.SIZE_BYTES).order(ByteOrder.nativeOrder())
-    nativeCopyRecords(records)
-    return ArrayBuffer(records)
-  }
-
-  @JvmStatic private external fun nativeTokenize(source: ByteArray, language: Int): Int
-
-  @JvmStatic private external fun nativeCopyRecords(destination: ByteBuffer)
 }

@@ -47,13 +47,13 @@ fn encode(s: &str, form: bool) -> String {
     out
 }
 fn forms(s: &str) -> Vec<String> {
-    let json = serde_json::to_string(s).expect("string serialization");
-    vec![
-        s.to_string(),
-        json[1..json.len() - 1].to_string(),
-        encode(s, false),
-        encode(s, true),
-    ]
+    let mut out = vec![s.to_string(), encode(s, false), encode(s, true)];
+    if let Ok(json) = serde_json::to_string(s)
+        && json.len() >= 2
+    {
+        out.push(json[1..json.len() - 1].to_string());
+    }
+    out
 }
 fn short_digits(s: &str) -> bool {
     (3..=6).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
@@ -210,11 +210,13 @@ fn matches_at(text: &str, pos: usize, needle: &str) -> bool {
 }
 pub(crate) struct DynamicSecretRedactor {
     needles: Vec<(String, bool)>,
+    raw_secrets: Vec<(String, bool)>,
     numbers: HashSet<u64>,
 }
 impl DynamicSecretRedactor {
     pub(crate) fn new(snapshot: &DynamicSecrets) -> Option<Self> {
         let mut needles: HashMap<String, bool> = HashMap::new();
+        let mut raw_secrets: Vec<(String, bool)> = Vec::new();
         let mut numbers = HashSet::new();
         let mut add = |s: String, w: bool| {
             needles.entry(s).and_modify(|old| *old &= w).or_insert(w);
@@ -226,6 +228,7 @@ impl DynamicSecretRedactor {
                 continue;
             }
             let short = trimmed.len() < 4 || short_digits(trimmed);
+            raw_secrets.push((raw.clone(), short));
             for form in forms(raw) {
                 if !form.is_empty() {
                     let w = short || form.len() < 4 || short_digits(&form);
@@ -254,6 +257,7 @@ impl DynamicSecretRedactor {
                 continue;
             }
             let w = trimmed.len() < 6;
+            raw_secrets.push((val.clone(), w));
             for form in forms(val) {
                 if form.len() >= 3 {
                     add(form.clone(), w || form.len() < 4);
@@ -268,7 +272,11 @@ impl DynamicSecretRedactor {
         }
         let mut needles: Vec<_> = needles.into_iter().collect();
         needles.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
-        Some(Self { needles, numbers })
+        Some(Self {
+            needles,
+            raw_secrets,
+            numbers,
+        })
     }
     pub(crate) fn redact_text(&self, text: &str) -> String {
         let mut out = String::new();
@@ -285,12 +293,18 @@ impl DynamicSecretRedactor {
                 out.push_str(goat2_host_secrets::redact::replacement());
                 i += len;
             } else {
-                let c = text[i..].chars().next().expect("character boundary");
+                let Some(c) = text[i..].chars().next() else {
+                    break;
+                };
                 out.push(c);
                 i += c.len_utf8();
             }
         }
-        out
+        super::sensitive_redaction::redact_normalized_secrets_with_flags(
+            &out,
+            &self.raw_secrets,
+            goat2_host_secrets::redact::replacement(),
+        )
     }
     pub(crate) fn redact_value(&self, value: &mut Value) {
         self.visit(value, 0);

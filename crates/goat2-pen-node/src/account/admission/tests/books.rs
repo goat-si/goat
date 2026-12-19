@@ -44,21 +44,20 @@ fn request(n: u8, at: i64) -> Pending {
     .unwrap();
     card.verify(ChannelTag::Release).unwrap();
     let fp = id.fingerprint();
-    Pending {
-        id: fp[..9].to_owned(),
-        fingerprint: fp,
-        name: format!("node-{n}"),
-        node_id: id.node_id(),
-        sign_pub: id.sign_pub_b64(),
-        email: EMAIL.into(),
-        sub: SUB.into(),
-        kid: "kid".into(),
-        issuer: LOGIN.into(),
-        assertion: "hash".into(),
-        at,
-        card: Some(card),
-        ..Pending::default()
-    }
+    let mut p = Pending::default();
+    p.id = fp[..9].to_owned();
+    p.fingerprint = fp;
+    p.name = format!("node-{n}");
+    p.node_id = id.node_id();
+    p.sign_pub = id.sign_pub_b64();
+    p.email = EMAIL.into();
+    p.sub = SUB.into();
+    p.kid = "kid".into();
+    p.issuer = LOGIN.into();
+    p.assertion = "hash".into();
+    p.at = at;
+    p.card = Some(card);
+    p
 }
 
 #[test]
@@ -194,10 +193,8 @@ async fn watchers_see_each_change_and_the_ninth_is_refused() {
 
 #[test]
 fn matching_quotes_as_go_and_sanitizers_keep_what_go_keeps() {
-    let p = Pending {
-        fingerprint: "ABCD EF01 2345 6789 ABCD EF01 2345 6789 ABCD EF01".into(),
-        ..Pending::default()
-    };
+    let mut p = Pending::default();
+    p.fingerprint = "ABCD EF01 2345 6789 ABCD EF01 2345 6789 ABCD EF01".into();
     assert_eq!(
         match_pending(std::slice::from_ref(&p), " abcd ef01 ").unwrap(),
         p

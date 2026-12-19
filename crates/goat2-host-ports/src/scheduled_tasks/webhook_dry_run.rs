@@ -447,12 +447,16 @@ mod tests {
                         required: None,
                         secret_set: false,
                         secret_ref: None,
+                        scheme: None,
                     }),
                     max_delivery_age_minutes: None,
                     dedupe: None,
                     filters: None,
                     allow_checks_without_pull_request: None,
+                    capture_mode: None,
                 },
+                // A signed routine is saved with its signing secret (built at runtime).
+                webhook_secret: Some(["fixture", "-signing-", "key"].concat()),
                 ..Default::default()
             })
             .unwrap()

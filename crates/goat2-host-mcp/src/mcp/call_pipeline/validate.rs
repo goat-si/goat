@@ -734,9 +734,6 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             if decoded.fresh_session == Some(true) {
                 return Some(Unshipped::FreshSession.surface());
             }
-            if decoded.schedule.kind == schedule::ScheduleTriggerKind::Webhook {
-                return Some(Unshipped::WebhookSchedule.surface());
-            }
         }
         "schedule.list" => {
             let decoded: schedule::ScheduleListArgs = decode_or_invalid!(args.clone(), e, Some);
@@ -751,13 +748,6 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
             if decoded.fresh_session == Some(true) {
                 return Some(Unshipped::FreshSession.surface());
-            }
-            if decoded
-                .schedule
-                .as_ref()
-                .is_some_and(|s| s.kind == schedule::ScheduleTriggerKind::Webhook)
-            {
-                return Some(Unshipped::WebhookSchedule.surface());
             }
         }
         "schedule.delete" => {

@@ -541,11 +541,18 @@ pub(super) async fn handle_logout(
     let _ = host
         .providers_ready(crate::providers::FIRST_LIST_WAIT)
         .await;
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(g) => g,
-            Err(res) => return res,
-        };
+    let gate_target = format!("instance:{}", args.instance_id);
+    let _fenced = match crate::control::gate::fence_and_authorize_write(
+        host,
+        caller,
+        PATH,
+        Some(&gate_target),
+    )
+    .await
+    {
+        Ok(g) => g,
+        Err(res) => return res,
+    };
     let driver = match lookup_local_driver(host, &args.instance_id) {
         Ok(d) => d,
         Err(res) => return res,

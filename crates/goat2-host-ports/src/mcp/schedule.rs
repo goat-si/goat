@@ -97,6 +97,9 @@ pub struct WebhookSignatureInput {
     pub secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<String>,
+    /// `hmac` (default), `github`, `slack` or `standard_webhooks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
 }
 
 impl std::fmt::Debug for WebhookSignatureInput {
@@ -109,6 +112,7 @@ impl std::fmt::Debug for WebhookSignatureInput {
             .field("secret_set", &self.secret_set)
             .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
             .field("secret_ref", &self.secret_ref)
+            .field("scheme", &self.scheme)
             .finish()
     }
 }
@@ -235,6 +239,13 @@ pub struct ScheduleTriggerInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub allow_checks_without_pull_request: Option<Option<bool>>,
+    /// `true`: store the next request as a sample without a run, then switch off.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub capture_mode: Option<Option<bool>>,
     /// Natural-language LLM event classifier run after `filters` (B-06).
     #[serde(
         default,
@@ -271,6 +282,7 @@ impl ScheduleTriggerInput {
             && self.dedupe.is_none()
             && self.filters.is_none()
             && self.allow_checks_without_pull_request.is_none()
+            && self.capture_mode.is_none()
     }
 
     fn sets_webhook_options(&self) -> bool {
@@ -803,6 +815,22 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
                     && !matches!(encoding, "hex" | "base64")
                 {
                     return Err("schedule.signature.encoding must be \"hex\" or \"base64\"".into());
+                }
+                if let Some(scheme) = sig.scheme.as_deref()
+                    && !crate::scheduled_tasks::WEBHOOK_SIGNATURE_SCHEMES.contains(&scheme)
+                {
+                    return Err(
+                        "schedule.signature.scheme must be \"hmac\", \"github\", \"slack\" or \"standard_webhooks\"".into(),
+                    );
+                }
+                if sig
+                    .secret
+                    .as_deref()
+                    .is_some_and(|v| v.encode_utf16().count() > 1024)
+                {
+                    return Err(
+                        "schedule.signature.secret must be at most 1024 UTF-16 code units".into(),
+                    );
                 }
                 if sig.secret.is_some() && sig.secret_ref.is_some() {
                     return Err(

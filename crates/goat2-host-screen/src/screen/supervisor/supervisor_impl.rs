@@ -354,8 +354,7 @@ impl Supervisor {
         ticket: Ticket,
         request: CellRequest<'_>,
     ) -> Result<CellResult, SupervisorError> {
-        self.run_with_secret_policy(ticket, request, SecretVaultPolicy::Allowed)
-            .await
+        Box::pin(self.run_with_secret_policy(ticket, request, SecretVaultPolicy::Allowed)).await
     }
 
     pub async fn run_with_secret_policy(
@@ -491,7 +490,7 @@ impl Supervisor {
                 });
                 return Err(cancel_error());
             },
-            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.cell_app_engine(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+            result = Box::pin(child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.cell_app_engine(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone())) => result,
         };
         // Routes and emulation are cell-scoped: clear them on every tab this cell touched, however
         // the cell ended (routes first, so a held request is let go before anything else).

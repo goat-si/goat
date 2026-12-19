@@ -236,7 +236,7 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     storage.setItem(key, value).pipe(Effect.mapError((cause) => catalogError("save", cause)));
   const deleteItem = (key: string) =>
     storage.removeItem(key).pipe(Effect.mapError((cause) => catalogError("delete", cause)));
-  const penItems = storage === MobileSecureStorage.make ? secureStore : {
+  const penItems = MobileSecureStorage.isAppSecureStorage(storage) ? secureStore : {
     getItem: (key: string) => Effect.runPromise(getItem(key)),
     setItem: (key: string, value: string) => Effect.runPromise(setItem(key, value)),
     removeItem: (key: string) => Effect.runPromise(deleteItem(key)),

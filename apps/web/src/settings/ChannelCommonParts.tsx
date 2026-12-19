@@ -2,10 +2,11 @@
 // Follows DESIGN.md (Recessed Precision / Layered Neutral): monochrome ink primaries, semantic tokens only,
 // zero side-accent bars, zero nested cards, >= 12px typography floor, 400/500/600 weights only.
 import { useEffect, useId, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import type { ChannelConnectionConfig, ChannelPlatform } from "@goat2/client/bot-channels";
 import type {
-  ChannelAttachmentCapability, ChannelBotBinding, ChannelConnectionConfig, ChannelConnectionMode,
+  ChannelAttachmentCapability, ChannelBotBinding, ChannelConnectionMode,
   ChannelConnectionStatus, ChannelLinkCodeView, ChannelLinkedUserView, ChannelOAuthStartResult,
-  ChannelPlatform, ChannelScope, ChannelScopeOption,
+  ChannelScope, ChannelScopeOption,
 } from "@goat2/contracts-rs";
 import { registerSignInReconciler } from "../auth/signInReconcile.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";

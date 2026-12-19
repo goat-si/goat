@@ -26,6 +26,7 @@ pub(crate) use goat2_engine_api::{normalize_rfc3339, now_ms, parse_rfc3339_ms, r
 
 mod body;
 mod diff;
+mod echo_guard;
 mod projector;
 mod segments;
 #[cfg(test)]

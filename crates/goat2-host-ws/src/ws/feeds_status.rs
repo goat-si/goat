@@ -136,9 +136,33 @@ pub(super) async fn flush_providers(subs: &ProvidersFlush) {
     }
 }
 
+/// True when `next` is the list this subscription last sent with nothing changed but rows'
+/// `probe.checkedAt` (or nothing at all). Every probe rewrites that stamp, so a background re-check of
+/// every provider published a whole list (with every skill, command and model) that showed nothing new.
+pub(super) fn only_check_stamps_moved(
+    sent: &[goat2_contracts::ServerProviderEntry],
+    next: &mut [goat2_contracts::ServerProviderEntry],
+) -> bool {
+    if sent.len() != next.len() {
+        return false;
+    }
+    sent.iter().zip(next.iter_mut()).all(|(sent, next)| {
+        if sent.probe.checked_at == next.probe.checked_at {
+            return sent == next;
+        }
+        // Compare with the sent stamp in place, then put the new one back.
+        let stamp = std::mem::replace(&mut next.probe.checked_at, sent.probe.checked_at.clone());
+        let same = sent == next;
+        next.probe.checked_at = stamp;
+        same
+    })
+}
+
 /// `subscribe_providers`: the whole list once it exists, then again on every change and on
 /// every flush (refresh_providers, before it answers). This task is the only sender of the
 /// subscription's frames and always sends the newest list, so a list never follows a newer one.
+/// A change that only moved check stamps is not sent (see [only_check_stamps_moved]); the next
+/// list sent (a real change or a flush, which always sends) carries the newest stamps.
 pub(super) async fn providers(
     mut rx: tokio::sync::watch::Receiver<crate::providers::ProviderList>,
     tx: Tx,
@@ -146,31 +170,41 @@ pub(super) async fn providers(
     mut flush: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
     provider_handoff: bool,
 ) {
-    let send_current = |rx: &mut tokio::sync::watch::Receiver<crate::providers::ProviderList>| {
-        let list = rx.borrow_and_update().clone();
-        if let Some(providers) = list {
-            send(
-                &tx.unbounded(),
-                HostFrame::Providers {
-                    sub_id: sub_id.clone(),
-                    machine: None,
-                    providers,
-                    provider_handoff,
-                },
-            );
-        }
-    };
-    send_current(&mut rx);
+    let mut sent: Option<Vec<goat2_contracts::ServerProviderEntry>> = None;
+    let mut send_current =
+        |rx: &mut tokio::sync::watch::Receiver<crate::providers::ProviderList>, always: bool| {
+            let list = rx.borrow_and_update().clone();
+            if let Some(mut providers) = list {
+                if !always
+                    && sent
+                        .as_deref()
+                        .is_some_and(|sent| only_check_stamps_moved(sent, &mut providers))
+                {
+                    return;
+                }
+                sent = Some(providers.clone());
+                send(
+                    &tx.unbounded(),
+                    HostFrame::Providers {
+                        sub_id: sub_id.clone(),
+                        machine: None,
+                        providers,
+                        provider_handoff,
+                    },
+                );
+            }
+        };
+    send_current(&mut rx, true);
     loop {
         tokio::select! {
             changed = rx.changed() => {
                 if changed.is_err() {
                     return;
                 }
-                send_current(&mut rx);
+                send_current(&mut rx, false);
             }
             Some(done) = flush.recv() => {
-                send_current(&mut rx);
+                send_current(&mut rx, true);
                 let _ = done.send(());
             }
         }
@@ -386,6 +420,8 @@ pub(super) async fn host_status(
                         decision_free_text: true,
                         // lane goat2_perf_host_push: the push budget (set_push, subscribe_cards.options)
                         push,
+                        launch_pages: true,
+                        fleet_thread_pages: true,
                         remote_assets: true,
                         remote_skills: true,
                         // Remote 9-Surface P1 (#4631): subscribe_projects with machine (ws/remote_projects.rs);
@@ -415,6 +451,8 @@ pub(super) async fn host_status(
                         board_resolve: host.board().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
+                        // Labs (Phase 4a-1): the Pen implementation this process runs and why, for a local UI only.
+                        pen_impl: local.then(|| goat2_mesh::pen::impl_resolution().status()),
                         // C5-47: true when this host runs the real computer-use engine.
                         computer_use_apps: host.serves_computer_use_apps(),
                         // G37: true when this host answers zero-prompt list_desktop_apps.
@@ -443,6 +481,8 @@ pub(super) async fn host_status(
                         slack_channel: host.serves_slack_channel(),
                         // Unified multi-platform bot channels (default-off in Cycle 2).
                         bot_channels: host.serves_bot_channels(),
+                        // B-11: loopback sidecar slot ops of bot_channel.
+                        sidecars: host.serves_sidecars(),
                         // CQ remote @thread context resolution capability.
                         remote_thread_context: host.serves_remote_thread_context(),
                         // lane goat2_p7_host_events S2: stall notices and work_stall_wait.
@@ -899,3 +939,7 @@ mod account_join_feed_tests {
 #[cfg(test)]
 #[path = "feeds_status_poison_tests.rs"]
 mod poison_tests;
+
+#[cfg(test)]
+#[path = "feeds_status_providers_tests.rs"]
+mod providers_tests;

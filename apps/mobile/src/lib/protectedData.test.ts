@@ -39,7 +39,13 @@ vi.mock("react-native", () => ({
 vi.mock("../persistence/layer", async () => {
   const Effect = await import("effect/Effect");
   const Layer = await import("effect/Layer");
-  return { layer: Layer.effectDiscard(Effect.promise(mocks.readStorage)) };
+  const secureLayer = Layer.effectDiscard(Effect.promise(mocks.readStorage));
+  return {
+    secureLayer,
+    bootLayer: Layer.empty,
+    cacheLayer: Layer.empty,
+    layer: secureLayer,
+  };
 });
 vi.mock("../features/cloud/dpop", async () => ({
   layer: (await import("effect/Layer")).empty,

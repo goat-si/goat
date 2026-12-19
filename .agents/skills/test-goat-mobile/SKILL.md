@@ -32,6 +32,55 @@ applies; this rule adds what the screenshot must show.
 Climb only as far as the change needs. Tiers 1 to 3 are for iterating; only tier 4 produces PR evidence. The general
 recipes and the rebuild circuit breaker are in the built-in phone-use skill (`references/phone.md` section 5).
 
+### Quick reference: Fast mobile UI iteration loop (2026-12-19)
+
+Never run slow `clean`, full Release, IPA, or signed APK rebuilds on every UI tweak (`AGENTS.md` section 8):
+
+- **Native iOS (`apps/mobile-ios`, SwiftUI):** Incremental Debug `xcodebuild` with a persistent
+  `-derivedDataPath ~/.cache/goat2/derived/<lane>` + keep `GOAT Dev iPhone` open while iterating + verify live UI and
+  Korean IME via `$phone-use` (`device.open` + `screen.phone()`), or run headless SwiftUI snapshot PNG tests
+  (`UIHostingController`/`ImageRenderer`) for 2–5 s visual inspection:
+
+  ```sh
+  # Incremental Debug build (reuse -derivedDataPath; never clean between UI tweaks)
+  xcodebuild -scheme <Scheme> -configuration Debug \
+    -destination 'platform=iOS Simulator,name=GOAT Dev iPhone' \
+    -derivedDataPath ~/.cache/goat2/derived/<lane> build
+
+  # Fast headless SwiftUI snapshot PNGs (2–5 s)
+  swift test --filter <SnapshotTest>
+  xcodebuild test-without-building -scheme <Scheme> \
+    -destination 'platform=iOS Simulator,name=GOAT Dev iPhone' \
+    -derivedDataPath ~/.cache/goat2/derived/<lane> -only-testing:<SnapshotTarget>
+  ```
+
+- **Native Android (`apps/mobile-android`, Jetpack Compose):** Headless JVM Compose screenshot / Robolectric rendering
+  (5–10 s on Linux/CI without emulator or signing) and incremental Debug install + `$phone-use` (`screen.phone()`) for
+  live checks:
+
+  ```sh
+  # Fast headless JVM Compose / Robolectric render & screenshot checks (5–10 s)
+  ./gradlew testDebugUnitTest --build-cache
+
+  # Incremental Debug install for live $phone-use checks
+  ./gradlew installDebug --build-cache
+  ```
+
+- **React Native (`apps/mobile`):** Reuse one cached Debug dev-client per native fingerprint + Metro Fast Refresh +
+  `$phone-use`:
+
+  ```sh
+  pnpm mobile:dev-client --platform ios --ensure
+  cd apps/mobile && APP_VARIANT=development npx expo start --dev-client
+  ```
+
+- **Final Release builds:** Reserve clean, Release Hermes, Xcode archive/IPA, and signed Gradle builds for the final
+  pre-release QA/TestFlight/Beta pass (plus the tier 4 evidence build once per pushed head) and native-layer changes —
+  never inner-loop UI edits.
+- **Rebuild circuit breaker:** Max one build per unchanged native layer; diagnose logs before retrying.
+
+### Detailed tiers (`apps/mobile`)
+
 1. **Tier 1, `.tsx` and other JS changes (most PRs).** Build the Dev app once and keep it. `pnpm --filter
    @goat/mobile ios:dev` / `android:dev` run `expo prebuild --clean` and a full native build, so do not use them
    per edit. Prebuild again only when `apps/mobile/plugins/**`, `app.config.*`, podspecs or the set of native

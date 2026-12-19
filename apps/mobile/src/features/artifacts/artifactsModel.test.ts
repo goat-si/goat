@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { createMemoryKvBackend } from "../../persistence/hot-shell-store";
-import { ARTIFACT_CACHE_MAX_TEXTS, createArtifactCache } from "./artifactsCache";
+import {
+  ARTIFACT_CACHE_MAX_DETAILS,
+  ARTIFACT_CACHE_MAX_TEXT_BYTES,
+  ARTIFACT_CACHE_MAX_TEXTS,
+  ARTIFACT_CACHE_MAX_TOTAL_TEXT_BYTES,
+  createArtifactCache,
+} from "./artifactsCache";
 import type { ArtifactDetail, ArtifactRecord, ArtifactVersionRecord } from "./artifactsModel";
 import {
   ARTIFACT_MAX_PINNED_VERSIONS,
@@ -259,5 +265,88 @@ describe("malformed list answers", () => {
       const exit = await Effect.runPromiseExit(readAllArtifactPages(() => Effect.succeed(answer)));
       expect(Exit.isFailure(exit)).toBe(true);
     }
+  });
+});
+
+describe("offline cache byte budget", () => {
+  it("keeps one machine's texts under the total byte budget, newest kept", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    const big = "b".repeat(300 * 1024);
+    for (let i = 0; i < 5; i++) cache.writeText("art_a", "artv_" + i, "sha", big + i, i);
+    // Five 300 KiB texts do not fit 1 MiB: the oldest two went.
+    expect(cache.readText("art_a", "artv_0", "sha")).toBeNull();
+    expect(cache.readText("art_a", "artv_1", "sha")).toBeNull();
+    for (const i of [2, 3, 4]) expect(cache.readText("art_a", "artv_" + i, "sha")?.value).toBe(big + i);
+    let stored = 0;
+    for (let i = 0; i < 5; i++) stored += kv.getStringSync("artifacts:v1:env:text:art_a:artv_" + i + ":sha")?.length ?? 0;
+    expect(stored).toBeLessThanOrEqual(1024 * 1024);
+    expect(ARTIFACT_CACHE_MAX_TOTAL_TEXT_BYTES).toBe(1024 * 1024);
+  });
+
+  it("does not cache a text past the per-text limit", () => {
+    const cache = createArtifactCache(createMemoryKvBackend(), "env");
+    cache.writeText("art_a", "artv_1", "sha", "x".repeat(ARTIFACT_CACHE_MAX_TEXT_BYTES + 1), 1);
+    expect(cache.readText("art_a", "artv_1", "sha")).toBeNull();
+  });
+
+  it("counts texts from an index without sizes at the largest size", () => {
+    const kv = createMemoryKvBackend();
+    // An older version wrote the index without sizes.
+    const oldKeys = ["artv_old1", "artv_old2"].map((id) => "artifacts:v1:env:text:art_a:" + id + ":sha");
+    for (const key of oldKeys) kv.setStringSync(key, JSON.stringify({ value: "old", savedAtMs: 1 }));
+    kv.setStringSync("artifacts:v1:env:text-index", JSON.stringify({ keys: oldKeys }));
+    const cache = createArtifactCache(kv, "env");
+    cache.writeText("art_a", "artv_new", "sha", "n".repeat(1024), 2);
+    expect(cache.readText("art_a", "artv_new", "sha")).not.toBeNull();
+    // Counted at 512 KiB each, two old texts and the new one are over the 1 MiB budget.
+    expect(cache.readText("art_a", "artv_old1", "sha")).toBeNull();
+    expect(cache.readText("art_a", "artv_old2", "sha")?.value).toBe("old");
+  });
+
+  it("keeps sizes when an artifact's copies are removed", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    cache.writeText("art_a", "artv_1", "sha", "a", 1);
+    cache.writeText("art_b", "artv_1", "sha", "b", 2);
+    cache.remove("art_a");
+    const index = JSON.parse(kv.getStringSync("artifacts:v1:env:text-index") ?? "{}");
+    expect(index.keys).toEqual(["artifacts:v1:env:text:art_b:artv_1:sha"]);
+    expect(index.sizes).toEqual([JSON.stringify({ value: "b", savedAtMs: 2 }).length]);
+  });
+
+  it("keeps the most recently written details of a machine", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    const detailOf = (id: string): ArtifactDetail => ({ artifact: record(id, id, 1), versions: [version(1)] });
+    for (let i = 0; i <= ARTIFACT_CACHE_MAX_DETAILS; i++) cache.writeDetail(detailOf("art_" + i), i);
+    expect(cache.readDetail("art_0")).toBeNull();
+    expect(cache.readDetail("art_1")?.value).toEqual(detailOf("art_1"));
+    // Writing art_1 again makes art_2 the oldest.
+    cache.writeDetail(detailOf("art_1"), 100);
+    cache.writeDetail(detailOf("art_new"), 101);
+    expect(cache.readDetail("art_1")).not.toBeNull();
+    expect(cache.readDetail("art_2")).toBeNull();
+    expect(JSON.parse(kv.getStringSync("artifacts:v1:env:details") ?? "[]")).toHaveLength(ARTIFACT_CACHE_MAX_DETAILS);
+  });
+
+  it("measures Korean texts in UTF-8 bytes", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    // 200,000 three-byte characters are 600,000 bytes: past the 512 KiB per-text limit.
+    cache.writeText("art_a", "artv_big", "sha", "가".repeat(200_000), 1);
+    expect(cache.readText("art_a", "artv_big", "sha")).toBeNull();
+    // Three texts of 360,000 bytes each are past the 1 MiB machine budget: the oldest goes.
+    for (let i = 0; i < 3; i++) cache.writeText("art_a", "artv_" + i, "sha", "나".repeat(120_000), i);
+    expect(cache.readText("art_a", "artv_0", "sha")).toBeNull();
+    expect(cache.readText("art_a", "artv_2", "sha")).not.toBeNull();
+  });
+
+  it("measures the stored text, so escaping cannot push it past the budget", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    // 500,000 newlines are 500,000 bytes of text but about 1 MB once escaped for storage.
+    cache.writeText("art_a", "artv_lines", "sha", "\n".repeat(500_000), 1);
+    expect(cache.readText("art_a", "artv_lines", "sha")).toBeNull();
   });
 });

@@ -2,7 +2,7 @@
 //! one line on stdin (never an argument, a variable or a file); every later stdin line is an op forwarded to the node,
 //! and every line the node answers is printed on stdout. Exit codes (contract "Registration"): 0 released (stdin
 //! ended and every op was answered), 1 daemon gone, 2 setup or input, 3 replaced. The OS service install of
-//! `service.go` and `service_task.go` is Phase 4 (D6).
+//! `service.go` and `service_task.go` is in `os_service` (Phase 4a-1), behind the `GOAT_PEN_IMPL=rust` opt-in.
 //!
 //! It also holds the client connection the P2-E verbs share: the implementation check of the switch contract (only a
 //! Rust daemon passes; a Go daemon is refused before it gets anything but the check line), with the socket kept

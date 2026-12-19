@@ -46,6 +46,7 @@ vi.mock("./remoteLauncherReads", () => ({ useRemoteLauncherReads: () => {} }));
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentThreadShells } from "../../state/threads";
 import { useThreadListV2 } from "./useThreadListV2";
+import * as launchFold from "./threadListV2LaunchFold";
 
 const observationKeysAtom =
   environmentThreadShells.goatBotObservationThreadKeysAtom as Atom.Writable<ReadonlySet<string>>;
@@ -238,6 +239,8 @@ describe("mobile thread list with GOAT Bot threads", () => {
 });
 
 it("reuses the thread layout and rows across unrelated navigation renders", async () => {
+  const fold = vi.spyOn(launchFold, "threadListV2ReorderExcludedKeys");
+  using _fold = { [Symbol.dispose]: () => fold.mockRestore() };
   const registry = AtomRegistry.make();
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
   const environments = new Set([environmentId]);
@@ -284,7 +287,9 @@ it("reuses the thread layout and rows across unrelated navigation renders", asyn
     );
   await act(async () => render("threads"));
   const initial = result!;
+  const calls = fold.mock.calls.length;
   await act(async () => render("settings"));
+  expect(fold.mock.calls.length).toBe(calls);
   expect(result!.layout).toBe(initial.layout);
   expect(result!.items).toBe(initial.items);
 });
