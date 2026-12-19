@@ -61,11 +61,19 @@ final class ThreadMcpAppRuntime: ObservableObject {
                 }, teardown: { [weak self] in Task { await self?.requestedTeardown() } })
             let host = ThreadMcpAppHost(options: options)
             self.host = host
+            // Every callback belongs to this document; a replaced web view's late callbacks are dropped (RN guards the current
+            // host, `McpAppWebView.tsx:533-540`).
             coordinator = ThreadMcpAppWebCoordinator(asset: asset.url, secret: secret, generation: current,
-                onMessage: { [weak self] data, _ in self?.host?.receive(data) },
-                onNavigated: { [weak self] in self?.navigateAway() },
+                onMessage: { [weak self] data, _ in
+                    guard let self, self.generation == current else { return }
+                    self.host?.receive(data)
+                },
+                onNavigated: { [weak self] in
+                    guard let self, self.generation == current else { return }
+                    self.navigateAway()
+                },
                 onTerminated: { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.generation == current else { return }
                     if self.crashState.processTerminated() { Task { await self.start() } }
                     else { self.stop(sendTeardown: false); self.status = .failed("The app stopped unexpectedly.") }
                 })
