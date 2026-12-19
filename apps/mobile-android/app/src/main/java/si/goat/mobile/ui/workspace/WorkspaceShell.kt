@@ -384,13 +384,6 @@ fun GoatWorkspaceApp(
     }
 }
 
-/** RN thread routes name the machine; the native list rows pass only the thread id. */
-private fun threadRefFor(threadId: String, snapshot: WorkspaceSnapshot): GoatThreadRef =
-    GoatThreadRef(
-        environmentId = snapshot.threads.firstOrNull { it.id == threadId }?.environmentId.orEmpty(),
-        threadId = threadId,
-    )
-
 internal fun buildHeaderTrailingAction(
     selectedTab: WorkspaceTab,
     threadsSearchOpen: Boolean,

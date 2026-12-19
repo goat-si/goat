@@ -1,5 +1,7 @@
 package si.goat.mobile.ui
 
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,9 +23,6 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.InboxItemKind
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.ui.features.bots.botScheduleOutcomePresentation
-import si.goat.mobile.ui.features.bots.botStatusPresentation
-import si.goat.mobile.ui.features.bots.formatBotStatusSubtitle
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricOutcome
 import si.goat.mobile.ui.features.inbox.InboxViewModel
@@ -49,6 +48,7 @@ import java.io.File
  * covering Core 4 Tabs, Workspace Shell, and Pairing.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
 class Wave7CCoreTabsQualityTest {
 
     // ---- P0-4: No duplicate Pairing triggers in top bar ----
@@ -495,10 +495,10 @@ class Wave7CCoreTabsQualityTest {
             val shell = source("ui/workspace/WorkspaceShell.kt")
             val libraryComponents = source("ui/features/library/LibraryComponents.kt")
             assertTrue(
-                "P0-7: WorkspaceShell must hoist all 4 tab ViewModels above overlay/tab branches",
+                "P0-7: WorkspaceShell must retain each tab state above overlay/tab branches",
                 shell.contains("WorkspaceTabViewModels") &&
-                    shell.contains("BotsViewModel(") &&
-                    shell.contains("ThreadsViewModel(") &&
+                    shell.contains("BotsTabState(") &&
+                    shell.contains("rememberThreadsViewModel(") &&
                     shell.contains("InboxViewModel(") &&
                     shell.contains("LibraryViewModel("),
             )
@@ -519,7 +519,7 @@ class Wave7CCoreTabsQualityTest {
             "ui/workspace/WorkspaceTabHeader.kt",
             "ui/workspace/WorkspaceNavChrome.kt",
             "ui/features/bots/BotsScreen.kt",
-            "ui/features/bots/BotsComponents.kt",
+            "ui/features/bots/BotsRosterContent.kt",
             "ui/features/threads/ThreadsScreen.kt",
             "ui/features/threads/ThreadsTabHeader.kt",
             "ui/features/threads/ThreadsFilterRow.kt",
@@ -558,25 +558,13 @@ class Wave7CCoreTabsQualityTest {
     fun p1_defaultIsSilentAndMonochromeRunningAndCompletedRows() {
         listOf(GoatTokens.LightColors, GoatTokens.DarkColors).forEach { palette ->
             // PHIL-02: Default / healthy / completed states are silent (null badge).
-            assertNull(botStatusPresentation(BotRunStatus.ONLINE, palette))
-            assertNull(botStatusPresentation(BotRunStatus.IDLE, palette))
-            assertNull(botScheduleOutcomePresentation(BotScheduleOutcome.SUCCESS, palette))
             assertNull(inboxKindBadgeSpec(InboxItemKind.RUN_DONE, palette))
 
             // PHIL-03: Running states stay monochrome (never chromatic green statusOnline).
-            val runningBot = botStatusPresentation(BotRunStatus.RUNNING, palette)!!
-            assertNotEquals(palette.statusOnline, runningBot.contentColor)
-            assertNotEquals(palette.statusOnline, runningBot.dotColor)
-
-            val runningSchedule = botScheduleOutcomePresentation(BotScheduleOutcome.RUNNING, palette)!!
-            assertNotEquals(palette.statusOnline, runningSchedule.contentColor)
-
             val runningInbox = inboxKindBadgeSpec(InboxItemKind.RUN_ACTIVE, palette)!!
             assertNotEquals(palette.statusOnline, runningInbox.contentColor)
 
             // Live signals & genuine failures still surface clearly.
-            assertEquals(palette.attention, botStatusPresentation(BotRunStatus.NEEDS_ATTENTION, palette)!!.contentColor)
-            assertEquals(palette.danger, botScheduleOutcomePresentation(BotScheduleOutcome.FAILED, palette)!!.contentColor)
 
             // C-Gate P2: Resolved approvals/decisions mute to neutral monochrome (no stale attention tint).
             assertEquals(
@@ -585,13 +573,11 @@ class Wave7CCoreTabsQualityTest {
             )
         }
 
-        // C-Gate P2: Idle bot subtitle strips redundant "Idle · " prefix.
-        val idleBot = PreviewGoatCoreClient().workspace.value.bots.first { it.status == BotRunStatus.IDLE }
-        val subtitle = formatBotStatusSubtitle(idleBot)
-        assertFalse("idle bot subtitle must not repeat Idle prefix: $subtitle", subtitle.contains("Idle", ignoreCase = true))
-        assertTrue("idle bot subtitle preserves environment & sync time: $subtitle", subtitle.contains("synced 12m ago"))
+        // RN BotsTabScreen.rosterStatus.ts:105-133: settled bots show purpose, without an Idle badge.
+        val bot = si.goat.mobile.core.BotRosterEntry("member", "Helper", purpose = "Support")
+        assertEquals("Support", si.goat.mobile.core.botStatusLine(bot, "Mac", 0).subtitle)
 
-        val botsComponents = source("ui/features/bots/BotsComponents.kt")
+        val botsComponents = source("ui/features/bots/BotsRosterContent.kt")
         val threadsComponents = source("ui/features/threads/ThreadsComponents.kt")
         val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
         val libraryComponents = source("ui/features/library/LibraryComponents.kt")
