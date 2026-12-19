@@ -57,5 +57,5 @@ jobs:
       # swift test runs on the macOS host, which never compiles the canImport(UIKit) code; this builds it for iOS.
       - name: iOS Simulator build
         run: >-
-          xcodebuild build -quiet -scheme GoatMobileiOSCore -destination 'generic/platform=iOS Simulator'
+          xcodebuild build -quiet -scheme GoatMobileiOS -destination 'generic/platform=iOS Simulator'
           -derivedDataPath "$RUNNER_TEMP/derived" SWIFT_TREAT_WARNINGS_AS_ERRORS=YES CODE_SIGNING_ALLOWED=NO
