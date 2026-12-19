@@ -1,5 +1,6 @@
 package si.goat.mobile.features.media
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -50,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -112,20 +114,28 @@ fun MediaStudioDestination(
         onDispose { bitmapCache.evictAll() }
     }
 
+    val appContext = LocalContext.current.applicationContext
     val loadBitmap: suspend (String, Int) -> ImageBitmap? = remember(route.environmentId, coreClient, bitmapCache) {
         { path, targetWidthPx ->
             val bucketWidth = bucketDecodeWidthPx(targetWidthPx)
             val cacheKey = mediaBitmapCacheKey(path, bucketWidth)
-            bitmapCache.get(cacheKey)?.image ?: when (val fetched = coreClient.fetchMediaBytes(route.environmentId, path)) {
-                is CoreValueResult.Success -> withContext(Dispatchers.Default) {
-                    decodeBoundedMediaBitmap(
-                        bytes = fetched.value.bytes,
-                        targetWidthPx = bucketWidth,
-                    )?.also { cached ->
-                        bitmapCache.put(cacheKey, cached)
-                    }?.image
+            val cachedImage = bitmapCache.get(cacheKey)?.image
+            if (cachedImage != null) {
+                cachedImage
+            } else {
+                // A photo picked on the phone is read on the phone (bounded); host paths come from the host.
+                val bytes = if (isDeviceMediaUri(path)) {
+                    (readPickedImageFromUri(appContext, Uri.parse(path)) as? PickedImageReadResult.Success)?.bytes
+                } else {
+                    (coreClient.fetchMediaBytes(route.environmentId, path) as? CoreValueResult.Success)?.value?.bytes
                 }
-                is CoreValueResult.Failure -> null
+                bytes?.let { raw ->
+                    withContext(Dispatchers.Default) {
+                        decodeBoundedMediaBitmap(bytes = raw, targetWidthPx = bucketWidth)?.also { decoded ->
+                            bitmapCache.put(cacheKey, decoded)
+                        }?.image
+                    }
+                }
             }
         }
     }

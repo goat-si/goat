@@ -10,3 +10,12 @@ fun mediaStudioHostKnown(
     connectedEnvironmentId: String?,
 ): Boolean = environmentId.isNotBlank() &&
     (environmentId in hostIds || connectedEnvironmentId == environmentId)
+
+/**
+ * A reference photo picked on the phone keeps its local URI, which is read on the phone; host media paths come from
+ * the host (RN MobileMediaPromptCapsule.tsx:44-57,76-87, pass-7 N8-302).
+ */
+fun isDeviceMediaUri(path: String): Boolean {
+    val scheme = path.substringBefore(':', missingDelimiterValue = "").lowercase()
+    return scheme == "content" || scheme == "file"
+}

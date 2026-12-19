@@ -15,4 +15,13 @@ class MediaStudioEntryTest {
         assertTrue(mediaStudioHostKnown("env-1", hostIds = listOf("env-1"), connectedEnvironmentId = null))
         assertTrue(mediaStudioHostKnown("env-1", hostIds = emptyList(), connectedEnvironmentId = "env-1"))
     }
+
+    @Test
+    fun deviceReferencePhotosAreReadOnThePhoneAndHostPathsFromTheHost() {
+        // RN MobileMediaPromptCapsule.tsx:44-57,76-87 previews a picked photo from its local URI.
+        assertTrue(isDeviceMediaUri("content://media/external/images/media/12"))
+        assertTrue(isDeviceMediaUri("file:///data/user/0/si.goat.mobile/cache/pick.jpg"))
+        assertFalse(isDeviceMediaUri("/api/media-gen/file/abc.png"))
+        assertFalse(isDeviceMediaUri("https://example.com/a.png"))
+    }
 }
