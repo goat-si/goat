@@ -61,6 +61,8 @@ export interface RegexSite {
   readonly kind: "literal" | "constructor";
   /** First line of the statement (or property) holding the regex; an allow comment may sit right above it. */
   readonly statementLine: number;
+  /** Why the site was read the way it was (a malformed literal, flags the check could not resolve). */
+  readonly problem?: string;
 }
 
 export interface RegexLinearViolation extends RegexSite {
@@ -84,71 +86,189 @@ export interface RegexLinearFileReport {
   readonly dynamic: readonly { readonly file: string; readonly line: number; readonly text: string }[];
 }
 
-type Resolver = (expr: ts.Expression, depth: number) => string | null;
+/** A name in one lexical scope: the initializer of a const binding, or null for any other binding (it shadows). */
+type Scope = Map<string, ts.Expression | null>;
 
-function constResolver(sf: ts.SourceFile): Resolver {
-  const consts = new Map<string, ts.Expression>();
-  const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclarationList(node) && node.flags & ts.NodeFlags.Const) {
-      for (const decl of node.declarations) if (ts.isIdentifier(decl.name) && decl.initializer) consts.set(decl.name.text, decl.initializer);
+interface RegexLiteralParts {
+  readonly source: string;
+  readonly flags: string;
+}
+
+/** Splits the text of a regex literal token; null when the token is malformed (no closing slash). */
+export function regexLiteralParts(text: string): RegexLiteralParts | null {
+  const slash = text.lastIndexOf("/");
+  if (text.length < 2 || text.charAt(0) !== "/" || slash < 1) return null;
+  return { source: text.slice(1, slash), flags: text.slice(slash + 1) };
+}
+
+function bindingNames(name: ts.BindingName, out: string[]): string[] {
+  if (ts.isIdentifier(name)) out.push(name.text);
+  else for (const element of name.elements) if (!ts.isOmittedExpression(element)) bindingNames(element.name, out);
+  return out;
+}
+
+function declareList(list: ts.VariableDeclarationList, scope: Scope, withInitializers: boolean) {
+  const isConst = (list.flags & ts.NodeFlags.Const) !== 0;
+  for (const decl of list.declarations) {
+    if (ts.isIdentifier(decl.name)) scope.set(decl.name.text, isConst && withInitializers && decl.initializer ? decl.initializer : null);
+    else for (const name of bindingNames(decl.name, [])) scope.set(name, null);
+  }
+}
+
+/** Lexical bindings a statement list introduces (const, let, class, function, enum, import). */
+function declareStatements(statements: readonly ts.Statement[], scope: Scope) {
+  for (const statement of statements) {
+    if (ts.isVariableStatement(statement)) {
+      if (statement.declarationList.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let)) declareList(statement.declarationList, scope, true);
+    } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isEnumDeclaration(statement)) && statement.name) {
+      scope.set(statement.name.text, null);
+    } else if (ts.isImportDeclaration(statement) && statement.importClause) {
+      const clause = statement.importClause;
+      if (clause.name) scope.set(clause.name.text, null);
+      const named = clause.namedBindings;
+      if (named && ts.isNamespaceImport(named)) scope.set(named.name.text, null);
+      else if (named) for (const element of named.elements) scope.set(element.name.text, null);
+    } else if (ts.isImportEqualsDeclaration(statement)) scope.set(statement.name.text, null);
+  }
+}
+
+/** var bindings hoisted to a function (or module) scope, not looking into nested functions. */
+function declareVars(node: ts.Node, scope: Scope) {
+  const walk = (child: ts.Node) => {
+    if (ts.isFunctionLike(child) || ts.isClassLike(child)) return;
+    if (ts.isVariableDeclarationList(child) && !(child.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let))) {
+      for (const decl of child.declarations) for (const name of bindingNames(decl.name, [])) scope.set(name, null);
     }
-    ts.forEachChild(node, visit);
+    ts.forEachChild(child, walk);
   };
-  visit(sf);
-  const resolve: Resolver = (expr, depth) => {
+  ts.forEachChild(node, walk);
+}
+
+/** The scope a node opens, or null when it opens none. */
+function scopeOf(node: ts.Node): Scope | null {
+  if (ts.isSourceFile(node)) {
+    const scope: Scope = new Map();
+    declareVars(node, scope);
+    declareStatements(node.statements, scope);
+    return scope;
+  }
+  if (ts.isBlock(node) || ts.isModuleBlock(node)) {
+    const scope: Scope = new Map();
+    declareStatements(node.statements, scope);
+    return scope;
+  }
+  if (ts.isCaseBlock(node)) {
+    const scope: Scope = new Map();
+    for (const clause of node.clauses) declareStatements(clause.statements, scope);
+    return scope;
+  }
+  if (ts.isFunctionLike(node)) {
+    const scope: Scope = new Map();
+    if ((ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node)) && node.name) scope.set(node.name.text, null);
+    for (const parameter of node.parameters) for (const name of bindingNames(parameter.name, [])) scope.set(name, null);
+    declareVars(node, scope);
+    return scope;
+  }
+  if ((ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) && node.initializer && ts.isVariableDeclarationList(node.initializer)) {
+    const scope: Scope = new Map();
+    declareList(node.initializer, scope, ts.isForStatement(node));
+    return scope;
+  }
+  if (ts.isCatchClause(node) && node.variableDeclaration) {
+    const scope: Scope = new Map();
+    for (const name of bindingNames(node.variableDeclaration.name, [])) scope.set(name, null);
+    return scope;
+  }
+  if (ts.isClassExpression(node) && node.name) return new Map([[node.name.text, null]]);
+  return null;
+}
+
+/** Resolves expressions to strings and regex literals through const bindings visible in their lexical scope. */
+class ConstResolver {
+  private readonly sf: ts.SourceFile;
+
+  constructor(sf: ts.SourceFile) {
+    this.sf = sf;
+  }
+
+  /** The initializer the name is bound to in this scope chain, with the chain it was declared in. */
+  private lookup(name: string, scopes: readonly Scope[]): { init: ts.Expression; scopes: readonly Scope[] } | null {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) {
+      const scope = scopes[i];
+      if (!scope?.has(name)) continue;
+      const init = scope.get(name);
+      return init ? { init, scopes: scopes.slice(0, i + 1) } : null;
+    }
+    return null;
+  }
+
+  private unwrap(expr: ts.Expression): ts.Expression {
+    let current = expr;
+    while (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression(current)) current = current.expression;
+    return current;
+  }
+
+  /** The regex literal an expression is (directly or through const bindings): its parts, "malformed", or null. */
+  regex(expr: ts.Expression, scopes: readonly Scope[], depth = 0): RegexLiteralParts | "malformed" | null {
     if (depth > 8) return null;
-    if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) return resolve(expr.expression, depth + 1);
-    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text;
-    if (ts.isTaggedTemplateExpression(expr) && expr.tag.getText(sf) === "String.raw") {
-      const template = expr.template;
+    const node = this.unwrap(expr);
+    if (ts.isRegularExpressionLiteral(node)) return regexLiteralParts(node.text) ?? "malformed";
+    if (ts.isIdentifier(node)) {
+      const bound = this.lookup(node.text, scopes);
+      return bound ? this.regex(bound.init, bound.scopes, depth + 1) : null;
+    }
+    return null;
+  }
+
+  string(expr: ts.Expression, scopes: readonly Scope[], depth = 0): string | null {
+    if (depth > 8) return null;
+    const node = this.unwrap(expr);
+    const next = (child: ts.Expression) => this.string(child, scopes, depth + 1);
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+    if (ts.isTaggedTemplateExpression(node) && node.tag.getText(this.sf) === "String.raw") {
+      const template = node.template;
       if (ts.isNoSubstitutionTemplateLiteral(template)) return template.rawText ?? null;
       let out = template.head.rawText ?? "";
       for (const span of template.templateSpans) {
-        const value = resolve(span.expression, depth + 1);
+        const value = next(span.expression);
         if (value === null) return null;
         out += value + (span.literal.rawText ?? "");
       }
       return out;
     }
     if (
-      ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === "join" &&
-      ts.isArrayLiteralExpression(expr.expression.expression) && expr.arguments.length <= 1
+      ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "join" &&
+      ts.isArrayLiteralExpression(node.expression.expression) && node.arguments.length <= 1
     ) {
-      const [separatorArg] = expr.arguments;
-      const separator = separatorArg === undefined ? "," : resolve(separatorArg, depth + 1);
-      const parts = expr.expression.expression.elements.map((element) => (ts.isSpreadElement(element) ? null : resolve(element, depth + 1)));
+      const [separatorArg] = node.arguments;
+      const separator = separatorArg === undefined ? "," : next(separatorArg);
+      const parts = node.expression.expression.elements.map((element) => (ts.isSpreadElement(element) ? null : next(element)));
       return separator === null || parts.some((part) => part === null) ? null : parts.join(separator);
     }
-    if (ts.isTemplateExpression(expr)) {
-      let out = expr.head.text;
-      for (const span of expr.templateSpans) {
-        const value = resolve(span.expression, depth + 1);
+    if (ts.isTemplateExpression(node)) {
+      let out = node.head.text;
+      for (const span of node.templateSpans) {
+        const value = next(span.expression);
         if (value === null) return null;
         out += value + span.literal.text;
       }
       return out;
     }
-    if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      const left = resolve(expr.left, depth + 1);
-      const right = left === null ? null : resolve(expr.right, depth + 1);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = next(node.left);
+      const right = left === null ? null : next(node.right);
       return left === null || right === null ? null : left + right;
     }
-    if (ts.isIdentifier(expr)) {
-      const init = consts.get(expr.text);
-      return init ? resolve(init, depth + 1) : null;
+    if (ts.isIdentifier(node)) {
+      const bound = this.lookup(node.text, scopes);
+      return bound ? this.string(bound.init, bound.scopes, depth + 1) : null;
     }
-    if (ts.isPropertyAccessExpression(expr) && (expr.name.text === "source" || expr.name.text === "flags")) {
-      let target: ts.Expression = expr.expression;
-      if (ts.isIdentifier(target)) target = consts.get(target.text) ?? target;
-      if (ts.isRegularExpressionLiteral(target)) {
-        const literal = target.text;
-        const slash = literal.lastIndexOf("/");
-        return expr.name.text === "source" ? literal.slice(1, slash) : literal.slice(slash + 1);
-      }
+    if (ts.isPropertyAccessExpression(node) && (node.name.text === "source" || node.name.text === "flags")) {
+      const literal = this.regex(node.expression, scopes, depth + 1);
+      if (literal !== null && literal !== "malformed") return node.name.text === "source" ? literal.source : literal.flags;
     }
     return null;
-  };
-  return resolve;
+  }
 }
 
 function allowCommentsIn(file: string, text: string): AllowComment[] {
@@ -161,10 +281,14 @@ function allowCommentsIn(file: string, text: string): AllowComment[] {
   return out;
 }
 
+function uniqueFlags(flags: string): string {
+  return [...new Set(flags)].join("");
+}
+
 /** Finds and checks every regex in one source file. */
 export function scanRegexLinearSource(file: string, text: string): RegexLinearFileReport {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-  const resolve = constResolver(sf);
+  const resolver = new ConstResolver(sf);
   const sites: RegexSite[] = [];
   const dynamic: { file: string; line: number; text: string }[] = [];
   const lineOf = (node: ts.Node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
@@ -175,25 +299,41 @@ export function scanRegexLinearSource(file: string, text: string): RegexLinearFi
     }
     return lineOf(current);
   };
+  const site = (node: ts.Node, source: string, flags: string, kind: RegexSite["kind"], problem?: string): RegexSite => ({
+    file, line: lineOf(node), source, flags, kind, statementLine: statementLineOf(node), ...(problem === undefined ? {} : { problem }),
+  });
+  const scopes: Scope[] = [];
   const visit = (node: ts.Node) => {
-    if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) {
-      const literal = (node as ts.RegularExpressionLiteral).text;
-      const slash = literal.lastIndexOf("/");
-      sites.push({ file, line: lineOf(node), source: literal.slice(1, slash), flags: literal.slice(slash + 1), kind: "literal", statementLine: statementLineOf(node) });
+    const scope = scopeOf(node);
+    if (scope) scopes.push(scope);
+    if (ts.isRegularExpressionLiteral(node)) {
+      const parts = regexLiteralParts(node.text);
+      sites.push(parts ? site(node, parts.source, parts.flags, "literal") : site(node, node.text, "", "literal", "malformed regex literal " + JSON.stringify(node.text)));
     } else if ((ts.isNewExpression(node) || ts.isCallExpression(node)) && ts.isIdentifier(node.expression) && node.expression.text === "RegExp") {
       const [first, second] = node.arguments ?? [];
-      const source = first ? resolve(first, 0) : "";
-      const flags = second === undefined ? (first && ts.isRegularExpressionLiteral(first) ? null : "") : resolve(second, 0);
-      if (first && ts.isRegularExpressionLiteral(first) && second === undefined) {
-        // RegExp(/x/) copies a literal the walk already checks.
-      } else if (source === null) {
-        dynamic.push({ file, line: lineOf(node), text: node.getText(sf).slice(0, 120) });
+      const literal = first ? resolver.regex(first, scopes) : null;
+      if (literal === "malformed") {
+        sites.push(site(node, first?.getText(sf) ?? "", "", "constructor", "RegExp(...) of a malformed regex literal"));
+      } else if (literal !== null) {
+        // RegExp(/x/) without flags copies a literal the walk already checks at its own position.
+        if (second !== undefined) {
+          const flags = resolver.string(second, scopes);
+          sites.push(
+            flags === null
+              ? site(node, literal.source, uniqueFlags(literal.flags + "im"), "constructor", "flags not resolvable; checked as the literal's flags plus i and m")
+              : site(node, literal.source, flags, "constructor"),
+          );
+        }
       } else {
+        const source = first ? resolver.string(first, scopes) : "";
+        const flags = second === undefined ? "" : resolver.string(second, scopes);
+        if (source === null) dynamic.push({ file, line: lineOf(node), text: node.getText(sf).slice(0, 120) });
         // Flags that cannot be resolved are checked as case-insensitive and multiline (the looser reading).
-        sites.push({ file, line: lineOf(node), source, flags: flags ?? "im", kind: "constructor", statementLine: statementLineOf(node) });
+        else sites.push(flags === null ? site(node, source, "im", "constructor", "flags not resolvable; checked as i and m") : site(node, source, flags, "constructor"));
       }
     }
     ts.forEachChild(node, visit);
+    if (scope) scopes.pop();
   };
   visit(sf);
   const allowComments = allowCommentsIn(file, text);
@@ -203,23 +343,28 @@ export function scanRegexLinearSource(file: string, text: string): RegexLinearFi
     const above = byLine.get(line - 1);
     return above && (lines[line - 2] ?? "").trim().startsWith("// " + REGEX_LINEAR_ALLOW) ? above : undefined;
   };
-  const allowFor = (site: RegexSite): AllowComment | undefined =>
-    byLine.get(site.line) ?? commentAbove(site.line) ?? commentAbove(site.statementLine);
+  const used = new Set<number>();
+  // Each allow comment exempts one finding: the first flagged regex it covers. A second one in the same statement stays.
+  const allowFor = (s: RegexSite): AllowComment | undefined =>
+    [byLine.get(s.line), commentAbove(s.line), commentAbove(s.statementLine)].find(
+      (c): c is AllowComment => c !== undefined && c.reason.length >= MIN_REASON_LENGTH && !used.has(c.line),
+    );
   const violations: RegexLinearViolation[] = [];
   const allowed: (RegexLinearViolation & { reason: string })[] = [];
-  const used = new Set<number>();
-  for (const site of sites) {
-    const finding = analyzeRegexLinearity(site.source, site.flags);
+  for (const s of sites) {
+    const finding: RegexLinearFinding | null = s.problem?.startsWith("malformed") || s.problem?.startsWith("RegExp(...) of a malformed")
+      ? { family: "unparsed", growth: "unknown", prefix: "", pump: "", detail: s.problem }
+      : analyzeRegexLinearity(s.source, s.flags);
     if (!finding) continue;
-    const allow = allowFor(site);
-    if (allow && allow.reason.length >= MIN_REASON_LENGTH) {
+    const allow = allowFor(s);
+    if (allow) {
       used.add(allow.line);
-      allowed.push({ ...site, finding, reason: allow.reason });
-    } else violations.push({ ...site, finding });
+      allowed.push({ ...s, finding, reason: allow.reason });
+    } else violations.push({ ...s, finding });
   }
   const badAllowComments = allowComments
     .filter((c) => c.reason.length < MIN_REASON_LENGTH || !used.has(c.line))
-    .map((c) => ({ ...c, problem: c.reason.length < MIN_REASON_LENGTH ? "the reason is missing or too short" : "no flagged regex on this line, the next one or the statement below" }));
+    .map((c) => ({ ...c, problem: c.reason.length < MIN_REASON_LENGTH ? "the reason is missing or too short" : "no flagged regex left for it on this line, the next one or the statement below" }));
   return { sites, violations, allowed, allowComments, badAllowComments, dynamic };
 }
 
@@ -262,15 +407,20 @@ function keyOf(file: string, pattern: string): string {
   return file + "\u0000" + pattern;
 }
 
+export interface RegexLinearStaleEntry extends RegexLinearBaselineEntry {
+  readonly current: number;
+}
+
 export interface RegexLinearEvaluation {
-  readonly status: "pass" | "improved" | "fail";
+  readonly status: "pass" | "fail";
   /** Flagged regexes above their baseline count (all of them when the file and pattern have no entry). */
   readonly added: readonly RegexLinearViolation[];
-  /** Baseline entries whose current count is lower; --update-baseline lowers them. */
-  readonly lowered: readonly (RegexLinearBaselineEntry & { readonly current: number })[];
+  /** Baseline entries whose current count is lower (0 = fixed everywhere): the baseline must match exactly. */
+  readonly stale: readonly RegexLinearStaleEntry[];
   readonly open: number;
 }
 
+/** The baseline must match the open findings exactly: one more fails (a new finding), one fewer fails (stale entry). */
 export function evaluateRegexLinear(violations: readonly RegexLinearViolation[], baseline: RegexLinearBaseline): RegexLinearEvaluation {
   const groups = new Map<string, RegexLinearViolation[]>();
   for (const v of violations) {
@@ -280,10 +430,38 @@ export function evaluateRegexLinear(violations: readonly RegexLinearViolation[],
   const allowedCount = new Map(baseline.findings.map((e) => [keyOf(e.file, e.pattern), e.count]));
   const added: RegexLinearViolation[] = [];
   for (const [key, group] of groups) added.push(...group.slice(allowedCount.get(key) ?? 0));
-  const lowered = baseline.findings
+  const stale = baseline.findings
     .map((e) => ({ ...e, current: groups.get(keyOf(e.file, e.pattern))?.length ?? 0 }))
     .filter((e) => e.current < e.count);
-  return { status: added.length > 0 ? "fail" : lowered.length > 0 ? "improved" : "pass", added, lowered, open: violations.length };
+  return { status: added.length > 0 || stale.length > 0 ? "fail" : "pass", added, stale, open: violations.length };
+}
+
+export interface TrustedBaseComparison {
+  readonly status: "pass" | "fail";
+  /** Entries the head baseline has and the base baseline does not. */
+  readonly addedKeys: readonly RegexLinearBaselineEntry[];
+  /** Entries whose count is higher in the head baseline than in the base baseline. */
+  readonly raised: readonly (RegexLinearBaselineEntry & { readonly baseCount: number })[];
+}
+
+/** The head baseline may only remove entries or lower counts relative to the base branch's baseline. */
+export function compareBaselineToTrustedBase(base: RegexLinearBaseline, head: RegexLinearBaseline): TrustedBaseComparison {
+  const baseCount = new Map(base.findings.map((e) => [keyOf(e.file, e.pattern), e.count]));
+  const addedKeys: RegexLinearBaselineEntry[] = [];
+  const raised: (RegexLinearBaselineEntry & { baseCount: number })[] = [];
+  for (const entry of head.findings) {
+    const prior = baseCount.get(keyOf(entry.file, entry.pattern));
+    if (prior === undefined) addedKeys.push(entry);
+    else if (entry.count > prior) raised.push({ ...entry, baseCount: prior });
+  }
+  return { status: addedKeys.length > 0 || raised.length > 0 ? "fail" : "pass", addedKeys, raised };
+}
+
+export function formatTrustedBaseComparison(comparison: TrustedBaseComparison, ref: string): string {
+  const lines = ["check:regex-linear: baseline against " + ref + ": " + (comparison.status === "pass" ? "only removed or lowered entries" : "FAIL")];
+  for (const e of comparison.addedKeys) lines.push("  FAIL new baseline entry " + e.file + " " + e.pattern + " (x" + e.count + "): fix the regex instead of listing it");
+  for (const e of comparison.raised) lines.push("  FAIL raised baseline entry " + e.file + " " + e.pattern + " " + e.baseCount + " -> " + e.count);
+  return lines.join("\n");
 }
 
 export function baselineFrom(violations: readonly RegexLinearViolation[], commit: string): RegexLinearBaseline {
@@ -301,7 +479,7 @@ export function baselineFrom(violations: readonly RegexLinearViolation[], commit
   };
 }
 
-/** The lowered baseline; throws when any file and pattern is above its entry, so the baseline never rises. */
+/** The lowered baseline (stale entries removed, counts lowered); throws when any file and pattern is above its entry. */
 export function lowerBaseline(violations: readonly RegexLinearViolation[], baseline: RegexLinearBaseline): RegexLinearBaseline {
   const evaluation = evaluateRegexLinear(violations, baseline);
   if (evaluation.added.length > 0) throw new Error("regex-linear: " + evaluation.added.length + " finding(s) above the baseline; the baseline only goes down");
@@ -312,7 +490,7 @@ export function formatRegexLinearReport(report: RegexLinearRepoReport, evaluatio
   const lines = [
     "check:regex-linear: " + report.files + " files, " + report.sites.length + " regexes checked, " + report.dynamic.length +
       " dynamic RegExp(...) calls not resolvable (not checked), " + report.allowed.length + " allowed by " + REGEX_LINEAR_ALLOW +
-      " comments, " + evaluation.open + " open in the baseline",
+      " comments, " + evaluation.open + " open (" + new Set(report.violations.map((v) => keyOf(v.file, patternOf(v)))).size + " file and pattern rows)",
   ];
   for (const v of evaluation.added) {
     lines.push("  FAIL " + v.file + ":" + v.line + " " + patternOf(v) + "  [" + v.finding.family + ", " + v.finding.growth + "] " + v.finding.detail);
@@ -324,11 +502,11 @@ export function formatRegexLinearReport(report: RegexLinearRepoReport, evaluatio
       "  or its shape is linear for a reason the check cannot see, add // " + REGEX_LINEAR_ALLOW + " <reason> on its line or the line above.",
     );
   }
-  for (const e of evaluation.lowered) lines.push("  IMPROVED " + e.file + " " + e.pattern + " " + e.count + " -> " + e.current + " (run --update-baseline)");
+  for (const e of evaluation.stale) lines.push("  FAIL stale baseline entry " + e.file + " " + e.pattern + " " + e.count + " -> " + e.current);
+  if (evaluation.stale.length > 0) lines.push("  The baseline must match exactly: run node scripts/check-regex-linear.ts --update-baseline and commit the result.");
   if (verbose) for (const d of report.dynamic) lines.push("  dynamic " + d.file + ":" + d.line + " " + d.text);
   return lines.join("\n");
 }
-
 
 /** One ratchet finding per regex-linear-ok comment in the rich-content scope (scripts/ratchets.json caps the count). */
 export function measureRegexLinearAllowComments(repoRoot: string): RatchetFinding[] {
@@ -340,4 +518,42 @@ export function measureRegexLinearAllowComments(repoRoot: string): RatchetFindin
       detail: c.reason,
     })),
   );
+}
+
+export interface GitRunResult {
+  readonly ok: boolean;
+  readonly out: string;
+}
+
+export type BaseBaselineRead =
+  | { readonly kind: "absent" }
+  | { readonly kind: "baseline"; readonly baseline: RegexLinearBaseline }
+  | { readonly kind: "error"; readonly detail: string };
+
+/**
+ * Reads the baseline file at a base commit through git. Absent only when git ls-tree succeeds and lists nothing (the
+ * base predates the file); a git error, an unreadable file or a file that is not a baseline is an error (fail closed).
+ */
+export function readBaseBaseline(commit: string, run: (gitArgs: readonly string[]) => GitRunResult): BaseBaselineRead {
+  if (!/^[0-9a-f]{7,64}$/u.test(commit)) return { kind: "error", detail: "cannot resolve the base commit (" + JSON.stringify(commit) + ")" };
+  const listed = run(["ls-tree", commit, "--", REGEX_LINEAR_BASELINE_FILE]);
+  if (!listed.ok) return { kind: "error", detail: "git ls-tree " + commit + " failed" };
+  if (listed.out === "") return { kind: "absent" };
+  const shown = run(["show", commit + ":" + REGEX_LINEAR_BASELINE_FILE]);
+  if (!shown.ok) return { kind: "error", detail: "cannot read " + commit + ":" + REGEX_LINEAR_BASELINE_FILE };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(shown.out);
+  } catch (error) {
+    return { kind: "error", detail: REGEX_LINEAR_BASELINE_FILE + " at " + commit + " is not JSON: " + (error as Error).message };
+  }
+  const findings = (parsed as { findings?: unknown } | null)?.findings;
+  const valid =
+    Array.isArray(findings) &&
+    findings.every((e: unknown) => {
+      const entry = e as { file?: unknown; pattern?: unknown; count?: unknown } | null;
+      return typeof entry?.file === "string" && typeof entry.pattern === "string" && Number.isInteger(entry.count);
+    });
+  if (!valid) return { kind: "error", detail: REGEX_LINEAR_BASELINE_FILE + " at " + commit + " has no valid findings list" };
+  return { kind: "baseline", baseline: parsed as RegexLinearBaseline };
 }
