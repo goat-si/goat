@@ -11,6 +11,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.time.Duration
+import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowTrace
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
 import si.goat.mobile.contactsheet.ComposeWindowDriver
@@ -30,7 +33,14 @@ import si.goat.mobile.features.wave11f.wave11fServicesFor
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class Wave11FMountRobolectricTest {
-    private val ui = ComposeWindowDriver()
+    private val driver = ComposeWindowDriver()
+    private val ui = object {
+        fun settle() { ShadowTrace.reset(); driver.settle(); ShadowTrace.reset() }
+        fun click(label: String) { ShadowTrace.reset(); driver.click(label); ShadowTrace.reset() }
+        fun assertShows(label: String) { ShadowTrace.reset(); driver.assertShows(label); ShadowTrace.reset() }
+        fun dismissTopmost() { ShadowTrace.reset(); driver.dismissTopmost(); ShadowTrace.reset() }
+        fun rootViews() = driver.rootViews()
+    }
 
     private fun removeWindows() {
         val globalClass = Class.forName("android.view.WindowManagerGlobal")
@@ -40,12 +50,21 @@ class Wave11FMountRobolectricTest {
     }
 
     @After
-    fun closeWindows() = removeWindows()
+    fun closeWindows() {
+        removeWindows()
+        ShadowChoreographer.reset()
+        ShadowTrace.reset()
+    }
 
     /** One test method: Compose's main dispatcher keeps the first test's Choreographer (A1 devlog). */
     @Test
     fun everyWave11FSurfaceIsReachableFromTheDemoThread() {
         assertSame("no host source, no surface", Wave11FServices.None, wave11fServicesFor(UnboundGoatCoreClient()))
+        // An open Material DropdownMenu polls its position every frame; with Robolectric's default unpaused
+        // Choreographer each frame schedules the next at once, so looper.idle() never returns until the heap runs out
+        // and the window recomposer dies (as DemoContactSheetTest notes). Paused, frames advance only in settle().
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
 
         val controller = Robolectric.buildActivity(
             MainActivity::class.java,

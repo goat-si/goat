@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.workspace
 
+import si.goat.mobile.features.wave11f.wave11fServicesFor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -183,7 +184,8 @@ fun GoatWorkspaceApp(
     val focusManager = LocalFocusManager.current
     val registry = remember(coreClient, draftStore, isPreviewDemoActive) {
         GoatDestinationRegistry().apply {
-            registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive) { selectedThreadId }
+            // Hook for Wave 11F (N5-201): the host's browser and device stream sources register the two preview routes.
+            registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive, wave11fServicesFor(coreClient).remoteBrowserSource, wave11fServicesFor(coreClient).devicePreviewSource) { selectedThreadId }
         }
     }
     val navigator = remember(navigation, registry) {
