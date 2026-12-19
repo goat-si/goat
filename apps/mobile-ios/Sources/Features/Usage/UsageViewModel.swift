@@ -12,6 +12,7 @@ public final class UsageViewModel {
     public private(set) var longRangeView: UsageLongRangeView = .heatmap
     public private(set) var selectedDayKey: String?
     public private(set) var selectedEnvironmentIDs: Set<String>?
+    public private(set) var selectedPeer: UsagePeer?
     public private(set) var snapshot: UsageSnapshot
     public private(set) var isRefreshing = false
     public private(set) var isLoading = false
@@ -52,7 +53,7 @@ public final class UsageViewModel {
     }
 
     public var fleetVisible: Bool {
-        showsFleetTab(snapshot.environments.map(\.fleetEnvironment))
+        !snapshot.peers.isEmpty || showsFleetTab(snapshot.environments.map(\.fleetEnvironment))
     }
 
     public var tabOptions: [UsageTabOption] {
@@ -60,7 +61,8 @@ public final class UsageViewModel {
     }
 
     public var tab: UsageTab {
-        resolveUsageTab(choice: choice, param: tabParam, fleetVisible: fleetVisible)
+        let pairedFleetVisible = showsFleetTab(snapshot.environments.map(\.fleetEnvironment))
+        return resolveUsageTab(choice: choice, param: tabParam ?? (pairedFleetVisible ? nil : "limits"), fleetVisible: fleetVisible)
     }
 
     public var chartKindOptions: [UsageChartKind] {
@@ -80,11 +82,15 @@ public final class UsageViewModel {
     }
 
     public var selectedEnvironments: [UsageEnvironmentRecord] {
+        if selectedPeer != nil { return [] }
         guard let selectedEnvironmentIDs else { return snapshot.environments }
         return snapshot.environments.filter { selectedEnvironmentIDs.contains($0.id) }
     }
 
     public var merged: UsageMergedSeries {
+        if let selectedPeer {
+            return mergeUsage(snapshot.peerLedgers[selectedPeer.id].map { [$0] } ?? [])
+        }
         if scopeIsFleet, let totals = snapshot.fleetTotals {
             return UsageMergedSeries(
                 totals: totals,
@@ -124,11 +130,35 @@ public final class UsageViewModel {
     public var showsCostBreakdown: Bool { mergedCostUsd > 0 }
 
     public var tokensPhase: UsageTokensPhase {
-        makeTokensPhase(snapshot: snapshot, selected: selectedEnvironments, isLoading: isLoading, loadError: loadError)
+        if let selectedPeer {
+            if snapshot.peerLedgers[selectedPeer.id] != nil { return .content }
+            let name = selectedPeer.name.isEmpty ? selectedPeer.id : selectedPeer.name
+            switch snapshot.fleetLedgerStatus {
+            case .unsupported:
+                return .message("\(snapshot.fleetLedgerHost ?? "The connected host") runs an older build that can't read other machines' usage. Update GOAT there to see it.")
+            case .loading: return .loading("Reading \(name)…")
+            case .failed: return .message("Couldn't read \(name)'s usage. Try again.")
+            case .ready, nil:
+                let status = snapshot.fleetLedgerMachines.first { $0.id == selectedPeer.id }?.status
+                return .message(status == .unsupported
+                    ? "\(name) runs an older build that doesn't share its usage. Update GOAT there to see it."
+                    : "\(name) didn't answer. It may be offline or asleep.")
+            }
+        }
+        return makeTokensPhase(snapshot: snapshot, selected: selectedEnvironments, isLoading: isLoading, loadError: loadError)
+    }
+
+    public var visibleLimitPeers: [UsagePeer] {
+        if let selectedPeer { return [selectedPeer] }
+        return selectedEnvironmentIDs == nil ? snapshot.peers : []
     }
 
     public var limitsMessage: String? {
-        makeLimitsMessage(selected: selectedEnvironments)
+        if let selectedPeer {
+            if !(snapshot.peerLimits[selectedPeer.id] ?? []).isEmpty { return nil }
+            return selectedPeer.online ? "No reading" : "Offline"
+        }
+        return makeLimitsMessage(selected: selectedEnvironments)
     }
 
     public var showsEnvironmentFilter: Bool {
@@ -142,7 +172,7 @@ public final class UsageViewModel {
     }
 
     public var allEnvironmentsSelected: Bool {
-        selectedEnvironmentIDs == nil && !scopeIsFleet
+        selectedEnvironmentIDs == nil && !scopeIsFleet && selectedPeer == nil
     }
 
     public var allMachinesSelected: Bool { scopeIsFleet }
@@ -159,11 +189,23 @@ public final class UsageViewModel {
     }
 
     public var showsLiveThreadSnapshots: Bool {
-        !scopeIsFleet && !selectedEnvironments.isEmpty && selectedEnvironments.allSatisfy(\.isSnapshot)
+        !scopeIsFleet && selectedPeer == nil && !selectedEnvironments.isEmpty && selectedEnvironments.allSatisfy(\.isSnapshot)
     }
 
     public func selectTab(_ tab: UsageTab) {
         choice = tab
+    }
+
+    /// RN UsageRouteScreen.tsx:534-543 selects the peer and clears the environment filter.
+    public func selectFleetPeer(_ peer: UsagePeer) {
+        selectPeer(peer)
+        choice = .usage
+    }
+
+    public func selectPeer(_ peer: UsagePeer) {
+        selectedEnvironmentIDs = nil
+        scopeIsFleet = false
+        selectedPeer = peer
     }
 
     /// Selecting a range loads that window, like RN's windowSelection feeding useUsage. The returned task lets a
@@ -176,6 +218,13 @@ public final class UsageViewModel {
         guard let service else { return nil }
         return Task { await reload(service, refreshing: false) }
     }
+
+    /// The clock now, for limits: freshness and countdowns follow the minute (RN useNowMinuteMs), while the
+    /// usage window keeps the time it was chosen.
+    public var currentTime: Date { clock() }
+
+    /// Remaining's pooled accounts, judged fresh against the current time.
+    public var limitAccounts: [UsageLimitAccount] { pooledUsageAccounts(selectedEnvironments, now: currentTime) }
 
     public func selectMetric(_ metric: UsageChartMetric) {
         self.metric = metric
@@ -199,7 +248,13 @@ public final class UsageViewModel {
     }
 
     public func toggleEnvironment(_ id: String) {
+        let scoped = scopeIsFleet || selectedPeer != nil
+        selectedPeer = nil
         scopeIsFleet = false
+        if !snapshot.peers.isEmpty && (selectedEnvironmentIDs == nil || scoped || selectedEnvironmentIDs == [id]) {
+            selectedEnvironmentIDs = [id]
+            return
+        }
         selectedEnvironmentIDs = toggleUsageEnvironment(
             selected: selectedEnvironmentIDs,
             environments: snapshot.environments.map(\.id),
@@ -208,17 +263,19 @@ public final class UsageViewModel {
     }
 
     public func selectAllEnvironments() {
+        selectedPeer = nil
         scopeIsFleet = false
         selectedEnvironmentIDs = nil
     }
 
     public func selectAllMachines() {
+        selectedPeer = nil
         scopeIsFleet = true
         selectedEnvironmentIDs = nil
     }
 
     public func environmentIsOn(_ id: String) -> Bool {
-        if scopeIsFleet { return false }
+        if scopeIsFleet || selectedPeer != nil { return false }
         if selectedEnvironmentIDs == nil { return true }
         return selectedEnvironmentIDs?.contains(id) == true
     }

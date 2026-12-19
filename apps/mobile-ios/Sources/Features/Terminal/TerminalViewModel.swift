@@ -28,6 +28,8 @@ public final class TerminalViewModel {
     public var textSize = TerminalTextSize().value
     public let client: any GoatCoreClientProtocol
     @ObservationIgnored var flushComposition: (() -> String)?
+    @ObservationIgnored private var stagedLaunch: (terminalID: String, launch: PendingTerminalLaunch)?
+    @ObservationIgnored private var didCommitStagedLaunch = false
 
     public private(set) var loadState: TerminalLoadState = .idle
     public private(set) var isSendingInput: Bool = false
@@ -108,6 +110,8 @@ public final class TerminalViewModel {
         let gen = loadGeneration
         loadState = .loading
         bannerMessage = nil
+        stagedLaunch = nil
+        didCommitStagedLaunch = false
         do {
             let next = try await client.loadTerminalSnapshot(threadID: threadID)
             guard gen == loadGeneration else { return }
@@ -139,7 +143,26 @@ public final class TerminalViewModel {
                 result = try await client.runTerminalProjectScript(threadID: threadID, scriptID: id)
             } else if let id = terminalRouteID(target: target, sessions: listed.sessions, canOperate: access.canOperate) {
                 if access.canOperate {
-                    result = try await client.openTerminal(threadID: threadID, terminalID: id)
+                    if stagedLaunch?.terminalID != id,
+                       let taken = PendingTerminalLaunchStore.shared.take(
+                           environmentId: environmentID,
+                           threadId: threadID ?? "",
+                           terminalId: id
+                       ) {
+                        stagedLaunch = (terminalID: id, launch: taken)
+                        didCommitStagedLaunch = false
+                    }
+                    if let staged = stagedLaunch, staged.terminalID == id {
+                        result = try await client.openTerminal(
+                            environmentID: environmentID,
+                            threadID: threadID,
+                            terminalID: id,
+                            cwd: staged.launch.cwd,
+                            initialInput: staged.launch.initialInput
+                        )
+                    } else {
+                        result = try await client.openTerminal(threadID: threadID, terminalID: id)
+                    }
                 } else if listed.sessions.contains(where: { $0.sessionID == id }) {
                     result = TerminalSnapshot(revision: listed.revision, activeSessionID: id,
                                               resizeDebounceMs: listed.resizeDebounceMs, sessions: listed.sessions)
@@ -149,12 +172,17 @@ public final class TerminalViewModel {
                 }
             } else { loadState = .failed("Terminal unavailable"); return }
             loadState = .loaded(Self.clampedSnapshot(result))
+            commitStagedLaunchIfRunning(in: result.sessions)
         } catch { loadState = .failed(error.localizedDescription) }
     }
 
     /// RN TerminalHeader.tsx:91-109,125-145 opens a named session.
     public func openSession(_ id: String) async {
         guard access.canOperate else { return }
+        if stagedLaunch?.terminalID != id {
+            stagedLaunch = nil
+            didCommitStagedLaunch = false
+        }
         do { loadState = .loaded(Self.clampedSnapshot(try await client.openTerminal(threadID: threadID, terminalID: id))) }
         catch { bannerMessage = error.localizedDescription }
     }
@@ -268,6 +296,10 @@ public final class TerminalViewModel {
         do {
             loadState = .loaded(Self.clampedSnapshot(try await client.closeTerminalSession(sessionID: id)))
             reconnectingInputs.removeValue(forKey: id)
+            if stagedLaunch?.terminalID == id {
+                stagedLaunch = nil
+                didCommitStagedLaunch = false
+            }
         }
         catch { closeFailed = true; return }
         // RN `onClosed: exitNavigation.exited` (ThreadTerminalRouteScreen.tsx:681).
@@ -397,6 +429,23 @@ public final class TerminalViewModel {
                 sessions: replaced
             )
         )
+        if !didCommitStagedLaunch,
+           let staged = stagedLaunch,
+           updated.sessionID == staged.terminalID,
+           updated.status == .running {
+            didCommitStagedLaunch = true
+            staged.launch.onOpened?()
+        }
+    }
+
+    private func commitStagedLaunchIfRunning(in sessions: [TerminalSessionItem]) {
+        guard !didCommitStagedLaunch,
+              let staged = stagedLaunch,
+              sessions.first(where: { $0.sessionID == staged.terminalID })?.status == .running else {
+            return
+        }
+        didCommitStagedLaunch = true
+        staged.launch.onOpened?()
     }
 
     private static func clampedSnapshot(_ snap: TerminalSnapshot) -> TerminalSnapshot {

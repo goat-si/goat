@@ -71,6 +71,7 @@ public struct ThreadFeedLineCounts: Sendable, Equatable, Hashable, Codable {
     }
 }
 
+/// RN `OrchestrationV2Subagent.status` (the host's subagent status values).
 public enum ThreadFeedSubagentStatus: String, Sendable, Equatable, Hashable, Codable {
     case pending
     case running
@@ -78,11 +79,25 @@ public enum ThreadFeedSubagentStatus: String, Sendable, Equatable, Hashable, Cod
     case completed
     case failed
     case idle
-    case stopped
+    case cancelled
+    case interrupted
 
     /// RN `isOrchestrationV2WorkActive`.
     public var isActive: Bool {
         self == .pending || self == .running || self == .waiting
+    }
+
+    /// The word a subagent row shows (RN `rowStatusLabel`, `features/threads/threadAgentsPresentation.ts:54-73`).
+    public var label: String {
+        switch self {
+        case .pending, .running: "Working"
+        case .waiting: "Waiting"
+        case .idle: "Idle"
+        case .completed: "Completed"
+        case .failed: "Failed"
+        case .cancelled: "Cancelled"
+        case .interrupted: "Interrupted"
+        }
     }
 }
 
@@ -90,7 +105,8 @@ public struct ThreadFeedSubagent: Sendable, Equatable, Hashable {
     public let id: String
     public let title: String
     public let status: ThreadFeedSubagentStatus
-    public let statusLabel: String
+    /// Worded from `status` on the phone, as RN words it; the host sends the status value only.
+    public var statusLabel: String { status.label }
     public let providerTurnID: String?
     public let childThreadID: String?
     /// Provider of the agent, for its avatar glyph.
@@ -104,7 +120,6 @@ public struct ThreadFeedSubagent: Sendable, Equatable, Hashable {
         id: String,
         title: String,
         status: ThreadFeedSubagentStatus,
-        statusLabel: String,
         providerTurnID: String? = nil,
         childThreadID: String? = nil,
         providerID: String? = nil,
@@ -116,7 +131,6 @@ public struct ThreadFeedSubagent: Sendable, Equatable, Hashable {
         self.id = id
         self.title = title
         self.status = status
-        self.statusLabel = statusLabel
         self.providerTurnID = providerTurnID
         self.childThreadID = childThreadID
         self.providerID = providerID
@@ -128,7 +142,8 @@ public struct ThreadFeedSubagent: Sendable, Equatable, Hashable {
 }
 
 /// One turn item as the feed shows it (RN `ThreadFeedActivity`, `apps/mobile/src/lib/threadActivityTypes.ts:42-65`).
-/// Labels arrive already worded by the core, as RN's `workEntryRowLabel` words them.
+/// The host sends the item's structured fields; the phone words the row from them (`displayLabel`), as RN's `itemSummary`
+/// does (`lib/threadActivity.ts:380-450`).
 public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let createdAt: Date
@@ -137,16 +152,20 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let kind: ThreadFeedItemKind
     public let lifecycle: ThreadFeedLifecycle
     public let action: ThreadFeedToolAction
-    /// Collapsed one-line row label, past tense once settled.
+    /// The item's own title from the host (RN `item.title`), empty when it has none. Rows show `displayLabel`.
     public let label: String
-    /// Present-tense label while the item runs ("Running swift test"); falls back to `label`.
+    /// A present-tense label the host sends while the item runs; rows word one from the fields when it is nil.
     public let liveLabel: String?
-    /// Expanded call lines (command, arguments, search pattern).
+    /// The command a command item ran, or the call lines of a tool (arguments, search pattern).
     public let callText: String?
     /// Expanded output, reasoning text, or error message.
     public let detail: String?
     public let exitCode: Int?
     public let changedFiles: [String]
+    /// A search item's query, file glob and target folder (RN `formatSearchToolLabel` input).
+    public let searchQuery: String?
+    public let searchGlob: String?
+    public let searchTarget: String?
     public let lineCounts: ThreadFeedLineCounts?
     /// Unified diff a file change opens to.
     public let inlineDiff: String?
@@ -174,12 +193,15 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         kind: ThreadFeedItemKind,
         lifecycle: ThreadFeedLifecycle,
         action: ThreadFeedToolAction = .other,
-        label: String,
+        label: String = "",
         liveLabel: String? = nil,
         callText: String? = nil,
         detail: String? = nil,
         exitCode: Int? = nil,
         changedFiles: [String] = [],
+        searchQuery: String? = nil,
+        searchGlob: String? = nil,
+        searchTarget: String? = nil,
         lineCounts: ThreadFeedLineCounts? = nil,
         inlineDiff: String? = nil,
         indicatesFailure: Bool = false,
@@ -206,6 +228,9 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         self.detail = detail
         self.exitCode = exitCode
         self.changedFiles = changedFiles
+        self.searchQuery = searchQuery
+        self.searchGlob = searchGlob
+        self.searchTarget = searchTarget
         self.lineCounts = lineCounts
         self.inlineDiff = inlineDiff
         self.indicatesFailure = indicatesFailure

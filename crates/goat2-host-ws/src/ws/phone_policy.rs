@@ -297,6 +297,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PersistenceControl { .. }
         | ClientFrame::GoalControl { .. }
         | ClientFrame::ResolveRequest { .. }
+        // Lane W2-B12: the connection also requires owner trust for it (PhoneSession::may_answer_chat_approval).
+        | ClientFrame::SendChatApproval { .. }
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }
         | ClientFrame::HoldQueue { .. }

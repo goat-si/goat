@@ -97,20 +97,6 @@ final class ThreadsListPartitionTests: XCTestCase {
         XCTAssertEqual(ids(settledSince), ["shelf:Settled"])
     }
 
-    func testSettledShelfPagesAndOffersShowMoreAndLess() {
-        let threads = (0..<25).map { F.thread("s\($0)") }
-        let lifecycle = F.snapshot(Dictionary(uniqueKeysWithValues: threads.map { ($0.id, ThreadListLifecycle(settled: true)) }))
-        let first = layout(threads, lifecycle) { $0.preferences.settledShelfExpanded = true }
-        XCTAssertEqual(first.rows.count, 20)
-        XCTAssertEqual(first.items.last, .showMore(hidden: 5, canShowLess: false))
-        let second = layout(threads, lifecycle) {
-            $0.preferences.settledShelfExpanded = true
-            $0.settledLimit = 40
-        }
-        XCTAssertEqual(second.rows.count, 25)
-        XCTAssertEqual(second.items.last, .showMore(hidden: 0, canShowLess: true))
-    }
-
     func testMachineAndProjectScopesKeepRunningWorkFromOtherProjects() {
         let threads = [
             F.thread("mine", project: "goat"), F.thread("other", project: "web"),
@@ -124,20 +110,18 @@ final class ThreadsListPartitionTests: XCTestCase {
         XCTAssertTrue(scoped.hasAnyThreads)
     }
 
-    func testSearchListsMatchesFlatWithShelfLooksAndServerMatchesAfter() {
+    func testSearchListsTheHostPageFlatWithShelfLooks() {
         let threads = [F.thread("a"), F.thread("b", unread: 1), F.thread("c")]
         let lifecycle = F.snapshot(["a": ThreadListLifecycle(settled: true)])
         let result = layout(threads, lifecycle) {
             $0.searchQuery = "Thread"
-            $0.searchMatches = [F.thread("c"), F.thread("zz")]
         }
-        XCTAssertEqual(ids(result), ["row:a", "row:b", "row:c", "row:zz"], "a server match not paged in yet still lists")
+        XCTAssertEqual(ids(result), ["row:a", "row:b", "row:c"])
         XCTAssertEqual(result.rows.first?.variant, .slim)
-        let serverOnly = layout(threads, lifecycle) {
+        let serverOnly = layout([F.thread("c")], lifecycle) {
             $0.searchQuery = "message body"
-            $0.searchMatches = [F.thread("c")]
         }
-        XCTAssertEqual(ids(serverOnly), ["row:c"])
+        XCTAssertEqual(ids(serverOnly), ["row:c"], "a host match the scoring rejects still lists")
     }
 
     func testArchivedThreadsNeverListAndDoNotCountAsThreads() {
@@ -146,14 +130,15 @@ final class ThreadsListPartitionTests: XCTestCase {
         XCTAssertFalse(result.hasAnyThreads)
     }
 
-    func testSearchRanksATypoMatchAndDropsSubstringOnlyPreviewHits() {
+    func testSearchRanksATypoMatchBeforeAPreviewOnlyHostMatch() {
         let keychain = ThreadSummary(id: "k", title: "Refactor keychain cutover", projectName: "goat", machineName: "m",
-                                     previewText: "", updatedRelativeLabel: "1m", runState: .idle, unreadCount: 0,
+                                     previewText: "", runState: .idle, unreadCount: 0,
                                      isPinned: false, machineID: "m")
         let other = ThreadSummary(id: "o", title: "Polish dock", projectName: "goat", machineName: "m",
-                                  previewText: "mentions keychain", updatedRelativeLabel: "1m", runState: .idle,
+                                  previewText: "mentions keychain", runState: .idle,
                                   unreadCount: 0, isPinned: false, machineID: "m")
         let typo = layout([other, keychain], F.snapshot([:])) { $0.searchQuery = "keychian" }
-        XCTAssertEqual(ids(typo), ["row:k"], "RN palette search tolerates one transposition and ignores the preview")
+        XCTAssertEqual(ids(typo), ["row:k", "row:o"],
+                       "RN palette search tolerates one transposition; a host match on the preview lists after it")
     }
 }

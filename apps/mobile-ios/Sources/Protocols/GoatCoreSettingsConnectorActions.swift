@@ -1,0 +1,80 @@
+import Foundation
+
+// RN: useMobileConnectors.ts:382-453. Secret values are write-only and must not be logged.
+public enum SettingsConnectorAction: Equatable, Sendable {
+    case reconsent(id: String, expectedSurfaceHash: String)
+    case setBotAccess(botID: String, connectorID: String, access: SettingsConnectorAccess)
+    case decideApproval(id: String, hash: String, approve: Bool)
+    case revokeGrant(id: String)
+    case saveSecret(connectorID: String, slotName: String, value: String)
+    case startOAuth(server: String, mobileScheme: String)
+    case completeOAuth(state: String, code: String)
+    case revokeOAuth(server: String)
+}
+
+public enum SettingsConnectorAccess: String, CaseIterable, Sendable {
+    case off, readOnly = "read_only", readWrite = "read_write"
+}
+
+// RN: useMobileConnectors.ts:58-145, approval preview and built-in integrations.
+public struct SettingsConnectorGrant: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let accountID: String
+    public let connectorID: String
+    public let action: String
+    public let recipientOrTarget: String
+    public init(id: String, accountID: String, connectorID: String, action: String, recipientOrTarget: String) {
+        self.id = id; self.accountID = accountID; self.connectorID = connectorID
+        self.action = action; self.recipientOrTarget = recipientOrTarget
+    }
+}
+
+public struct SettingsConnectorBuiltIn: Identifiable, Equatable, Sendable {
+    public let platform: String
+    public let displayName: String
+    public let connected: Bool
+    public var id: String { platform }
+    public init(platform: String, displayName: String, connected: Bool) {
+        self.platform = platform; self.displayName = displayName; self.connected = connected
+    }
+}
+
+public struct SettingsConnectorBot: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let defaultAccess: SettingsConnectorAccess
+    public let connectorAccess: [String: SettingsConnectorAccess]
+    public init(id: String, name: String, defaultAccess: SettingsConnectorAccess, connectorAccess: [String: SettingsConnectorAccess]) {
+        self.id = id; self.name = name; self.defaultAccess = defaultAccess; self.connectorAccess = connectorAccess
+    }
+}
+
+public struct SettingsConnectorApprovalOrigin: Equatable, Sendable {
+    public let threadID: String
+    public let parentThreadID: String?
+    public let botName: String?
+    public let role: String?
+    public let depth: Int
+    public init(threadID: String, parentThreadID: String? = nil, botName: String?, role: String?, depth: Int) {
+        self.threadID = threadID; self.parentThreadID = parentThreadID; self.botName = botName; self.role = role; self.depth = depth
+    }
+    public var displayText: String {
+        if let botName, !botName.isEmpty { return "Requested by \(botName) (\(role ?? "subagent"))" }
+        return "Requested from thread \(threadID)"
+    }
+}
+
+public struct SettingsConnectorApproval: Identifiable, Equatable, Sendable {
+    public enum Details: Equatable, Sendable {
+        case install(displayName: String, serverURL: String?, command: String?, arguments: [String], allowedDomains: [String], scopes: [String], readTools: [String], writeTools: [String], externalSendTools: [String])
+        case draft(from: String, to: [String], cc: [String], bcc: [String], subject: String, body: String, attachmentNames: [String])
+    }
+    public let id: String
+    public let hash: String
+    public let connectorID: String
+    public let origin: SettingsConnectorApprovalOrigin?
+    public let details: Details
+    public init(id: String, hash: String, connectorID: String, origin: SettingsConnectorApprovalOrigin?, details: Details) {
+        self.id = id; self.hash = hash; self.connectorID = connectorID; self.origin = origin; self.details = details
+    }
+}

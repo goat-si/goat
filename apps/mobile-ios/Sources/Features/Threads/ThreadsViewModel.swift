@@ -53,20 +53,27 @@ public final class ThreadsViewModel {
     public private(set) var isSearchPresented = false
     /// The list's scroll offset when search opened; cancel restores it (RN `searchEntryOffset`).
     public private(set) var searchEntryOffset: CGFloat?
-    public private(set) var searchMatches: [ThreadSummary] = []
-    public private(set) var isSearchPending = false
-    public private(set) var searchFailed = false
 
     public private(set) var lifecycle: ThreadListLifecycleSnapshot = .empty
     public private(set) var priorityHolds: [String: Bool] = [:]
-    public private(set) var settledLimit = ThreadListPartition.settledPageCount
+    /// RN `limit`: ordinary rows the list shows (10, then 20 more per Show more).
+    public internal(set) var pageLimit = ThreadListPartition.previewCount
+    /// The host page the list is built from (R7-07).
+    public let pager = ThreadListPager()
+    /// Bumped to ask the host again for the same page (Load failed · Retry, pull to refresh).
+    public internal(set) var reloadToken: UInt64 = 0
+    /// Bumped when the workspace's threads change, so the page follows the host (RN `storeRevision`).
+    public internal(set) var hostRevision: UInt64 = 0
+    @ObservationIgnored var workspaceThreads: [ThreadSummary]?
     public private(set) var terminalSessions: [TerminalSessionItem] = []
+    /// Each listed thread's linked pull requests, loaded per thread (`FfiThreadSummary` has none); a thread whose load
+    /// failed has no entry and shows no badge.
+    public internal(set) var linkedPullRequests: [String: [ThreadLinkedPullRequestRecord]] = [:]
+    @ObservationIgnored var linkedPullRequestGeneration: UInt64 = 0
+    /// Bumped when a sheet or pushed screen over the list closes, so the rows read their data again.
+    public internal(set) var rowDataToken: UInt64 = 0
+    @ObservationIgnored var navigationDepth = (presentations: 0, path: 0)
     public private(set) var terminalsLoaded = false
-    /// Older threads paged in after the snapshot's first page (`WorkspaceSnapshot.nextThreadsCursor`).
-    public private(set) var olderThreads: [ThreadSummary] = []
-    @ObservationIgnored private var olderCursor: String?
-    public private(set) var olderExhausted = false
-    @ObservationIgnored private var loadingOlder = false
 
     public var alert: ThreadsAlert?
     public var renameTarget: ThreadSummary?
@@ -77,11 +84,8 @@ public final class ThreadsViewModel {
 
     /// Bumped when the earliest snooze ends, so the list repartitions then (RN `HomeScreen.tsx:525-540`).
     public internal(set) var clockTick: UInt64 = 0
-    public private(set) var olderLoadFailed = false
 
-    @ObservationIgnored private var searchGeneration: UInt64 = 0
     @ObservationIgnored private var lifecycleGeneration: UInt64 = 0
-    @ObservationIgnored private var olderGeneration: UInt64 = 0
     @ObservationIgnored private var terminalGeneration: UInt64 = 0
     /// Per-thread action generation: a newer action on a thread retires its undo (RN `ThreadUndo.invalidate`).
     @ObservationIgnored var actionGenerations: [String: UInt64] = [:]
@@ -102,7 +106,14 @@ public final class ThreadsViewModel {
 
     // MARK: Filters
 
-    public var selectedMachineID: String? { preferences.environmentId }
+    /// The shared machine selection (lane S1b). Attached by the tab; when set it is the Threads machine filter
+    /// and the list preference only mirrors it for persistence (RN home-list-options.ts:61-71,76-94).
+    public var fleetUI: FleetUIStore?
+
+    public var selectedMachineID: String? {
+        if let fleetUI { return fleetUI.selectedEnvironmentId }
+        return preferences.environmentId
+    }
     public var selectedProjectName: String? { preferences.projectKey }
     public var showsTerminals: Bool { tabFilter.showsTerminals }
 
@@ -112,16 +123,20 @@ public final class ThreadsViewModel {
     }
 
     public func selectProject(_ project: String?) {
+        // RN resets the window when the project or machine changes (`usePagedThreadList.ts:79-83`).
+        if project != preferences.projectKey { pageLimit = ThreadListPartition.previewCount }
         preferences.projectKey = project
     }
 
     public func selectMachine(_ machineID: String?) {
+        if machineID != selectedMachineID { pageLimit = ThreadListPartition.previewCount }
+        fleetUI?.recordPick(machineID, from: .threads)
         preferences.environmentId = machineID
     }
 
     public func resetFilters() {
-        preferences.environmentId = nil
-        if !showsTerminals { preferences.projectKey = nil }
+        selectMachine(nil)
+        if !showsTerminals { selectProject(nil) }
     }
 
     public func toggleTerminals() {
@@ -140,18 +155,27 @@ public final class ThreadsViewModel {
 
     public enum ComposeTarget: Sendable, Equatable { case newThread, newTerminal }
 
-    /// What the dock's composer pill opens on this tab: New terminal while the roster shows
-    /// (RN `WorkspaceMuseDock.tsx:149-168`, `WorkspaceRootScreen.tsx:271-274`), else New thread.
-    public func composeTarget(terminalRouteAvailable: Bool) -> ComposeTarget {
-        showsTerminalsRoster(terminalRouteAvailable: terminalRouteAvailable) ? .newTerminal : .newThread
+    /// What the dock's composer pill opens on this tab: New terminal while the roster shows and a terminal launcher
+    /// exists (RN `terminalComposer`, `WorkspaceMuseDock.tsx:149-168`, `WorkspaceRootScreen.tsx:271-274`), else
+    /// New thread. The launcher is `WorkspaceViewModel.newTerminalAction`, set by the terminal launcher lane.
+    public func composeTarget(terminalRouteAvailable: Bool, newTerminalAvailable: Bool) -> ComposeTarget {
+        newTerminalAvailable && showsTerminalsRoster(terminalRouteAvailable: terminalRouteAvailable)
+            ? .newTerminal : .newThread
     }
 
-    /// Distinct projects of the listed threads, most recent first (RN `homeProjectFilterOptions`).
-    public func projectOptions(from threads: [ThreadSummary]) -> [String] {
+    /// Distinct projects of the listed threads, most recent first (RN `homeProjectFilterOptions`), keyed by project
+    /// id and shown by folder label; a project with no label (an id only) is not offered.
+    public func projectOptions(from threads: [ThreadSummary]) -> [ThreadProjectOption] {
         var seen = Set<String>()
-        return threads.filter { !$0.isArchived && !$0.projectName.isEmpty }
-            .map(\.projectName)
-            .filter { seen.insert($0).inserted }
+        return threads.filter { !$0.isArchived && !$0.projectKey.isEmpty }
+            .compactMap { thread in thread.projectLabel.map { ThreadProjectOption(key: thread.projectKey, label: $0) } }
+            .filter { seen.insert($0.key).inserted }
+    }
+
+    /// The chosen project's label; a key no listed thread carries reads as its own label unless it is an id.
+    public func selectedProjectLabel(in options: [ThreadProjectOption]) -> String? {
+        guard let key = selectedProjectName else { return nil }
+        return options.first { $0.key == key }?.label ?? ThreadProjectLabel.folderLabel(nil, key) ?? "Project"
     }
 
     // MARK: Search (RN ThreadsTabHeader.tsx:40-118)
@@ -167,12 +191,8 @@ public final class ThreadsViewModel {
     @discardableResult
     public func cancelSearch() -> CGFloat? {
         let anchor = searchEntryOffset
-        searchGeneration &+= 1
         isSearchPresented = false
         searchQuery = ""
-        searchMatches = []
-        isSearchPending = false
-        searchFailed = false
         searchEntryOffset = nil
         return anchor
     }
@@ -183,33 +203,6 @@ public final class ThreadsViewModel {
         return cancelSearch()
     }
 
-    public func runSearch(using client: any GoatCoreClientProtocol) async {
-        searchGeneration &+= 1
-        let generation = searchGeneration
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else {
-            searchMatches = []
-            isSearchPending = false
-            searchFailed = false
-            return
-        }
-        isSearchPending = true
-        searchFailed = false
-        do {
-            let page = try await client.searchThreads(query: ThreadSearchQuery(
-                query: query, machineID: selectedMachineID, runState: nil, runStates: nil,
-                ownedAgentsOnly: false, includeArchived: false, cursor: nil, limit: 20))
-            guard generation == searchGeneration else { return }
-            searchMatches = page.items
-            isSearchPending = false
-        } catch {
-            guard generation == searchGeneration else { return }
-            searchMatches = []
-            isSearchPending = false
-            searchFailed = true
-        }
-    }
-
     // MARK: Layout
 
     public func layout(threads: [ThreadSummary], selectedThreadID: String?) -> ThreadListLayout {
@@ -217,19 +210,20 @@ public final class ThreadsViewModel {
         var input = ThreadListPartitionInput(threads: threads)
         input.lifecycle = lifecycle
         input.searchQuery = isSearchPresented ? searchQuery : ""
-        input.searchMatches = searchMatches
         input.machineID = selectedMachineID
         input.projectName = showsTerminals ? nil : selectedProjectName
         input.preferences = preferences.shelves
         input.selectedThreadID = selectedThreadID
         input.priorityHolds = priorityHolds
-        input.settledLimit = settledLimit
+        input.pageLimit = pageLimit
         input.now = now()
         return ThreadListPartition.build(input)
     }
 
-    /// RN holds every row Priority shows until Clear read threads releases it (`threadListPriority.ts:187-205`).
+    /// RN holds every row Priority shows until Clear read threads releases it (`threadListPriority.ts:187-205`),
+    /// observing only once the page is no longer pending (`useThreadListV2.ts:292-296`).
     public func notePriorityRows(_ ids: [String]) {
+        guard !pager.isPending else { return }
         for id in ids where priorityHolds[id] == nil {
             priorityHolds[id] = lifecycle.lifecycle(for: id).settled
         }
@@ -253,67 +247,20 @@ public final class ThreadsViewModel {
     }
 
     public func toggleShelf(_ shelf: ThreadListShelf) {
-        // RN resets the Settled pages when the shelf collapses (`HomeScreen.tsx:640-645`).
+        // RN resets the pages when the Settled shelf collapses (`HomeScreen.tsx:640-645`).
         if shelf == .settled && preferences.shelves.settledShelfExpanded {
-            settledLimit = ThreadListPartition.settledPageCount
+            pageLimit = ThreadListPartition.previewCount
         }
         preferences.toggle(shelf)
     }
 
-    public func showMoreSettled() { settledLimit += ThreadListPartition.settledPageCount }
-    public func showLessSettled() { settledLimit = ThreadListPartition.settledPageCount }
-
     // MARK: Loading
-
-    /// The snapshot's threads followed by older pages, without duplicates.
-    public func allThreads(snapshot: WorkspaceSnapshot?) -> [ThreadSummary] {
-        guard let snapshot else { return [] }
-        let ids = Set(snapshot.threads.map(\.id))
-        return snapshot.threads + olderThreads.filter { !ids.contains($0.id) }
-    }
-
-    public func hasOlderThreads(snapshot: WorkspaceSnapshot) -> Bool {
-        olderThreads.isEmpty ? snapshot.hasMoreThreads : !olderExhausted
-    }
-
-    public func loadOlderThreads(snapshot: WorkspaceSnapshot, client: any GoatCoreClientProtocol) async {
-        guard !loadingOlder, let cursor = olderCursor ?? snapshot.nextThreadsCursor else { return }
-        loadingOlder = true
-        let generation = olderGeneration
-        defer { if generation == olderGeneration { loadingOlder = false } }
-        do {
-            let page = try await client.searchThreads(query: ThreadSearchQuery(
-                query: "", machineID: nil, runState: nil, runStates: nil, ownedAgentsOnly: false,
-                includeArchived: false, cursor: cursor, limit: 20))
-            guard generation == olderGeneration else { return }
-            olderLoadFailed = false
-            var seen = Set(olderThreads.map(\.id))
-            olderThreads += page.items.filter { seen.insert($0.id).inserted }
-            olderCursor = page.nextCursor
-            olderExhausted = !page.hasMore || page.nextCursor == nil
-        } catch {
-            guard generation == olderGeneration else { return }
-            // A failed page stays retryable: the loader row asks again when it next appears.
-            olderLoadFailed = true
-        }
-    }
-
-    public func resetOlderThreads() {
-        olderGeneration &+= 1
-        loadingOlder = false
-        olderLoadFailed = false
-        olderThreads = []
-        olderCursor = nil
-        olderExhausted = false
-    }
 
     /// A removed machine takes its paged threads and its filter with it.
     public func invalidateForMachineChange(validMachineIDs: Set<String>) {
-        olderGeneration &+= 1
         terminalGeneration &+= 1
-        loadingOlder = false
-        olderThreads.removeAll { !validMachineIDs.contains($0.machineID) }
-        if let machine = selectedMachineID, !validMachineIDs.contains(machine) {
+        // RN keeps the shared selection while its machine is unavailable (home-list-options.ts:76).
+        if fleetUI == nil, let machine = selectedMachineID, !validMachineIDs.contains(machine) {
             preferences.environmentId = nil
         }
         terminalSessions.removeAll { !validMachineIDs.contains($0.environmentID) }

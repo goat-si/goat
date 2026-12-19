@@ -9,6 +9,7 @@ import AppKit
 struct FileScreen: View {
     @State var viewModel: FileScreenViewModel
     @Environment(\.goatPalette) private var palette
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         // A folder replaces this screen's chrome with the Files browser's own (P6G2-04).
@@ -27,8 +28,10 @@ struct FileScreen: View {
                     Text("Source").tag(FilePresentation.Mode.source)
                 }.pickerStyle(.segmented).padding()
             }
-            content
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(palette.screen.color)
         .tint(palette.foreground.color)
         .navigationTitle((viewModel.path as NSString).lastPathComponent)
         #if os(iOS)
@@ -44,7 +47,7 @@ struct FileScreen: View {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     if viewModel.actions.contains(.preview) {
-                        Button("Preview", systemImage: "eye") { viewModel.mode = .preview }
+                        Button(viewModel.presentation.delimiter == nil ? "Preview" : "Table", systemImage: "eye") { viewModel.mode = .preview }
                         Button("Source", systemImage: "doc.text") { viewModel.mode = .source }
                     }
                     if viewModel.actions.contains(.wordWrap) {
@@ -53,43 +56,107 @@ struct FileScreen: View {
                             Button(viewModel.selectingText ? "Done selecting" : "Select text") { viewModel.selectingText.toggle() }
                         }
                     }
-                    Button("Copy path") { copy(viewModel.path) }
+                    if let media = viewModel.mediaActions {
+                        ForEach(media.actions) { action in
+                            Button(action.title, systemImage: action.systemImage) { media.start(action) }
+                                .disabled(action.isDisabled)
+                        }
+                    } else {
+                        Button("Copy path") { copy(viewModel.path) }
+                    }
                     if case .content(let file) = viewModel.state {
                         Button(file.truncated ? "Copy preview" : "Copy contents") { copy(file.contents) }
                     }
+                    if viewModel.actions.contains(.openPDF) {
+                        Button("Open PDF", systemImage: "arrow.up.left.and.arrow.down.right") { viewModel.pdfPresented = true }
+                    }
+                    if viewModel.actions.contains(.openSafari), let url = viewModel.assetURL {
+                        Button("Open in Safari", systemImage: "safari") {
+                            if FileNavigationPolicy.allowsExternal(url.absoluteString) { openURL(url) }
+                        }
+                    }
                     if viewModel.actions.contains(.refresh) {
-                        Button("Refresh", systemImage: "arrow.clockwise") { Task { await viewModel.load() } }
+                        Button("Refresh", systemImage: "arrow.clockwise") { Task { await viewModel.retryPreview() } }
                     }
                 } label: { Image(systemName: "ellipsis.circle").foregroundStyle(palette.foreground.color) }.accessibilityLabel("File actions")
             }
         }
         .task { if case .loading = viewModel.state { await viewModel.load() } }
+        .onChange(of: viewModel.mode) { _, _ in Task { await viewModel.load() } }
+        .fileMediaActionsAlert(viewModel.mediaActions)
+        .onDisappear { viewModel.mediaActions?.cancelPending() }
         #if os(iOS)
         .fullScreenCover(isPresented: $viewModel.imagePresented) { fullScreenImage }
+        .fullScreenCover(isPresented: $viewModel.pdfPresented) { fullScreenPDF }
         #else
         .sheet(isPresented: $viewModel.imagePresented) { fullScreenImage }
+        .sheet(isPresented: $viewModel.pdfPresented) { fullScreenPDF }
         #endif
     }
 
     @ViewBuilder private var content: some View {
         switch viewModel.state {
-        case .loading: ProgressView("Loading file...")
+        case .loading: ProgressView(viewModel.presentation.isBrowser || viewModel.presentation.isSVG ? "Preparing preview…" : "Loading file...")
         case .directory: EmptyView()
         case .failed(let message):
-            GoatErrorStateView(title: "File unavailable", message: message, onRetry: { Task { await viewModel.load() } })
+            if let failure = viewModel.assetFailure {
+                FilePreviewFailureView(failure: failure) { Task { await viewModel.retryPreview() } }
+            } else {
+                GoatErrorStateView(title: "File unavailable", message: message, onRetry: { Task { await viewModel.load() } })
+            }
         case .image(let data):
             imageContent(data)
+        case .asset(let url):
+            if viewModel.presentation.isPDF { FilePdfPreview(url: url, fixture: isPreviewFixture) }
+            else if viewModel.presentation.isBrowser || viewModel.presentation.isSVG {
+                FileWebPreview(url: url, fixtureHTML: isPreviewFixture ? PreviewFileFixtures.html : nil)
+            }
+            else { mediaPreview(contents: nil) }
         case .content(let file):
             VStack(alignment: .leading) {
                 if file.truncated {
                     VStack(alignment: .leading) { Text("Partial file").bold(); Text("Preview limited to the first 1 MB of a truncated file.") }
                         .font(.caption).padding()
                 }
-                if viewModel.mode == .preview {
+                if viewModel.mode == .preview && viewModel.presentation.delimiter != nil {
+                    mediaPreview(contents: file.contents)
+                } else if viewModel.mode == .preview {
                     ScrollView { ThreadMarkdownRendererView(blocks: viewModel.markdownBlocks).padding() }
                 } else { source(file.contents) }
             }
         }
+    }
+
+    /// Tables, audio and video (RN `ThreadFilesRouteScreen.tsx:156-200,226-231`).
+    @ViewBuilder func mediaPreview(contents: String?) -> some View {
+        if let contents, let delimiter = viewModel.presentation.delimiter {
+            DelimitedTableView(contents: contents, delimiter: delimiter)
+        } else if viewModel.presentation.isAudio {
+            FileAudioPreview(url: viewModel.assetURL) { Task { await viewModel.retryPreview() } }
+        } else if viewModel.presentation.isVideo {
+            FileVideoPreview(
+                name: (viewModel.path as NSString).lastPathComponent,
+                resolveURL: { [viewModel] in try await viewModel.resolveAssetURL() },
+                actions: viewModel.mediaActions
+            )
+        } else if let contents {
+            source(contents)
+        } else {
+            ProgressView("Loading file...")
+        }
+    }
+
+    private var fullScreenPDF: some View {
+        NavigationStack {
+            Group {
+                if let url = viewModel.assetURL { FilePdfPreview(url: url, fixture: isPreviewFixture) }
+            }
+            .toolbar { ToolbarItem(placement: .primaryAction) { Button("Done") { viewModel.pdfPresented = false } } }
+        }
+    }
+
+    private var isPreviewFixture: Bool {
+        viewModel.client is PreviewGoatCoreClient && ["fixtures/example.html", "fixtures/example.pdf"].contains(viewModel.path)
     }
 
     @ViewBuilder

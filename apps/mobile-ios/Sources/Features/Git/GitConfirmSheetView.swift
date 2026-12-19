@@ -45,7 +45,8 @@ public struct GitConfirmSheetView: View {
                         GitSheetLoadErrorCard(
                             title: "Could not load git status",
                             message: errorMessage,
-                            isLoading: viewModel.isLoading
+                            isLoading: viewModel.isLoading,
+                            allowsRetry: viewModel.allowsLoadRetry
                         ) {
                             Task { await viewModel.load() }
                         }

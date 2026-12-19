@@ -63,6 +63,7 @@ fn execute_boxed<'a>(
             frame,
             arrived,
             conn_id != 0 && conn_alive.is_some() && !restrict_workspace,
+            conn_id != 0 && conn_alive.is_some() && restrict_workspace,
         )),
         5 => Box::pin(execute_5(host, frame, arrived)),
         6 => Box::pin(execute_6(host, frame, arrived)),

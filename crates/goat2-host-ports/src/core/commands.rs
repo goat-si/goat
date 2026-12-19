@@ -172,6 +172,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::RegenerateThreadTitle { .. }
         | Command::ReorderPinnedThread { .. }
         | Command::ResolveRequest { .. }
+        | Command::SendChatApproval { .. }
         | Command::SetAutoSettle { .. }
         | Command::SettleThread { .. }
         | Command::SnoozeThread { .. }

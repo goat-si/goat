@@ -174,6 +174,9 @@ impl ClientFrame {
             | Self::ResolveRequest {
                 client_request_id, ..
             }
+            | Self::SendChatApproval {
+                client_request_id, ..
+            }
             | Self::ArchiveThread {
                 client_request_id, ..
             }

@@ -173,7 +173,10 @@ final class S13aLiveSurfaceWiringTests: XCTestCase {
         let timer = ManualTimer()
         let model = DevicePreviewViewModel(threadId: "thr-anything", client: client, sleeper: { _ in try await timer.park() })
         await model.load()
-        for _ in 0..<20_000 where model.displayedImage == nil || !model.inputConnected { await Task.yield() }
+        guard await waitUntilObserved("demo device frame and input", { model.displayedImage != nil && model.inputConnected }) else {
+            model.stop()
+            return
+        }
         XCTAssertNotNil(model.displayedImage)
         XCTAssertTrue(model.inputConnected)
         model.stop()

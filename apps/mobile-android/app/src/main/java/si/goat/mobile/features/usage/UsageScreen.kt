@@ -1,94 +1,201 @@
 package si.goat.mobile.features.usage
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import si.goat.mobile.ui.components.GoatHapticEngine
-import si.goat.mobile.ui.components.GoatStateCard
-import si.goat.mobile.ui.components.LocalGoatHaptics
+import si.goat.mobile.BuildConfig
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.UsageChartKind
+import si.goat.mobile.core.UsageLimitWindowKind
+import si.goat.mobile.core.UsageLongRangeView
+import si.goat.mobile.core.UsageMetric
+import si.goat.mobile.core.UsageRange
+import si.goat.mobile.core.UsageTab
+import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetStore
+import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
-/**
- * Native Android Usage Tokens & Cost screen (`PHIL-07` Data Before Lists).
- *
- * Section order:
- * 1. Range selector (`7d` / `30d` / `All`) + single-line fleet status bar (always shown)
- * 2. Overview metric tiles with tabular numerals (`tnum`)
- * 3. Monochrome interactive daily tokens bar chart
- * 4. Model breakdown
- * 5. `By machine` list AT THE VERY BOTTOM
- */
 @Composable
 fun UsageScreen(
-    repository: UsageLedgerRepository,
+    coreClient: GoatCoreClient,
+    initialTabParam: String? = null,
     onNavigateBack: (() -> Unit)? = null,
-    initialRange: UsageRange = UsageRange.DAYS_7,
-    haptics: GoatHapticEngine = LocalGoatHaptics.current,
+    onOpenAccount: (
+        accountKey: String,
+        windowId: String?,
+        windowKind: UsageLimitWindowKind?,
+        environmentIds: Set<String>?,
+    ) -> Unit = { _, _, _, _ -> },
+    onOpenConnections: () -> Unit = {},
+    onOpenThread: (environmentId: String, threadId: String) -> Unit = { _, _ -> },
+    onNewThread: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val factory = remember(repository, initialRange) {
-        UsageViewModel.Factory(repository = repository, initialRange = initialRange)
+    val context = LocalContext.current
+    val factory = remember(coreClient, initialTabParam) {
+        UsageViewModel.Factory(
+            coreClient = coreClient,
+            initialTabParam = initialTabParam,
+        )
     }
-    val usageViewModel: UsageViewModel = viewModel(factory = factory)
-    UsageScreen(
-        viewModel = usageViewModel,
+    val usageViewModel: UsageViewModel = viewModel(
+        key = "usage:${initialTabParam.orEmpty()}",
+        factory = factory,
+    )
+    val state by usageViewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(state.snapshot) {
+        val snap = state.snapshot ?: return@LaunchedEffect
+        runCatching {
+            val nowMs = state.nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val widgetSnapshot = buildWidgetSnapshot(
+                environments = snap.environments,
+                nowEpochMs = nowMs,
+                deepLinkUrl = usageWidgetDeepLinkUrl(),
+                zoneId = state.zoneId,
+            )
+            SubscriptionUsageWidgetStore.publishSnapshot(
+                context = context,
+                snapshot = widgetSnapshot,
+                nowEpochMs = nowMs,
+            )
+        }
+    }
+
+    val openExternalUrl: (String) -> Unit = remember(context) {
+        { rawUrl ->
+            runCatching {
+                val uri = Uri.parse(rawUrl)
+                val scheme = uri.scheme?.lowercase()
+                if (scheme == "https" || scheme == "http") {
+                    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                }
+            }
+        }
+    }
+
+    UsageScreenContent(
+        state = state,
         onNavigateBack = onNavigateBack,
-        haptics = haptics,
+        onSelectTab = usageViewModel::selectTab,
+        onSelectRange = usageViewModel::selectRange,
+        onSelectMetric = usageViewModel::selectMetric,
+        onSelectChartOption = { option ->
+            when (option.trim().lowercase()) {
+                UsageLongRangeView.HEATMAP.id -> usageViewModel.selectLongRangeView(UsageLongRangeView.HEATMAP)
+                UsageChartKind.LINE.id -> {
+                    usageViewModel.selectChartKind(UsageChartKind.LINE)
+                    if (heatmapRangeOf(state.range) != null) {
+                        usageViewModel.selectLongRangeView(UsageLongRangeView.CHART)
+                    }
+                }
+                UsageChartKind.BAR.id -> {
+                    usageViewModel.selectChartKind(UsageChartKind.BAR)
+                    if (heatmapRangeOf(state.range) != null) {
+                        usageViewModel.selectLongRangeView(UsageLongRangeView.CHART)
+                    }
+                }
+            }
+        },
+        onSelectColumn = usageViewModel::selectColumn,
+        onSelectHeatmapDay = usageViewModel::selectHeatmapDay,
+        onSelectAllEnvironments = usageViewModel::selectAllEnvironments,
+        onSelectAllMachines = usageViewModel::selectAllMachines,
+        onSelectMachineScope = usageViewModel::selectPeerMachine,
+        onToggleEnvironment = usageViewModel::toggleEnvironment,
+        onRefresh = usageViewModel::refresh,
+        onEnableCursorKeychain = usageViewModel::enableCursorKeychain,
+        onOpenExternalUrl = openExternalUrl,
+        onOpenAccount = onOpenAccount,
+        onOpenConnections = onOpenConnections,
+        onOpenThread = onOpenThread,
+        onNewThread = onNewThread,
         modifier = modifier,
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UsageScreen(
-    viewModel: UsageViewModel,
+fun UsageScreenContent(
+    state: UsageScreenUiState,
     onNavigateBack: (() -> Unit)? = null,
-    haptics: GoatHapticEngine = LocalGoatHaptics.current,
+    onSelectTab: (UsageTab) -> Unit = {},
+    onSelectRange: (UsageRange) -> Unit = {},
+    onSelectMetric: (UsageMetric) -> Unit = {},
+    onSelectChartOption: (String) -> Unit = {},
+    onSelectColumn: (String?) -> Unit = {},
+    onSelectHeatmapDay: (String?) -> Unit = {},
+    onSelectAllEnvironments: () -> Unit = {},
+    onSelectAllMachines: () -> Unit = {},
+    onSelectMachineScope: (nodeId: String, name: String) -> Unit = { _, _ -> },
+    onToggleEnvironment: (String) -> Unit = {},
+    onRefresh: () -> Unit = {},
+    onEnableCursorKeychain: (String) -> Unit = {},
+    onOpenExternalUrl: (String) -> Unit = {},
+    onOpenAccount: (
+        accountKey: String,
+        windowId: String?,
+        windowKind: UsageLimitWindowKind?,
+        environmentIds: Set<String>?,
+    ) -> Unit = { _, _, _, _ -> },
+    onOpenConnections: () -> Unit = {},
+    onOpenThread: (environmentId: String, threadId: String) -> Unit = { _, _ -> },
+    onNewThread: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val currentHaptics by rememberUpdatedState(haptics)
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var filterMenuExpanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(viewModel) {
-        if (state.loadState is UsageLoadState.Idle) {
-            viewModel.load()
-        }
-    }
+    val showFilterButton = state.tab != UsageTab.FLEET &&
+        (state.environments.isNotEmpty() || state.selectedEnvironmentIds != null)
+    val allSelected = state.allEnvironmentsSelected &&
+        (state.scope == UsageScope.Connected || (state.tab == UsageTab.LIMITS && state.scope == UsageScope.Fleet))
 
     Column(
         modifier = modifier
@@ -97,7 +204,6 @@ fun UsageScreen(
             .windowInsetsPadding(WindowInsets.statusBars)
             .navigationBarsPadding(),
     ) {
-        // Fixed pinned native header (DESIGN.md §10.2 Wave 3F Mobile Navigation Unification)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -107,10 +213,7 @@ fun UsageScreen(
         ) {
             if (onNavigateBack != null) {
                 IconButton(
-                    onClick = {
-                        currentHaptics.lightTap()
-                        onNavigateBack()
-                    },
+                    onClick = onNavigateBack,
                     modifier = Modifier.size(GoatTokens.MinTouchTarget),
                 ) {
                     Icon(
@@ -129,140 +232,300 @@ fun UsageScreen(
                     .padding(horizontal = 8.dp)
                     .semantics { heading() },
             )
-            IconButton(
-                onClick = {
-                    currentHaptics.lightTap()
-                    viewModel.refresh()
-                },
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh usage",
-                    tint = colors.foreground,
-                )
+            if (showFilterButton) {
+                Box {
+                    IconButton(
+                        onClick = { filterMenuExpanded = true },
+                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.FilterList,
+                                contentDescription = "Filter usage environments",
+                                tint = if (allSelected) colors.foreground else colors.focus,
+                            )
+                            if (!allSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 3.dp, y = (-2).dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.focus),
+                                )
+                            }
+                        }
+                    }
+                    UsageEnvironmentFilterMenu(
+                        expanded = filterMenuExpanded,
+                        state = state,
+                        allSelected = allSelected,
+                        onDismiss = { filterMenuExpanded = false },
+                        onSelectAllEnvironments = {
+                            filterMenuExpanded = false
+                            onSelectAllEnvironments()
+                        },
+                        onSelectAllMachines = {
+                            filterMenuExpanded = false
+                            onSelectAllMachines()
+                        },
+                        onToggleEnvironment = { envId ->
+                            filterMenuExpanded = false
+                            onToggleEnvironment(envId)
+                        },
+                        onSelectPeer = { nodeId, name ->
+                            filterMenuExpanded = false
+                            onSelectMachineScope(nodeId, name)
+                        },
+                    )
+                }
             }
         }
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
-        val snapshot = state.currentSnapshot
-        val sections = state.renderedSections
-
-        LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxSize(),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
-            // 1. Range selector + single-line fleet status bar (always shown, incl. empty ledger)
-            if (UsageSectionKind.RANGE_AND_FLEET_STATUS in sections) {
-                item(key = "usage-range-and-fleet") {
-                    UsageRangeAndFleetSection(
-                        selectedRange = state.selectedRange,
-                        fleetStatus = state.fleetStatus,
-                        isRefreshing = state.isRefreshing,
-                        activeMachineFilterLabel = state.activeMachineFilterLabel,
-                        onSelectRange = viewModel::selectRange,
-                        onClearMachineFilter = { viewModel.selectMachineFilter(null) },
-                        haptics = currentHaptics,
+            UsageSegmentedControl(
+                options = state.availableTabs,
+                selected = state.tab,
+                labelOf = { it.label },
+                onSelect = onSelectTab,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        when (state.tab) {
+            UsageTab.FLEET -> {
+                UsageFleetPane(
+                    state = state,
+                    onSelectPeerTokens = { nodeId, name ->
+                        onSelectMachineScope(nodeId, name)
+                        onSelectTab(UsageTab.USAGE)
+                    },
+                    onOpenThread = onOpenThread,
+                    onOpenConnections = onOpenConnections,
+                    onNewThread = onNewThread,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+            }
+
+            UsageTab.LIMITS -> {
+                PullToRefreshBox(
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = onRefresh,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    UsageLimitsPane(
+                        state = state,
+                        onOpenAccount = { accountKey, windowId, windowKind ->
+                            onOpenAccount(accountKey, windowId, windowKind, state.selectedEnvironmentIds)
+                        },
+                        onEnableCursorKeychain = onEnableCursorKeychain,
+                        onOpenExternalUrl = onOpenExternalUrl,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
 
-            // Inline error banner when valid same-scope data remains visible (zero nested borders)
-            val loadState = state.loadState
-            if (loadState is UsageLoadState.Failed && snapshot != null) {
-                item(key = "usage-error-banner") {
-                    UsageInlineErrorBanner(
-                        message = loadState.message,
-                        onRetry = {
-                            currentHaptics.mediumImpact()
-                            viewModel.refresh()
-                        },
-                    )
-                }
-            }
-
-            when {
-                loadState is UsageLoadState.Idle || loadState is UsageLoadState.Loading -> {
-                    item(key = "usage-loading") {
-                        GoatStateCard(
-                            icon = Icons.Rounded.BarChart,
-                            headline = "Loading usage ledger",
-                            detail = "Aggregating token counts and API cost estimates across connected machines.",
-                            isLoading = true,
-                        )
-                    }
-                }
-
-                loadState is UsageLoadState.Failed && snapshot == null -> {
-                    item(key = "usage-failed") {
-                        GoatStateCard(
-                            icon = Icons.Rounded.Warning,
-                            headline = "Could not load usage telemetry",
-                            detail = loadState.message,
-                            primaryLabel = "Retry",
-                            onPrimaryClick = {
-                                currentHaptics.mediumImpact()
-                                viewModel.refresh()
-                            },
-                        )
-                    }
-                }
-
-                snapshot != null && snapshot.isEmptyLedger -> {
-                    item(key = "usage-empty-ledger") {
-                        UsageEmptyLedgerCard(
-                            range = state.selectedRange,
-                            onRefresh = {
-                                currentHaptics.mediumImpact()
-                                viewModel.refresh()
-                            },
-                        )
-                    }
-                }
-
-                snapshot != null -> {
-                    // 2. Overview metric tiles with tabular numerals (tnum)
-                    if (UsageSectionKind.OVERVIEW_METRICS in sections) {
-                        item(key = "usage-overview-metrics") {
-                            UsageOverviewMetricsSection(snapshot = snapshot)
-                        }
-                    }
-
-                    // 3. Monochrome interactive daily tokens bar chart
-                    if (UsageSectionKind.DAILY_TOKENS_CHART in sections) {
-                        item(key = "usage-daily-tokens-chart") {
-                            UsageDailyTokensChartSection(
-                                buckets = snapshot.chartBuckets,
-                                selectedBucket = state.selectedBucket,
-                                onSelectDay = viewModel::selectDay,
-                                haptics = currentHaptics,
-                            )
-                        }
-                    }
-
-                    // 4. Model breakdown
-                    if (UsageSectionKind.MODEL_BREAKDOWN in sections) {
-                        item(key = "usage-model-breakdown") {
-                            UsageModelBreakdownSection(models = snapshot.sortedModels)
-                        }
-                    }
-                }
-            }
-
-            // 5. PHIL-07: By machine list STRICTLY AT THE VERY BOTTOM
-            if (snapshot != null && UsageSectionKind.BY_MACHINE in sections) {
-                item(key = "usage-by-machine") {
-                    UsageMachinesBreakdownSection(
-                        machines = snapshot.machines,
-                        selectedMachineId = state.selectedMachineId,
-                        onSelectMachine = { nodeId, label ->
-                            viewModel.selectMachineFilter(nodeId = nodeId, label = label)
-                        },
-                        haptics = currentHaptics,
+            UsageTab.USAGE -> {
+                PullToRefreshBox(
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = onRefresh,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    UsageTokensPane(
+                        state = state,
+                        onSelectRange = onSelectRange,
+                        onSelectMetric = onSelectMetric,
+                        onSelectChartOption = onSelectChartOption,
+                        onSelectColumn = onSelectColumn,
+                        onSelectHeatmapDay = onSelectHeatmapDay,
+                        onSelectConnectedScope = onSelectAllEnvironments,
+                        onSelectFleetScope = onSelectAllMachines,
+                        onSelectMachineScope = onSelectMachineScope,
+                        onRetry = onRefresh,
+                        onEnableCursorKeychain = onEnableCursorKeychain,
+                        onOpenExternalUrl = onOpenExternalUrl,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun UsageEnvironmentFilterMenu(
+    expanded: Boolean,
+    state: UsageScreenUiState,
+    allSelected: Boolean,
+    onDismiss: () -> Unit,
+    onSelectAllEnvironments: () -> Unit,
+    onSelectAllMachines: () -> Unit,
+    onToggleEnvironment: (String) -> Unit,
+    onSelectPeer: (nodeId: String, name: String) -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val peers = state.snapshot?.peers.orEmpty()
+    val hasLedgerHost = state.environments.any { it.connected && it.canReadDiagnostics }
+    val showAllMachines = state.tab == UsageTab.USAGE && peers.isNotEmpty() && hasLedgerHost
+
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+    ) {
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = "All environments",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foreground,
+                )
+            },
+            trailingIcon = if (allSelected) {
+                {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = colors.foreground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            } else {
+                null
+            },
+            onClick = onSelectAllEnvironments,
+            modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+        )
+
+        if (showAllMachines) {
+            val fleetSelected = state.scope == UsageScope.Fleet
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = "All machines",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foreground,
+                        )
+                        Text(
+                            text = "Every machine a connected host reaches",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                trailingIcon = if (fleetSelected) {
+                    {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = colors.foreground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else {
+                    null
+                },
+                onClick = onSelectAllMachines,
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+            )
+        }
+
+        for (env in state.environments) {
+            val selected = allSelected ||
+                (state.scope == UsageScope.Connected && state.selectedEnvironmentIds?.contains(env.environmentId) == true)
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = env.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = UsageFormatting.usageEnvironmentStatus(env, state.isRefreshing),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                trailingIcon = if (selected) {
+                    {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = colors.foreground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else {
+                    null
+                },
+                onClick = { onToggleEnvironment(env.environmentId) },
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+            )
+        }
+
+        for (peer in peers) {
+            val peerSelected = (state.scope as? UsageScope.Machine)?.nodeId == peer.nodeId ||
+                (allSelected && state.tab == UsageTab.LIMITS)
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = peer.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!peer.online) {
+                            Text(
+                                text = "Offline",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundMuted,
+                            )
+                        }
+                    }
+                },
+                trailingIcon = if (peerSelected) {
+                    {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = colors.foreground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else {
+                    null
+                },
+                onClick = { onSelectPeer(peer.nodeId, peer.name) },
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+            )
+        }
+    }
+}
+
+private fun usageWidgetDeepLinkUrl(): String = when (BuildConfig.GOAT_APP_CHANNEL) {
+    "preview" -> "goat2-native://settings/usage?tab=limits"
+    "dev" -> "goat2-native-dev://settings/usage?tab=limits"
+    else -> "goat2://settings/usage?tab=limits"
 }

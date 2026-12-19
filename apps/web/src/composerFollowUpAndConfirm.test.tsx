@@ -177,6 +177,75 @@ function createClient(): { transport: TestTransport; client: HostClient; cardsSu
   return { transport, client, cardsSubId };
 }
 
+function renderThreadWithApproval(threadId: string) {
+  const { transport, client, cardsSubId } = createClient();
+  const card = makeCard(threadId, { status: "needs_you", openAsks: 1 });
+  act(() => {
+    transport.emit({ type: "card_changed", subId: cardsSubId, card });
+    transport.emit({ type: "cards_caught_up", subId: cardsSubId, cursor: { epoch: "e1", seq: 1 } as unknown as Extract<HostFrame, { type: "cards_caught_up" }>["cursor"] });
+  });
+  renderWithHost(
+    client,
+    createElement(ThreadMode, {
+      ui: {
+        mode: "threads",
+        threadId: card.id,
+        botId: "main",
+        panelThreadId: null,
+        nativeAgent: null,
+        sidebarOpen: false,
+        threadsFoldOpen: false,
+        snoozedShelfOpen: false,
+        readPositions: {},
+        firstSeenAnswers: {},
+        hostReadState: false,
+      } as unknown as UiState,
+      setUi: vi.fn(),
+      rail: null,
+      lights: null,
+      stamp: null,
+      toggleSidebar: vi.fn(),
+    } as unknown as React.ComponentProps<typeof ThreadMode>),
+  );
+  const threadSub = transport.sent.find((f) => f.type === "subscribe_thread" && f.threadId === card.id);
+  const subId = threadSub?.type === "subscribe_thread" ? threadSub.subId : "";
+  act(() => {
+    transport.emit({
+      type: "thread_event",
+      subId,
+      threadId: card.id,
+      line: makeLine(1, "2026-11-30T10:00:00.000Z", {
+        type: "request.opened",
+        requestId: "request-chat-1",
+        runId: "run-1",
+        // Item-less (as request.ask(approval) opens it), so the dock shows a live approval card.
+        kind: "approval",
+        summary: "Run the test suite?",
+        context: "Only the requested tests will run.",
+        openedAt: "2026-11-30T10:00:00.000Z",
+        expiresAt: "2026-11-30T10:10:00.000Z",
+      }),
+    });
+    transport.emit({ type: "thread_caught_up", subId, threadId: card.id, cursor: { epoch: "e1", seq: 1 } as unknown as Extract<HostFrame, { type: "thread_caught_up" }>["cursor"] });
+  });
+  return { transport, client };
+}
+
+async function typeApprovalWord(transport: TestTransport, text: string) {
+  const textbox = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')!;
+  pasteTextIntoEditor(textbox, text);
+  await act(async () => {
+    textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Promise.resolve();
+  });
+  // The binding hash comes from crypto.subtle, which settles on a later task, not a microtask.
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(transport.sent.some((frame) => frame.type === "send_chat_approval")).toBe(true);
+    }, { timeout: 5000 });
+  });
+}
+
 describe("ThreadMode & BotChat followUpBehavior + thread confirmation runtime wiring", () => {
   it("wires followUpBehavior ('queue' vs 'steer'), Mod+Enter, Mod+Click, and preserves card 'collect' in ThreadMode", async () => {
     using _restore = __setClientSettingsForTests({
@@ -552,6 +621,117 @@ describe("ThreadMode & BotChat followUpBehavior + thread confirmation runtime wi
     expect(windowConfirmSpy).not.toHaveBeenCalled();
 
     unsubHost();
+    client.close();
+  });
+
+  it("answers the one visible approval from chat and clears the composer only on success", async () => {
+    const { transport, client } = renderThreadWithApproval("t-chat-approval-yes");
+    await typeApprovalWord(transport, "Yes!");
+    const command = transport.sent.find(
+      (frame): frame is Extract<ClientFrame, { type: "send_chat_approval" }> =>
+        frame.type === "send_chat_approval",
+    );
+    expect(command).toMatchObject({
+      threadId: "t-chat-approval-yes",
+      text: "Yes!",
+      chatApprovalBinding: {
+        requestId: "request-chat-1",
+        cardRevision: Date.parse("2026-11-30T10:00:00.000Z"),
+        expiresAtMs: Date.parse("2026-11-30T10:10:00.000Z"),
+      },
+    });
+    expect(command?.chatApprovalBinding.approvalContentHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(transport.sent.some((frame) => frame.type === "send_input")).toBe(false);
+    await act(async () => {
+      if (command) transport.emit({ type: "command_result", reqId: command.reqId, ok: true, value: {} });
+      await Promise.resolve();
+    });
+    expect(host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')?.textContent).toBe("");
+    client.close();
+  });
+
+  it("keeps the typed word and shows the host message when the approval card changed", async () => {
+    const { transport, client } = renderThreadWithApproval("t-chat-approval-changed");
+    await typeApprovalWord(transport, "yes");
+    const command = transport.sent.find(
+      (frame): frame is Extract<ClientFrame, { type: "send_chat_approval" }> =>
+        frame.type === "send_chat_approval",
+    );
+    await act(async () => {
+      if (command) {
+        transport.emit({
+          type: "command_result",
+          reqId: command.reqId,
+          ok: false,
+          error: {
+            code: "permission_denied",
+            reason: "not_allowed",
+            message: "Approval card changed; tap the card to review.",
+            retryable: false,
+          },
+        });
+      }
+      await Promise.resolve();
+    });
+    expect(transport.sent.some((frame) => frame.type === "send_input")).toBe(false);
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(host.textContent).toContain("Approval card changed; tap the card to review.");
+      }, { timeout: 5000 });
+    });
+    expect(host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')?.textContent).toBe("yes");
+    client.close();
+  });
+
+  it("falls back to the unchanged normal send path on invalid_params", async () => {
+    const { transport, client } = renderThreadWithApproval("t-chat-approval-fallback");
+    await typeApprovalWord(transport, "yes");
+    const command = transport.sent.find(
+      (frame): frame is Extract<ClientFrame, { type: "send_chat_approval" }> =>
+        frame.type === "send_chat_approval",
+    );
+    await act(async () => {
+      if (command) {
+        transport.emit({
+          type: "command_result",
+          reqId: command.reqId,
+          ok: false,
+          error: {
+            code: "invalid_request",
+            reason: "invalid_params",
+            message: "This host does not support chat approvals.",
+            retryable: false,
+          },
+        });
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const resolve = transport.sent.find(
+      (frame): frame is Extract<ClientFrame, { type: "resolve_request" }> =>
+        frame.type === "resolve_request",
+    );
+    await act(async () => {
+      if (resolve) transport.emit({ type: "command_result", reqId: resolve.reqId, ok: true, value: {} });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.waitFor(() => {
+        const pendingResolve = transport.sent.find(
+          (frame): frame is Extract<ClientFrame, { type: "resolve_request" }> =>
+            frame.type === "resolve_request",
+        );
+        if (pendingResolve && pendingResolve !== resolve) {
+          transport.emit({ type: "command_result", reqId: pendingResolve.reqId, ok: true, value: {} });
+        }
+        expect(transport.sent.some((frame) => frame.type === "send_input")).toBe(true);
+      }, { timeout: 5000 });
+    });
+    expect(transport.sent.find((frame) => frame.type === "send_input")).toMatchObject({
+      type: "send_input",
+      threadId: "t-chat-approval-fallback",
+      text: "yes",
+    });
     client.close();
   });
 });

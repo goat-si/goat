@@ -77,14 +77,7 @@ extension PreviewGoatCoreClient: ThreadListActionsClient {
     public func renameThread(threadID: String, title: String) async throws {
         try checkForcedError()
         lock.withLock {
-            let renamed = snapshot.threads.map { thread in
-                thread.id == threadID ? ThreadSummary(
-                    id: thread.id, title: title, projectName: thread.projectName, machineName: thread.machineName,
-                    previewText: thread.previewText, updatedRelativeLabel: thread.updatedRelativeLabel,
-                    runState: thread.runState, unreadCount: thread.unreadCount, isPinned: thread.isPinned,
-                    isArchived: thread.isArchived, isOwnedAgent: thread.isOwnedAgent, machineID: thread.machineID
-                ) : thread
-            }
+            let renamed = snapshot.threads.map { $0.id == threadID ? $0.renamed(title) : $0 }
             snapshot = snapshot.replacingThreads(renamed)
         }
     }
