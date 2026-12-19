@@ -65,8 +65,9 @@ final class ThreadsRowActionsTests: XCTestCase {
         let waiting = ThreadListLifecycle(remoteMachineName: "mbp", isWaiting: true)
         XCTAssertNotEqual(ThreadRowActionResolver.swipe(ctx(row(F.thread("w", unread: 1), waiting))).primary?.action, .markRead)
         let wokeFailed = ThreadListLifecycle(remoteMachineName: "mbp", isWoke: true)
-        XCTAssertNotEqual(ThreadRowActionResolver.swipe(ctx(row(F.thread("k", runState: .failed), wokeFailed))).primary?.action,
-                          .markRead)
+        // An unseen failure: a seen one reads as ready (P14B-09, `threadListPriority.ts:86-94`).
+        XCTAssertNotEqual(ThreadRowActionResolver.swipe(ctx(row(F.thread("k", runState: .failed, unread: 1), wokeFailed)))
+            .primary?.action, .markRead)
         let woke = ThreadListLifecycle(remoteMachineName: "mbp", isWoke: true)
         XCTAssertEqual(ThreadRowActionResolver.swipe(ctx(row(F.thread("o"), woke))).primary?.action, .markRead)
         XCTAssertFalse(titles(ThreadRowActionResolver.menu(ctx(row(F.thread("m", runState: .failed, unread: 1), remote))))
