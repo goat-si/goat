@@ -90,6 +90,18 @@ final class ThreadMcpAppReviewP2Tests: XCTestCase {
     }
 
     /// P2-2: only the relay's own handler, from this document's web view and its blank outer page.
+    /// P2-5: a share sheet the person closes without sharing still answers the download (RN `shareGeneratedAttachment` returns
+    /// true once the sheet closes, `attachmentDownload.ts:343-358`); only no sheet at all is "not available", and a share
+    /// error is the error.
+    func testADownloadIsAnsweredByHowTheShareSheetClosed() throws {
+        XCTAssertTrue(try ThreadMediaShareOutcome.completed.downloadShared())
+        XCTAssertTrue(try ThreadMediaShareOutcome.dismissed.downloadShared())
+        XCTAssertFalse(try ThreadMediaShareOutcome.unavailable.downloadShared())
+        XCTAssertThrowsError(try ThreadMediaShareOutcome.failed("No access to the file.").downloadShared()) { error in
+            XCTAssertEqual((error as? ThreadMcpAppHostRefusal)?.message, "No access to the file.")
+        }
+    }
+
     func testOnlyTheRelayOnItsOwnPageIsHeard() {
         let blank = URL(string: "about:blank")
         XCTAssertTrue(ThreadMcpAppWebCoordinator.acceptsSender(name: "mcpRelay", frameURL: blank, sameWebView: true))
