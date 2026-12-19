@@ -68,6 +68,7 @@ internal fun ThreadFeedList(
     listState: LazyListState,
     streamingState: State<String>,
     actions: ThreadFeedActions,
+    hasFloatingChips: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
@@ -112,7 +113,9 @@ internal fun ThreadFeedList(
     LazyColumn(
         state = listState,
         reverseLayout = true,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp, end = 16.dp, top = 12.dp, bottom = threadFeedBottomPadding(hasFloatingChips).dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier.goatChatColumn().fillMaxSize().then(tapToDismiss),
     ) {
@@ -304,3 +307,6 @@ private fun ThreadFeedPlaceholder(
         }
     }
 }
+
+/** RN floating-working-control.tsx:39-43,71-72. The overlay consumes 44 + 8 - 6 + 8 dp. */
+internal fun threadFeedBottomPadding(hasFloatingChips: Boolean): Int = 12 + if (hasFloatingChips) 54 else 0

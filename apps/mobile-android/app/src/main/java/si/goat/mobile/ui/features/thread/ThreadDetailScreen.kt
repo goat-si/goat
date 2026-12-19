@@ -4,6 +4,7 @@ import si.goat.mobile.features.wave11f.Wave11FAutomationStripSlot
 import si.goat.mobile.features.wave11f.Wave11FBoardSheetHost
 import si.goat.mobile.features.wave11f.Wave11FDictationControl
 import si.goat.mobile.features.wave11f.Wave11FFeedOverlays
+import si.goat.mobile.features.wave11f.visiblePreviewChips
 import si.goat.mobile.features.wave11f.wave11fDictationActive
 import si.goat.mobile.features.wave11f.Wave11FThreadActionsButton
 import si.goat.mobile.features.wave11f.rememberWave11FThreadSurfaces
@@ -199,6 +200,24 @@ fun ThreadDetailScreen(
         derivedStateOf { listState.canScrollBackward }
     }
 
+    val oldestVisible by remember(listState) {
+        derivedStateOf { listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward }
+    }
+    LaunchedEffect(feedController, oldestVisible, feed.hasMoreHistory, feed.rows.firstOrNull()?.key) {
+        if (oldestVisible && feed.hasMoreHistory) feedController.loadOlderHistory()
+    }
+    val latestUserKey = feed.rows.lastOrNull {
+        it is ThreadFeedRow.PendingMessage ||
+            (it is ThreadFeedRow.Message && it.message.item.kind == si.goat.mobile.core.ThreadMessageKind.USER)
+    }?.key
+    var priorUserKey by remember(listState) { mutableStateOf(latestUserKey) }
+    LaunchedEffect(listState, latestUserKey) {
+        if (latestUserKey != null && latestUserKey != priorUserKey && feed.rows.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+        priorUserKey = latestUserKey
+    }
+
     if (state.showModelPickerSheet) {
         ComposerModelPickerSheet(
             models = state.availableModels,
@@ -262,7 +281,9 @@ fun ThreadDetailScreen(
         }
         ProvideRichContent(richScope) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val chips = visiblePreviewChips(wave11f)
                 ThreadFeedList(
+                    hasFloatingChips = chips.isNotEmpty(),
                     rows = feed.rows,
                     presentation = feed.presentation,
                     listState = listState,
@@ -303,7 +324,12 @@ fun ThreadDetailScreen(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
-                Wave11FFeedOverlays(wave11f, state.items, listState) // Hook for Wave 11F (N5-201): browser cards, find bar
+                val messages = remember(feed.rows) {
+                    feed.rows.asReversed().mapNotNull { (it as? ThreadFeedRow.Message)?.message?.item }
+                }
+                Wave11FFeedOverlays(wave11f, messages, listState, chips) { id ->
+                    feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Message && it.message.item.id == id }
+                }
             }
 
             ThreadPendingRequestSlot(

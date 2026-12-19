@@ -44,7 +44,9 @@ class Wave11FFeedSpaceRobolectricTest {
         support.ui.click("M3-B Android 4-screen interactive MVP")
         support.ui.assertShows("Emergency stop")
         support.ui.assertShows("View device")
+        support.ui.assertShows("Submit answers")
+        support.focus("Or type a custom answer")
+        support.ui.click("Dismiss without answering")
         support.ui.assertShows("Start dictation")
-        support.focus("Custom answer")
     }
 }
