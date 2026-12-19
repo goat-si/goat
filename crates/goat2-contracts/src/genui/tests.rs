@@ -428,3 +428,50 @@ fn text_length_counts_characters_like_the_typescript_validator() {
         "string_too_long"
     );
 }
+
+/// Pinned in packages/goat2-client/src/genui/validate.test.ts too: neither suite can drop, edit or
+/// fork the shared vectors without failing both.
+const CONFORMANCE_VECTORS_SHA256: &str =
+    "6aacdcd8957cc78a13c9fa1bb8d0e597f82a321e1b453732dc47975252c0ae72";
+
+#[test]
+fn shared_vector_file_is_the_pinned_one() {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(CONFORMANCE_VECTORS.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, CONFORMANCE_VECTORS_SHA256);
+    let vectors: serde_json::Value = serde_json::from_str(CONFORMANCE_VECTORS).unwrap();
+    assert_eq!(vectors["text"].as_array().unwrap().len(), 52);
+    assert_eq!(vectors["paths"].as_array().unwrap().len(), 12);
+    assert_eq!(vectors["whitespace"].as_array().unwrap().len(), 25);
+}
+
+#[test]
+fn every_unicode_white_space_scalar_is_a_protocol_relative_boundary() {
+    let vectors: serde_json::Value = serde_json::from_str(CONFORMANCE_VECTORS).unwrap();
+    let listed: Vec<u32> = vectors["whitespace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| u32::try_from(v.as_u64().unwrap()).unwrap())
+        .collect();
+    // The listed scalars are exactly Rust's char::is_whitespace (Unicode White_Space).
+    let rust: Vec<u32> = (0..=0x10_FFFF_u32)
+        .filter_map(char::from_u32)
+        .filter(|c| c.is_whitespace())
+        .map(u32::from)
+        .collect();
+    assert_eq!(listed, rust);
+    for scalar in listed {
+        let ws = char::from_u32(scalar).unwrap();
+        let mut card = sample_all_features_card();
+        card.title = Some(format!("{ws}//evil.example"));
+        assert_eq!(
+            validate_genui_card(&card).unwrap_err().code,
+            "egress_or_script_blocked",
+            "U+{scalar:04X}"
+        );
+        card.title = Some(format!("note{ws}// comment"));
+        assert!(validate_genui_card(&card).is_ok(), "U+{scalar:04X}");
+    }
+}

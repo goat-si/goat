@@ -138,33 +138,65 @@ function charCount(value: string): number {
   return count;
 }
 
-function isProtocolRelativeBoundary(c: string): boolean {
-  return c === " " || c === "\t" || c === "\n" || c === "\r" || c === "(" || c === '"' || c === "'" || c === "=";
+/** Unicode White_Space: exactly Rust's `char::is_whitespace`, listed so no engine's regex `\s` applies. */
+const UNICODE_WHITE_SPACE: ReadonlySet<number> = new Set([
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+  0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+]);
+
+/** A scalar after which `//` starts a protocol-relative URL: White_Space, U+FEFF and `( " ' =`. */
+function isProtocolRelativeBoundary(cp: number): boolean {
+  return UNICODE_WHITE_SPACE.has(cp) || cp === 0xfeff || cp === 0x28 || cp === 0x22 || cp === 0x27 || cp === 0x3d;
 }
 
 /** ASCII alphanumerics and `.`, `-`, `[`, `]`, `:` (Rust's host token characters). */
-function isHostChar(c: string): boolean {
-  return /^[A-Za-z0-9.\-[\]:]$/.test(c);
+function isAsciiHostChar(cp: number): boolean {
+  return (
+    (cp >= 0x30 && cp <= 0x39) ||
+    (cp >= 0x41 && cp <= 0x5a) ||
+    (cp >= 0x61 && cp <= 0x7a) ||
+    cp === 0x2e ||
+    cp === 0x2d ||
+    cp === 0x5b ||
+    cp === 0x5d ||
+    cp === 0x3a
+  );
+}
+
+/** A dot, or a full stop that hostnames treat as a dot (U+3002, U+FF0E, U+FF61). */
+function isHostDot(cp: number): boolean {
+  return cp === 0x2e || cp === 0x3002 || cp === 0xff0e || cp === 0xff61;
 }
 
 /**
- * Same scan as Rust `has_protocol_relative_url` (crates/goat2-contracts/src/genui/validate.rs): a `//`
- * at the start or after a boundary character, followed by an ASCII host token that contains a dot, is
- * `localhost`, or starts with `localhost:` or `[::1]`, whatever comes after the token.
+ * Same scan as Rust `has_protocol_relative_url` (crates/goat2-contracts/src/genui/validate.rs). After
+ * a boundary `//`, the ASCII host token is refused when it has a dot or is `localhost`, starts with
+ * `localhost:` or `[::1]`. The wider token that also takes non-ASCII scalars (up to White_Space) is
+ * refused when it has a non-ASCII scalar and a dot: there is no IDNA mapping here.
  */
 function hasProtocolRelativeUrl(lower: string): boolean {
-  for (let i = 0; i + 2 < lower.length; i += 1) {
-    if (lower[i] !== "/" || lower[i + 1] !== "/") continue;
-    if (i !== 0 && !isProtocolRelativeBoundary(lower.charAt(i - 1))) continue;
+  const cps = Array.from(lower, (c) => c.codePointAt(0) ?? 0);
+  for (let i = 0; i < cps.length; i += 1) {
+    if (cps[i] !== 0x2f || cps[i + 1] !== 0x2f) continue;
+    if (i > 0 && !isProtocolRelativeBoundary(cps[i - 1] ?? 0)) continue;
     let end = i + 2;
-    while (end < lower.length && isHostChar(lower.charAt(end))) end += 1;
-    const host = lower.slice(i + 2, end);
+    while (end < cps.length && isAsciiHostChar(cps[end] ?? 0)) end += 1;
+    const host = String.fromCodePoint(...cps.slice(i + 2, end));
     if (
       host.length > 0 &&
       (host.includes(".") || host === "localhost" || host.startsWith("localhost:") || host.startsWith("[::1]"))
     ) {
       return true;
     }
+    let nonAscii = false;
+    let dot = false;
+    for (let j = i + 2; j < cps.length; j += 1) {
+      const cp = cps[j] ?? 0;
+      if (!isAsciiHostChar(cp) && (cp < 0x80 || UNICODE_WHITE_SPACE.has(cp))) break;
+      if (cp >= 0x80) nonAscii = true;
+      if (isHostDot(cp)) dot = true;
+    }
+    if (nonAscii && dot) return true;
   }
   return false;
 }
@@ -217,7 +249,8 @@ export function validateGenUiRelativePath(raw: unknown): string {
     normalized.startsWith("/") ||
     normalized.startsWith("//") ||
     lower.startsWith("file:") ||
-    /^[a-z][a-z0-9+.-]*:/.test(lower) ||
+    // U+212A (Kelvin sign) counts as k, as Unicode lowercasing made it: same as Rust has_uri_scheme.
+    /^[a-z\u212a][a-z0-9+.\-\u212a]*:/.test(lower) ||
     lower.includes("%2e") ||
     lower.includes("%2f") ||
     lower.includes("%5c")

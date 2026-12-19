@@ -6,7 +6,6 @@ import {
   parseGenUiCard,
   reduceGenUiCardState,
   resolveGenUiIntent,
-  validateGenUiRelativePath,
 } from "./index.ts";
 
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
@@ -295,58 +294,5 @@ describe("GenUI Interactive Card Protocol (@goat2/client)", () => {
       }),
     );
     expect(protoRel.ok).toBe(false);
-  });
-});
-
-describe("zero-egress parity with the Rust validator", () => {
-  // Shared with crates/goat2-contracts/src/genui/tests.rs (the Rust validator is the reference).
-  async function vectors(): Promise<{
-    readonly text: ReadonlyArray<{ readonly text: string; readonly blocked: boolean }>;
-    readonly paths: ReadonlyArray<{ readonly path: string; readonly ok: boolean }>;
-  }> {
-    const fs = (await import("node:fs" as string)) as { readFileSync(path: object, encoding: "utf8"): string };
-    const { URL } = globalThis as unknown as { URL: new (input: string, base: string) => object };
-    const url = new URL(
-      "../../../../crates/goat2-contracts/src/genui/text_vectors.json",
-      (import.meta as unknown as { url: string }).url,
-    );
-    return JSON.parse(fs.readFileSync(url, "utf8"));
-  }
-  const card = (title: string) =>
-    parseGenUiCard(JSON.stringify({ version: 1, cardId: "vector", title, root: { type: "divider", id: "d1" } }));
-
-  it("blocks and allows exactly the shared text vectors", async () => {
-    const mismatches: string[] = [];
-    for (const vector of (await vectors()).text) {
-      const result = card(vector.text);
-      const blocked = !result.ok && result.code === "egress_or_script_blocked";
-      if (blocked !== vector.blocked || (!vector.blocked && !result.ok)) {
-        mismatches.push(`${JSON.stringify(vector.text)} expected ${vector.blocked ? "blocked" : "allowed"}`);
-      }
-    }
-    expect(mismatches).toEqual([]);
-  });
-
-  it("accepts and refuses exactly the shared relative path vectors", async () => {
-    const mismatches: string[] = [];
-    for (const vector of (await vectors()).paths) {
-      let ok = true;
-      try {
-        validateGenUiRelativePath(vector.path);
-      } catch {
-        ok = false;
-      }
-      if (ok !== vector.ok) mismatches.push(`${JSON.stringify(vector.path)} expected ${vector.ok ? "ok" : "refused"}`);
-    }
-    expect(mismatches).toEqual([]);
-    // Lengths are UTF-8 bytes, like Rust.
-    expect(() => validateGenUiRelativePath("\u00e9".repeat(256))).not.toThrow();
-    expect(() => validateGenUiRelativePath("\u00e9".repeat(257))).toThrow();
-  });
-
-  it("counts text length in characters, like Rust", () => {
-    expect(card("\u{1F642}".repeat(4096)).ok).toBe(true);
-    const tooLong = card("\u{1F642}".repeat(4097));
-    expect(tooLong.ok ? null : tooLong.code).toBe("string_too_long");
   });
 });
