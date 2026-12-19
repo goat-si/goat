@@ -83,11 +83,7 @@ fun MediaStudioDestination(
     val navigator = LocalGoatNavigator.current
     val workspace by coreClient.workspace.collectAsState()
     val connectedEnvId = (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId
-    val hostKnown = route.environmentId.isNotBlank() && (
-        workspace.hosts.isEmpty() ||
-            workspace.hosts.any { it.id == route.environmentId } ||
-            connectedEnvId == route.environmentId
-        )
+    val hostKnown = mediaStudioHostKnown(route.environmentId, workspace.hosts.map { it.id }, connectedEnvId)
 
     if (!hostKnown) {
         MediaConnectHostEmpty(onBack = { navigator.goBack() })
