@@ -66,3 +66,30 @@ internal fun checkGenUiIntentShape(raw: GenUiJsonValue) {
 }
 
 private const val U32_MAX: Long = 4_294_967_295L
+
+/**
+ * serde buffers a value it deserializes with deserialize_any into Content before picking a type: the internally
+ * tagged enums GenUiNode, GenUiStateBinding and GenUiIntent (mod.rs:200-203, 488-491; serde private/de.rs
+ * TaggedContentVisitor) and the untagged GenUiStateValue (mod.rs:44-50). Buffering parses every key and value in the
+ * subtree, unknown fields and repeated keys included, so an out-of-range number or an unpaired surrogate anywhere in it
+ * fails the card. Only unknown fields of the card struct itself are skipped unparsed (serde_json ignore_value).
+ */
+internal fun checkGenUiSerdeContent(field: String, raw: GenUiJsonValue?, depth: Int = 0) {
+    if (raw == null) return
+    if (depth > MAX_JSON_DEPTH) failValidation("invalid_json", "$field nests deeper than $MAX_JSON_DEPTH")
+    when (raw) {
+        is GenUiJsonValue.Num -> readFiniteDouble(field, raw)
+        is GenUiJsonValue.Str -> readJsonString(raw)
+        is GenUiJsonValue.Arr -> raw.items.forEach { checkGenUiSerdeContent(field, it, depth + 1) }
+        is GenUiJsonValue.Obj -> {
+            if (raw.keysWithLoneSurrogate.isNotEmpty()) {
+                failValidation("invalid_json", "unpaired UTF-16 surrogate in a $field key")
+            }
+            raw.entries.values.forEach { checkGenUiSerdeContent(field, it, depth + 1) }
+            raw.overwrittenValues.values.forEach { earlier ->
+                earlier.forEach { checkGenUiSerdeContent(field, it, depth + 1) }
+            }
+        }
+        is GenUiJsonValue.Null, is GenUiJsonValue.Bool -> Unit
+    }
+}

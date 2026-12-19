@@ -458,13 +458,17 @@ fun parseGenUiCard(code: String, streaming: Boolean = false): GenUiParseResult {
                 failValidation("too_many_state_entries", "initialState exceeds limit")
             }
             for ((k, earlier) in stateObj.overwrittenValues) {
-                earlier.forEach { checkGenUiStateValueShape("initialState.$k", it) }
+                earlier.forEach {
+                    checkGenUiSerdeContent("initialState.$k", it)
+                    checkGenUiStateValueShape("initialState.$k", it)
+                }
             }
             for ((k, v) in stateObj.entries) {
                 if (k in stateObj.keysWithLoneSurrogate) {
                     failValidation("invalid_json", "unpaired UTF-16 surrogate in initialState key")
                 }
                 val safeKey = assertIdentifierString("initialState.key", k)
+                checkGenUiSerdeContent("initialState.$safeKey", v)
                 initialState[safeKey] = parseStateValue("initialState.$safeKey", v)
             }
         }
@@ -478,13 +482,17 @@ fun parseGenUiCard(code: String, streaming: Boolean = false): GenUiParseResult {
                 failValidation("too_many_intents", "intents exceeds limit")
             }
             for (earlier in intentsObj.overwrittenValues.values) {
-                earlier.forEach(::checkGenUiIntentShape)
+                earlier.forEach {
+                    checkGenUiSerdeContent("intent", it)
+                    checkGenUiIntentShape(it)
+                }
             }
             for ((k, v) in intentsObj.entries) {
                 if (k in intentsObj.keysWithLoneSurrogate) {
                     failValidation("invalid_json", "unpaired UTF-16 surrogate in intent key")
                 }
                 val safeId = assertIdentifierString("intent.id", k)
+                checkGenUiSerdeContent("intent.$safeId", v)
                 intents[safeId] = parseIntent(v)
             }
         }
@@ -496,11 +504,16 @@ fun parseGenUiCard(code: String, streaming: Boolean = false): GenUiParseResult {
             if (bindingItems == null || bindingItems.size > MAX_BINDINGS) {
                 failValidation("too_many_bindings", "bindings must be an array within bounds")
             }
-            for (b in bindingItems) bindings.add(parseBinding(b))
+            for (b in bindingItems) {
+                checkGenUiSerdeContent("binding", b)
+                bindings.add(parseBinding(b))
+            }
         }
 
         val counter = NodeCounter()
-        val root = parseGenUiNode(obj.field("root"), depth = 1, counter = counter, intents = intents)
+        val rawRoot = obj.field("root")
+        checkGenUiSerdeContent("root", rawRoot)
+        val root = parseGenUiNode(rawRoot, depth = 1, counter = counter, intents = intents)
 
         GenUiParseResult.Ok(
             GenUiCardSpec(
