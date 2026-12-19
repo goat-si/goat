@@ -8,11 +8,11 @@ export function seededTextCases(seed: number, alphabet: string, count = 400, max
   const cases: string[] = [];
   for (let caseIndex = 0; caseIndex < count; caseIndex += 1) {
     const length = Math.floor(random() * (maxLength + 1));
-    let text = "";
+    const text: string[] = [];
     for (let index = 0; index < length; index += 1) {
-      text += characters[Math.floor(random() * characters.length)] ?? "";
+      text.push(characters[Math.floor(random() * characters.length)] ?? "");
     }
-    cases.push(text);
+    cases.push(text.join(""));
   }
   return cases;
 }
