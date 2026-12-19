@@ -5,6 +5,16 @@ import Observation
 /// RN truth: origin/goat2 apps/mobile/src/features/settings/SettingsMemoryRouteScreen.tsx:506-1221.
 @Observable @MainActor
 public final class SettingsMemoryLegacyViewModel {
+    public struct PageQueryKey: Equatable, Sendable {
+        public let memorySpaceID: String
+        public let scope: GoatCoreLegacyMemoryScope
+        public let search: String
+        public let cursor: String?
+        public let origin: GoatCoreLegacyMemoryThreadRef?
+        public let includeQuarantined: Bool
+        public let canRead: Bool
+    }
+
     public enum ScopeSelection: Equatable, Sendable {
         case user
         case thread
@@ -50,6 +60,7 @@ public final class SettingsMemoryLegacyViewModel {
     public internal(set) var cursor: String?
     public var includeQuarantined: Bool = false
     public internal(set) var page: GoatCoreLegacyMemoryPage?
+    public internal(set) var loadedPageKey: PageQueryKey?
     public internal(set) var pageError: String?
     public internal(set) var notice: String?
 
@@ -74,6 +85,7 @@ public final class SettingsMemoryLegacyViewModel {
     let client: any GoatCoreClientProtocol
     var lastForgetGeneration: UUID?
     var scopeGeneration: Int = 0
+    var pageRequestGeneration: Int = 0
     @ObservationIgnored var changesTask: Task<Void, Never>?
 
     deinit {
@@ -168,6 +180,11 @@ public final class SettingsMemoryLegacyViewModel {
         memorySpaceID != nil && permissions.canRead
     }
 
+    /// SettingsMemoryRouteScreen.tsx:599-607: never render memory details when browser read access is absent.
+    public var presentedDetail: SettingsMemoryLegacyDetailViewModel? {
+        showsBrowser ? detail : nil
+    }
+
     /// SettingsMemoryRouteScreen.tsx:618-626
     public var unavailableMemoriesMessage: String {
         if !permissions.canRead { return "Memory read permission is required to view records." }
@@ -224,12 +241,17 @@ public final class SettingsMemoryLegacyViewModel {
     }
 
     public func load() async {
+        // SettingsMemoryRouteScreen.tsx:580-610: conversation settings stream runs independently
+        // so a silent settings stream never blocks sync status, deep links, or browser loads.
+        generation.startSubscription()
         await loadWorkspaceOptions()
-        await generation.start()
+        guard !Task.isCancelled else { return }
         await refreshSyncStatus()
+        guard !Task.isCancelled else { return }
         if permissions.canAdminister {
             await sharing.load()
         }
+        guard !Task.isCancelled else { return }
         if showsBrowser {
             await prepareBrowser()
         }
@@ -249,6 +271,7 @@ public final class SettingsMemoryLegacyViewModel {
                 environmentID: environmentID,
                 input: .init(includeRetainedLocalSpaceId: true, includeGenerationHold: true)
             )
+            guard !Task.isCancelled, permissions.canRead else { return }
             status = loaded
             if let ready = SettingsMemoryLegacyPresentation.localSpace(from: loaded) {
                 savedSpaceID = ready
@@ -256,15 +279,20 @@ public final class SettingsMemoryLegacyViewModel {
             syncDiagnostics.status = loaded
             sharing.syncStatus = loaded
             await syncDiagnostics.load()
+            guard !Task.isCancelled, permissions.canRead else { return }
             if !memoryEnabled { creatingEditor = nil }
             importSettings?.enabled = memoryEnabled
             detail?.updatePermissions(permissions, memoryEnabled: memoryEnabled)
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled, permissions.canRead else { return }
             statusError = "Could not load memory status."
         }
     }
 
-    public func updatePermissions(_ updated: SettingsMemoryPermissions) async {
+    /// Applies permission updates synchronously so access stream processing never blocks on network loads.
+    func applyPermissionsSynchronously(_ updated: SettingsMemoryPermissions) {
         permissions = updated
         generation.allowed = updated.canAdminister
         syncDiagnostics.allowed = updated.canRead
@@ -276,9 +304,40 @@ public final class SettingsMemoryLegacyViewModel {
         importSettings?.canCompare = updated.canCompareImports
         suggestions?.canAccept = updated.canMutateSuggestions
         suggestions?.canDismiss = updated.canMutateSuggestions
-        batch?.allowed = updated.canWrite
+        if !updated.canRead {
+            // SettingsMemoryRouteScreen.tsx:260-271,599-607: unmount browser state when read access is revoked.
+            changesTask?.cancel()
+            changesTask = nil
+            pageRequestGeneration += 1
+            status = nil
+            statusError = nil
+            syncDiagnostics.status = nil
+            sharing.syncStatus = nil
+            page = nil
+            loadedPageKey = nil
+            pageError = nil
+            cursor = nil
+            detail?.clearForRevokedRead()
+            detail = nil
+            selectedMemoryID = nil
+            creatingEditor = nil
+            batch?.reset()
+            batch = nil
+            batchMoveModel = nil
+            suggestions = nil
+            projectSettings = nil
+            bindingProjectPicker = nil
+            projectBinding = nil
+            importSettings = nil
+            return
+        }
+        syncBatchFilterKey()
         detail?.updatePermissions(updated, memoryEnabled: memoryEnabled)
         if !updated.canWrite { creatingEditor = nil }
+    }
+
+    public func updatePermissions(_ updated: SettingsMemoryPermissions) async {
+        applyPermissionsSynchronously(updated)
         if showsBrowser && page == nil {
             await prepareBrowser()
         }

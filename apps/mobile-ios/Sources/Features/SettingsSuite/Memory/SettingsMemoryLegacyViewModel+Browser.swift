@@ -16,6 +16,10 @@ extension SettingsMemoryLegacyViewModel {
         selectedMemoryID = nil
         detail = nil
         cursor = nil
+        page = nil
+        loadedPageKey = nil
+        pageError = nil
+        pageRequestGeneration += 1
 
         let targetProjectRef: GoatCoreLegacyMemoryProjectRef?
         switch selection {
@@ -35,6 +39,7 @@ extension SettingsMemoryLegacyViewModel {
             targetProjectRef = GoatCoreLegacyMemoryProjectRef(environmentId: environmentID, projectId: projectID)
             browseScope = nil
         }
+        syncBatchFilterKey()
 
         if let targetProjectRef {
             do {
@@ -154,59 +159,123 @@ extension SettingsMemoryLegacyViewModel {
         )
     }
 
+    /// SettingsMemoryRouteScreen.tsx:925-955: key page and batch state to space, scope, search,
+    /// cursor, origin, quarantine, and permissions so late responses never overwrite newer inputs.
+    var currentPageKey: PageQueryKey? {
+        guard let spaceID = memorySpaceID, let scope = browseScope, permissions.canRead else { return nil }
+        return PageQueryKey(
+            memorySpaceID: spaceID,
+            scope: scope,
+            search: activeSearch,
+            cursor: cursor,
+            origin: originFilter,
+            includeQuarantined: activeSearch.isEmpty ? includeQuarantined : false,
+            canRead: permissions.canRead
+        )
+    }
+
+    var batchFilterKey: String {
+        let space = memorySpaceID ?? ""
+        let scopeDesc = browseScope.map { String(describing: $0) } ?? "none"
+        let originDesc = originFilter.map { "\($0.environmentId):\($0.threadId)" } ?? "all"
+        let cursorDesc = cursor ?? ""
+        let quarantine = activeSearch.isEmpty ? includeQuarantined : false
+        return "\(space)|\(scopeDesc)|\(activeSearch)|\(originDesc)|\(cursorDesc)|\(quarantine)|\(permissions.canRead)|\(permissions.canWrite)"
+    }
+
+    func syncBatchFilterKey() {
+        batch?.allowed = permissions.canWrite
+        batch?.syncFilterKey(batchFilterKey)
+        syncBatchMoveModel()
+    }
+
     public func loadPage() async {
-        guard let spaceID = memorySpaceID, let scope = browseScope, permissions.canRead else {
+        syncBatchFilterKey()
+        guard let key = currentPageKey else {
+            pageRequestGeneration += 1
             page = nil
+            loadedPageKey = nil
+            pageError = nil
+            syncBatchMoveModel()
             return
+        }
+        pageRequestGeneration += 1
+        let requestGeneration = pageRequestGeneration
+        if loadedPageKey != key {
+            page = nil
+            loadedPageKey = nil
         }
         pageError = nil
         do {
-            if !activeSearch.isEmpty {
-                page = try await client.searchLegacyMemory(
+            let fetched: GoatCoreLegacyMemoryPage
+            if !key.search.isEmpty {
+                fetched = try await client.searchLegacyMemory(
                     environmentID: environmentID,
                     input: .init(
-                        memorySpaceId: spaceID,
+                        memorySpaceId: key.memorySpaceID,
                         limit: 30,
-                        cursor: cursor,
-                        scope: scope,
-                        query: activeSearch,
+                        cursor: key.cursor,
+                        scope: key.scope,
+                        query: key.search,
                         mode: "fts",
                         includeMarks: true,
                         includeScopeVersion: true,
-                        origin: originFilter
+                        origin: key.origin
                     )
                 )
             } else {
-                page = try await client.listLegacyMemory(
+                fetched = try await client.listLegacyMemory(
                     environmentID: environmentID,
                     input: .init(
-                        memorySpaceId: spaceID,
+                        memorySpaceId: key.memorySpaceID,
                         limit: 30,
-                        cursor: cursor,
-                        scope: scope,
-                        includeQuarantined: includeQuarantined,
+                        cursor: key.cursor,
+                        scope: key.scope,
+                        includeQuarantined: key.includeQuarantined,
                         includeMarks: true,
                         includeScopeVersion: true,
-                        origin: originFilter
+                        origin: key.origin
                     )
                 )
             }
+            guard !Task.isCancelled,
+                  requestGeneration == pageRequestGeneration,
+                  currentPageKey == key else {
+                return
+            }
+            page = fetched
+            loadedPageKey = key
+            pageError = nil
             syncBatchMoveModel()
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled,
+                  requestGeneration == pageRequestGeneration,
+                  currentPageKey == key else {
+                return
+            }
+            page = nil
+            loadedPageKey = nil
             pageError = "Could not load memory. Refresh to try again."
+            syncBatchMoveModel()
         }
     }
 
     func prepareBrowser() async {
         guard let spaceID = memorySpaceID else { return }
         if batch == nil {
-            batch = SettingsMemoryBatchViewModel(
+            let created = SettingsMemoryBatchViewModel(
                 environmentID: environmentID,
                 memorySpaceID: spaceID,
                 allowed: permissions.canWrite,
                 client: client,
                 refresh: { [weak self] in Task { await self?.loadPage() } }
             )
+            created.syncFilterKey(batchFilterKey)
+            batch = created
+        } else {
+            syncBatchFilterKey()
         }
         if suggestions == nil {
             suggestions = SettingsMemorySuggestionsViewModel(
@@ -295,7 +364,7 @@ extension SettingsMemoryLegacyViewModel {
         guard let spaceID = memorySpaceID, let batch else { return }
         let items = page?.items ?? []
         let candidates = batch.moveCandidates
-        let admitted = Set(items.map(\.memoryId))
+        let admitted = Set(candidates.filter { $0.isCurrent(in: items) }.map(\.memoryID))
         if let existing = batchMoveModel {
             existing.allowed = memoryEnabled && permissions.canWrite
             existing.candidates = candidates
@@ -403,21 +472,54 @@ extension SettingsMemoryLegacyViewModel {
         detail?.updateExposure(exposure)
     }
 
+    /// SettingsMemoryRouteScreen.tsx:661-664: derive environment projects from the project collection
+    /// (including projects without threads), supplementing with thread-referenced projects as fallback.
     func loadWorkspaceOptions() async {
-        guard let workspace = try? await client.loadWorkspaceSnapshot() else { return }
-        let envThreads = workspace.threads.filter { $0.machineID == environmentID }
+        let envThreads: [ThreadSummary]
+        if let workspace = try? await client.loadWorkspaceSnapshot() {
+            envThreads = workspace.threads.filter { $0.machineID == environmentID }
+        } else {
+            envThreads = []
+        }
         threads = envThreads.map {
             SettingsMemoryMoveThreadOption(id: $0.id, environmentID: environmentID, title: $0.title)
         }
         var seenProjects = Set<String>()
         var collectedProjects: [SettingsMemoryMoveProjectOption] = []
-        for thread in envThreads where !thread.projectID.isEmpty && seenProjects.insert(thread.projectID).inserted {
+        func appendProject(id: String, title: String) {
+            guard !id.isEmpty, seenProjects.insert(id).inserted else { return }
             collectedProjects.append(SettingsMemoryMoveProjectOption(
-                id: thread.projectID,
+                id: id,
                 environmentID: environmentID,
-                title: thread.projectTitle ?? thread.projectName
+                title: title.isEmpty ? id : title
             ))
         }
+
+        var loadedFromCollection = false
+        if let context = try? await client.loadNewTaskContext() {
+            loadedFromCollection = true
+            for project in context.projects where project.environmentId == environmentID && !project.isScratch {
+                appendProject(id: project.id, title: project.title)
+            }
+        }
+        if let managedGroups = try? await client.projectsManagerClient?.loadProjects() {
+            loadedFromCollection = true
+            for group in managedGroups where !group.isScratch {
+                for member in group.members where member.environmentId == environmentID {
+                    appendProject(id: member.projectId, title: member.title)
+                }
+            }
+        }
+        if !loadedFromCollection, let libraryClient = client as? any GoatLibraryClientProtocol {
+            let libraryProjects = await libraryClient.loadLibraryProjects(machineID: environmentID)
+            for project in libraryProjects where project.machineID == environmentID {
+                appendProject(id: project.id, title: project.title)
+            }
+        }
+        for thread in envThreads {
+            appendProject(id: thread.projectID, title: thread.projectTitle ?? thread.projectName)
+        }
+
         projects = collectedProjects
         let pickerProjects = collectedProjects.map {
             SettingsMemoryProjectOption(id: $0.id, environmentID: $0.environmentID, title: $0.title)
@@ -425,5 +527,6 @@ extension SettingsMemoryLegacyViewModel {
         projectPicker.projects = pickerProjects
         bindingProjectPicker?.projects = pickerProjects
         detail?.updateWorkspaceOptions(projects: projects, threads: threads)
+        syncBatchMoveModel()
     }
 }

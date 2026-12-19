@@ -39,6 +39,7 @@ public final class SettingsMemoryRouteViewModel {
     var connectionGeneration: Int = 0
     private var wasGoat2Host: Bool = false
     @ObservationIgnored private var accessTask: Task<Void, Never>?
+    @ObservationIgnored private var legacyLoadTask: Task<Void, Never>?
     @ObservationIgnored var updatesTask: Task<Void, Never>?
     @ObservationIgnored var settingsTask: Task<Void, Never>?
     @ObservationIgnored var dreamProvidersTask: Task<Void, Never>?
@@ -47,6 +48,7 @@ public final class SettingsMemoryRouteViewModel {
 
     deinit {
         accessTask?.cancel()
+        legacyLoadTask?.cancel()
         updatesTask?.cancel()
         settingsTask?.cancel()
         dreamProvidersTask?.cancel()
@@ -183,6 +185,8 @@ public final class SettingsMemoryRouteViewModel {
                         if !Task.isCancelled, let self, gen == self.connectionGeneration {
                             self.errorMessage = error.localizedDescription
                             if self.hostKind == .legacy || self.snapshot == nil {
+                                self.legacyLoadTask?.cancel()
+                                self.legacyLoadTask = nil
                                 self.legacy?.stop()
                                 self.legacy = nil
                                 self.state = .failure
@@ -191,6 +195,9 @@ public final class SettingsMemoryRouteViewModel {
                         if !responded { continuation.resume() }
                     }
                 }
+            }
+            if let loadTask = legacyLoadTask {
+                await loadTask.value
             }
         } catch is CancellationError {
             state = .loading
@@ -208,6 +215,8 @@ public final class SettingsMemoryRouteViewModel {
             let alreadyConnected = (hostKind == .goat2 && updatesTask != nil)
             hostKind = .goat2
             wasGoat2Host = true
+            legacyLoadTask?.cancel()
+            legacyLoadTask = nil
             legacy?.stop()
             legacy = nil
             if !alreadyConnected {
@@ -230,6 +239,8 @@ public final class SettingsMemoryRouteViewModel {
             return
         } catch {
             guard generation == connectionGeneration else { return }
+            legacyLoadTask?.cancel()
+            legacyLoadTask = nil
             legacy?.stop()
             legacy = nil
             errorMessage = error.localizedDescription
@@ -238,6 +249,8 @@ public final class SettingsMemoryRouteViewModel {
         }
         guard !Task.isCancelled, generation == connectionGeneration else { return }
         guard supported else {
+            legacyLoadTask?.cancel()
+            legacyLoadTask = nil
             legacy?.stop()
             legacy = nil
             state = .unsupported
@@ -245,6 +258,8 @@ public final class SettingsMemoryRouteViewModel {
         }
         let permissions = SettingsMemoryPermissions(snapshot: access)
         guard permissions.canRead || permissions.canAdminister || permissions.canWrite else {
+            legacyLoadTask?.cancel()
+            legacyLoadTask = nil
             legacy?.stop()
             legacy = nil
             state = .noPermission
@@ -252,7 +267,18 @@ public final class SettingsMemoryRouteViewModel {
         }
         if let existing = legacy {
             state = .legacyConnected
-            await existing.updatePermissions(permissions)
+            existing.applyPermissionsSynchronously(permissions)
+            if !existing.permissions.canRead {
+                legacyLoadTask?.cancel()
+                legacyLoadTask = nil
+            } else if existing.showsBrowser && existing.page == nil {
+                legacyLoadTask?.cancel()
+                legacyLoadTask = Task { [weak self, weak existing] in
+                    guard let self, let existing, !Task.isCancelled,
+                          generation == self.connectionGeneration, self.legacy === existing else { return }
+                    await existing.prepareBrowser()
+                }
+            }
         } else {
             let legacyVM = SettingsMemoryLegacyViewModel(
                 environmentID: environmentID,
@@ -264,13 +290,22 @@ public final class SettingsMemoryRouteViewModel {
             )
             legacy = legacyVM
             state = .legacyConnected
-            await legacyVM.load()
+            // Run legacy load in an independent task so accessStream immediately consumes
+            // subsequent permission updates without waiting for status/page/settings RPCs.
+            legacyLoadTask?.cancel()
+            legacyLoadTask = Task { [weak self, weak legacyVM] in
+                guard let self, let legacyVM, !Task.isCancelled,
+                      generation == self.connectionGeneration, self.legacy === legacyVM else { return }
+                await legacyVM.load()
+            }
         }
     }
 
     private func cancelSubscriptions() {
         accessTask?.cancel()
         accessTask = nil
+        legacyLoadTask?.cancel()
+        legacyLoadTask = nil
         updatesTask?.cancel()
         updatesTask = nil
         settingsTask?.cancel()

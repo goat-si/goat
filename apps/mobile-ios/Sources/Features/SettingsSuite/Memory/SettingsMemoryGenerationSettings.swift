@@ -27,6 +27,26 @@ public final class SettingsMemoryGenerationViewModel {
     public var rememberConversations: Bool { settings?.memoryEnabled ?? true }
     public var allowAgentAccess: Bool { settings?.enableAgentMemoryAccess ?? false }
 
+    /// Starts subscribing to conversation memory settings without blocking on the first emitted value
+    /// (SettingsMemoryRouteScreen.tsx:610, MemoryGenerationSettings.tsx:41-52).
+    public func startSubscription() {
+        subscriptionTask?.cancel()
+        subscriptionTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let stream = try await self.client.subscribeLegacyMemoryConversationSettings(environmentID: self.environmentID)
+                for try await value in stream {
+                    guard !Task.isCancelled else { break }
+                    self.settings = value
+                }
+            } catch {
+                if !Task.isCancelled {
+                    self.settings = nil
+                }
+            }
+        }
+    }
+
     public func start() async {
         subscriptionTask?.cancel()
         do {

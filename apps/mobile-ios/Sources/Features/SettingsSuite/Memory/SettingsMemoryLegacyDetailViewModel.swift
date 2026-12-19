@@ -142,9 +142,30 @@ public final class SettingsMemoryLegacyDetailViewModel {
         onClose()
     }
 
+    /// Clears loaded memory, history, and source data when memory:read is revoked
+    /// (SettingsMemoryRouteScreen.tsx:260-271,599-607).
+    public func clearForRevokedRead() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        item = nil
+        loadFailed = false
+        history = nil
+        historyCursor = nil
+        sourceInput = nil
+        sourcePage = nil
+        confirmForget = false
+        activeEditor = nil
+        moveModel = nil
+        editSession.close()
+    }
+
     public func updatePermissions(_ updated: SettingsMemoryPermissions, memoryEnabled: Bool) {
         self.permissions = updated
         self.memoryEnabled = memoryEnabled
+        guard updated.canRead else {
+            clearForRevokedRead()
+            return
+        }
         activeEditor?.canWrite = updated.canWrite && memoryEnabled
         editSession.reconcile(canWrite: updated.canWrite && memoryEnabled, itemPresent: item != nil, exposure: exposure)
         if editSession.start == nil { activeEditor = nil }
@@ -164,6 +185,10 @@ public final class SettingsMemoryLegacyDetailViewModel {
     }
 
     public func load() async {
+        guard permissions.canRead else {
+            clearForRevokedRead()
+            return
+        }
         loadFailed = false
         async let readResult: Result<GoatCoreLegacyMemoryItem, any Error> = {
             do {
@@ -187,7 +212,13 @@ public final class SettingsMemoryLegacyDetailViewModel {
                 return .failure(error)
             }
         }()
-        switch await readResult {
+        let readOutcome = await readResult
+        let historyOutcome = await historyResult
+        guard permissions.canRead else {
+            clearForRevokedRead()
+            return
+        }
+        switch readOutcome {
         case .success(let loaded):
             item = loaded
             loadFailed = false
@@ -199,7 +230,7 @@ public final class SettingsMemoryLegacyDetailViewModel {
             sourcePage = nil
             confirmForget = false
         }
-        if case .success(let page) = await historyResult {
+        if case .success(let page) = historyOutcome {
             history = page
         }
         editSession.reconcile(canWrite: permissions.canWrite && memoryEnabled, itemPresent: item != nil, exposure: exposure)

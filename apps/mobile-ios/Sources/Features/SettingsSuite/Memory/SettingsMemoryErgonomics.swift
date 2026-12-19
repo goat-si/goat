@@ -66,6 +66,7 @@ public final class SettingsMemoryBatchViewModel {
     public let environmentID: String
     public let memorySpaceID: String
     public var allowed: Bool
+    public private(set) var filterKey: String = ""
     public private(set) var selecting: Bool = false
     public private(set) var selected: [String: SelectionEntry] = [:]
     public var showingConfirmation: Bool = false
@@ -104,6 +105,13 @@ public final class SettingsMemoryBatchViewModel {
         results = []
     }
 
+    /// MemoryErgonomics.tsx:123-128: clears batch selection, confirmation, and results when browse inputs or permissions change.
+    public func syncFilterKey(_ nextKey: String) {
+        guard filterKey != nextKey else { return }
+        filterKey = nextKey
+        reset()
+    }
+
     public func toggleSelecting() {
         guard allowed, !busy else { return }
         if selecting { reset() } else { selecting = true }
@@ -128,6 +136,7 @@ public final class SettingsMemoryBatchViewModel {
 
     public func confirmForget() async {
         guard allowed, showingConfirmation, !busy else { return }
+        let startKey = filterKey
         showingConfirmation = false
         busy = true
         let entries = Array(selected.values)
@@ -147,6 +156,7 @@ public final class SettingsMemoryBatchViewModel {
                 nextResults.append(.init(request: entry.forget, status: .failed, reason: "Request could not be confirmed"))
             }
         }
+        guard filterKey == startKey else { return }
         busy = false
         results = nextResults
         let failedIDs = Set(nextResults.filter { $0.status == .failed }.map(\.request.memoryId))

@@ -11,7 +11,8 @@ public struct SettingsMemoryLegacyContentView: View {
     }
 
     public var body: some View {
-        if let detail = model.detail {
+        // SettingsMemoryRouteScreen.tsx:599-607: gate detail and browser rendering on read access (showsBrowser).
+        if let detail = model.presentedDetail {
             SettingsMemoryLegacyDetailContentView(model: detail)
         } else {
             if let error = model.statusError {
