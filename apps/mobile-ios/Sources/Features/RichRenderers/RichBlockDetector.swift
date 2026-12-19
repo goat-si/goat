@@ -137,9 +137,7 @@ public enum RichBlockDetector {
     /// Splits `markdown` into interleaved plain markdown segments and detected rich visual blocks.
     public static func extractSegments(from markdown: String) -> [RichDocumentSegment] {
         guard !markdown.isEmpty else { return [] }
-        let normalized = markdown
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
 
         var segments: [RichDocumentSegment] = []
@@ -221,49 +219,18 @@ public enum RichBlockDetector {
     }
 
     private static func parseFenceOpener(_ line: String) -> FenceOpener? {
-        var leadingSpaces = 0
-        var cursor = line.startIndex
-        while cursor < line.endIndex && line[cursor] == " " && leadingSpaces < 3 {
-            leadingSpaces += 1
-            cursor = line.index(after: cursor)
-        }
-        guard cursor < line.endIndex else { return nil }
-        let marker = line[cursor]
-        guard marker == "`" || marker == "~" else { return nil }
-
-        var count = 0
-        while cursor < line.endIndex && line[cursor] == marker {
-            count += 1
-            cursor = line.index(after: cursor)
-        }
-        guard count >= 3 else { return nil }
-
-        let info = String(line[cursor...]).trimmingCharacters(in: .whitespaces)
-        if marker == "`" && info.contains("`") {
-            return nil
-        }
+        guard let opener = FenceOpenerScan.parse(line, indent: .threeSpaces, forbidden: "\r\n") else { return nil }
+        let info = jsTrim(opener.info)
+        if opener.hasInvalidBacktickInfo { return nil }
 
         let parts = info.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
         let language = parts.first.map(String.init) ?? ""
         let meta = parts.count > 1 ? String(parts[1]) : ""
-        return FenceOpener(marker: marker, length: count, language: language, meta: meta)
+        return FenceOpener(marker: opener.marker, length: opener.length, language: language, meta: meta)
     }
 
     private static func isFenceCloser(_ line: String, marker: Character, minLength: Int) -> Bool {
-        var leadingSpaces = 0
-        var cursor = line.startIndex
-        while cursor < line.endIndex && line[cursor] == " " && leadingSpaces < 3 {
-            leadingSpaces += 1
-            cursor = line.index(after: cursor)
-        }
-        guard cursor < line.endIndex, line[cursor] == marker else { return false }
-        var count = 0
-        while cursor < line.endIndex && line[cursor] == marker {
-            count += 1
-            cursor = line.index(after: cursor)
-        }
-        guard count >= minLength else { return false }
-        return line[cursor...].allSatisfy { $0 == " " || $0 == "\t" }
+        MarkdownBlockParser.isClosingFence(line, char: marker, minLength: minLength)
     }
 }
 

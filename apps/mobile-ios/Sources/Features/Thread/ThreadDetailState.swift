@@ -1119,7 +1119,7 @@ public enum MarkdownBlockParser {
         for (i, rawLine) in lines.enumerated() {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             if let fenceChar = openFenceChar {
-                if isClosingFence(trimmed, char: fenceChar, minLength: openFenceLen) {
+                if isClosingFence(rawLine, char: fenceChar, minLength: openFenceLen) {
                     openFenceChar = nil
                     openFenceLen = 0
                 }
@@ -1220,7 +1220,7 @@ public enum MarkdownBlockParser {
                 index += 1
                 while index < lines.count {
                     let candidate = lines[index]
-                    if isClosingFence(candidate.trimmingCharacters(in: .whitespaces), char: fence.char, minLength: fence.length) {
+                    if isClosingFence(candidate, char: fence.char, minLength: fence.length) {
                         index += 1
                         break
                     }
@@ -1401,24 +1401,15 @@ public enum MarkdownBlockParser {
     // MARK: - Block Line Classifiers
 
     internal static func parseOpeningFence(_ rawLine: String) -> (char: Character, length: Int, language: String?)? {
-        let leadingSpaces = rawLine.prefix { $0 == " " }.count
-        guard leadingSpaces <= 3 else { return nil }
-        let trimmed = rawLine.dropFirst(leadingSpaces)
-        guard let first = trimmed.first, first == "`" || first == "~" else { return nil }
-        let run = trimmed.prefix { $0 == first }
-        guard run.count >= 3 else { return nil }
-        let info = String(trimmed.dropFirst(run.count)).trimmingCharacters(in: .whitespaces)
-        if first == "`" && info.contains("`") {
-            return nil
-        }
-        return (first, run.count, info.isEmpty ? nil : info)
+        guard let opener = FenceOpenerScan.parse(rawLine, indent: .threeSpaces, forbidden: "\n") else { return nil }
+        let info = opener.info.trimmingCharacters(in: .whitespaces)
+        if opener.hasInvalidBacktickInfo { return nil }
+        return (opener.marker, opener.length, info.isEmpty ? nil : info)
     }
 
-    internal static func isClosingFence(_ trimmed: String, char: Character, minLength: Int) -> Bool {
-        guard !trimmed.isEmpty, trimmed.first == char else { return false }
-        let run = trimmed.prefix { $0 == char }
-        guard run.count >= minLength else { return false }
-        return trimmed.dropFirst(run.count).trimmingCharacters(in: .whitespaces).isEmpty
+    internal static func isClosingFence(_ line: String, char: Character, minLength: Int) -> Bool {
+        guard let fence = FenceOpenerScan.parse(line, indent: .threeSpaces) else { return false }
+        return fence.closes(marker: char, length: minLength)
     }
 
     private static func parseATXHeading(_ trimmed: String) -> (level: Int, text: String)? {

@@ -75,21 +75,24 @@ struct ThreadMarkdownImage: Equatable {
         guard markdown.contains("![") else { return [] }
         var images: [ThreadMarkdownImage] = []
         var seen = Set<String>()
-        var fence: Substring?
+        var fence: (marker: Character, length: Int, depth: Int)?
         var counter = MarkdownScanCounter()
-        for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
-            let trimmed = line.drop { $0 == " " }
-            let marker = trimmed.prefix { $0 == "`" || $0 == "~" }
-            if marker.count >= 3, Set(marker).count == 1 {
+        for line in markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            let quoted = FenceOpenerScan.quotedLine(line)
+            if let open = fence, open.depth > quoted.depth { fence = nil }
+            if let marker = FenceOpenerScan.parse(quoted.content, indent: .threeSpaces) {
                 if let open = fence {
-                    if marker.first == open.first, marker.count >= open.count { fence = nil }
-                } else {
-                    fence = marker
+                    if open.depth == quoted.depth, marker.closes(marker: open.marker, length: open.length) {
+                        fence = nil
+                    }
+                    continue
+                } else if !marker.hasInvalidBacktickInfo {
+                    fence = (marker.marker, marker.length, quoted.depth)
+                    continue
                 }
-                continue
             }
             guard fence == nil, line.contains("![") else { continue }
-            for match in imageMatches(in: String(line), counter: &counter) {
+            for match in imageMatches(in: line, counter: &counter) {
                 guard seen.insert(match.source).inserted else { continue }
                 images.append(ThreadMarkdownImage(alt: match.alt, source: match.source))
             }
