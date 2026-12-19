@@ -14,10 +14,11 @@ public struct GoatCoreMemoryFileEntry: Codable, Equatable, Sendable {
     public let title: String?
     public let subtitle: String?
     public let summary: String?
+    public let entityKind: String?
 
     public init(path: String, kind: String, bytes: Int, revision: String, updatedAt: String,
                 synced: Bool, virtualMerged: Bool, hasConflict: Bool, provenance: String? = nil,
-                title: String? = nil, subtitle: String? = nil, summary: String? = nil) {
+                title: String? = nil, subtitle: String? = nil, summary: String? = nil, entityKind: String? = nil) {
         self.path = path
         self.kind = kind
         self.bytes = bytes
@@ -30,6 +31,27 @@ public struct GoatCoreMemoryFileEntry: Codable, Equatable, Sendable {
         self.title = title
         self.subtitle = subtitle
         self.summary = summary
+        self.entityKind = entityKind
+    }
+}
+
+// packages/contracts-rs/src/generated/MemoryHistoryEntry.ts; readFile includes these on request.
+public struct GoatCoreMemoryHistoryEntry: Codable, Equatable, Sendable {
+    public let revision: String
+    public let previousRevision: String?
+    public let at: String
+    public let actor: String
+    public let source: String?
+    public let content: String
+
+    public init(revision: String, previousRevision: String? = nil, at: String, actor: String,
+                source: String? = nil, content: String) {
+        self.revision = revision
+        self.previousRevision = previousRevision
+        self.at = at
+        self.actor = actor
+        self.source = source
+        self.content = content
     }
 }
 
@@ -43,9 +65,11 @@ public struct GoatCoreMemoryFileDocument: Codable, Equatable, Sendable {
     public let synced: Bool
     public let virtualMerged: Bool
     public let conflicts: [String]
+    public let history: [GoatCoreMemoryHistoryEntry]?
 
     public init(path: String, kind: String, content: String, revision: String, bytes: Int,
-                updatedAt: String, synced: Bool, virtualMerged: Bool, conflicts: [String]) {
+                updatedAt: String, synced: Bool, virtualMerged: Bool, conflicts: [String],
+                history: [GoatCoreMemoryHistoryEntry]? = nil) {
         self.path = path
         self.kind = kind
         self.content = content
@@ -55,6 +79,7 @@ public struct GoatCoreMemoryFileDocument: Codable, Equatable, Sendable {
         self.synced = synced
         self.virtualMerged = virtualMerged
         self.conflicts = conflicts
+        self.history = history
     }
 }
 
