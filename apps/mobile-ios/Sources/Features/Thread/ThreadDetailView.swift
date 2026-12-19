@@ -464,19 +464,25 @@ public struct ThreadDetailView: View {
         switch viewModel.loadState {
         case .idle, .loading:
             // RN ThreadFeed.tsx:737-753.
-            ThreadFeedPlaceholderView(title: ThreadFeedPlaceholderView.syncing.title, detail: ThreadFeedPlaceholderView.syncing.detail, loading: true)
+            ThreadFeedNonScrollingContent {
+                ThreadFeedPlaceholderView(title: ThreadFeedPlaceholderView.syncing.title, detail: ThreadFeedPlaceholderView.syncing.detail, loading: true)
+            }
         case .failed(let message):
-            GoatErrorStateView(
-                title: "Could not load thread",
-                message: message,
-                onRetry: { Task { await viewModel.load() } }
-            )
+            ThreadFeedNonScrollingContent {
+                GoatErrorStateView(
+                    title: "Could not load thread",
+                    message: message,
+                    onRetry: { Task { await viewModel.load() } }
+                )
+            }
         case .loaded(let loaded):
             // Queued outbox messages end the thread inside the feed (RN renderMessageEntry.tsx:550-585).
             let detail = viewModel.feedDetail ?? loaded
             // RN ThreadFeed.tsx:965-984: an empty, ready thread with no work running shows RN's placeholder.
             if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail) {
-                ThreadFeedPlaceholderView(title: placeholder.title, detail: placeholder.detail)
+                ThreadFeedNonScrollingContent {
+                    ThreadFeedPlaceholderView(title: placeholder.title, detail: placeholder.detail)
+                }
             } else {
                 // Feed hook (lane s7 owns ThreadFeedScrollView).
                 ThreadFeedScrollView(viewModel: viewModel, detail: detail, scrolledRowID: $scrolledMessageID)
