@@ -27,17 +27,37 @@ fun noteRouteParams(environmentId: String, path: String): GoatRouteParams = Goat
 /**
  * Tracks newly created paths opened from `NotesDestination` (`create = true` in RN
  * `NotesRouteScreen.tsx:106`) without modifying `GoatRoute.Note`.
+ *
+ * Each [markCreating] issues a unique marker token; [consumeCreatingMarker] consumes it once on
+ * initial entry and returns [restoredMarker] idempotently across activity recreation.
  */
 object NotesCreateSession {
     private val lock = Any()
-    private val pendingCreates = mutableSetOf<Pair<String, String>>()
+    private val pendingCreates = mutableMapOf<Pair<String, String>, String>()
+    private var nextTokenId = 0L
 
-    fun markCreating(environmentId: String, path: String) {
-        synchronized(lock) { pendingCreates.add(environmentId to path) }
-    }
+    fun markCreating(environmentId: String, path: String): String =
+        synchronized(lock) {
+            val token = "note-create-${++nextTokenId}"
+            pendingCreates[environmentId to path] = token
+            token
+        }
 
     fun consumeCreating(environmentId: String, path: String): Boolean =
-        synchronized(lock) { pendingCreates.remove(environmentId to path) }
+        consumeCreatingMarker(environmentId, path) != null
+
+    /**
+     * Returns [restoredMarker] immediately when recreating a saved create-session screen, or
+     * consumes and returns the pending marker once when entering the screen for the first time.
+     */
+    fun consumeCreatingMarker(
+        environmentId: String,
+        path: String,
+        restoredMarker: String? = null,
+    ): String? {
+        if (restoredMarker != null) return restoredMarker
+        return synchronized(lock) { pendingCreates.remove(environmentId to path) }
+    }
 }
 
 /**

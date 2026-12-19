@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,7 +81,6 @@ fun NoteDestination(
 
     val environmentId = route.environmentId
     val path = route.path
-    val isCreate = remember(environmentId, path) { NotesCreateSession.consumeCreating(environmentId, path) }
     val row: NoteOutboxRow? = outboxRows.find { it.environmentId == environmentId && it.path == path }
     val hostOnline = workspace.hosts.find { it.id == environmentId }?.isOnline != false && !workspace.isOffline
 
@@ -88,36 +88,53 @@ fun NoteDestination(
         mutableStateOf(NotesEnvironmentAccess(canWrite = true, connected = hostOnline, knownEnvironment = true))
     }
     var note by remember(environmentId, path) { mutableStateOf(row?.current) }
-    var bodyField by remember(environmentId, path) { mutableStateOf(TextFieldValue(row?.body.orEmpty())) }
-    var hasSnapshot by remember(environmentId, path) { mutableStateOf(row != null || isCreate) }
-    var status by remember(environmentId, path) { mutableStateOf(row?.status ?: NoteStatus.IDEA) }
-    var editing by remember(environmentId, path) { mutableStateOf(isCreate) }
-    var showSourceInToolbar by remember(environmentId, path) { mutableStateOf(true) }
-    var dirty by remember(environmentId, path) { mutableStateOf(false) }
+    var editorState by rememberSaveable(
+        environmentId,
+        path,
+        stateSaver = NoteEditorSavedStateSaver,
+    ) {
+        mutableStateOf(NoteEditorSavedState.initial(environmentId, path, row))
+    }
+    val createSessionMarker = remember(environmentId, path, editorState.createSessionMarker) {
+        NotesCreateSession.consumeCreatingMarker(environmentId, path, editorState.createSessionMarker)
+    }
+    val isCreate = createSessionMarker != null
+    var bodyField by remember(environmentId, path) {
+        val text = editorState.body
+        val start = editorState.selectionStart.coerceIn(0, text.length)
+        val end = editorState.selectionEnd.coerceIn(0, text.length)
+        mutableStateOf(TextFieldValue(text, TextRange(start, end)))
+    }
     var saving by remember(environmentId, path) { mutableStateOf(false) }
     var deleting by remember(environmentId, path) { mutableStateOf(false) }
     var restored by remember(environmentId, path) { mutableStateOf(false) }
-    var error by remember(environmentId, path) { mutableStateOf<String?>(null) }
+    var error by rememberSaveable(environmentId, path) { mutableStateOf<String?>(null) }
     var reloadNonce by remember(environmentId, path) { mutableIntStateOf(0) }
-    var editBase by remember(environmentId, path) { mutableStateOf(row?.baseRevision) }
-    var savedSnapshot by remember(environmentId, path) { mutableStateOf<NoteSavedSnapshot?>(null) }
     var previousRow by remember(environmentId, path) { mutableStateOf<NoteOutboxRow?>(row) }
-    var showUnsavedDialog by remember(environmentId, path) { mutableStateOf(false) }
-    var showDiscardDialog by remember(environmentId, path) { mutableStateOf(false) }
-    var showDeleteDialog by remember(environmentId, path) { mutableStateOf(false) }
-    val undoHistory = remember(environmentId, path) { NoteUndoHistory(row?.body.orEmpty()) }
+    var showUnsavedDialog by rememberSaveable(environmentId, path) { mutableStateOf(false) }
+    var showDiscardDialog by rememberSaveable(environmentId, path) { mutableStateOf(false) }
+    var showDeleteDialog by rememberSaveable(environmentId, path) { mutableStateOf(false) }
+    val undoHistory = remember(environmentId, path) { NoteUndoHistory(editorState.body) }
 
+    val hasSnapshot = editorState.hasSnapshot
+    val status = editorState.status
+    val editing = editorState.editing
+    val showSourceInToolbar = editorState.showSourceInToolbar
+    val dirty = editorState.dirty
     val busy = saving || deleting
     val connected = access.connected && hostOnline
     val canWrite = canEditNoteDraft(access.canWrite, connected, access.knownEnvironment)
     val canStart = access.canWrite && connected
 
+    fun updateBody(next: TextFieldValue, markDirty: Boolean = false) {
+        bodyField = next
+        editorState = editorState.withBody(next.text, next.selection.start, next.selection.end, markDirty)
+    }
+
     fun adopt(document: NoteDocumentItem) {
         note = document
-        hasSnapshot = true
         bodyField = TextFieldValue(document.body, TextRange(document.body.length))
-        status = document.status
-        editBase = document.revision
+        editorState = editorState.withDocument(document)
         undoHistory.reset(document.body)
     }
 
@@ -127,11 +144,9 @@ fun NoteDestination(
                 restored = true
                 val restoredRow = outboxController.getSnapshot()
                     .find { it.environmentId == environmentId && it.path == path }
-                if (restoredRow != null) {
-                    hasSnapshot = true
+                if (restoredRow != null && !editorState.dirty && !editorState.editing) {
                     bodyField = TextFieldValue(restoredRow.body, TextRange(restoredRow.body.length))
-                    status = restoredRow.status ?: NoteStatus.IDEA
-                    editBase = restoredRow.baseRevision
+                    editorState = editorState.withRestoredOutboxRow(restoredRow)
                     undoHistory.reset(restoredRow.body)
                 }
             }
@@ -154,7 +169,7 @@ fun NoteDestination(
         if (isCreate && note == null && reloadNonce == 0) return@LaunchedEffect
         when (val readResult = coreClient.readNote(environmentId, path)) {
             is CoreValueResult.Success -> {
-                savedSnapshot = null
+                editorState = editorState.copy(savedSnapshotBody = null, savedSnapshotStatus = null)
                 adopt(readResult.value)
                 error = null
             }
@@ -194,29 +209,33 @@ fun NoteDestination(
         if (!canWrite || deleting) return
         scope.launch {
             saving = true
-            bodyField = TextFieldValue(nextBody, TextRange(nextBody.length))
-            status = nextStatus
+            updateBody(TextFieldValue(nextBody, TextRange(nextBody.length)))
+            editorState = editorState.copy(status = nextStatus)
             val edit = NoteEdit(
                 environmentId = environmentId,
                 path = path,
                 body = nextBody,
                 status = nextStatus,
-                baseRevision = editBase,
+                baseRevision = editorState.baseRevision,
                 localUpdatedAt = System.currentTimeMillis(),
             )
-            val continues = savedSnapshot
+            val continues = editorState.savedSnapshot
             val stored = runCatching { outboxController.enqueue(edit, continues) }
-                .onSuccess { nextBase -> editBase = nextBase }
+                .onSuccess { nextBase ->
+                    editorState = editorState.copy(baseRevision = nextBase)
+                }
                 .onFailure { err ->
-                    dirty = true
+                    editorState = editorState.copy(dirty = true)
                     error = notesErrorMessage(err)
                 }
                 .isSuccess
             if (stored) {
-                savedSnapshot = NoteSavedSnapshot(nextBody, nextStatus)
-                if (bodyField.text == nextBody && status == nextStatus) {
-                    dirty = false
-                    editing = false
+                editorState = editorState.copy(
+                    savedSnapshotBody = nextBody,
+                    savedSnapshotStatus = nextStatus,
+                )
+                if (bodyField.text == nextBody && editorState.status == nextStatus) {
+                    editorState = editorState.copy(dirty = false, editing = false)
                 }
                 error = null
                 runCatching {
@@ -279,7 +298,7 @@ fun NoteDestination(
             .imePadding(),
     ) {
         DomainHeader(
-            title = note?.title ?: path,
+            title = note?.title ?: editorState.noteTitle ?: path,
             onBack = ::requestBack,
             showBottomBorder = true,
         )
@@ -369,8 +388,7 @@ fun NoteDestination(
                             enabled = canWrite && !busy && row?.state != NoteOutboxState.CONFLICT,
                             onClick = {
                                 if (editing) {
-                                    status = option
-                                    dirty = true
+                                    editorState = editorState.copy(status = option, dirty = true)
                                 } else {
                                     save(bodyField.text, option)
                                 }
@@ -383,11 +401,11 @@ fun NoteDestination(
                         NoteMarkdownEditor(
                             value = bodyField,
                             onValueChange = { next ->
-                                if (next.text != bodyField.text) {
+                                val textChanged = next.text != bodyField.text
+                                if (textChanged) {
                                     undoHistory.record(next.text)
-                                    dirty = true
                                 }
-                                bodyField = next
+                                updateBody(next, markDirty = textChanged)
                             },
                             enabled = canWrite && !saving && restored && row?.state != NoteOutboxState.CONFLICT,
                         )
@@ -441,10 +459,12 @@ fun NoteDestination(
                         tone = DomainButtonTone.Secondary,
                         enabled = canWrite && !busy && row?.state != NoteOutboxState.CONFLICT,
                         onClick = {
-                            editBase = row?.baseRevision ?: note?.revision
+                            editorState = editorState.copy(
+                                baseRevision = row?.baseRevision ?: note?.revision ?: editorState.baseRevision,
+                                showSourceInToolbar = true,
+                                editing = true,
+                            )
                             undoHistory.reset(bodyField.text)
-                            showSourceInToolbar = true
-                            editing = true
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -518,70 +538,59 @@ fun NoteDestination(
                             command = command,
                         )
                         undoHistory.record(edited.text)
-                        bodyField = TextFieldValue(edited.text, TextRange(edited.cursor))
-                        dirty = true
+                        updateBody(TextFieldValue(edited.text, TextRange(edited.cursor)), markDirty = true)
                     },
                     onUndo = {
                         undoHistory.undo()?.let { prev ->
-                            bodyField = TextFieldValue(prev, TextRange(prev.length))
-                            dirty = true
+                            updateBody(TextFieldValue(prev, TextRange(prev.length)), markDirty = true)
                         }
                     },
                     onRedo = {
                         undoHistory.redo()?.let { next ->
-                            bodyField = TextFieldValue(next, TextRange(next.length))
-                            dirty = true
+                            updateBody(TextFieldValue(next, TextRange(next.length)), markDirty = true)
                         }
                     },
-                    onToggleSource = { showSourceInToolbar = !showSourceInToolbar },
+                    onToggleSource = {
+                        editorState = editorState.copy(showSourceInToolbar = !showSourceInToolbar)
+                    },
                     onSave = { save(bodyField.text, status) },
                     onHideKeyboard = {
                         keyboard?.hide()
-                        if (!dirty && !saving) editing = false
+                        if (!dirty && !saving) editorState = editorState.copy(editing = false)
                     },
                 )
             }
         }
     }
 
-    if (showUnsavedDialog) {
-        NoteUnsavedDialog(
-            onKeepEditing = { showUnsavedDialog = false },
-            onDiscard = {
-                showUnsavedDialog = false
-                dirty = false
-                navigator.goBack()
-            },
-        )
-    }
-
-    if (showDiscardDialog && row != null) {
-        val targetVersion = row.localUpdatedAt
-        NoteDiscardDraftDialog(
-            onCancel = { showDiscardDialog = false },
-            onDiscard = {
-                showDiscardDialog = false
-                scope.launch {
-                    runCatching { outboxController.discard(environmentId, path, targetVersion) }
-                        .onSuccess { removed ->
-                            if (removed) navigator.goBack()
-                            else error = "The draft changed or started syncing. Review it before discarding."
-                        }
-                        .onFailure { err -> error = notesErrorMessage(err) }
-                }
-            },
-        )
-    }
-
-    if (showDeleteDialog && note != null) {
-        val target = note!!
-        NoteDeleteDialog(
-            title = target.title,
-            onCancel = { showDeleteDialog = false },
-            onDelete = {
-                showDeleteDialog = false
-                deleteTarget(target)
-            },
-        )
-    }
+    NoteScreenDialogs(
+        showUnsavedDialog = showUnsavedDialog,
+        showDiscardDialog = showDiscardDialog,
+        showDeleteDialog = showDeleteDialog,
+        row = row,
+        note = note,
+        onDismissUnsaved = { showUnsavedDialog = false },
+        onDiscardUnsaved = {
+            showUnsavedDialog = false
+            editorState = editorState.copy(dirty = false)
+            navigator.goBack()
+        },
+        onDismissDiscardDraft = { showDiscardDialog = false },
+        onConfirmDiscardDraft = { targetVersion ->
+            showDiscardDialog = false
+            scope.launch {
+                runCatching { outboxController.discard(environmentId, path, targetVersion) }
+                    .onSuccess { removed ->
+                        if (removed) navigator.goBack()
+                        else error = "The draft changed or started syncing. Review it before discarding."
+                    }
+                    .onFailure { err -> error = notesErrorMessage(err) }
+            }
+        },
+        onDismissDelete = { showDeleteDialog = false },
+        onConfirmDelete = { target ->
+            showDeleteDialog = false
+            deleteTarget(target)
+        },
+    )
 }

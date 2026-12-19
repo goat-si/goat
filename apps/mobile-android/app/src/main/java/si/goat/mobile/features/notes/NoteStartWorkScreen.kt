@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -64,25 +65,35 @@ fun NoteStartWorkDestination(
     val environmentId = route.params[NoteRouteParamKeys.ENVIRONMENT_ID].orEmpty()
     val path = route.params[NoteRouteParamKeys.PATH].orEmpty()
 
-    var attempt by remember(environmentId, path) {
+    var workState by rememberSaveable(
+        environmentId,
+        path,
+        stateSaver = NoteStartWorkSavedStateSaver,
+    ) {
+        val initialAttempt = NotesWorkAttemptStore.getOrCreate(environmentId, path) {
+            UUID.randomUUID().toString()
+        }
         mutableStateOf(
-            NotesWorkAttemptStore.getOrCreate(environmentId, path) { UUID.randomUUID().toString() },
+            NoteStartWorkSavedState(
+                selectedHost = (initialAttempt.input?.target as? NoteWorkTarget.Host)?.host,
+                selectedTarget = initialAttempt.input?.target,
+                selectedModel = initialAttempt.input?.modelSelection,
+                attempt = initialAttempt,
+                error = null,
+            ),
         )
     }
+    val attempt = workState.attempt
+    val selectedHost = workState.selectedHost
+    val selectedTarget = workState.selectedTarget
+    val selectedModel = workState.selectedModel
+    val error = workState.error
+
     fun storeAttempt(next: NoteWorkAttempt) {
         NotesWorkAttemptStore.put(environmentId, path, next)
-        attempt = next
+        workState = workState.copy(attempt = next)
     }
 
-    var selectedHost by remember(environmentId, path) {
-        mutableStateOf((attempt.input?.target as? NoteWorkTarget.Host)?.host)
-    }
-    var selectedTarget by remember(environmentId, path) {
-        mutableStateOf(attempt.input?.target)
-    }
-    var selectedModel by remember(environmentId, path) {
-        mutableStateOf(attempt.input?.modelSelection)
-    }
     var allowed by remember(environmentId) { mutableStateOf(true) }
     var models by remember(environmentId) { mutableStateOf<List<NoteModelOption>>(emptyList()) }
     var targets by remember(environmentId) { mutableStateOf<NoteWorkTargetsSnapshot?>(null) }
@@ -94,9 +105,14 @@ fun NoteStartWorkDestination(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var pending by remember { mutableStateOf(false) }
     var completed by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
     var nodeMenuExpanded by remember { mutableStateOf(false) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(environmentId, path, attempt, completed) {
+        if (!completed) {
+            NotesWorkAttemptStore.put(environmentId, path, attempt)
+        }
+    }
 
     BackHandler(enabled = pending) { /* RN usePreventRemove(pending) */ }
 
@@ -172,7 +188,7 @@ fun NoteStartWorkDestination(
         val input = captured.input ?: return
         scope.launch {
             pending = true
-            error = null
+            workState = workState.copy(error = null)
             when (val res = coreClient.startNoteWork(environmentId, input)) {
                 is CoreValueResult.Success -> when (val outcome = res.value) {
                     is NoteStartWorkOutcome.Started -> {
@@ -181,10 +197,10 @@ fun NoteStartWorkDestination(
                     }
                     is NoteStartWorkOutcome.Ambiguous -> {
                         storeAttempt(captured.copy(ambiguous = true))
-                        error = outcome.message
+                        workState = workState.copy(error = outcome.message)
                     }
                 }
-                is CoreValueResult.Failure -> error = res.message
+                is CoreValueResult.Failure -> workState = workState.copy(error = res.message)
             }
             pending = false
         }
@@ -241,8 +257,10 @@ fun NoteStartWorkDestination(
                         onClick = {
                             nodeMenuExpanded = false
                             if (selectedHost != null) {
-                                selectedHost = null
-                                selectedTarget = hubProjects.firstOrNull()?.let { NoteWorkTarget.Hub(it.projectId) }
+                                workState = workState.copy(
+                                    selectedHost = null,
+                                    selectedTarget = hubProjects.firstOrNull()?.let { NoteWorkTarget.Hub(it.projectId) },
+                                )
                             }
                         },
                     )
@@ -254,8 +272,10 @@ fun NoteStartWorkDestination(
                             onClick = {
                                 nodeMenuExpanded = false
                                 if (selectedHost != entry.host) {
-                                    selectedHost = entry.host
-                                    selectedTarget = null
+                                    workState = workState.copy(
+                                        selectedHost = entry.host,
+                                        selectedTarget = null,
+                                    )
                                 }
                             },
                         )
@@ -277,7 +297,9 @@ fun NoteStartWorkDestination(
                         label = if (isSelected) "${project.title} · Selected" else project.title,
                         tone = if (isSelected) DomainButtonTone.Primary else DomainButtonTone.Secondary,
                         enabled = !frozen,
-                        onClick = { selectedTarget = NoteWorkTarget.Hub(project.projectId) },
+                        onClick = {
+                            workState = workState.copy(selectedTarget = NoteWorkTarget.Hub(project.projectId))
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -290,7 +312,9 @@ fun NoteStartWorkDestination(
                         label = if (isSelected) "${project.title} · Selected" else project.title,
                         tone = if (isSelected) DomainButtonTone.Primary else DomainButtonTone.Secondary,
                         enabled = !frozen,
-                        onClick = { selectedTarget = NoteWorkTarget.Host(selectedHost!!, project.path) },
+                        onClick = {
+                            workState = workState.copy(selectedTarget = NoteWorkTarget.Host(selectedHost!!, project.path))
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -345,7 +369,7 @@ fun NoteStartWorkDestination(
                         enabled = !frozen,
                         onClick = {
                             modelMenuExpanded = false
-                            selectedModel = null
+                            workState = workState.copy(selectedModel = null)
                         },
                     )
                     groupedModels.forEach { (providerLabel, options) ->
@@ -361,7 +385,7 @@ fun NoteStartWorkDestination(
                                 enabled = !frozen && !option.isUnavailable,
                                 onClick = {
                                     modelMenuExpanded = false
-                                    selectedModel = option.selection
+                                    workState = workState.copy(selectedModel = option.selection)
                                 },
                             )
                         }
@@ -410,7 +434,7 @@ fun NoteStartWorkDestination(
                     enabled = !pending && !completed,
                     onClick = {
                         storeAttempt(beginNoteWorkAttempt(UUID.randomUUID().toString()))
-                        error = null
+                        workState = workState.copy(error = null)
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )

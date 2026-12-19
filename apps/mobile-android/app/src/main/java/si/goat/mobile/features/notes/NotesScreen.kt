@@ -72,8 +72,11 @@ fun NotesDestination(coreClient: GoatCoreClient) {
     val colors = GoatTheme.colors
     val workspace by coreClient.workspace.collectAsState()
     val environments = workspace.hosts
-    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
-    val selectedEnvironment = environments.find { it.id == selectedId } ?: environments.firstOrNull()
+    var indexState by rememberSaveable(stateSaver = NotesIndexSavedStateSaver) {
+        mutableStateOf(NotesIndexSavedState())
+    }
+    val selectedEnvironment = environments.find { it.id == indexState.selectedEnvironmentId }
+        ?: environments.firstOrNull()
 
     Column(
         modifier = Modifier
@@ -110,17 +113,47 @@ fun NotesDestination(coreClient: GoatCoreClient) {
                         DomainButton(
                             label = entry.name,
                             tone = if (isSelected) DomainButtonTone.Primary else DomainButtonTone.Secondary,
-                            onClick = { selectedId = entry.id },
+                            onClick = {
+                                if (entry.id != selectedEnvironment?.id) {
+                                    indexState = NotesIndexSavedState(
+                                        selectedEnvironmentId = entry.id,
+                                        draftEnvironmentId = entry.id,
+                                        draftPath = "",
+                                        validationError = null,
+                                    )
+                                } else {
+                                    indexState = indexState.copy(selectedEnvironmentId = entry.id)
+                                }
+                            },
                         )
                     }
                 }
             }
             if (selectedEnvironment != null) {
-                key(selectedEnvironment.id) {
+                val activeEnvId = selectedEnvironment.id
+                val matchesDraftEnv = indexState.draftEnvironmentId == null ||
+                    indexState.draftEnvironmentId == activeEnvId
+                val activePath = if (matchesDraftEnv) indexState.draftPath else ""
+                val activeError = if (matchesDraftEnv) indexState.validationError else null
+                key(activeEnvId) {
                     EnvironmentNotesSection(
                         coreClient = coreClient,
-                        environmentId = selectedEnvironment.id,
+                        environmentId = activeEnvId,
                         hostOnline = selectedEnvironment.isOnline && !workspace.isOffline,
+                        path = activePath,
+                        onPathChange = { nextPath ->
+                            indexState = indexState.copy(
+                                draftEnvironmentId = activeEnvId,
+                                draftPath = nextPath,
+                            )
+                        },
+                        error = activeError,
+                        onErrorChange = { nextError ->
+                            indexState = indexState.copy(
+                                draftEnvironmentId = activeEnvId,
+                                validationError = nextError,
+                            )
+                        },
                     )
                 }
             } else {
@@ -139,14 +172,16 @@ private fun EnvironmentNotesSection(
     coreClient: GoatCoreClient,
     environmentId: String,
     hostOnline: Boolean,
+    path: String,
+    onPathChange: (String) -> Unit,
+    error: String?,
+    onErrorChange: (String?) -> Unit,
 ) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val outboxController = remember(coreClient) { NotesOutboxRegistry.controllerFor(coreClient) }
     val outbox by outboxController.rows.collectAsState()
 
-    var path by rememberSaveable(environmentId) { mutableStateOf("") }
-    var error by remember(environmentId) { mutableStateOf<String?>(null) }
     var feed by remember(environmentId) { mutableStateOf<NotesFeedSnapshot?>(null) }
     var feedError by remember(environmentId) { mutableStateOf<String?>(null) }
     var access by remember(environmentId) {
@@ -161,7 +196,7 @@ private fun EnvironmentNotesSection(
 
     LaunchedEffect(coreClient, environmentId, hostOnline) {
         runCatching { outboxController.restore() }
-            .onFailure { err -> error = notesErrorMessage(err) }
+            .onFailure { err -> onErrorChange(notesErrorMessage(err)) }
 
         when (val accessResult = coreClient.loadNotesEnvironmentAccess(environmentId)) {
             is CoreValueResult.Success -> access = accessResult.value.copy(
@@ -196,14 +231,14 @@ private fun EnvironmentNotesSection(
     fun createNote() {
         val canonical = validateNotePath(path)
         if (canonical == null) {
-            error = "Use note.md or folder/note.md without hidden or empty path segments."
+            onErrorChange("Use note.md or folder/note.md without hidden or empty path segments.")
             return
         }
         if (rows.any { it.path == canonical }) {
-            error = "A note with this path already exists. Open it from the list."
+            onErrorChange("A note with this path already exists. Open it from the list.")
             return
         }
-        error = null
+        onErrorChange(null)
         NotesCreateSession.markCreating(environmentId, canonical)
         navigator.navigate(GoatRoute.Note(environmentId = environmentId, path = canonical))
     }
@@ -220,7 +255,7 @@ private fun EnvironmentNotesSection(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DomainTextField(
                         value = path,
-                        onValueChange = { path = it },
+                        onValueChange = onPathChange,
                         placeholder = "folder/note.md",
                         accessibilityLabel = "New note path",
                         singleLine = true,
@@ -250,7 +285,7 @@ private fun EnvironmentNotesSection(
             GoatFeedbackBanner(
                 message = message,
                 isDanger = true,
-                onDismiss = { error = null },
+                onDismiss = { onErrorChange(null) },
             )
         }
         feedError?.let { message ->
