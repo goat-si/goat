@@ -1,0 +1,291 @@
+package si.goat.mobile.ui.features.threads
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Drafts
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import si.goat.mobile.ui.components.GoatDashedFooterButton
+import si.goat.mobile.ui.components.GoatListSectionHeader
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+
+private const val LAUNCH_GROUP_INDENT_DP = 16
+
+/**
+ * Priority section header with count and overflow menu (Mark all as read, Clear read threads)
+ * matching RN `ThreadListV2PriorityHeader`
+ * (`features/threads/thread-list-v2-priority-header.tsx:27-125`).
+ *
+ * When [entry.hasPrioritySeam] is false (unbound client), the menu button is hidden rather than
+ * showing controls whose actions cannot run.
+ */
+@Composable
+internal fun ThreadListV2PriorityHeader(
+    entry: ThreadListV2Entry.PriorityHeader,
+    onMarkAllRead: () -> Unit,
+    onClearRead: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    GoatListSectionHeader(
+        label = "Priority (${entry.count})",
+        modifier = modifier,
+        trailing = if (entry.hasPrioritySeam) {
+            {
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreHoriz,
+                            contentDescription = "Priority actions",
+                            tint = colors.foregroundMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = colors.card,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Mark all as read", color = colors.foreground) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Drafts,
+                                    contentDescription = null,
+                                    tint = colors.foregroundMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            enabled = entry.canMarkAllRead,
+                            onClick = {
+                                menuExpanded = false
+                                onMarkAllRead()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Clear read threads", color = colors.foreground) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = colors.foregroundMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            enabled = entry.canClearRead,
+                            onClick = {
+                                menuExpanded = false
+                                onClearRead()
+                            },
+                        )
+                    }
+                }
+            }
+        } else {
+            null
+        },
+    )
+}
+
+/**
+ * Collapsible shelf header (`Working`, `Snoozed`, `Settled`) matching RN `ThreadListV2ShelfHeader`
+ * (`features/threads/thread-list-v2-shelf-header.tsx:20-67`).
+ */
+@Composable
+internal fun ThreadListV2ShelfHeader(
+    entry: ThreadListV2Entry.ShelfHeader,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val kindName = entry.kind.label.lowercase()
+    val noun = if (entry.count == 1) "thread" else "threads"
+    GoatListSectionHeader(
+        label = if (entry.expanded) entry.kind.label else "${entry.kind.label} (${entry.count})",
+        modifier = modifier,
+        snoozedTone = entry.kind == ThreadListV2ShelfKind.SNOOZED,
+        expanded = entry.expanded,
+        disabled = entry.disabled,
+        accessibilityLabel = "${entry.count} $kindName $noun",
+        accessibilityHint = if (entry.expanded) {
+            "Collapses the $kindName threads."
+        } else {
+            "Expands the $kindName threads."
+        },
+        onToggle = onToggle,
+    )
+}
+
+/**
+ * Folded launched-threads summary row nested under its launcher row matching RN
+ * `ThreadListV2LaunchGroupRow` (`features/threads/thread-list-v2-group-rows.tsx:46-90`).
+ */
+@Composable
+internal fun ThreadListV2LaunchGroupRow(
+    entry: ThreadListV2Entry.LaunchGroupRow,
+    onToggle: (parentKey: String, expanded: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val startPad = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 4).dp
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 36.dp)
+            .alpha(if (entry.disabled) 0.5f else 1f)
+            .clickable(
+                enabled = !entry.disabled,
+                role = Role.Button,
+                onClickLabel = "${if (entry.expanded) "Collapses" else "Expands"} the threads this thread launched.",
+                onClick = { onToggle(entry.parentKey, entry.expanded) },
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Launched threads: ${entry.label}"
+                stateDescription = if (entry.expanded) "Expanded" else "Collapsed"
+            }
+            .padding(start = startPad, end = 20.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = if (entry.expanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.foregroundMuted,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = entry.label,
+            style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
+            color = colors.foregroundMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.weight(1f))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            entry.states.forEach { state ->
+                val dotColor = when (state) {
+                    ThreadListV2LaunchChildState.WORKING -> colors.foregroundMuted
+                    ThreadListV2LaunchChildState.ATTENTION -> colors.focus
+                    ThreadListV2LaunchChildState.FINISHED -> colors.foregroundTertiary
+                }
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Pagination row inside an expanded launch group matching RN `ThreadListV2LaunchMoreRow`
+ * (`features/threads/thread-list-v2-group-rows.tsx:92-115`).
+ */
+@Composable
+internal fun ThreadListV2LaunchMoreRow(
+    entry: ThreadListV2Entry.LaunchMoreRow,
+    onShowMore: (parentKey: String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val next = minOf(THREAD_LIST_V2_LAUNCH_PAGE, entry.hidden)
+    val startPad = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 18).dp
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 36.dp)
+            .clickable(role = Role.Button, onClick = { onShowMore(entry.parentKey) })
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Show $next more of ${entry.hidden} launched threads"
+            }
+            .padding(start = startPad, end = 20.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "+$next more",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.foregroundMuted,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * List paging footer matching RN `ThreadListV2ShowMoreRow`
+ * (`features/threads/thread-list-v2-group-rows.tsx:117-150`, `HomeScreen.tsx:1068-1072`).
+ */
+@Composable
+internal fun ThreadListV2ShowMoreFooter(
+    paging: ThreadListV2PagingState,
+    onLoadMore: () -> Unit,
+    onShowLess: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!paging.isVisible) return
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        paging.primaryLabel?.let { label ->
+            GoatDashedFooterButton(
+                label = label,
+                busy = paging.isLoading,
+                accessibilityHint = paging.primaryAccessibilityHint,
+                onClick = onLoadMore,
+            )
+        }
+        if (paging.canShowLess) {
+            GoatDashedFooterButton(
+                label = "Show less",
+                onClick = onShowLess,
+            )
+        }
+    }
+}

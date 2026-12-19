@@ -3,20 +3,14 @@ package si.goat.mobile.ui.features.threads
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.FleetMachine
 import si.goat.mobile.core.ThreadSummary
+import si.goat.mobile.core.ThreadsShellMachineCounts
 import si.goat.mobile.core.ThreadsTerminalSummary
-
-data class UndoArchiveState(
-    val threadId: String,
-    val title: String,
-    val wasArchived: Boolean,
-    val wasPinnedBeforeChange: Boolean = false,
-)
 
 /**
  * Threads tab presentation state matching RN `ThreadsTabHeader`, `ThreadListFilters`,
- * `ThreadsTerminalsView`, and `HomeScreen` empty/filtered states
- * (features/workspace/ThreadsTabHeader.tsx, features/home/ThreadListFilters.tsx,
- * features/workspace/ThreadsTerminalsView.tsx, features/home/home-empty-state.ts).
+ * `ThreadsTerminalsView`, `useThreadListV2`, `usePagedThreadList`, and `HomeScreen`
+ * (`features/workspace/ThreadsTabHeader.tsx`, `features/home/ThreadListFilters.tsx`,
+ * `features/threads/useThreadListV2.ts`, `usePagedThreadList.ts`, `features/home/HomeScreen.tsx`).
  */
 data class ThreadsUiState(
     val connectionState: CoreConnectionState = CoreConnectionState.Disconnected,
@@ -42,9 +36,17 @@ data class ThreadsUiState(
     val connectedTerminalMachines: List<FleetMachine> = emptyList(),
     val allThreads: List<ThreadSummary> = emptyList(),
     val flatThreads: List<ThreadSummary> = emptyList(),
+    val listItems: List<ThreadListV2Entry> = emptyList(),
+    val paging: ThreadListV2PagingState = ThreadListV2PagingState(),
     val hasMorePages: Boolean = false,
     val isLoadingMore: Boolean = false,
-    val undoArchive: UndoArchiveState? = null,
+    val isRefreshing: Boolean = false,
+    val shelfPreferencesLoaded: Boolean = true,
+    val workingShelfExpanded: Boolean = false,
+    val snoozedShelfExpanded: Boolean = false,
+    val settledShelfExpanded: Boolean = false,
+    val hasPrioritySeam: Boolean = false,
+    val shellSummaryCounts: Map<String, ThreadsShellMachineCounts> = emptyMap(),
     val feedbackMessage: String? = null,
     val hubFailoverActiveHubId: String? = null,
     val hubFailedOver: Boolean = false,
@@ -87,32 +89,4 @@ data class ThreadsUiState(
         isLoadingConnections = isLoadingConnections,
         isClientUnsupported = isClientUnsupported,
     )
-}
-
-internal fun projectThreads(
-    threads: List<ThreadSummary>,
-    query: String,
-    selectedMachineId: String?,
-    selectedProjectKey: String?,
-    hostLabelsById: Map<String, String> = emptyMap(),
-    messageMatchedThreadIds: Set<String>? = null,
-): List<ThreadSummary> {
-    val normalized = query.trim().lowercase()
-    return threads
-        .filter { thread ->
-            if (thread.isArchived) return@filter false
-            if (!threadMatchesMachine(thread, selectedMachineId, hostLabelsById)) return@filter false
-            if (!threadMatchesProject(thread, selectedProjectKey)) return@filter false
-            if (normalized.isEmpty()) return@filter true
-            val localMatch = thread.title.lowercase().contains(normalized) ||
-                thread.projectName.lowercase().contains(normalized) ||
-                thread.environmentName.lowercase().contains(normalized) ||
-                thread.lastMessagePreview.lowercase().contains(normalized)
-            localMatch || (messageMatchedThreadIds != null && thread.id in messageMatchedThreadIds)
-        }
-        .sortedWith(
-            compareByDescending<ThreadSummary> { it.isPinned }
-                .thenByDescending { it.updatedEpochMs }
-                .thenBy { it.title },
-        )
 }

@@ -1,0 +1,360 @@
+package si.goat.mobile.ui.features.threads
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
+import androidx.compose.material.icons.automirrored.outlined.MergeType
+import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GppMaybe
+import androidx.compose.material.icons.outlined.HourglassTop
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import si.goat.mobile.core.PullRequestBadgeState
+import si.goat.mobile.core.ThreadListStatus
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.ui.components.GoatListSectionHeader
+import si.goat.mobile.ui.components.GoatProviderGlyph
+import si.goat.mobile.ui.theme.GoatColorTokens
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+
+@Composable
+internal fun StatusWordBadge(
+    word: ThreadStatusWord,
+    durationLabel: String?,
+    colors: GoatColorTokens,
+) {
+    val tint = when (word.tone) {
+        ThreadStatusTone.WARNING -> colors.warning
+        ThreadStatusTone.FOCUS -> colors.focus
+        ThreadStatusTone.MUTED -> colors.foregroundMuted
+        ThreadStatusTone.DANGER -> colors.danger
+    }
+    val text = if (!durationLabel.isNullOrBlank()) "${word.label} $durationLabel" else word.label
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = text,
+            style = GoatTokens.TabularNumericStyle.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+            ),
+            color = tint,
+            maxLines = 1,
+        )
+        if (word.showsSpinner) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.5.dp,
+                color = tint,
+            )
+        } else {
+            val icon = when (word.status) {
+                ThreadListStatus.APPROVAL -> Icons.Outlined.GppMaybe
+                ThreadListStatus.INPUT -> Icons.Outlined.ChatBubbleOutline
+                ThreadListStatus.REQUEST -> Icons.Outlined.PersonOutline
+                ThreadListStatus.WAITING -> Icons.Outlined.HourglassTop
+                ThreadListStatus.FAILED, ThreadListStatus.LIMITED -> Icons.Outlined.ErrorOutline
+                else -> Icons.Outlined.HourglassTop
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CardMetadataLine(
+    entry: ThreadListV2Entry.ThreadRow,
+    prControl: ThreadListV2PrControl?,
+    colors: GoatColorTokens,
+    onOpenPullRequest: (GoatRoute) -> Unit,
+) {
+    val hasDetail = entry.lastError != null || entry.searchExcerpt != null
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (entry.hasProject) {
+                Icon(
+                    imageVector = Icons.Outlined.Folder,
+                    contentDescription = null,
+                    tint = colors.foregroundTertiary,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            if (entry.folderAndOriginLabel.isNotEmpty()) {
+                Text(
+                    text = entry.folderAndOriginLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (hasDetail) Modifier.widthIn(max = 112.dp) else Modifier.weight(1f, fill = false),
+                )
+            }
+            when {
+                entry.lastError != null -> Text(
+                    text = entry.lastError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (entry.status == ThreadListStatus.LIMITED) colors.warning else colors.danger,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                entry.searchExcerpt != null -> Text(
+                    text = entry.searchExcerpt,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (entry.showWorktreeGlyph) {
+                Icon(
+                    imageVector = Icons.Outlined.AccountTree,
+                    contentDescription = null,
+                    tint = colors.foregroundTertiary,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
+
+        if (prControl != null) {
+            ThreadPrControlButton(
+                pr = prControl,
+                colors = colors,
+                onClick = { onOpenPullRequest(prControl.route) },
+            )
+        }
+
+        if (entry.machineLabel != null) {
+            Row(
+                modifier = Modifier.widthIn(max = 120.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Computer,
+                    contentDescription = null,
+                    tint = colors.foregroundTertiary,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = entry.machineLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Interactive pull-request control matching RN `thread-list-v2-items.tsx:1199-1238` and
+ * `thread-pr-presentation.ts:37-137`. Only rendered when the navigator can open its destination.
+ */
+@Composable
+internal fun ThreadPrControlButton(
+    pr: ThreadListV2PrControl,
+    colors: GoatColorTokens,
+    onClick: () -> Unit,
+) {
+    val tint = when {
+        pr.state == null || pr.isDraft -> colors.foregroundMuted
+        pr.state == PullRequestBadgeState.OPEN -> colors.prOpen
+        pr.state == PullRequestBadgeState.CLOSED -> colors.prClosed
+        else -> colors.prMerged
+    }
+    val icon = when {
+        pr.isStack -> Icons.Outlined.Layers
+        pr.state == PullRequestBadgeState.MERGED -> Icons.AutoMirrored.Outlined.MergeType
+        else -> Icons.AutoMirrored.Outlined.CallSplit
+    }
+    Row(
+        modifier = Modifier
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = pr.actionAccessibilityLabel
+            }
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = pr.label,
+            style = GoatTokens.MonoStyle.copy(fontSize = 12.sp, lineHeight = 16.sp),
+            color = tint,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Pending draft / unsent row matching RN `ThreadListV2PendingRow`
+ * (`features/threads/thread-list-v2-items.tsx:128-356`).
+ */
+@Composable
+internal fun ThreadListV2PendingRow(
+    entry: ThreadListV2Entry.PendingRow,
+    onSelectDraft: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val draft = entry.draft
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.screen),
+    ) {
+        if (entry.showPendingDivider) {
+            GoatListSectionHeader(label = "Unsent")
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .clickable(role = Role.Button, onClick = onSelectDraft)
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (draft.isDraft) Icons.Outlined.EditNote else Icons.AutoMirrored.Outlined.ScheduleSend,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = draft.title,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (draft.isDraft) "Draft" else "Queued",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                )
+            }
+            val meta = listOfNotNull(
+                draft.projectName.takeIf { it.isNotBlank() },
+                draft.environmentLabel?.takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
+            if (meta.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = null,
+                        tint = colors.foregroundTertiary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (entry.showTrailingDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 20.dp),
+                thickness = GoatTokens.BorderWidth,
+                color = colors.divider,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ProviderMark(
+    providerId: String?,
+    providerHistory: List<String>,
+    tint: Color,
+) {
+    if (providerId.isNullOrBlank()) return
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        providerHistory.dropLast(1).forEach { driver ->
+            GoatProviderGlyph(
+                provider = driver,
+                size = 12.dp,
+                tint = tint,
+                modifier = Modifier.alpha(0.35f),
+            )
+        }
+        GoatProviderGlyph(
+            provider = providerId,
+            size = 14.dp,
+            tint = tint,
+        )
+    }
+}
