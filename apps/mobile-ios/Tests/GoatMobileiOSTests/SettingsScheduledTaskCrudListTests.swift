@@ -376,7 +376,7 @@ struct SettingsScheduledTaskCrudListTests {
             .appendingPathComponent("Sources/Features/SettingsSuite/ScheduledTasks/SettingsScheduledTasksPage.swift")
         let source = try String(contentsOf: pageURL, encoding: .utf8)
         let menuRange = try #require(source.range(of: "Menu {"))
-        let menuSnippet = String(source[menuRange.lowerBound...].prefix(1200))
+        let menuSnippet = String(source[menuRange.lowerBound...].prefix(1600))
         #expect(source.contains("struct SettingsScheduledTaskCrudRow"))
         #expect(menuSnippet.contains(".menuStyle(.button)"))
         #expect(menuSnippet.contains(".buttonStyle(.borderless)"))

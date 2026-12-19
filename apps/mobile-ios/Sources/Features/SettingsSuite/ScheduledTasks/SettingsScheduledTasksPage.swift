@@ -92,7 +92,15 @@ public struct SettingsScheduledTasksPage: View {
                     Text(target.projectIDs == nil ? "No scheduled tasks yet." : "No tasks in this project.")
                         .foregroundStyle(palette.foregroundMuted.color)
                 } else {
-                    ForEach(tasks) { task in crudRow(task, target: target, result: result) }
+                    ForEach(tasks) { task in
+                        SettingsScheduledTaskCrudRow(
+                            model: model,
+                            task: task,
+                            target: target,
+                            result: result,
+                            now: now
+                        )
+                    }
                 }
             } else {
                 if tasks.isEmpty {
@@ -103,74 +111,6 @@ public struct SettingsScheduledTasksPage: View {
                     ForEach(tasks) { task in operationalRow(task, target: target, result: result) }
                 }
             }
-        }
-    }
-
-    /// RN EnvironmentTasks row (SettingsScheduledTasksRouteScreen.tsx:1311-1401).
-    /// Uses `.settingsRowAction` so the row text button and overflow Menu keep independent 44 pt hit targets.
-    private func crudRow(
-        _ task: GoatScheduledTask,
-        target: SettingsScheduledTasksTarget,
-        result: GoatScheduledTasksResult
-    ) -> some View {
-        let canEdit = model.canEditRow(target)
-        let canDelete = model.canDeleteRow(target)
-        return HStack(alignment: .top, spacing: 8) {
-            Button {
-                model.startEditTask(target: target, task: task)
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(task.title)
-                        .font(.headline)
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
-                    Text(ScheduledTaskPresentation.crudSummary(task: task, timeZone: result.timeZone, now: now))
-                        .font(.subheadline)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(2)
-                    if let error = ScheduledTaskPresentation.run(task).error {
-                        Text("Run: \(error)")
-                            .font(.subheadline)
-                            .foregroundStyle(palette.danger.color)
-                            .lineLimit(2)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.settingsRowAction)
-            .disabled(!canEdit)
-            .accessibilityLabel("Edit \(task.title)")
-
-            Menu {
-                Button("Edit") {
-                    model.startEditTask(target: target, task: task)
-                }
-                .disabled(!canEdit)
-
-                Button(task.enabled ? "Pause" : "Resume") {
-                    Task { await model.setEnabled(!task.enabled, target: target, task: task) }
-                }
-                .disabled(!result.canToggle || model.isToggling(target, task))
-
-                if task.schedule != .webhook {
-                    Button("Run now") {
-                        Task { await model.runNow(target: target, task: task) }
-                    }
-                    .disabled(!result.canRunNow || model.isRunning(target, task))
-                }
-
-                Button("Delete", role: .destructive) {
-                    model.requestDelete(target: target, task: task)
-                }
-                .disabled(!canDelete || model.isDeleting(target, task))
-            } label: {
-                Image(systemName: "ellipsis")
-                    .foregroundStyle(palette.icon.color)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.settingsRowAction)
-            .accessibilityLabel("Actions for \(task.title)")
         }
     }
 
@@ -225,4 +165,80 @@ private struct PendingRun {
     var title: String { copy.title }
     var message: String { copy.message }
     var confirm: String { copy.confirm }
+}
+
+/// RN EnvironmentTasks row (`SettingsScheduledTasksRouteScreen.tsx:1311-1401`).
+/// The row-text Edit button uses `.buttonStyle(.settingsRowAction)` and the overflow Menu uses
+/// `.menuStyle(.button)` + `.buttonStyle(.borderless)` (as `ThreadListSectionViews.swift:85-86`), so
+/// SwiftUI `List` keeps their hit areas separate and a tap on row text opens Edit only.
+struct SettingsScheduledTaskCrudRow: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var model: SettingsScheduledTasksModel
+    let task: GoatScheduledTask
+    let target: SettingsScheduledTasksTarget
+    let result: GoatScheduledTasksResult
+    let now: Date
+
+    var body: some View {
+        let canEdit = model.canEditRow(target)
+        let canDelete = model.canDeleteRow(target)
+        HStack(alignment: .top, spacing: 8) {
+            Button {
+                model.startEditTask(target: target, task: task)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(task.title)
+                        .font(.headline)
+                        .foregroundStyle(palette.foreground.color)
+                        .lineLimit(1)
+                    Text(ScheduledTaskPresentation.crudSummary(task: task, timeZone: result.timeZone, now: now))
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(2)
+                    if let error = ScheduledTaskPresentation.run(task).error {
+                        Text("Run: \(error)")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.danger.color)
+                            .lineLimit(2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.settingsRowAction)
+            .disabled(!canEdit)
+            .accessibilityLabel("Edit \(task.title)")
+
+            Menu {
+                Button("Edit") {
+                    model.startEditTask(target: target, task: task)
+                }
+                .disabled(!canEdit)
+
+                Button(task.enabled ? "Pause" : "Resume") {
+                    Task { await model.setEnabled(!task.enabled, target: target, task: task) }
+                }
+                .disabled(!result.canToggle || model.isToggling(target, task))
+
+                if task.schedule != .webhook {
+                    Button("Run now") {
+                        Task { await model.runNow(target: target, task: task) }
+                    }
+                    .disabled(!result.canRunNow || model.isRunning(target, task))
+                }
+
+                Button("Delete", role: .destructive) {
+                    model.requestDelete(target: target, task: task)
+                }
+                .disabled(!canDelete || model.isDeleting(target, task))
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(palette.icon.color)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Actions for \(task.title)")
+        }
+    }
 }
