@@ -299,4 +299,19 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await ensureCutoverAllowed(operation: "reading host memory")
         return try await underlying.readHostMemoryFile(environmentID: environmentID, path: path)
     }
+
+    public func subscribeMemorySettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemorySettingsState, any Error> {
+        try await ensureCutoverAllowed(operation: "subscribing to memory settings")
+        return try await underlying.subscribeMemorySettings(environmentID: environmentID)
+    }
+
+    public func updateMemorySettings(environmentID: String, patch: GoatCoreMemorySettingsPatch) async throws {
+        try await ensureCutoverAllowed(operation: "updating memory settings")
+        try await underlying.updateMemorySettings(environmentID: environmentID, patch: patch)
+    }
+
+    public func loadMemoryDreamProviders(environmentID: String) async throws -> [GoatCoreMemoryDreamProvider] {
+        try await ensureCutoverAllowed(operation: "loading memory dream providers")
+        return try await underlying.loadMemoryDreamProviders(environmentID: environmentID)
+    }
 }
