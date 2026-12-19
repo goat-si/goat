@@ -97,6 +97,7 @@ final class GenUiFenceTests: XCTestCase {
         XCTAssertFalse(isCard("GENU\u{0130}"), "Turkish capital dotted I")
         XCTAssertFalse(isCard("genu\u{0131}"), "Turkish dotless i")
         XCTAssertFalse(isCard("\u{0130}nteractive-card"))
+        XCTAssertFalse(isCard("genui x\u{60}\u{301}"), "a backtick with a combining mark is still a backtick in the info string")
     }
 
 

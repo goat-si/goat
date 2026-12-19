@@ -141,6 +141,30 @@ final class GenUiValidatorTests: XCTestCase {
         }
     }
 
+    /// RN's boundary class `\s` (validate.ts:137) also matches Unicode spaces; the contract's boundary set is ASCII only
+    /// (validate.rs:86-89). Native refuses a host after either.
+    func testAHostAfterAnyJavaScriptWhitespaceIsRefused() {
+        for space in ["\u{0B}", "\u{0C}", "\u{A0}", "\u{1680}", "\u{2000}", "\u{200A}", "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}",
+                      "\u{3000}", "\u{FEFF}"] {
+            XCTAssertFalse(acceptsText("see\(space)//evil.example/p.png"), "U+\(String(space.unicodeScalars.first!.value, radix: 16))")
+        }
+        XCTAssertTrue(acceptsText("see\u{200B}//not.a.boundary"), "U+200B is not JavaScript whitespace")
+    }
+
+    /// RN compares UTF-16 code units and the contract compares bytes, so a combining mark after a marker, a slash or a dot
+    /// changes nothing for them. Swift's String `contains`, `hasPrefix` and `split` compare whole graphemes, where U+0301
+    /// joins the character before it; native checks bytes instead.
+    func testACombiningMarkCannotHideAMarkerOrAPathPart() {
+        for hidden in ["http://\u{301}evil", "<script\u{301}>", "data:\u{301}x", "url(\u{301}x)", "a\u{0}\u{301}"] {
+            XCTAssertFalse(acceptsText(hidden), hidden)
+        }
+        for path in ["/\u{301}etc/passwd", "a/../\u{301}b", "~\u{301}/x", "file:\u{301}x", "a/%2e\u{301}%2e/b", "C:\u{301}x",
+                     "mailto:\u{301}x", "a/.\u{301}/./b", "a//\u{301}b", "a\\..\\\u{301}b"] {
+            XCTAssertThrowsError(try GenUiValidator.relativePath(path), path)
+        }
+        XCTAssertEqual(try? GenUiValidator.relativePath("docs\\e\u{301}.md"), "docs/e\u{301}.md")
+    }
+
     /// The contract limits a path to 512 UTF-8 bytes (validate.rs:153); RN counts UTF-16 units. RN's refusal of any URI scheme
     /// stays (the contract refuses only file:), and case is folded for ASCII only.
     func testRelativePathTakesTheStricterLimits() {
