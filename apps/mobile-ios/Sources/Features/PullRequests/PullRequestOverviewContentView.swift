@@ -50,7 +50,7 @@ public struct PullRequestOverviewContentView: View {
                     Image(systemName: "square.stack.3d.up").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.icon.color).accessibilityHidden(true)
                     Text("Stack").font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
                     Spacer(minLength: 4)
-                    Text("\(pos) of \(total)").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
+                    Text(PullRequestNumberFormatting.stackPositionSummary(position: pos, total: total)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
                     Image(systemName: isStackExpanded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
                 }
                 .padding(GoatTokens.Layout.cardPadding).contentShape(Rectangle())

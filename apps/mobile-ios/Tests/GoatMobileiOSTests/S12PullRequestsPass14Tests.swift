@@ -117,9 +117,10 @@ final class S12PullRequestsPass14Tests: XCTestCase {
             contentsOf: root.appendingPathComponent("Features/PullRequests/PullRequestsSharedComponents.swift"),
             encoding: .utf8
         )
-        let glyphRange = try XCTUnwrap(shared.range(of: "public struct PullRequestStatusGlyphView"))
-        let glyphBody = String(shared[glyphRange.lowerBound...].prefix(1800))
-        XCTAssertGreaterThanOrEqual(glyphBody.components(separatedBy: ".accessibilityHidden(true)").count - 1, 3)
+        let glyphStart = try XCTUnwrap(shared.range(of: "public struct PullRequestStatusGlyphView"))
+        let glyphEnd = try XCTUnwrap(shared.range(of: "public struct PullRequestDiffStatsView", range: glyphStart.upperBound..<shared.endIndex))
+        let glyphBody = String(shared[glyphStart.lowerBound..<glyphEnd.lowerBound])
+        XCTAssertEqual(glyphBody.components(separatedBy: ".accessibilityHidden(true)").count - 1, 3)
     }
 
     /// P14C-07: Submit review sheet subtitle falls back to `#number · repository` when `headSHA` is missing (RN `PullRequestReviewSheet.tsx:148`).

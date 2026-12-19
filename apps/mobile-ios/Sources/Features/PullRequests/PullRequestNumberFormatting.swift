@@ -25,6 +25,10 @@ public enum PullRequestNumberFormatting {
         "#\(number) \u{00B7} \(position) of \(total)"
     }
 
+    public static func stackPositionSummary(position: Int, total: Int) -> String {
+        "\(position) of \(total)"
+    }
+
     public static func stackLayerStatusLabel(state: PrState, isDraft: Bool) -> String {
         switch state {
         case .merged: return "Merged"
