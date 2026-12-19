@@ -206,7 +206,7 @@ fun PullRequestDetailRouteScreen(
         onConfirmDialog = viewModel::confirmPendingAction,
         onDismissConfirmDialog = viewModel::dismissConfirmation,
         onDismissAlert = viewModel::dismissAlert,
-        activityTabContent = { detail, mod ->
+        activityTabContent = { detail, mod, header ->
             PullRequestActivityTab(
                 target = target,
                 detail = detail,
@@ -214,9 +214,10 @@ fun PullRequestDetailRouteScreen(
                 coreClient = coreClient,
                 refreshGeneration = state.refreshGeneration,
                 modifier = mod,
+                header = header,
             )
         },
-        guideTabContent = { detail, mod ->
+        guideTabContent = { detail, mod, header ->
             PullRequestGuideTab(
                 target = target,
                 detail = detail,
@@ -224,6 +225,7 @@ fun PullRequestDetailRouteScreen(
                 coreClient = coreClient,
                 refreshGeneration = state.refreshGeneration,
                 modifier = mod,
+                header = header,
             )
         },
     )
@@ -266,8 +268,8 @@ internal fun PullRequestDetailScreen(
     onConfirmDialog: () -> Unit,
     onDismissConfirmDialog: () -> Unit,
     onDismissAlert: () -> Unit,
-    activityTabContent: @Composable (PullRequestDetail, Modifier) -> Unit,
-    guideTabContent: @Composable (PullRequestDetail, Modifier) -> Unit,
+    activityTabContent: @Composable (PullRequestDetail, Modifier, @Composable () -> Unit) -> Unit,
+    guideTabContent: @Composable (PullRequestDetail, Modifier, @Composable () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     filesSection: PullRequestFilesStateHolder? = null,
 ) {
@@ -385,27 +387,24 @@ internal fun PullRequestDetailScreen(
                                         onOpenUrl = onOpenUrl,
                                     )
                                 }
-                                PullRequestDetailTab.GUIDE -> {
+                                // The header is each tab list's first row, so it scrolls away as on Overview (N7-304).
+                                PullRequestDetailTab.GUIDE -> guideTabContent(pr, Modifier.weight(1f).fillMaxWidth()) {
                                     DetailTabHeader(
                                         state = state,
                                         pr = pr,
                                         onSelectTab = onSelectTab,
                                         onSelectStatusAction = onSelectStatusAction,
                                         onCopyBranch = onCopyBranch,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                     )
-                                    guideTabContent(pr, Modifier.weight(1f).fillMaxWidth())
                                 }
-                                PullRequestDetailTab.ACTIVITY -> {
+                                PullRequestDetailTab.ACTIVITY -> activityTabContent(pr, Modifier.weight(1f).fillMaxWidth()) {
                                     DetailTabHeader(
                                         state = state,
                                         pr = pr,
                                         onSelectTab = onSelectTab,
                                         onSelectStatusAction = onSelectStatusAction,
                                         onCopyBranch = onCopyBranch,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                     )
-                                    activityTabContent(pr, Modifier.weight(1f).fillMaxWidth())
                                 }
                             }
                         }

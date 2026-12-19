@@ -130,8 +130,8 @@ class PullRequestDetailHeadlessRenderTest {
             onConfirmDialog = {},
             onDismissConfirmDialog = {},
             onDismissAlert = {},
-            activityTabContent = { _, _ -> },
-            guideTabContent = { _, _ -> },
+            activityTabContent = { _, _, _ -> },
+            guideTabContent = { _, _, _ -> },
         )
     }
 

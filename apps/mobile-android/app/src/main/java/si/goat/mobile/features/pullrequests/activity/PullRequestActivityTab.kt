@@ -64,6 +64,7 @@ fun PullRequestActivityTab(
     coreClient: GoatCoreClient,
     refreshGeneration: Int,
     modifier: Modifier = Modifier,
+    header: @Composable () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val holder = rememberRetained(retainedKey("PullRequestActivityStateHolder", coreClient, target)) { retainedScope ->
@@ -95,6 +96,7 @@ fun PullRequestActivityTab(
         onToggleReaction = holder::toggleReaction,
         onDismissReactionError = holder::dismissReactionError,
         modifier = modifier,
+        header = header,
     )
 }
 
@@ -109,6 +111,7 @@ internal fun PullRequestActivityTabContent(
     onToggleReaction: (String?, PullRequestReactionContent, Boolean) -> Unit,
     onDismissReactionError: () -> Unit,
     modifier: Modifier = Modifier,
+    header: @Composable () -> Unit = {},
 ) {
     PullRequestReactionErrorDialog(
         title = state.reactionErrorTitle,
@@ -120,6 +123,8 @@ internal fun PullRequestActivityTabContent(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
+        // Overview puts 20dp between its header and the first section; match it.
+        item(key = "tab-header") { Box(Modifier.padding(bottom = 20.dp)) { header() } }
         item(key = "activity:filters") {
             PullRequestActivityFiltersBar(
                 value = state.filter,

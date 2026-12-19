@@ -1,6 +1,7 @@
 package si.goat.mobile.features.pullrequests.activity
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import si.goat.mobile.features.pullrequests.ui.rememberRetained
 import si.goat.mobile.features.pullrequests.ui.retainedKey
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,6 +42,7 @@ fun PullRequestGuideTab(
     coreClient: GoatCoreClient,
     refreshGeneration: Int,
     modifier: Modifier = Modifier,
+    header: @Composable () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val holder = rememberRetained(retainedKey("PullRequestGuideStateHolder", coreClient, target)) { retainedScope ->
@@ -75,6 +77,7 @@ fun PullRequestGuideTab(
         onWrite = holder::write,
         onToggleWordWrap = GuideWordWrapPreference::toggle,
         modifier = modifier,
+        header = header,
     )
 }
 
@@ -87,6 +90,7 @@ internal fun PullRequestGuideTabContent(
     onWrite: () -> Unit,
     onToggleWordWrap: () -> Unit,
     modifier: Modifier = Modifier,
+    header: @Composable () -> Unit = {},
 ) {
     val navigator = LocalGoatNavigator.current
     val derived = state.derived
@@ -102,6 +106,8 @@ internal fun PullRequestGuideTabContent(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // Overview puts 20dp between its header and the first section; match it.
+        item(key = "tab-header") { Box(Modifier.padding(bottom = 4.dp)) { header() } }
         if (!state.enabled) {
             item(key = "guide:disabled") {
                 Text(
