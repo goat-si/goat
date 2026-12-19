@@ -326,7 +326,11 @@ class M3IntAndroidRealHubTest {
             cutoverState = cutoverFlow,
             underlyingProvider = {
                 providerInvocations += 1
-                LiveGoatCoreClient(PenChannel.RELEASE, FakeNativeClientBridge(), ioDispatcher = dispatcher)
+                LiveGoatCoreClient(
+                    penChannel = PenChannel.RELEASE,
+                    bridge = FakeNativeClientBridge(),
+                    ioDispatcher = dispatcher,
+                )
             },
             scope = backgroundScope,
             ioDispatcher = dispatcher,

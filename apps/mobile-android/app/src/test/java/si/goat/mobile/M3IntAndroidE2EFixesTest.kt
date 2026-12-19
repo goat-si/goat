@@ -89,7 +89,11 @@ class M3IntAndroidE2EFixesTest {
                 cutoverState = cutoverFlow,
                 underlyingProvider = {
                     invocations.incrementAndGet()
-                    LiveGoatCoreClient(PenChannel.DEV, FakeNativeClientBridge(), ioDispatcher = dispatcher)
+                    LiveGoatCoreClient(
+                        penChannel = PenChannel.DEV,
+                        bridge = FakeNativeClientBridge(),
+                        ioDispatcher = dispatcher,
+                    )
                 },
                 scope = backgroundScope,
                 ioDispatcher = dispatcher,

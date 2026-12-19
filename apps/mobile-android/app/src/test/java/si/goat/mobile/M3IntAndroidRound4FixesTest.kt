@@ -232,7 +232,13 @@ class M3IntAndroidRound4FixesTest {
             cutoverState = cutoverFlow,
             underlyingProvider = {
                 underlyingCreated += 1
-                LiveGoatCoreClient(PenChannel.DEV, bridge, null, dispatcher) { 1_766_112_510_000L }
+                LiveGoatCoreClient(
+                    penChannel = PenChannel.DEV,
+                    bridge = bridge,
+                    secretStore = null,
+                    ioDispatcher = dispatcher,
+                    clockMs = { 1_766_112_510_000L },
+                )
             },
             scope = backgroundScope,
             ioDispatcher = dispatcher,

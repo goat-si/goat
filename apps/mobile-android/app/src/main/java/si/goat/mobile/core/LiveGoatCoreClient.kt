@@ -32,8 +32,8 @@ class LiveGoatCoreClient(
     private val bridge: NativeClientBridge,
     secretStore: SecureSecretStore? = null,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val preferencesStore: AppPreferencesStore? = null,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : GoatCoreClient, GoatLifecycleParticipant, GoatMemoryTrimParticipant {
 
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
