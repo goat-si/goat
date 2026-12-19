@@ -19,7 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -65,15 +67,21 @@ fun HighlightedCodeBlock(
         actions = {
             CodeBlockHeaderActionButton(
                 icon = Icons.AutoMirrored.Outlined.WrapText,
-                label = if (wrapped) "Disable line wrap" else "Wrap lines",
+                label = stringResource(
+                    if (wrapped) R.string.rich_code_disable_line_wrap else R.string.rich_code_wrap_lines,
+                ),
                 active = wrapped,
                 onClick = { wrapped = !wrapped },
             )
             CodeBlockHeaderButton(
                 icon = Icons.Outlined.ContentCopy,
-                label = "Copy code",
+                label = stringResource(R.string.rich_code_copy),
                 onClick = {
-                    RichContentSharing.copyText(context, code, label = "Code")
+                    RichContentSharing.copyText(
+                        context,
+                        code,
+                        label = context.getString(R.string.artifacts_kind_code),
+                    )
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 },
             )

@@ -1,14 +1,21 @@
 package si.goat.mobile.features.richcontent.media
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class ZipArchiveReaderTest {
 
     @Test
@@ -68,10 +75,11 @@ class ZipArchiveReaderTest {
         val zipBytes = buildZip("zeros.txt" to bombPayload, compressionLevel = Deflater.BEST_COMPRESSION)
         assertTrue("Compressed payload should be tiny", zipBytes.size < 2048)
 
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
         val result = readBoundedZipArchive(zipBytes)
         assertTrue("Zip ratio bomb must be rejected as Corrupt, got $result", result is ZipReadResult.Corrupt)
         assertTrue(
-            (result as ZipReadResult.Corrupt).reason.contains("compression ratio", ignoreCase = true),
+            (result as ZipReadResult.Corrupt).resolveReason(resources).contains("compression ratio", ignoreCase = true),
         )
     }
 
@@ -95,9 +103,10 @@ class ZipArchiveReaderTest {
         val entries = (1..12).map { i -> "f$i.txt" to "x".toByteArray() }.toTypedArray()
         val zipBytes = buildZip(*entries)
 
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
         val rejected = readBoundedZipArchive(zipBytes, maxEntries = 10)
         assertTrue(rejected is ZipReadResult.Corrupt)
-        assertTrue((rejected as ZipReadResult.Corrupt).reason.contains("2,048"))
+        assertTrue((rejected as ZipReadResult.Corrupt).resolveReason(resources).contains("2,048"))
 
         val allowed = readBoundedZipArchive(zipBytes, maxEntries = 12)
         assertTrue(allowed is ZipReadResult.Ready)
@@ -130,10 +139,11 @@ class ZipArchiveReaderTest {
         }
 
         // End-to-end ZipInputStream rejection of a zip-slip archive.
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
         val zipSlipBytes = buildZip("../evil.txt" to "pwn".toByteArray())
         val slipResult = readBoundedZipArchive(zipSlipBytes)
         assertTrue("Zip-slip entry must be rejected", slipResult is ZipReadResult.Corrupt)
-        assertTrue((slipResult as ZipReadResult.Corrupt).reason.contains("zip-slip", ignoreCase = true))
+        assertTrue((slipResult as ZipReadResult.Corrupt).resolveReason(resources).contains("zip-slip", ignoreCase = true))
     }
 
     @Test

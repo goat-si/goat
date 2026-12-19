@@ -25,10 +25,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -56,7 +58,7 @@ internal fun AttachmentScreenTopBar(
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Navigate up",
+                contentDescription = stringResource(R.string.action_navigate_up),
                 tint = colors.foreground,
                 modifier = Modifier.size(22.dp),
             )
@@ -117,7 +119,7 @@ internal fun AttachmentOverflowMenu(
         ) {
             Icon(
                 imageVector = Icons.Rounded.MoreVert,
-                contentDescription = "File actions",
+                contentDescription = stringResource(R.string.files_actions_a11y),
                 tint = colors.foreground,
                 modifier = Modifier.size(22.dp),
             )
@@ -131,7 +133,7 @@ internal fun AttachmentOverflowMenu(
             actions.forEach { action ->
                 when (action) {
                     AttachmentMenuActionId.PASTE_INLINE -> DropdownMenuItem(
-                        text = { Text("Paste inline", color = colors.foreground) },
+                        text = { Text(stringResource(R.string.files_paste_inline), color = colors.foreground) },
                         onClick = {
                             onExpandedChange(false)
                             onPasteInline()
@@ -140,7 +142,13 @@ internal fun AttachmentOverflowMenu(
                     AttachmentMenuActionId.PREVIEW -> DropdownMenuItem(
                         text = {
                             Text(
-                                text = if (renderedMode == AttachmentRenderedMode.TABLE) "Table" else "Preview",
+                                text = stringResource(
+                                    if (renderedMode == AttachmentRenderedMode.TABLE) {
+                                        R.string.files_mode_table
+                                    } else {
+                                        R.string.notes_preview
+                                    },
+                                ),
                                 color = colors.foreground,
                             )
                         },
@@ -163,7 +171,7 @@ internal fun AttachmentOverflowMenu(
                     )
                     AttachmentMenuActionId.SOURCE -> {
                         DropdownMenuItem(
-                            text = { Text("Source", color = colors.foreground) },
+                            text = { Text(stringResource(R.string.files_mode_source), color = colors.foreground) },
                             trailingIcon = if (!previewSelected) {
                                 {
                                     Icon(
@@ -186,7 +194,9 @@ internal fun AttachmentOverflowMenu(
                     AttachmentMenuActionId.WORD_WRAP -> DropdownMenuItem(
                         text = {
                             Text(
-                                text = if (wordWrap) "Disable word wrap" else "Enable word wrap",
+                                text = stringResource(
+                                    if (wordWrap) R.string.files_disable_word_wrap else R.string.files_enable_word_wrap,
+                                ),
                                 color = colors.foreground,
                             )
                         },
@@ -198,7 +208,9 @@ internal fun AttachmentOverflowMenu(
                     AttachmentMenuActionId.COPY -> DropdownMenuItem(
                         text = {
                             Text(
-                                text = if (textTruncated) "Copy preview" else "Copy contents",
+                                text = stringResource(
+                                    if (textTruncated) R.string.files_copy_preview else R.string.files_copy_contents,
+                                ),
                                 color = colors.foreground,
                             )
                         },
@@ -210,7 +222,9 @@ internal fun AttachmentOverflowMenu(
                     AttachmentMenuActionId.SHARE -> DropdownMenuItem(
                         text = {
                             Text(
-                                text = if (sharing) "Opening share sheet\u2026" else "Save or share",
+                                text = stringResource(
+                                    if (sharing) R.string.files_opening_share_sheet else R.string.files_save_or_share,
+                                ),
                                 color = colors.foreground,
                             )
                         },
@@ -221,7 +235,7 @@ internal fun AttachmentOverflowMenu(
                         },
                     )
                     AttachmentMenuActionId.OPEN_IN_VIEWER -> DropdownMenuItem(
-                        text = { Text("Open in file viewer", color = colors.foreground) },
+                        text = { Text(stringResource(R.string.files_open_in_viewer), color = colors.foreground) },
                         enabled = !openingViewer,
                         onClick = {
                             onExpandedChange(false)
@@ -229,7 +243,7 @@ internal fun AttachmentOverflowMenu(
                         },
                     )
                     AttachmentMenuActionId.REMOVE_FROM_DRAFT -> DropdownMenuItem(
-                        text = { Text("Remove from draft", color = colors.danger) },
+                        text = { Text(stringResource(R.string.files_remove_from_draft), color = colors.danger) },
                         onClick = {
                             onExpandedChange(false)
                             onRemoveFromDraft()

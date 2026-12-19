@@ -1,5 +1,6 @@
 package si.goat.mobile.features.artifacts
 
+import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.BarChart
@@ -11,6 +12,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import si.goat.mobile.R
 import si.goat.mobile.core.ArtifactDetail
 import si.goat.mobile.core.ArtifactRecord
 import si.goat.mobile.core.ArtifactVersionRecord
@@ -27,15 +29,15 @@ const val ARTIFACT_LIST_MAX_PAGES: Int = 20
 /** Max Unicode code points allowed for an artifact title (ArtifactsBrowser.tsx:412). */
 const val ARTIFACT_TITLE_MAX_CODE_POINTS: Int = 200
 
-/** Kind filter chips in RN order (ArtifactsBrowser.tsx:764-767). */
-val ARTIFACT_KIND_FILTERS: List<Pair<String, String>> = listOf(
-    "all" to "All",
-    "html" to "HTML",
-    "markdown" to "Markdown",
-    "svg" to "SVG",
-    "mermaid" to "Mermaid",
-    "chart_json" to "Chart",
-    "code" to "Code",
+/** Kind filter chips in RN order (ArtifactsBrowser.tsx:764-767), pairing wire kind with its string resource. */
+val ARTIFACT_KIND_FILTERS: List<Pair<String, Int>> = listOf(
+    "all" to R.string.common_all,
+    "html" to R.string.artifacts_kind_html,
+    "markdown" to R.string.artifacts_kind_markdown,
+    "svg" to R.string.artifacts_kind_svg,
+    "mermaid" to R.string.artifacts_kind_mermaid,
+    "chart_json" to R.string.artifacts_kind_chart,
+    "code" to R.string.artifacts_kind_code,
 )
 
 /** Save-file extension map by artifact kind (ArtifactsBrowser.tsx:112). */
@@ -177,14 +179,25 @@ fun artifactLineNumbers(text: String): String {
 }
 
 /** RN `kindLabel` (ArtifactsBrowser.tsx:140-150). */
-fun kindLabel(kind: String): String = when (kind) {
-    "html" -> "HTML"
-    "markdown" -> "Markdown"
-    "svg" -> "SVG"
-    "mermaid" -> "Mermaid"
-    "chart_json" -> "Chart"
-    "code" -> "Code"
+fun kindLabel(kind: String, strings: ArtifactStrings): String = when (kind) {
+    "html" -> strings.kindHtml()
+    "markdown" -> strings.kindMarkdown()
+    "svg" -> strings.kindSvg()
+    "mermaid" -> strings.kindMermaid()
+    "chart_json" -> strings.kindChart()
+    "code" -> strings.kindCode()
     else -> kind
+}
+
+@StringRes
+internal fun kindLabelResOrNull(kind: String): Int? = when (kind) {
+    "html" -> R.string.artifacts_kind_html
+    "markdown" -> R.string.artifacts_kind_markdown
+    "svg" -> R.string.artifacts_kind_svg
+    "mermaid" -> R.string.artifacts_kind_mermaid
+    "chart_json" -> R.string.artifacts_kind_chart
+    "code" -> R.string.artifacts_kind_code
+    else -> null
 }
 
 enum class PinAction {
@@ -271,25 +284,26 @@ fun formatArtifactTimestamp(epochMs: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(epochMs))
 
 /** Short source label used in list rows (ArtifactsBrowser.tsx:184). */
-fun artifactSourceShortLabel(source: ArtifactSource): String = when (source) {
-    ArtifactSource.Live -> "Live"
-    is ArtifactSource.Cached -> "Cached copy"
-    ArtifactSource.Unavailable -> "Not available offline"
+fun artifactSourceShortLabel(source: ArtifactSource, strings: ArtifactStrings): String = when (source) {
+    ArtifactSource.Live -> strings.sourceLive()
+    is ArtifactSource.Cached -> strings.sourceCached()
+    ArtifactSource.Unavailable -> strings.sourceUnavailable()
 }
 
 /** Full source badge label (ArtifactsBrowser.tsx:120-125). */
 fun artifactSourceBadgeLabel(
     source: ArtifactSource,
+    strings: ArtifactStrings,
     formatTime: (Long) -> String = ::formatArtifactTimestamp,
 ): String = when (source) {
-    ArtifactSource.Live -> "Live"
-    is ArtifactSource.Cached -> "Cached copy · ${formatTime(source.savedAtMs)}"
-    ArtifactSource.Unavailable -> "Not available offline"
+    ArtifactSource.Live -> strings.sourceLive()
+    is ArtifactSource.Cached -> strings.sourceCachedAt(formatTime(source.savedAtMs))
+    ArtifactSource.Unavailable -> strings.sourceUnavailable()
 }
 
 /** Row subtitle matching RN `ArtifactRow` (ArtifactsBrowser.tsx:181-185). */
-fun artifactRowSubtitle(record: ArtifactRecord, source: ArtifactSource): String =
-    "v${record.latestVersion} · ${kindLabel(record.kind)} · ${artifactSourceShortLabel(source)}"
+fun artifactRowSubtitle(record: ArtifactRecord, source: ArtifactSource, strings: ArtifactStrings): String =
+    strings.rowSubtitle(record.latestVersion, kindLabel(record.kind, strings), artifactSourceShortLabel(source, strings))
 
 /** Viewer metadata version line matching RN `ScopedArtifacts` (ArtifactsBrowser.tsx:582). */
 fun artifactVersionSummaryLine(
@@ -297,29 +311,35 @@ fun artifactVersionSummaryLine(
     versionCount: Int,
     latestVersion: Int,
     machineLabel: String,
+    strings: ArtifactStrings,
 ): String {
-    val latestSuffix = if (version == latestVersion) " · Latest" else ""
-    return "v$version of $versionCount$latestSuffix · $machineLabel"
+    val versionOf = strings.versionOf(version, versionCount)
+    return if (version == latestVersion) {
+        strings.versionSummaryLatest(versionOf, strings.latest(), machineLabel)
+    } else {
+        strings.versionSummary(versionOf, machineLabel)
+    }
 }
 
 /** Current version detail line matching RN `ScopedArtifacts` (ArtifactsBrowser.tsx:621-625). */
 fun artifactVersionDetailLine(
     version: ArtifactVersionRecord,
+    strings: ArtifactStrings,
     formattedDate: String = formatArtifactTimestamp(version.createdAtMs),
-): String = "Version ${version.version} · ${version.change} · $formattedDate"
+): String = strings.versionDetail(version.version, version.change, formattedDate)
 
 /** RN delete confirmation prompt (ArtifactsBrowser.tsx:706). */
-fun artifactDeleteConfirmMessage(title: String, versionCount: Int): String =
-    "Delete $title and its $versionCount versions?"
+fun artifactDeleteConfirmMessage(title: String, versionCount: Int, strings: ArtifactStrings): String =
+    strings.deleteConfirm(title, versionCount)
 
 /** RN pin limit error after host refusal (ArtifactsBrowser.tsx:471). */
-fun artifactPinLimitErrorMessage(): String =
-    "This artifact already has $ARTIFACT_MAX_PINNED_VERSIONS pinned versions. Unpin one first."
+fun artifactPinLimitErrorMessage(strings: ArtifactStrings): String =
+    strings.pinLimitError(ARTIFACT_MAX_PINNED_VERSIONS)
 
 /** RN pin limit helper note (ArtifactsBrowser.tsx:644-646). */
-fun artifactPinLimitNoteMessage(): String =
-    "$ARTIFACT_MAX_PINNED_VERSIONS versions are pinned, the most an artifact keeps. Unpin one to pin this one."
+fun artifactPinLimitNoteMessage(strings: ArtifactStrings): String =
+    strings.pinLimitNote(ARTIFACT_MAX_PINNED_VERSIONS)
 
 /** RN pin offline helper note (ArtifactsBrowser.tsx:647). */
-fun artifactPinOfflineNoteMessage(machineLabel: String): String =
-    "Connect to $machineLabel to change pins."
+fun artifactPinOfflineNoteMessage(machineLabel: String, strings: ArtifactStrings): String =
+    strings.pinOfflineNote(machineLabel)

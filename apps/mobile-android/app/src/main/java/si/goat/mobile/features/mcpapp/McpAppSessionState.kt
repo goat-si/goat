@@ -19,19 +19,22 @@ sealed interface McpAppBodyPhase {
         val loaded: Boolean,
     ) : McpAppBodyPhase
 
-    data class NavigatedAway(val server: String) : McpAppBodyPhase
-    data class Closed(val server: String) : McpAppBodyPhase
-    data class Failed(val server: String) : McpAppBodyPhase
+    data class NavigatedAway(val server: String?) : McpAppBodyPhase
+    data class Closed(val server: String?) : McpAppBodyPhase
+    data class Failed(val server: String?) : McpAppBodyPhase
 }
 
 /** Pure state transitions for the MCP app document lifecycle, crash restart once, and restore. */
 object McpAppStateMachine {
-    fun serverLabel(server: String?): String =
-        server?.trim()?.takeIf { it.isNotEmpty() } ?: MCP_APP_DEFAULT_TITLE
+    private fun normalizedServer(server: String?): String? =
+        server?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun serverLabel(server: String?, defaultTitle: String): String =
+        normalizedServer(server) ?: defaultTitle
 
     fun onResolved(document: McpAppDocument, documentKey: Int = 0): McpAppBodyPhase {
         if (!isAllowedMcpAppExternalUrl(document.frameUrl)) {
-            return McpAppBodyPhase.Failed(serverLabel(document.server))
+            return McpAppBodyPhase.Failed(normalizedServer(document.server))
         }
         return McpAppBodyPhase.Active(
             document = document,
@@ -43,8 +46,8 @@ object McpAppStateMachine {
 
     fun onResolveFailed(): McpAppBodyPhase = McpAppBodyPhase.Unavailable
 
-    fun onSessionFailed(server: String): McpAppBodyPhase =
-        McpAppBodyPhase.Failed(serverLabel(server))
+    fun onSessionFailed(server: String?): McpAppBodyPhase =
+        McpAppBodyPhase.Failed(normalizedServer(server))
 
     fun onPageLoaded(phase: McpAppBodyPhase): McpAppBodyPhase =
         if (phase is McpAppBodyPhase.Active) phase.copy(loaded = true) else phase
@@ -58,27 +61,27 @@ object McpAppStateMachine {
         return if (phase.generation == 0) {
             phase.copy(generation = 1, loaded = false)
         } else {
-            McpAppBodyPhase.Failed(serverLabel(phase.document.server))
+            McpAppBodyPhase.Failed(normalizedServer(phase.document.server))
         }
     }
 
     fun onLoadError(phase: McpAppBodyPhase): McpAppBodyPhase =
         if (phase is McpAppBodyPhase.Active) {
-            McpAppBodyPhase.Failed(serverLabel(phase.document.server))
+            McpAppBodyPhase.Failed(normalizedServer(phase.document.server))
         } else {
             phase
         }
 
     fun onNavigatedAway(phase: McpAppBodyPhase): McpAppBodyPhase =
         if (phase is McpAppBodyPhase.Active) {
-            McpAppBodyPhase.NavigatedAway(serverLabel(phase.document.server))
+            McpAppBodyPhase.NavigatedAway(normalizedServer(phase.document.server))
         } else {
             phase
         }
 
     fun onClosed(phase: McpAppBodyPhase): McpAppBodyPhase =
         if (phase is McpAppBodyPhase.Active) {
-            McpAppBodyPhase.Closed(serverLabel(phase.document.server))
+            McpAppBodyPhase.Closed(normalizedServer(phase.document.server))
         } else {
             phase
         }
@@ -97,7 +100,9 @@ object McpAppStateMachine {
  * Mirrors Android's alert replacement behavior: a newer confirm request immediately declines any
  * earlier pending request with `false`, and [dismissAll] declines on teardown or screen exit.
  */
-class McpAppConfirmController {
+class McpAppConfirmController(
+    private val cancelLabel: String,
+) {
     private data class PendingEntry(
         val id: Long,
         val prompt: McpAppConfirmPrompt,
@@ -117,7 +122,7 @@ class McpAppConfirmController {
                 title = title,
                 message = message,
                 action = action,
-                cancelLabel = MCP_APP_CANCEL_LABEL,
+                cancelLabel = cancelLabel,
             )
             val entryId: Long
             val replaced: PendingEntry?

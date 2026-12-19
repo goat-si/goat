@@ -1,5 +1,7 @@
 package si.goat.mobile.features.richcontent.mermaid
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -9,8 +11,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.R
 import kotlin.coroutines.CoroutineContext
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class MermaidRobustnessTest {
     @Test
     fun exceedsEdgeBudget_preventsOverflowAndEnforcesExactBoundary() {
@@ -42,10 +50,11 @@ class MermaidRobustnessTest {
             source.length < MAX_MERMAID_SOURCE_CHARACTERS,
         )
 
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
         val counters = MermaidParseCounters()
         val result = MermaidParser.parse(source, counters)
         assertTrue("Expected Error for 4,000,000-edge Cartesian product, got $result", result is MermaidParseResult.Error)
-        val message = (result as MermaidParseResult.Error).message
+        val message = (result as MermaidParseResult.Error).formatMessage(resources)
         assertTrue("Expected limit error message, got '$message'", message.contains("limit", ignoreCase = true))
         assertEquals("Parser must reject before allocating any product edges", 0, counters.edgesAllocated)
         assertEquals("Parser must reject before registering product nodes", 0, counters.nodesRegistered)
@@ -99,10 +108,11 @@ class MermaidRobustnessTest {
 
         val overCap = "flowchart TD\n" + (0..MAX_MERMAID_NODES + 500).joinToString(";") { "n$it" }
         assertTrue(overCap.length < MAX_MERMAID_SOURCE_CHARACTERS)
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
         val counters = MermaidParseCounters()
         val overCapResult = MermaidParser.parse(overCap, counters)
         assertTrue("Expected Error above node cap, got $overCapResult", overCapResult is MermaidParseResult.Error)
-        assertTrue((overCapResult as MermaidParseResult.Error).message.contains("limit", ignoreCase = true))
+        assertTrue((overCapResult as MermaidParseResult.Error).formatMessage(resources).contains("limit", ignoreCase = true))
         assertEquals(MAX_MERMAID_NODES, counters.nodesRegistered)
     }
 
@@ -210,11 +220,12 @@ class MermaidRobustnessTest {
         assertTrue("Expected Ready, got $ready", ready is MermaidRenderState.Ready)
         assertTrue("Expected parse/layout to dispatch onto worker dispatcher", dispatchedBlocks > 0)
 
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
         val hostileLeft = (0 until 2_000).joinToString(" & ") { "x$it" }
         val hostileRight = (0 until 2_000).joinToString(" & ") { "y$it" }
         val error = computeMermaidRenderState("flowchart TD\n$hostileLeft --> $hostileRight", trackingDispatcher)
         assertTrue("Expected Error, got $error", error is MermaidRenderState.Error)
-        assertTrue((error as MermaidRenderState.Error).message.contains("limit", ignoreCase = true))
+        assertTrue((error as MermaidRenderState.Error).error.formatMessage(resources).contains("limit", ignoreCase = true))
     }
 
     @Test
@@ -224,11 +235,19 @@ class MermaidRobustnessTest {
         assertNull("Loading state must not be cached", MermaidRenderCache.get("loading-key"))
 
         for (i in 0 until MAX_MERMAID_RENDER_CACHE_ENTRIES + 5) {
-            MermaidRenderCache.put("code-$i", MermaidRenderState.Error("err-$i"))
+            MermaidRenderCache.put(
+                "code-$i",
+                MermaidRenderState.Error(MermaidParseResult.Error(R.string.mermaid_error_unsupported_type, listOf("err-$i"))),
+            )
         }
         assertNull("Oldest entry should have been evicted", MermaidRenderCache.get("code-0"))
         assertEquals(
-            MermaidRenderState.Error("err-${MAX_MERMAID_RENDER_CACHE_ENTRIES + 4}"),
+            MermaidRenderState.Error(
+                MermaidParseResult.Error(
+                    R.string.mermaid_error_unsupported_type,
+                    listOf("err-${MAX_MERMAID_RENDER_CACHE_ENTRIES + 4}"),
+                ),
+            ),
             MermaidRenderCache.get("code-${MAX_MERMAID_RENDER_CACHE_ENTRIES + 4}"),
         )
         MermaidRenderCache.clear()

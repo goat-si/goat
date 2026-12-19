@@ -26,23 +26,20 @@ const val MCP_APP_MAX_HEIGHT_DP = 2000
 const val MCP_APP_INLINE_MAX_HEIGHT_DP = 420
 const val MCP_APP_INLINE_BOTTOM_MARGIN_DP = 8
 
-/** RN copy (`McpAppFullscreenScreen.tsx:82,83,96,166,179` and `McpAppWebView.tsx:179,690,697`). */
-const val MCP_APP_DEFAULT_TITLE = "App"
-const val MCP_APP_UNAVAILABLE_TEXT = "This app cannot be shown."
-const val MCP_APP_EXIT_FULLSCREEN_LABEL = "Exit full screen"
-const val MCP_APP_SHOW_APP_LABEL = "Show app"
-const val MCP_APP_CANCEL_LABEL = "Cancel"
+fun mcpAppUnableToLoadText(server: String, strings: McpAppStrings): String =
+    strings.unableToLoad(server)
 
-fun mcpAppUnableToLoadText(server: String): String = "Unable to load the $server app"
+fun mcpAppClosedText(server: String, strings: McpAppStrings): String =
+    strings.closed(server)
 
-fun mcpAppClosedText(server: String): String = "The $server app was closed"
+fun mcpAppOpenFullscreenText(server: String, strings: McpAppStrings): String =
+    strings.openFullscreen(server)
 
-fun mcpAppOpenFullscreenText(server: String): String = "The $server app is open full screen"
+fun mcpAppNavigatedAwayText(server: String, strings: McpAppStrings): String =
+    strings.navigatedAway(server)
 
-fun mcpAppNavigatedAwayText(server: String): String =
-    "The $server app left its page and was stopped"
-
-fun mcpAppWebViewLabel(server: String): String = "$server app"
+fun mcpAppWebViewLabel(server: String, strings: McpAppStrings): String =
+    strings.webViewLabel(server)
 
 /** RN `clampMcpAppHeight` (`packages/goat2-client/src/shared/mcpApp.ts:179-182`). */
 fun clampMcpAppHeight(height: Double): Int {
@@ -64,27 +61,30 @@ data class McpAppConfirmPrompt(
     val title: String,
     val message: String,
     val action: String,
-    val cancelLabel: String = MCP_APP_CANCEL_LABEL,
+    val cancelLabel: String,
 )
 
 /** Exact RN confirmation dialog copy (`McpAppWebView.tsx:494-498,523,534,606`). */
 object McpAppConfirmCopy {
-    fun openLink(server: String, url: String): McpAppConfirmPrompt = McpAppConfirmPrompt(
-        title = "Open a link from $server?",
+    fun openLink(server: String, url: String, strings: McpAppStrings): McpAppConfirmPrompt = McpAppConfirmPrompt(
+        title = strings.confirmOpenLinkTitle(server),
         message = url,
-        action = "Open",
+        action = strings.open(),
+        cancelLabel = strings.cancel(),
     )
 
-    fun sendMessage(server: String, text: String): McpAppConfirmPrompt = McpAppConfirmPrompt(
-        title = "Send this message from $server?",
+    fun sendMessage(server: String, text: String, strings: McpAppStrings): McpAppConfirmPrompt = McpAppConfirmPrompt(
+        title = strings.confirmSendMessageTitle(server),
         message = text,
-        action = "Send",
+        action = strings.send(),
+        cancelLabel = strings.cancel(),
     )
 
-    fun saveFile(server: String, fileNames: List<String>): McpAppConfirmPrompt = McpAppConfirmPrompt(
-        title = "Save a file from $server?",
+    fun saveFile(server: String, fileNames: List<String>, strings: McpAppStrings): McpAppConfirmPrompt = McpAppConfirmPrompt(
+        title = strings.confirmSaveFileTitle(server),
         message = fileNames.joinToString(", "),
-        action = "Save",
+        action = strings.save(),
+        cancelLabel = strings.cancel(),
     )
 
     fun callTool(
@@ -92,10 +92,12 @@ object McpAppConfirmCopy {
         toolName: String,
         toolTitle: String?,
         formattedArguments: String,
+        strings: McpAppStrings,
     ): McpAppConfirmPrompt = McpAppConfirmPrompt(
-        title = "Allow $server to run ${toolTitle?.takeIf { it.isNotBlank() } ?: toolName}?",
+        title = strings.confirmCallToolTitle(server, toolTitle?.takeIf { it.isNotBlank() } ?: toolName),
         message = formattedArguments,
-        action = "Allow",
+        action = strings.allow(),
+        cancelLabel = strings.cancel(),
     )
 }
 

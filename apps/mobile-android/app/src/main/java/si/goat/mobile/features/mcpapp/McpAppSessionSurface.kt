@@ -31,11 +31,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.isActive
+import si.goat.mobile.R
 import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.McpAppBridge
@@ -260,7 +262,7 @@ internal fun McpAppClosedBody(
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
     ) {
         Text(
-            text = mcpAppClosedText(server),
+            text = stringResource(R.string.mcp_app_closed, server),
             style = MaterialTheme.typography.bodyMedium,
             color = colors.foregroundMuted,
             textAlign = TextAlign.Center,
@@ -279,7 +281,7 @@ internal fun McpAppClosedBody(
             modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
         ) {
             Text(
-                text = MCP_APP_SHOW_APP_LABEL,
+                text = stringResource(R.string.mcp_app_show_app),
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.onSecondarySurface,
             )

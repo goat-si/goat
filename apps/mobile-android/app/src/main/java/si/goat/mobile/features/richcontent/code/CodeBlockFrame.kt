@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -30,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -118,6 +120,7 @@ internal fun CodeBlockHeaderActionButton(
 ) {
     val colors = GoatTheme.colors
     val tint = if (active) colors.foreground else colors.foregroundMuted
+    val stateOnLabel = stringResource(R.string.common_state_on)
     Box(
         modifier = modifier
             .size(GoatTokens.MinTouchTarget)
@@ -131,7 +134,7 @@ internal fun CodeBlockHeaderActionButton(
                 contentDescription = label
                 role = Role.Button
                 if (active) {
-                    stateDescription = "On"
+                    stateDescription = stateOnLabel
                 }
             },
         contentAlignment = Alignment.Center,

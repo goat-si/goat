@@ -24,12 +24,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -99,13 +101,14 @@ internal fun MediaActionsMenuButton(
 ) {
     if (actions.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
+    val mediaActionsA11y = stringResource(R.string.media_actions_a11y)
 
     Box(modifier = modifier) {
         IconButton(
             onClick = { expanded = true },
             modifier = Modifier
                 .size(GoatTokens.MinTouchTarget)
-                .semantics { contentDescription = "Media actions" },
+                .semantics { contentDescription = mediaActionsA11y },
         ) {
             Icon(
                 imageVector = Icons.Outlined.MoreHoriz,
@@ -136,7 +139,7 @@ internal fun MediaActionErrorDialog(
         text = { Text(error.message) },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("OK")
+                Text(stringResource(R.string.action_ok))
             }
         },
     )
@@ -158,9 +161,12 @@ internal suspend fun executeMediaAction(
         val copied = RichContentSharing.copyText(
             context = context,
             text = formatFilePathForClipboard(fileRef.path),
-            label = "File path",
+            label = context.getString(R.string.media_clip_file_path),
         )
-        if (copied) null else MediaActionError("Could not copy path", "Try again.")
+        if (copied) null else MediaActionError(
+            context.getString(R.string.media_copy_path_failed_title),
+            context.getString(R.string.common_try_again_period),
+        )
     }
 
     MediaActionId.COPY_RELATIVE_PATH -> {
@@ -169,9 +175,12 @@ internal suspend fun executeMediaAction(
         val copied = RichContentSharing.copyText(
             context = context,
             text = formatFilePathForClipboard(relative, fileRef.path),
-            label = "Relative path",
+            label = context.getString(R.string.media_clip_relative_path),
         )
-        if (copied) null else MediaActionError("Could not copy path", "Try again.")
+        if (copied) null else MediaActionError(
+            context.getString(R.string.media_copy_path_failed_title),
+            context.getString(R.string.common_try_again_period),
+        )
     }
 
     MediaActionId.COPY_URL -> {
@@ -179,12 +188,16 @@ internal suspend fun executeMediaAction(
         val copied = RichContentSharing.copyText(
             context = context,
             text = urlRef.url,
-            label = "URL",
+            label = context.getString(R.string.media_clip_url),
         )
-        if (copied) null else MediaActionError("Could not copy URL", "Try again.")
+        if (copied) null else MediaActionError(
+            context.getString(R.string.media_copy_url_failed_title),
+            context.getString(R.string.common_try_again_period),
+        )
     }
 
     MediaActionId.OPEN_FILE -> {
+        val openTitle = context.getString(R.string.media_open_file_failed_title)
         when (val media = resolveMedia()) {
             is DecodedMedia.Raster -> {
                 val opened = MediaFileActions.openInFileViewer(
@@ -194,7 +207,10 @@ internal suspend fun executeMediaAction(
                     bytes = media.bytes,
                     io = io,
                 )
-                if (opened) null else MediaActionError("Could not open file", "No app is available to open this file.")
+                if (opened) null else MediaActionError(
+                    openTitle,
+                    context.getString(R.string.media_open_file_no_app),
+                )
             }
             is DecodedMedia.Svg -> {
                 val opened = MediaFileActions.openInFileViewer(
@@ -204,16 +220,21 @@ internal suspend fun executeMediaAction(
                     bytes = media.bytes,
                     io = io,
                 )
-                if (opened) null else MediaActionError("Could not open file", "No app is available to open this file.")
+                if (opened) null else MediaActionError(
+                    openTitle,
+                    context.getString(R.string.media_open_file_no_app),
+                )
             }
             is DecodedMedia.Failed -> MediaActionError(
-                title = "Could not open file",
-                message = media.message ?: "The file could not be loaded. Reconnect and try again.",
+                title = openTitle,
+                message = media.message ?: context.getString(R.string.media_file_load_failed),
             )
         }
     }
 
     MediaActionId.COPY_IMAGE -> {
+        val copyImageTitle = context.getString(R.string.media_copy_image_failed_title)
+        val tryAgain = context.getString(R.string.common_try_again_period)
         when (val media = resolveMedia()) {
             is DecodedMedia.Raster -> {
                 val copied = MediaFileActions.copyImageToClipboard(
@@ -223,17 +244,19 @@ internal suspend fun executeMediaAction(
                     bytes = media.bytes,
                     io = io,
                 )
-                if (copied) null else MediaActionError("Could not copy image", "Try again.")
+                if (copied) null else MediaActionError(copyImageTitle, tryAgain)
             }
-            is DecodedMedia.Svg -> MediaActionError("Could not copy image", "Try again.")
+            is DecodedMedia.Svg -> MediaActionError(copyImageTitle, tryAgain)
             is DecodedMedia.Failed -> MediaActionError(
-                title = "Could not copy image",
-                message = media.message ?: "The image could not be loaded. Reconnect and try again.",
+                title = copyImageTitle,
+                message = media.message ?: context.getString(R.string.media_image_load_failed),
             )
         }
     }
 
     MediaActionId.SAVE -> {
+        val shareTitle = context.getString(R.string.media_share_file_failed_title)
+        val tryAgain = context.getString(R.string.common_try_again_period)
         when (val media = resolveMedia()) {
             is DecodedMedia.Raster -> {
                 val shared = MediaFileActions.shareMediaBytes(
@@ -243,7 +266,7 @@ internal suspend fun executeMediaAction(
                     bytes = media.bytes,
                     io = io,
                 )
-                if (shared) null else MediaActionError("Could not share file", "Try again.")
+                if (shared) null else MediaActionError(shareTitle, tryAgain)
             }
             is DecodedMedia.Svg -> {
                 val shared = MediaFileActions.shareMediaBytes(
@@ -253,11 +276,11 @@ internal suspend fun executeMediaAction(
                     bytes = media.bytes,
                     io = io,
                 )
-                if (shared) null else MediaActionError("Could not share file", "Try again.")
+                if (shared) null else MediaActionError(shareTitle, tryAgain)
             }
             is DecodedMedia.Failed -> MediaActionError(
-                title = "Could not share file",
-                message = media.message ?: "The file could not be loaded. Reconnect and try again.",
+                title = shareTitle,
+                message = media.message ?: context.getString(R.string.media_file_load_failed),
             )
         }
     }

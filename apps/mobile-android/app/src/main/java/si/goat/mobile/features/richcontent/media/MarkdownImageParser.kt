@@ -282,12 +282,12 @@ fun resolveSvgIntrinsicSize(svgXml: String): MarkdownImageDisplaySize? {
 }
 
 /** Fallback text shown when a Markdown image cannot render or has no active host scope. */
-fun markdownImageFallbackLabel(image: MarkdownImageRef): String {
+fun markdownImageFallbackLabel(image: MarkdownImageRef, defaultLabel: String): String {
     val alt = image.alt.trim()
     if (alt.isNotEmpty()) return alt
     val title = image.title?.trim().orEmpty()
     if (title.isNotEmpty()) return title
     val cleanSource = image.source.trim().substringBefore('?').substringBefore('#')
     val baseName = cleanSource.substringAfterLast('/').substringAfterLast('\\').trim()
-    return baseName.ifEmpty { "Image" }
+    return baseName.ifEmpty { defaultLabel }
 }

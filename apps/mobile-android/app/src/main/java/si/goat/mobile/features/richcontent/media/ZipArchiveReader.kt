@@ -1,5 +1,8 @@
 package si.goat.mobile.features.richcontent.media
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
+import si.goat.mobile.R
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.Locale
@@ -53,7 +56,7 @@ sealed interface ArchivePathValidationResult {
         val isDirectory: Boolean,
     ) : ArchivePathValidationResult
 
-    data class Invalid(val reason: String) : ArchivePathValidationResult
+    data class Invalid(@StringRes val reasonRes: Int) : ArchivePathValidationResult
 }
 
 /**
@@ -63,44 +66,44 @@ sealed interface ArchivePathValidationResult {
  */
 fun validateArchiveEntryPath(rawPath: String): ArchivePathValidationResult {
     if (rawPath.isEmpty()) {
-        return ArchivePathValidationResult.Invalid("Archive contains an empty entry path.")
+        return ArchivePathValidationResult.Invalid(R.string.files_zip_error_empty_entry_path)
     }
     if (rawPath.length > ARCHIVE_MAX_PATH_LENGTH) {
-        return ArchivePathValidationResult.Invalid("An archive path is too long to preview.")
+        return ArchivePathValidationResult.Invalid(R.string.files_zip_error_path_too_long)
     }
     if (hasForbiddenArchiveControlChar(rawPath)) {
-        return ArchivePathValidationResult.Invalid("Archive contains an unsafe control or directional character.")
+        return ArchivePathValidationResult.Invalid(R.string.files_zip_error_unsafe_control_char)
     }
     if ('\\' in rawPath) {
-        return ArchivePathValidationResult.Invalid("Archive contains an unsafe backslash path.")
+        return ArchivePathValidationResult.Invalid(R.string.files_zip_error_unsafe_backslash)
     }
     if (rawPath.startsWith('/')) {
-        return ArchivePathValidationResult.Invalid("Archive contains an unsafe absolute path.")
+        return ArchivePathValidationResult.Invalid(R.string.files_zip_error_unsafe_absolute_path)
     }
     if (DRIVE_PREFIX_REGEX.containsMatchIn(rawPath) || ':' in rawPath) {
-        return ArchivePathValidationResult.Invalid("Archive contains an unsafe drive or stream path.")
+        return ArchivePathValidationResult.Invalid(R.string.files_zip_error_unsafe_drive_path)
     }
 
     val isDirectory = rawPath.endsWith('/')
     val withoutTrailingSlash = if (isDirectory) rawPath.trimEnd('/') else rawPath
     if (withoutTrailingSlash.isEmpty()) {
-        return ArchivePathValidationResult.Invalid("Archive contains an empty directory entry.")
+        return ArchivePathValidationResult.Invalid(R.string.files_zip_error_empty_directory_entry)
     }
 
     val rawSegments = withoutTrailingSlash.split('/')
     if (rawSegments.size > ARCHIVE_MAX_DEPTH) {
-        return ArchivePathValidationResult.Invalid("Archive directory nesting exceeds the safety limit.")
+        return ArchivePathValidationResult.Invalid(R.string.files_zip_error_depth_limit)
     }
 
     for (segment in rawSegments) {
         if (segment.isEmpty()) {
-            return ArchivePathValidationResult.Invalid("Archive contains an empty path segment.")
+            return ArchivePathValidationResult.Invalid(R.string.files_zip_error_empty_segment)
         }
         if (segment == "." || segment == ".." || (DOT_SPACE_ONLY_REGEX.matches(segment) && ".." in segment)) {
-            return ArchivePathValidationResult.Invalid("Archive contains a zip-slip path traversal entry.")
+            return ArchivePathValidationResult.Invalid(R.string.files_zip_error_path_traversal)
         }
         if (isWindowsReservedSegment(segment)) {
-            return ArchivePathValidationResult.Invalid("Archive contains a reserved device name.")
+            return ArchivePathValidationResult.Invalid(R.string.files_zip_error_reserved_device)
         }
     }
 
@@ -159,7 +162,13 @@ data class ZipArchiveData(
 sealed interface ZipReadResult {
     data class Ready(val archive: ZipArchiveData) : ZipReadResult
     data object TooLarge : ZipReadResult
-    data class Corrupt(val reason: String) : ZipReadResult
+    data class Corrupt(
+        @StringRes val reasonRes: Int,
+        val rawReason: String? = null,
+    ) : ZipReadResult {
+        fun resolveReason(resources: Resources): String =
+            rawReason?.takeIf { it.isNotBlank() } ?: resources.getString(reasonRes)
+    }
 }
 
 /**
@@ -180,7 +189,7 @@ fun readBoundedZipArchive(
         return ZipReadResult.TooLarge
     }
     if (!hasZipSignature(bytes)) {
-        return ZipReadResult.Corrupt("It may be incomplete or damaged.")
+        return ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
     }
 
     val ratioCeiling = maxOf(ratioFloor, maxOf(1L, bytes.size.toLong()) * maxRatio)
@@ -199,32 +208,30 @@ fun readBoundedZipArchive(
                 val zipEntry = zis.nextEntry ?: break
                 entryCount++
                 if (entryCount > maxEntries) {
-                    return ZipReadResult.Corrupt("This archive contains more than 2,048 entries.")
+                    return ZipReadResult.Corrupt(R.string.files_zip_error_too_many_entries)
                 }
 
                 val pathCheck = validateArchiveEntryPath(zipEntry.name.orEmpty())
                 if (pathCheck is ArchivePathValidationResult.Invalid) {
-                    return ZipReadResult.Corrupt(pathCheck.reason)
+                    return ZipReadResult.Corrupt(pathCheck.reasonRes)
                 }
                 val valid = pathCheck as ArchivePathValidationResult.Valid
                 val isDir = valid.isDirectory || zipEntry.isDirectory
 
-                val collisionError = checkPathCollision(
+                val collisionErrorRes = checkPathCollision(
                     normalized = valid.normalized,
                     isDirectory = isDir,
                     seenAny = seenAny,
                     seenFiles = seenFiles,
                     seenDirs = seenDirs,
                 )
-                if (collisionError != null) {
-                    return ZipReadResult.Corrupt(collisionError)
+                if (collisionErrorRes != null) {
+                    return ZipReadResult.Corrupt(collisionErrorRes)
                 }
 
                 val declaredSize = zipEntry.size
                 if (!isDir && declaredSize > maxEntryBytes) {
-                    return ZipReadResult.Corrupt(
-                        "The expanded archive exceeds the preview size or compression ratio limit.",
-                    )
+                    return ZipReadResult.Corrupt(R.string.files_zip_error_ratio_limit)
                 }
 
                 val isXml = valid.normalized.lowercase(Locale.US).endsWith(".xml")
@@ -241,9 +248,7 @@ fun readBoundedZipArchive(
                             entryBytesRead > maxEntryBytes ||
                             (isXml && entryBytesRead > xmlEntryMaxBytes)
                         ) {
-                            return ZipReadResult.Corrupt(
-                                "The expanded archive exceeds the preview size or compression ratio limit.",
-                            )
+                            return ZipReadResult.Corrupt(R.string.files_zip_error_ratio_limit)
                         }
                         entryOut.write(buffer, 0, read)
                     }
@@ -265,9 +270,12 @@ fun readBoundedZipArchive(
         val fileCount = entries.count { !it.isDirectory }
         ZipReadResult.Ready(ZipArchiveData(entries = entries, fileCount = fileCount))
     } catch (error: ZipException) {
-        ZipReadResult.Corrupt(error.message?.takeIf { it.isNotBlank() } ?: "It may be incomplete or damaged.")
+        ZipReadResult.Corrupt(
+            reasonRes = R.string.files_zip_corrupt_default_reason,
+            rawReason = error.message?.takeIf { it.isNotBlank() },
+        )
     } catch (_: Exception) {
-        ZipReadResult.Corrupt("It may be incomplete or damaged.")
+        ZipReadResult.Corrupt(R.string.files_zip_corrupt_default_reason)
     }
 }
 
@@ -279,18 +287,19 @@ private fun hasZipSignature(bytes: ByteArray): Boolean {
     return (b2 == 0x03 && b3 == 0x04) || (b2 == 0x05 && b3 == 0x06) || (b2 == 0x07 && b3 == 0x08)
 }
 
+@StringRes
 private fun checkPathCollision(
     normalized: String,
     isDirectory: Boolean,
     seenAny: MutableMap<String, Boolean>,
     seenFiles: MutableSet<String>,
     seenDirs: MutableSet<String>,
-): String? {
+): Int? {
     val key = normalized.lowercase(Locale.US)
     val prevDir = seenAny[key]
     if (prevDir != null) {
         if (!(prevDir && isDirectory)) {
-            return "Archive contains duplicate or colliding entry paths."
+            return R.string.files_zip_error_duplicate_paths
         }
     } else {
         seenAny[key] = isDirectory
@@ -304,12 +313,12 @@ private fun checkPathCollision(
     for (depth in 1 until parts.size) {
         val prefix = parts.subList(0, depth).joinToString("/")
         if (prefix in seenFiles) {
-            return "Archive contains colliding file and directory paths."
+            return R.string.files_zip_error_file_dir_collision
         }
         seenDirs += prefix
     }
     if (!isDirectory && key in seenDirs) {
-        return "Archive contains colliding file and directory paths."
+        return R.string.files_zip_error_file_dir_collision
     }
     return null
 }

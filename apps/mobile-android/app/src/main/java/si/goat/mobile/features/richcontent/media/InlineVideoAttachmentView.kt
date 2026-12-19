@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +56,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.MessageAttachmentRef
 import si.goat.mobile.features.richcontent.RichContentScope
@@ -268,7 +270,8 @@ internal fun ThreadInlineVideoCard(
                     }
                     when (result) {
                         is HostCallResult.Failure -> {
-                            alertMessage = result.error.displayMessage ?: "The attachment is unavailable."
+                            alertMessage = result.error.displayMessage
+                                ?: context.getString(R.string.media_attachment_unavailable)
                         }
                         is HostCallResult.Success -> {
                             val payload = result.value
@@ -281,7 +284,7 @@ internal fun ThreadInlineVideoCard(
                                 )
                             }
                             if (!shared) {
-                                alertMessage = "The attachment could not be opened."
+                                alertMessage = context.getString(R.string.media_attachment_open_failed)
                             }
                         }
                     }
@@ -305,6 +308,7 @@ internal fun ThreadInlineVideoCard(
     ) {
         when (state.phase) {
             InlineVideoPhase.POSTER -> {
+                val playNamedA11y = stringResource(R.string.media_video_play_named_a11y, attachment.name)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -314,7 +318,7 @@ internal fun ThreadInlineVideoCard(
                             onClick = startPlayback,
                             onLongClick = shareVideo,
                         )
-                        .semantics { contentDescription = "Play ${attachment.name}" },
+                        .semantics { contentDescription = playNamedA11y },
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -348,12 +352,13 @@ internal fun ThreadInlineVideoCard(
             }
 
             InlineVideoPhase.LOADING -> {
+                val loadingVideoA11y = stringResource(R.string.media_video_loading_a11y)
                 CircularProgressIndicator(
                     color = Color.White,
                     strokeWidth = 2.dp,
                     modifier = Modifier
                         .size(28.dp)
-                        .semantics { contentDescription = "Loading video" },
+                        .semantics { contentDescription = loadingVideoA11y },
                 )
             }
 
@@ -394,6 +399,7 @@ internal fun ThreadInlineVideoCard(
             }
 
             InlineVideoPhase.ERROR -> {
+                val retryVideoA11y = stringResource(R.string.media_video_retry_a11y)
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -402,7 +408,7 @@ internal fun ThreadInlineVideoCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                 ) {
                     Text(
-                        text = "Video unavailable",
+                        text = stringResource(R.string.media_video_unavailable),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.8f),
                         textAlign = TextAlign.Center,
@@ -411,9 +417,9 @@ internal fun ThreadInlineVideoCard(
                         onClick = startPlayback,
                         modifier = Modifier
                             .heightIn(min = GoatTokens.MinTouchTarget)
-                            .semantics { contentDescription = "Retry video" },
+                            .semantics { contentDescription = retryVideoA11y },
                     ) {
-                        Text(text = "Retry", color = Color.White)
+                        Text(text = stringResource(R.string.action_retry), color = Color.White)
                     }
                 }
             }
@@ -423,10 +429,12 @@ internal fun ThreadInlineVideoCard(
     alertMessage?.let { message ->
         AlertDialog(
             onDismissRequest = { alertMessage = null },
-            title = { Text("Could not open attachment") },
+            title = { Text(stringResource(R.string.media_attachment_open_failed_title)) },
             text = { Text(message) },
             confirmButton = {
-                TextButton(onClick = { alertMessage = null }) { Text("OK") }
+                TextButton(onClick = { alertMessage = null }) {
+                    Text(stringResource(R.string.action_ok))
+                }
             },
         )
     }

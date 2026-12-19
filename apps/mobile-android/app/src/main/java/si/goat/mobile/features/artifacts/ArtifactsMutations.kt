@@ -65,9 +65,9 @@ internal suspend fun ArtifactsController.runTogglePin(
         }
         is HostCallResult.Failure -> {
             val message = if (result.error.isPinLimit) {
-                artifactPinLimitErrorMessage()
+                artifactPinLimitErrorMessage(strings)
             } else {
-                result.error.displayMessage ?: "Could not change the pin."
+                result.error.displayMessage ?: strings.pinChangeFailed()
             }
             mutableState.update { prev ->
                 val v = prev.viewer
@@ -102,7 +102,7 @@ internal suspend fun ArtifactsController.runRename(state: ArtifactViewerState, t
         }
         is HostCallResult.Failure -> {
             updateActionState(owner) {
-                it.copy(actionError = result.error.displayMessage ?: "Could not rename artifact.")
+                it.copy(actionError = result.error.displayMessage ?: strings.renameFailed())
             }
         }
     }
@@ -121,7 +121,7 @@ internal suspend fun ArtifactsController.runStar(state: ArtifactViewerState) {
         }
         is HostCallResult.Failure -> {
             updateActionState(owner) {
-                it.copy(actionError = result.error.displayMessage ?: "Could not change the star.")
+                it.copy(actionError = result.error.displayMessage ?: strings.starChangeFailed())
             }
         }
     }
@@ -135,7 +135,7 @@ internal suspend fun ArtifactsController.runDelete(state: ArtifactViewerState, o
     when (result) {
         is HostCallResult.Success -> {
             cache.remove(state.artifact.artifactId)
-            ArtifactNoticeStore.setNotice("Artifact deleted")
+            ArtifactNoticeStore.setNotice(strings.deletedNotice())
             val stale = seq != currentOpenSeq()
             mutableState.update { prev ->
                 val nextList = when (val currentList = prev.list) {
@@ -165,7 +165,7 @@ internal suspend fun ArtifactsController.runDelete(state: ArtifactViewerState, o
             mutableState.update {
                 it.copy(
                     actionBusy = false,
-                    actionError = result.error.displayMessage ?: "Could not delete artifact.",
+                    actionError = result.error.displayMessage ?: strings.deleteFailed(),
                 )
             }
         }
@@ -206,16 +206,16 @@ internal suspend fun ArtifactsController.runRestore(
                 }
                 is HostCallResult.Failure -> {
                     updateActionState(owner) {
-                        it.copy(actionError = detailResult.error.displayMessage ?: "Could not load versions.")
+                        it.copy(actionError = detailResult.error.displayMessage ?: strings.versionsLoadFailed())
                     }
                 }
             }
         }
         is HostCallResult.Failure -> {
             val message = if (result.error.isVersionConflict) {
-                "This artifact changed. Refresh and try again."
+                strings.versionConflict()
             } else {
-                result.error.displayMessage ?: "Could not restore this version."
+                result.error.displayMessage ?: strings.restoreFailed()
             }
             updateActionState(owner) { it.copy(actionError = message) }
         }

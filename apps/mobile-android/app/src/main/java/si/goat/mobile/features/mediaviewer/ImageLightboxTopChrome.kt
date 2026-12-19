@@ -27,12 +27,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTokens
 
 /** The lightbox top bar: Close, title and caption, page counter, and Share or the caller actions. */
@@ -69,7 +71,7 @@ internal fun LightboxTopChrome(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
-                    contentDescription = "Close image viewer",
+                    contentDescription = stringResource(R.string.media_close_image_viewer),
                     tint = ink,
                     modifier = Modifier.size(22.dp),
                 )
@@ -119,7 +121,7 @@ internal fun LightboxTopChrome(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Share,
-                        contentDescription = "Share image",
+                        contentDescription = stringResource(R.string.media_share_image),
                         tint = ink,
                         modifier = Modifier.size(20.dp),
                     )

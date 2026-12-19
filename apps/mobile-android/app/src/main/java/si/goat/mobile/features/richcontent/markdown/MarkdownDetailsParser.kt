@@ -42,7 +42,10 @@ private data class OpenFoldMatch(
  * stay plain Markdown. A fold whose closing tag has not streamed yet runs to the end.
  * Ported from RN `splitMarkdownDetails` (`apps/mobile/src/lib/markdownDetails.ts:27-97`).
  */
-fun splitMarkdownDetails(markdown: String): List<MarkdownDetailsSegment> {
+fun splitMarkdownDetails(
+    markdown: String,
+    defaultSummary: String = "",
+): List<MarkdownDetailsSegment> {
     if (!HAS_DETAILS.containsMatchIn(markdown)) {
         return listOf(MarkdownDetailsSegment.Markdown(markdown, 0))
     }
@@ -72,7 +75,7 @@ fun splitMarkdownDetails(markdown: String): List<MarkdownDetailsSegment> {
             decodeHtmlEntities(ANY_HTML_TAG.replace(match.groupValues[1], "")).trim()
         }.orEmpty()
         segments += MarkdownDetailsSegment.Details(
-            summary = label.ifEmpty { "Details" },
+            summary = label.ifEmpty { defaultSummary },
             body = body,
             open = fold.open,
             sourceOffset = fold.start,

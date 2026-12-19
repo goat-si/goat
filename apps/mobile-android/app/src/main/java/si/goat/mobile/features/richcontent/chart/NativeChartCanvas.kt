@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
@@ -29,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTokens
 import kotlin.math.min
@@ -170,10 +172,10 @@ internal fun NativeChartCanvas(
 ) {
     val textMeasurer = rememberTextMeasurer()
     val isPieLike = spec.type == ChartJsonType.PIE || spec.type == ChartJsonType.DONUT
-    val a11yLabel = when {
-        selectedTarget != null -> formatReadoutText(selectedTarget)
-        displayTitle != null -> "$displayTitle visualization"
-        else -> "${spec.type.wireValue} visualization"
+    val a11yLabel = if (selectedTarget != null) {
+        formatReadoutText(selectedTarget)
+    } else {
+        stringResource(R.string.chart_canvas_a11y, displayTitle ?: spec.type.wireValue)
     }
 
     val tickTextStyle = TextStyle(

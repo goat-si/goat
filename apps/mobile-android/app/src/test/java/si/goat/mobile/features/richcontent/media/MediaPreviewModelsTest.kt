@@ -1,12 +1,20 @@
 package si.goat.mobile.features.richcontent.media
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.R
 import si.goat.mobile.core.MessageAttachmentRef
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class MediaPreviewModelsTest {
 
     // --- Markdown image parsing ---
@@ -135,14 +143,15 @@ class MediaPreviewModelsTest {
 
     @Test
     fun attachmentFileTypeLabel_matchesRnRules() {
-        assertEquals("PDF", attachmentFileTypeLabel("report.pdf", "application/pdf"))
-        assertEquals("PDF", attachmentFileTypeLabel("document", "application/pdf"))
-        assertEquals("PDF", attachmentFileTypeLabel("report.PDF", "application/octet-stream"))
-        assertEquals("JSON", attachmentFileTypeLabel("config.json", "application/json"))
-        assertEquals("CSV", attachmentFileTypeLabel("metrics.csv", "text/csv"))
-        assertEquals("MARKDOWN", attachmentFileTypeLabel("notes.markdown", "text/markdown"))
-        assertEquals("File", attachmentFileTypeLabel("Makefile", "text/plain"))
-        assertEquals("File", attachmentFileTypeLabel("archive.verylongext", "application/octet-stream"))
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+        assertEquals("PDF", attachmentFileTypeLabel("report.pdf", "application/pdf", resources))
+        assertEquals("PDF", attachmentFileTypeLabel("document", "application/pdf", resources))
+        assertEquals("PDF", attachmentFileTypeLabel("report.PDF", "application/octet-stream", resources))
+        assertEquals("JSON", attachmentFileTypeLabel("config.json", "application/json", resources))
+        assertEquals("CSV", attachmentFileTypeLabel("metrics.csv", "text/csv", resources))
+        assertEquals("MARKDOWN", attachmentFileTypeLabel("notes.markdown", "text/markdown", resources))
+        assertEquals("File", attachmentFileTypeLabel("Makefile", "text/plain", resources))
+        assertEquals("File", attachmentFileTypeLabel("archive.verylongext", "application/octet-stream", resources))
     }
 
     @Test
@@ -297,9 +306,10 @@ class MediaPreviewModelsTest {
 
     @Test
     fun markdownImageFallbackLabel_prefersAltThenTitleThenFileName() {
-        assertEquals("Hero", markdownImageFallbackLabel(MarkdownImageRef("a/b.png", "Hero", "Title")))
-        assertEquals("Title", markdownImageFallbackLabel(MarkdownImageRef("a/b.png", "  ", "Title")))
-        assertEquals("b.png", markdownImageFallbackLabel(MarkdownImageRef("a/b.png?v=1", "", null)))
-        assertEquals("Image", markdownImageFallbackLabel(MarkdownImageRef("", "", null)))
+        val defaultLabel = ApplicationProvider.getApplicationContext<Context>().getString(R.string.media_studio_kind_image)
+        assertEquals("Hero", markdownImageFallbackLabel(MarkdownImageRef("a/b.png", "Hero", "Title"), defaultLabel))
+        assertEquals("Title", markdownImageFallbackLabel(MarkdownImageRef("a/b.png", "  ", "Title"), defaultLabel))
+        assertEquals("b.png", markdownImageFallbackLabel(MarkdownImageRef("a/b.png?v=1", "", null), defaultLabel))
+        assertEquals("Image", markdownImageFallbackLabel(MarkdownImageRef("", "", null), defaultLabel))
     }
 }

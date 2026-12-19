@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.code.HighlightedCodeBlock
 import si.goat.mobile.ui.theme.GoatTheme
 
@@ -97,6 +99,7 @@ internal fun NativeMathCanvas(
 
     val widthDp = with(density) { (layout.width + 8f).toDp() }
     val heightDp = with(density) { (layout.height + 8f).toDp() }
+    val mathA11y = stringResource(R.string.math_expression_a11y, tex.trim())
 
     Box(
         modifier = modifier
@@ -104,7 +107,7 @@ internal fun NativeMathCanvas(
             .horizontalScroll(rememberScrollState())
             .padding(vertical = 8.dp, horizontal = 4.dp)
             .semantics(mergeDescendants = true) {
-                contentDescription = "Math expression: ${tex.trim()}"
+                contentDescription = mathA11y
             },
         contentAlignment = Alignment.Center,
     ) {

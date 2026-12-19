@@ -25,6 +25,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import java.util.concurrent.atomic.AtomicBoolean
+import si.goat.mobile.R
 import si.goat.mobile.core.McpAppDocument
 
 /**
@@ -168,7 +169,9 @@ internal fun McpAppWebViewHost(
                 )
                 setBackgroundColor(Color.TRANSPARENT)
                 isNestedScrollingEnabled = true
-                contentDescription = mcpAppWebViewLabel(McpAppStateMachine.serverLabel(document.server))
+                val defaultTitle = context.getString(R.string.mcp_app_default_title)
+                val serverName = McpAppStateMachine.serverLabel(document.server, defaultTitle)
+                contentDescription = context.getString(R.string.mcp_app_webview_label, serverName)
                 configureHardenedWebSettings(settings)
                 addJavascriptInterface(relay, MCP_APP_ANDROID_BRIDGE_NAME)
                 webChromeClient = object : WebChromeClient() {

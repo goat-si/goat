@@ -126,13 +126,13 @@ class McpAppRelayAndStateTest {
         assertEquals(McpAppBodyPhase.Unavailable, McpAppStateMachine.onResolveFailed())
 
         val badUrlDoc = McpAppDocument(server = "   ", frameUrl = "javascript:alert(1)", allow = "")
-        assertEquals(McpAppBodyPhase.Failed("App"), McpAppStateMachine.onResolved(badUrlDoc))
-        assertEquals("App", McpAppStateMachine.serverLabel("  "))
+        assertEquals(McpAppBodyPhase.Failed(null), McpAppStateMachine.onResolved(badUrlDoc))
+        assertEquals("App", McpAppStateMachine.serverLabel("  ", "App"))
     }
 
     @Test
     fun confirmControllerResolvesApproveDeclineSupersededAndDismissAll() = runTest {
-        val controller = McpAppConfirmController()
+        val controller = McpAppConfirmController(cancelLabel = "Cancel")
 
         val first = async {
             controller.confirm("Open a link from Demo?", "https://example.com", "Open")

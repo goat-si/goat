@@ -36,11 +36,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.MutableStateFlow
+import si.goat.mobile.R
 import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.McpAppDocument
@@ -131,7 +133,7 @@ private fun McpAppUnavailableScreen(onClose: () -> Unit) {
             .background(GoatTheme.colors.screen)
             .statusBarsPadding(),
     ) {
-        McpAppHeader(title = MCP_APP_DEFAULT_TITLE, onClose = onClose)
+        McpAppHeader(title = stringResource(R.string.mcp_app_default_title), onClose = onClose)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -139,7 +141,7 @@ private fun McpAppUnavailableScreen(onClose: () -> Unit) {
                 .navigationBarsPadding(),
         ) {
             Text(
-                text = MCP_APP_UNAVAILABLE_TEXT,
+                text = stringResource(R.string.mcp_app_unavailable),
                 style = MaterialTheme.typography.bodyMedium,
                 color = GoatTheme.colors.foregroundMuted,
                 modifier = Modifier.padding(24.dp),
@@ -182,7 +184,7 @@ private fun McpAppHeader(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = MCP_APP_EXIT_FULLSCREEN_LABEL,
+                    contentDescription = stringResource(R.string.mcp_app_exit_fullscreen),
                     tint = colors.foreground,
                     modifier = Modifier.size(20.dp),
                 )
@@ -207,11 +209,15 @@ private fun McpAppFullscreenContent(
     val threadId = route.ref.threadId
     val itemId = route.itemId
     val context = LocalContext.current
+    val cancelLabel = stringResource(R.string.action_cancel)
+    val defaultTitle = stringResource(R.string.mcp_app_default_title)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestOnClose = rememberUpdatedState(onClose)
     val latestAwaitingUser = rememberUpdatedState(awaitingUser)
     val latestIsTopRoute = rememberUpdatedState(isTopRoute)
-    val confirmController = remember(environmentId, threadId, itemId) { McpAppConfirmController() }
+    val confirmController = remember(environmentId, threadId, itemId, cancelLabel) {
+        McpAppConfirmController(cancelLabel = cancelLabel)
+    }
     val pendingConfirm by confirmController.pending.collectAsState()
 
     var phase by remember(environmentId, threadId, itemId) {
@@ -255,13 +261,13 @@ private fun McpAppFullscreenContent(
     }
 
     val headerTitle = when (val current = phase) {
-        is McpAppBodyPhase.Active -> McpAppStateMachine.serverLabel(current.document.server)
-        is McpAppBodyPhase.NavigatedAway -> current.server
-        is McpAppBodyPhase.Closed -> current.server
-        is McpAppBodyPhase.Failed -> current.server
+        is McpAppBodyPhase.Active -> McpAppStateMachine.serverLabel(current.document.server, defaultTitle)
+        is McpAppBodyPhase.NavigatedAway -> McpAppStateMachine.serverLabel(current.server, defaultTitle)
+        is McpAppBodyPhase.Closed -> McpAppStateMachine.serverLabel(current.server, defaultTitle)
+        is McpAppBodyPhase.Failed -> McpAppStateMachine.serverLabel(current.server, defaultTitle)
         McpAppBodyPhase.Resolving,
         McpAppBodyPhase.Unavailable,
-        -> MCP_APP_DEFAULT_TITLE
+        -> defaultTitle
     }
 
     Column(
@@ -281,7 +287,7 @@ private fun McpAppFullscreenContent(
                 McpAppBodyPhase.Resolving -> McpAppLoadingOverlay()
                 McpAppBodyPhase.Unavailable -> {
                     Text(
-                        text = MCP_APP_UNAVAILABLE_TEXT,
+                        text = stringResource(R.string.mcp_app_unavailable),
                         style = MaterialTheme.typography.bodyMedium,
                         color = GoatTheme.colors.foregroundMuted,
                         modifier = Modifier.padding(24.dp),
@@ -318,11 +324,15 @@ private fun McpAppFullscreenContent(
                     }
                 }
                 is McpAppBodyPhase.NavigatedAway -> {
-                    McpAppCenteredStatusMessage(text = mcpAppNavigatedAwayText(current.server))
+                    val server = McpAppStateMachine.serverLabel(current.server, defaultTitle)
+                    McpAppCenteredStatusMessage(
+                        text = stringResource(R.string.mcp_app_navigated_away, server),
+                    )
                 }
                 is McpAppBodyPhase.Closed -> {
+                    val server = McpAppStateMachine.serverLabel(current.server, defaultTitle)
                     McpAppClosedBody(
-                        server = current.server,
+                        server = server,
                         onRestore = {
                             documentKeyCounter += 1
                             restoreNonce += 1
@@ -330,7 +340,10 @@ private fun McpAppFullscreenContent(
                     )
                 }
                 is McpAppBodyPhase.Failed -> {
-                    McpAppCenteredStatusMessage(text = mcpAppUnableToLoadText(current.server))
+                    val server = McpAppStateMachine.serverLabel(current.server, defaultTitle)
+                    McpAppCenteredStatusMessage(
+                        text = stringResource(R.string.mcp_app_unable_to_load, server),
+                    )
                 }
             }
         }

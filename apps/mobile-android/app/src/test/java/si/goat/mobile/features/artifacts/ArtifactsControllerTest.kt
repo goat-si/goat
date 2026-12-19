@@ -1,5 +1,7 @@
 package si.goat.mobile.features.artifacts
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -13,6 +15,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import si.goat.mobile.core.ArtifactDeleted
 import si.goat.mobile.core.ArtifactDetail
 import si.goat.mobile.core.ArtifactKeyValueStore
@@ -26,7 +31,13 @@ import si.goat.mobile.core.HostCallError
 import si.goat.mobile.core.HostCallResult
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class ArtifactsControllerTest {
+
+    private val strings: ArtifactStrings by lazy {
+        ResourcesArtifactStrings(ApplicationProvider.getApplicationContext<Context>().resources)
+    }
 
     private class MemoryKv : ArtifactKeyValueStore {
         private val map = linkedMapOf<String, String>()
@@ -135,6 +146,7 @@ class ArtifactsControllerTest {
             environmentId = "env-1",
             cache = cache,
             scope = this,
+            strings = strings,
             dispatcher = dispatcher,
             clock = { 500L },
         )
@@ -197,6 +209,7 @@ class ArtifactsControllerTest {
             environmentId = "env-1",
             cache = cache,
             scope = this,
+            strings = strings,
             dispatcher = dispatcher,
             onArtifactChange = { changed.add(it) },
             clock = { 200L },
@@ -245,6 +258,7 @@ class ArtifactsControllerTest {
             environmentId = "env-1",
             cache = cache,
             scope = this,
+            strings = strings,
             dispatcher = dispatcher,
             clock = { 200L },
         )
@@ -296,6 +310,7 @@ class ArtifactsControllerTest {
             environmentId = "env-1",
             cache = cache,
             scope = this,
+            strings = strings,
             dispatcher = dispatcher,
             clock = { 200L },
         )
@@ -340,6 +355,7 @@ class ArtifactsControllerTest {
             environmentId = "env-1",
             cache = cache,
             scope = this,
+            strings = strings,
             dispatcher = dispatcher,
         )
 
@@ -369,6 +385,7 @@ class ArtifactsControllerTest {
             environmentId = "env-1",
             cache = cache,
             scope = this,
+            strings = strings,
             dispatcher = dispatcher,
         )
         controller.loadList(connected = true)
@@ -404,6 +421,7 @@ class ArtifactsControllerTest {
             environmentId = "env-1",
             cache = cache,
             scope = this,
+            strings = strings,
             dispatcher = dispatcher,
         )
         controller.openArtifact(r1, connected = true)
@@ -467,6 +485,7 @@ class ArtifactsControllerTest {
             environmentId = "env-1",
             cache = cache,
             scope = this,
+            strings = strings,
             dispatcher = dispatcher,
         )
         controller.loadList(connected = true)
@@ -551,6 +570,7 @@ class ArtifactsControllerTest {
             environmentId = "env-1",
             cache = cache,
             scope = this,
+            strings = strings,
             dispatcher = dispatcher,
         )
 

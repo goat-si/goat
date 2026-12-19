@@ -27,14 +27,17 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -79,7 +82,7 @@ internal fun ArtifactSheetContainer(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close",
+                        contentDescription = stringResource(R.string.action_close),
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(20.dp),
                     )
@@ -112,27 +115,27 @@ internal fun ArtifactShareSheet(
     val colors = GoatTheme.colors
     val scope = rememberCoroutineScope()
 
-    ArtifactSheetContainer(title = "Share", onDismiss = onDismiss) {
+    ArtifactSheetContainer(title = stringResource(R.string.action_share), onDismiss = onDismiss) {
         SheetActionRow(
-            label = "Share text",
+            label = stringResource(R.string.artifacts_share_text),
             enabled = true,
             onClick = {
                 if (!RichContentSharing.shareText(context, readyText)) {
-                    onActionError("Could not share artifact.")
+                    onActionError(context.getString(R.string.artifacts_share_failed))
                 }
             },
         )
         SheetActionRow(
-            label = "Copy",
+            label = stringResource(R.string.action_copy),
             enabled = true,
             onClick = {
                 if (!RichContentSharing.copyText(context, readyText, label = viewer.artifact.title)) {
-                    onActionError("Could not copy text.")
+                    onActionError(context.getString(R.string.artifacts_copy_failed))
                 }
             },
         )
         SheetActionRow(
-            label = "Save file",
+            label = stringResource(R.string.files_save_file),
             enabled = true,
             onClick = {
                 val fileName = artifactExportFileName(viewer.artifact)
@@ -140,7 +143,7 @@ internal fun ArtifactShareSheet(
                 // RN shareAsync writes the file off the UI thread (ArtifactsBrowser.tsx:110-120).
                 scope.launch {
                     if (!RichContentSharing.shareBytesInBackground(context, fileName, mimeType, readyText.toByteArray(Charsets.UTF_8))) {
-                        onActionError("Could not save file.")
+                        onActionError(context.getString(R.string.artifacts_save_failed))
                     }
                 }
             },
@@ -173,9 +176,11 @@ internal fun ArtifactMoreSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val strings = remember(context) { ResourcesArtifactStrings(context.resources) }
     val versionCount = viewer.artifact.versionCount ?: viewer.detail?.versions?.size ?: 0
 
-    ArtifactSheetContainer(title = "More", onDismiss = onDismiss) {
+    ArtifactSheetContainer(title = stringResource(R.string.common_more), onDismiss = onDismiss) {
         when {
             state.renameOpen -> {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -200,18 +205,18 @@ internal fun ArtifactMoreSheet(
                     )
                     if (state.renameError) {
                         Text(
-                            text = "Enter a title of 1 to 200 characters without control characters.",
+                            text = stringResource(R.string.artifacts_rename_invalid),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.danger,
                         )
                     }
                     SheetActionRow(
-                        label = "Save",
+                        label = stringResource(R.string.action_save),
                         enabled = writable && !state.actionBusy,
                         onClick = onSaveRename,
                     )
                     SheetActionRow(
-                        label = "Cancel",
+                        label = stringResource(R.string.action_cancel),
                         enabled = true,
                         onClick = onCancelRename,
                     )
@@ -220,19 +225,19 @@ internal fun ArtifactMoreSheet(
             state.confirmDelete -> {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = artifactDeleteConfirmMessage(viewer.artifact.title, versionCount),
+                        text = artifactDeleteConfirmMessage(viewer.artifact.title, versionCount, strings),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.foreground,
                         modifier = Modifier.padding(vertical = 4.dp),
                     )
                     SheetActionRow(
-                        label = "Delete",
+                        label = stringResource(R.string.action_delete),
                         enabled = writable && !state.actionBusy,
                         color = colors.danger,
                         onClick = onConfirmDelete,
                     )
                     SheetActionRow(
-                        label = "Cancel",
+                        label = stringResource(R.string.action_cancel),
                         enabled = true,
                         onClick = onCancelDelete,
                     )
@@ -240,17 +245,19 @@ internal fun ArtifactMoreSheet(
             }
             else -> {
                 SheetActionRow(
-                    label = "Rename",
+                    label = stringResource(R.string.artifacts_rename),
                     enabled = writable && !state.actionBusy,
                     onClick = onOpenRename,
                 )
                 SheetActionRow(
-                    label = if (viewer.artifact.starred) "Unstar" else "Star",
+                    label = stringResource(
+                        if (viewer.artifact.starred) R.string.artifacts_unstar else R.string.artifacts_star,
+                    ),
                     enabled = writable && !state.actionBusy,
                     onClick = onToggleStar,
                 )
                 SheetActionRow(
-                    label = "Delete",
+                    label = stringResource(R.string.action_delete),
                     enabled = writable && !state.actionBusy && viewer.detailSource == ArtifactSource.Live,
                     color = colors.danger,
                     onClick = onOpenDeleteConfirm,
@@ -285,7 +292,7 @@ internal fun ArtifactVersionsSheet(
     val colors = GoatTheme.colors
     val versions = viewer.detail?.versions.orEmpty()
 
-    ArtifactSheetContainer(title = "Versions", onDismiss = onDismiss) {
+    ArtifactSheetContainer(title = stringResource(R.string.artifacts_versions), onDismiss = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (v in versions) {
                 val toggle = pinToggle(versions, v.version, writable)
@@ -295,17 +302,17 @@ internal fun ArtifactVersionsSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     CompactSheetButton(
-                        label = "v${v.version}",
+                        label = stringResource(R.string.artifacts_version_short, v.version),
                         enabled = true,
                         onClick = { onSelectVersion(v.version) },
                     )
                     CompactSheetButton(
-                        label = if (v.pinned) "Unpin" else "Pin",
+                        label = stringResource(if (v.pinned) R.string.threads_unpin else R.string.threads_pin),
                         enabled = !toggle.disabled && !state.actionBusy && !viewer.pinBusy,
                         onClick = { onTogglePin(v.version, !v.pinned) },
                     )
                     CompactSheetButton(
-                        label = "Restore",
+                        label = stringResource(R.string.artifacts_restore),
                         enabled = writable && !state.actionBusy,
                         onClick = { onRestoreVersion(v.version) },
                     )
@@ -329,7 +336,7 @@ internal fun ArtifactVersionsSheet(
             }
             if (state.actionError != null && connected) {
                 SheetActionRow(
-                    label = "Refresh",
+                    label = stringResource(R.string.action_refresh),
                     enabled = true,
                     onClick = onRefresh,
                 )

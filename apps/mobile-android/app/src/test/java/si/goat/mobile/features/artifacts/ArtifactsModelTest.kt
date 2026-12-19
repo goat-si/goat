@@ -1,5 +1,6 @@
 package si.goat.mobile.features.artifacts
 
+import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.BarChart
@@ -7,18 +8,28 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import si.goat.mobile.core.ArtifactDetail
 import si.goat.mobile.core.ArtifactRecord
 import si.goat.mobile.core.ArtifactVersionRecord
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteParams
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class ArtifactsModelTest {
+
+    private val strings: ArtifactStrings by lazy {
+        ResourcesArtifactStrings(ApplicationProvider.getApplicationContext<Context>().resources)
+    }
 
     private fun record(
         id: String,
@@ -189,13 +200,13 @@ class ArtifactsModelTest {
         assertEquals("1", artifactLineNumbers(""))
         assertEquals("1\n2\n3\n4", artifactLineNumbers("first\n\nlast\n"))
 
-        assertEquals("HTML", kindLabel("html"))
-        assertEquals("Markdown", kindLabel("markdown"))
-        assertEquals("SVG", kindLabel("svg"))
-        assertEquals("Mermaid", kindLabel("mermaid"))
-        assertEquals("Chart", kindLabel("chart_json"))
-        assertEquals("Code", kindLabel("code"))
-        assertEquals("custom", kindLabel("custom"))
+        assertEquals("HTML", kindLabel("html", strings))
+        assertEquals("Markdown", kindLabel("markdown", strings))
+        assertEquals("SVG", kindLabel("svg", strings))
+        assertEquals("Mermaid", kindLabel("mermaid", strings))
+        assertEquals("Chart", kindLabel("chart_json", strings))
+        assertEquals("Code", kindLabel("code", strings))
+        assertEquals("custom", kindLabel("custom", strings))
     }
 
     @Test
@@ -244,34 +255,34 @@ class ArtifactsModelTest {
     @Test
     fun versionAndNoticeStrings_matchRnCopyExactly() {
         val rec = record("a", "Design doc", 1L, kind = "markdown", latestVersion = 3)
-        assertEquals("v3 · Markdown · Live", artifactRowSubtitle(rec, ArtifactSource.Live))
-        assertEquals("v3 · Markdown · Cached copy", artifactRowSubtitle(rec, ArtifactSource.Cached(10L)))
-        assertEquals("v3 · Markdown · Not available offline", artifactRowSubtitle(rec, ArtifactSource.Unavailable))
+        assertEquals("v3 · Markdown · Live", artifactRowSubtitle(rec, ArtifactSource.Live, strings))
+        assertEquals("v3 · Markdown · Cached copy", artifactRowSubtitle(rec, ArtifactSource.Cached(10L), strings))
+        assertEquals("v3 · Markdown · Not available offline", artifactRowSubtitle(rec, ArtifactSource.Unavailable, strings))
 
         assertEquals(
             "v3 of 3 · Latest · Mac Studio",
-            artifactVersionSummaryLine(version = 3, versionCount = 3, latestVersion = 3, machineLabel = "Mac Studio"),
+            artifactVersionSummaryLine(version = 3, versionCount = 3, latestVersion = 3, machineLabel = "Mac Studio", strings = strings),
         )
         assertEquals(
             "v2 of 3 · Mac Studio",
-            artifactVersionSummaryLine(version = 2, versionCount = 3, latestVersion = 3, machineLabel = "Mac Studio"),
+            artifactVersionSummaryLine(version = 2, versionCount = 3, latestVersion = 3, machineLabel = "Mac Studio", strings = strings),
         )
         assertEquals(
             "Version 2 · patch · Dec 19",
-            artifactVersionDetailLine(version(2, change = "patch"), "Dec 19"),
+            artifactVersionDetailLine(version(2, change = "patch"), strings, "Dec 19"),
         )
-        assertEquals("Delete Design doc and its 3 versions?", artifactDeleteConfirmMessage("Design doc", 3))
+        assertEquals("Delete Design doc and its 3 versions?", artifactDeleteConfirmMessage("Design doc", 3, strings))
         assertEquals(
             "This artifact already has 25 pinned versions. Unpin one first.",
-            artifactPinLimitErrorMessage(),
+            artifactPinLimitErrorMessage(strings),
         )
         assertEquals(
             "25 versions are pinned, the most an artifact keeps. Unpin one to pin this one.",
-            artifactPinLimitNoteMessage(),
+            artifactPinLimitNoteMessage(strings),
         )
         assertEquals(
             "Connect to Mac Studio to change pins.",
-            artifactPinOfflineNoteMessage("Mac Studio"),
+            artifactPinOfflineNoteMessage("Mac Studio", strings),
         )
     }
 

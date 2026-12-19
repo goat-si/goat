@@ -34,10 +34,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
 import si.goat.mobile.core.ArtifactRecord
 import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.core.HostCallResult
@@ -69,12 +72,12 @@ fun ArtifactViewerScreen(
 
     if (args == null) {
         ArtifactViewerPlaceholder(
-            title = "Artifact",
+            title = stringResource(R.string.artifacts_default_title),
             subtitle = null,
             onBack = { navigator.goBack() },
         ) {
             Text(
-                text = "Could not load artifacts",
+                text = stringResource(R.string.artifacts_load_failed),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(16.dp),
@@ -86,12 +89,12 @@ fun ArtifactViewerScreen(
     when (val cacheState = rememberArtifactCache(host, args.environmentId)) {
         ArtifactCacheState.Denied -> {
             ArtifactViewerPlaceholder(
-                title = "Artifact",
+                title = stringResource(R.string.artifacts_default_title),
                 subtitle = args.machineLabel,
                 onBack = { navigator.goBack() },
             ) {
                 Text(
-                    text = "Could not load artifacts",
+                    text = stringResource(R.string.artifacts_load_failed),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                     modifier = Modifier.padding(16.dp),
@@ -100,7 +103,7 @@ fun ArtifactViewerScreen(
         }
         ArtifactCacheState.Loading -> {
             ArtifactViewerPlaceholder(
-                title = "Artifact",
+                title = stringResource(R.string.artifacts_default_title),
                 subtitle = args.machineLabel,
                 onBack = { navigator.goBack() },
             ) {
@@ -207,7 +210,7 @@ private fun ArtifactViewerLoaded(
     val currentArtifact = artifact
     if (currentArtifact == null) {
         ArtifactViewerPlaceholder(
-            title = liveTitle ?: "Artifact",
+            title = liveTitle ?: stringResource(R.string.artifacts_default_title),
             subtitle = args.machineLabel,
             onBack = onBack,
         ) {
@@ -229,7 +232,7 @@ private fun ArtifactViewerLoaded(
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "Waiting for connection…",
+                                text = stringResource(R.string.artifacts_waiting_for_connection),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
                             )
@@ -237,18 +240,19 @@ private fun ArtifactViewerLoaded(
                     }
                     InitialLoadStatus.LOADING -> {
                         Text(
-                            text = "Opening artifact...",
+                            text = stringResource(R.string.artifacts_opening),
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.foreground,
                         )
                     }
                     InitialLoadStatus.FAILED -> {
                         Text(
-                            text = "Could not load artifacts",
+                            text = stringResource(R.string.artifacts_load_failed),
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.foreground,
                         )
                         if (connected) {
+                            val retryLabel = stringResource(R.string.action_retry)
                             Button(
                                 onClick = { attempt += 1 },
                                 shape = RoundedCornerShape(999.dp),
@@ -260,9 +264,9 @@ private fun ArtifactViewerLoaded(
                                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                                 modifier = Modifier
                                     .heightIn(min = GoatTokens.MinTouchTarget)
-                                    .semantics { contentDescription = "Retry" },
+                                    .semantics { contentDescription = retryLabel },
                             ) {
-                                Text(text = "Retry", style = MaterialTheme.typography.labelLarge)
+                                Text(text = retryLabel, style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -298,13 +302,16 @@ private fun ScopedArtifactViewer(
     onBack: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val strings = remember(context) { ResourcesArtifactStrings(context.resources) }
     val scope = rememberCoroutineScope()
-    val controller = remember(host, args.environmentId, cache, initialArtifact.artifactId) {
+    val controller = remember(host, args.environmentId, cache, initialArtifact.artifactId, strings) {
         ArtifactsController(
             host = host,
             environmentId = args.environmentId,
             cache = cache,
             scope = scope,
+            strings = strings,
             hasInitialArtifact = true,
             initialActions = args.showActions,
             onArtifactChange = { onTitleChange(it.title) },
@@ -369,7 +376,11 @@ private fun ScopedArtifactViewer(
                     contentAlignment = Alignment.TopStart,
                 ) {
                     Text(
-                        text = if (state.denied) "Could not load artifacts" else "Opening artifact...",
+                        text = if (state.denied) {
+                            stringResource(R.string.artifacts_load_failed)
+                        } else {
+                            stringResource(R.string.artifacts_opening)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )

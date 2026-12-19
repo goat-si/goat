@@ -1,11 +1,19 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.R
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class MarkdownDetailsAndTemplateTest {
 
     // --- <details> folds (matching RN apps/mobile/src/lib/markdownDetails.test.ts) ---
@@ -54,10 +62,14 @@ class MarkdownDetailsAndTemplateTest {
 
     @Test
     fun defaultsMissingOrBlankSummaryToDetails() {
-        val noSummary = splitMarkdownDetails("<details>\n\nBody text\n</details>").single() as MarkdownDetailsSegment.Details
+        val defaultSummary = ApplicationProvider.getApplicationContext<Context>()
+            .getString(R.string.rich_details_default_summary)
+        val noSummary = splitMarkdownDetails("<details>\n\nBody text\n</details>", defaultSummary)
+            .single() as MarkdownDetailsSegment.Details
         assertEquals("Details", noSummary.summary)
 
-        val blankSummary = splitMarkdownDetails("<details><summary>   </summary>Body</details>").single() as MarkdownDetailsSegment.Details
+        val blankSummary = splitMarkdownDetails("<details><summary>   </summary>Body</details>", defaultSummary)
+            .single() as MarkdownDetailsSegment.Details
         assertEquals("Details", blankSummary.summary)
     }
 
@@ -155,8 +167,9 @@ class MarkdownDetailsAndTemplateTest {
             CodexArtifactTemplateKind.EMAIL to "Email template",
             CodexArtifactTemplateKind.SLACK to "Slack template",
         )
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
         for ((kind, label) in expectedLabels) {
-            assertEquals(label, codexArtifactTemplatePresentationLabel(kind))
+            assertEquals(label, codexArtifactTemplatePresentationLabel(kind, resources))
             val template = resolveCodexArtifactTemplate(
                 mapOf(
                     "artifact_kind" to kind.wireName,
@@ -166,7 +179,7 @@ class MarkdownDetailsAndTemplateTest {
                 ),
             )
             assertEquals(kind, template?.artifactKind)
-            assertTrue(codexArtifactTemplateUsePrompt(template!!).contains("\$artifact-template-${kind.wireName}"))
+            assertTrue(codexArtifactTemplateUsePrompt(template!!, resources).contains("\$artifact-template-${kind.wireName}"))
         }
 
         // Windows drive & UNC paths valid; relative path or wrong skill_name prefix or unknown gallery invalid.

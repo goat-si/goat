@@ -1,5 +1,7 @@
 package si.goat.mobile.features.richcontent.media
 
+import android.content.res.Resources
+import si.goat.mobile.R
 import si.goat.mobile.core.MessageAttachmentRef
 import java.util.Locale
 
@@ -193,11 +195,27 @@ fun isPdfFile(name: String, mimeType: String? = null): Boolean {
 }
 
 /** RN `MessageAttachments.tsx:46-48`: `"PDF"`, upper-case extension (1-8 chars), or `"File"`. */
-fun attachmentFileTypeLabel(name: String, mimeType: String? = null): String {
-    if (isPdfFile(name, mimeType)) return "PDF"
+fun attachmentFileTypeLabel(
+    name: String,
+    mimeType: String? = null,
+    defaultFileLabel: String,
+    pdfLabel: String,
+): String {
+    if (isPdfFile(name, mimeType)) return pdfLabel
     val ext = FILE_TYPE_EXTENSION_REGEX.find(name)?.groupValues?.get(1)
-    return ext?.uppercase(Locale.US) ?: "File"
+    return ext?.uppercase(Locale.US) ?: defaultFileLabel
 }
+
+fun attachmentFileTypeLabel(
+    name: String,
+    mimeType: String? = null,
+    resources: Resources,
+): String = attachmentFileTypeLabel(
+    name = name,
+    mimeType = mimeType,
+    defaultFileLabel = resources.getString(R.string.files_type_file),
+    pdfLabel = resources.getString(R.string.files_type_pdf),
+)
 
 /**
  * True when an attachment should render in the raster image collage (`MessageAttachments.tsx:222`).

@@ -46,6 +46,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,6 +60,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.HostMediaPayload
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.ui.theme.GoatTheme
@@ -79,7 +83,9 @@ internal fun ZipArchiveScreenBody(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
     val dispatchers = LocalAttachmentDispatchers.current
+    val defaultAttachmentTitle = stringResource(R.string.files_attachment_default_title)
     var readResult by remember(payload) { mutableStateOf<ZipReadResult?>(null) }
     var selectedEntry by remember(payload) { mutableStateOf<ZipEntryData?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -101,7 +107,7 @@ internal fun ZipArchiveScreenBody(
 
     if (activeEntry != null) {
         ZipEntryPreviewScreen(
-            archiveName = payload.name.ifBlank { "Attachment" },
+            archiveName = payload.name.ifBlank { defaultAttachmentTitle },
             entry = activeEntry,
             markdownScope = markdownScope,
             onBack = { selectedEntry = null },
@@ -111,11 +117,19 @@ internal fun ZipArchiveScreenBody(
     }
 
     val archive = (readResult as? ZipReadResult.Ready)?.archive
-    val archiveName = payload.name.ifBlank { "Attachment" }
+    val archiveName = payload.name.ifBlank { defaultAttachmentTitle }
     val sizeBytes = payload.bytes.size.toLong()
     val subtitle = if (archive != null) {
-        val countLabel = if (archive.fileCount == 1) "1 file" else "${archive.fileCount} files"
-        if (sizeBytes > 0L) "$countLabel · ${formatAttachmentSize(sizeBytes)}" else countLabel
+        val countLabel = pluralStringResource(
+            R.plurals.files_zip_file_count,
+            archive.fileCount,
+            archive.fileCount,
+        )
+        if (sizeBytes > 0L) {
+            stringResource(R.string.files_subtitle_with_size, countLabel, formatAttachmentSize(sizeBytes))
+        } else {
+            countLabel
+        }
     } else {
         fallbackSubtitle
     }
@@ -137,7 +151,7 @@ internal fun ZipArchiveScreenBody(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Share,
-                        contentDescription = "Save ZIP",
+                        contentDescription = stringResource(R.string.files_zip_save),
                         tint = colors.foreground,
                         modifier = Modifier.size(20.dp),
                     )
@@ -150,7 +164,7 @@ internal fun ZipArchiveScreenBody(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "ZIP actions",
+                                contentDescription = stringResource(R.string.files_zip_actions_a11y),
                                 tint = colors.foreground,
                                 modifier = Modifier.size(22.dp),
                             )
@@ -161,7 +175,12 @@ internal fun ZipArchiveScreenBody(
                             containerColor = colors.card,
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Remove from draft", color = colors.danger) },
+                                text = {
+                                    Text(
+                                        stringResource(R.string.files_remove_from_draft),
+                                        color = colors.danger,
+                                    )
+                                },
                                 onClick = {
                                     menuExpanded = false
                                     onRemoveFromDraft()
@@ -176,20 +195,29 @@ internal fun ZipArchiveScreenBody(
         HorizontalDivider(color = colors.border, thickness = GoatTokens.BorderWidth)
 
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            val saveZipHint = stringResource(R.string.files_zip_save_hint)
             when (val result = readResult) {
-                null -> AttachmentLoadingState(message = "Opening ZIP...")
+                null -> AttachmentLoadingState(message = stringResource(R.string.files_zip_opening))
 
                 ZipReadResult.TooLarge -> AttachmentMessageState(
-                    title = "Too large to browse here",
-                    detail = "Browsing works up to ${formatAttachmentSize(ARCHIVE_MAX_BYTES)}. Save the ZIP to open it in another app.",
-                    actionLabel = "Save ZIP",
+                    title = stringResource(R.string.files_zip_too_large_title),
+                    detail = stringResource(
+                        R.string.files_zip_too_large_detail,
+                        formatAttachmentSize(ARCHIVE_MAX_BYTES),
+                        saveZipHint,
+                    ),
+                    actionLabel = stringResource(R.string.files_zip_save),
                     onAction = onSaveZip,
                 )
 
                 is ZipReadResult.Corrupt -> AttachmentMessageState(
-                    title = "Couldn't browse this ZIP",
-                    detail = "${result.reason} Save the ZIP to open it in another app.",
-                    actionLabel = "Save ZIP",
+                    title = stringResource(R.string.files_zip_corrupt_title),
+                    detail = stringResource(
+                        R.string.files_zip_corrupt_detail,
+                        result.resolveReason(context.resources),
+                        saveZipHint,
+                    ),
+                    actionLabel = stringResource(R.string.files_zip_save),
                     onAction = onSaveZip,
                 )
 
@@ -212,11 +240,13 @@ private fun ZipArchiveTreeList(
     var collapsed by remember(archive) { mutableStateOf<Set<String>>(emptySet()) }
     val tree = remember(archive) { buildZipTree(archive.entries) }
     val rows = remember(tree, collapsed, query) { flattenZipTree(tree, collapsed, query) }
-    val filterPlaceholder = if (archive.fileCount == 1) {
-        "Filter 1 file"
-    } else {
-        "Filter ${archive.fileCount} files"
-    }
+    val filterPlaceholder = pluralStringResource(
+        R.plurals.files_zip_filter_placeholder,
+        archive.fileCount,
+        archive.fileCount,
+    )
+    val filterA11y = stringResource(R.string.files_zip_filter_a11y)
+    val clearFilterLabel = stringResource(R.string.files_zip_clear_filter)
 
     Column(
         modifier = Modifier
@@ -257,7 +287,7 @@ private fun ZipArchiveTreeList(
                     cursorBrush = SolidColor(colors.focus),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = "Filter files in ZIP" },
+                        .semantics { contentDescription = filterA11y },
                 )
             }
             if (query.isNotEmpty()) {
@@ -267,7 +297,7 @@ private fun ZipArchiveTreeList(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear filter",
+                        contentDescription = clearFilterLabel,
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(16.dp),
                     )
@@ -278,16 +308,16 @@ private fun ZipArchiveTreeList(
         if (rows.isEmpty()) {
             if (query.isNotBlank()) {
                 AttachmentMessageState(
-                    title = "No files match \u201c${query.trim()}\u201d",
-                    detail = "The filter checks file names and folder paths.",
-                    actionLabel = "Clear filter",
+                    title = stringResource(R.string.files_zip_no_match_title, query.trim()),
+                    detail = stringResource(R.string.files_zip_no_match_detail),
+                    actionLabel = clearFilterLabel,
                     onAction = { query = "" },
                     modifier = Modifier.weight(1f),
                 )
             } else {
                 AttachmentMessageState(
-                    title = "This ZIP is empty",
-                    detail = "It has no files.",
+                    title = stringResource(R.string.files_zip_empty_title),
+                    detail = stringResource(R.string.files_zip_empty_detail),
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -330,9 +360,17 @@ private fun ZipTreeRowItem(
     val startPadding = (8 + row.depth * 18).dp
     val trailingText = when {
         entry != null -> formatAttachmentSize(entry.sizeBytes)
-        isCollapsed -> if (row.node.fileCount == 1) "1 file" else "${row.node.fileCount} files"
+        isCollapsed -> pluralStringResource(
+            R.plurals.files_zip_file_count,
+            row.node.fileCount,
+            row.node.fileCount,
+        )
         else -> ""
     }
+    val rowA11y = entry?.path ?: stringResource(R.string.files_zip_folder_a11y, row.node.path)
+    val folderStateA11y = stringResource(
+        if (isCollapsed) R.string.rich_details_collapsed else R.string.rich_details_expanded,
+    )
 
     Row(
         modifier = Modifier
@@ -345,9 +383,9 @@ private fun ZipTreeRowItem(
             .heightIn(min = GoatTokens.MinTouchTarget)
             .padding(start = startPadding, end = 10.dp, top = 6.dp, bottom = 6.dp)
             .semantics {
-                contentDescription = entry?.path ?: "${row.node.path} folder"
+                contentDescription = rowA11y
                 if (entry == null) {
-                    stateDescription = if (isCollapsed) "Collapsed" else "Expanded"
+                    stateDescription = folderStateA11y
                 }
             },
         verticalAlignment = Alignment.CenterVertically,

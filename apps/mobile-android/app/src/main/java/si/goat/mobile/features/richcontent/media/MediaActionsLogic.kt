@@ -4,11 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.net.Uri
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
 import java.io.File
 import java.net.URI
@@ -228,7 +230,10 @@ fun mediaActionsTitle(reference: MediaReference?): String? = when (reference) {
  * Builds the ordered list of RN `MediaActionsMenu` items (`state/mediaActions.ts:168-228`).
  * Items whose action is impossible are omitted so the menu never exposes a dead control.
  */
-fun buildMediaActions(availability: MediaActionAvailability): List<MediaActionSpec> {
+fun buildMediaActions(
+    availability: MediaActionAvailability,
+    resources: Resources,
+): List<MediaActionSpec> {
     val actions = mutableListOf<MediaActionSpec>()
     val busy = availability.isCopyingImage || availability.isSharing || availability.isOpeningFileViewer
 
@@ -237,14 +242,14 @@ fun buildMediaActions(availability: MediaActionAvailability): List<MediaActionSp
             if (ref.path.isNotBlank()) {
                 actions += MediaActionSpec(
                     id = MediaActionId.COPY_FULL_PATH,
-                    title = "Copy full path",
+                    title = resources.getString(R.string.media_action_copy_full_path),
                     enabled = true,
                 )
             }
             if (!ref.relativePath.isNullOrBlank()) {
                 actions += MediaActionSpec(
                     id = MediaActionId.COPY_RELATIVE_PATH,
-                    title = "Copy relative path",
+                    title = resources.getString(R.string.media_action_copy_relative_path),
                     enabled = true,
                 )
             }
@@ -253,7 +258,7 @@ fun buildMediaActions(availability: MediaActionAvailability): List<MediaActionSp
             if (ref.url.isNotBlank()) {
                 actions += MediaActionSpec(
                     id = MediaActionId.COPY_URL,
-                    title = "Copy URL",
+                    title = resources.getString(R.string.media_action_copy_url),
                     enabled = true,
                 )
             }
@@ -264,7 +269,13 @@ fun buildMediaActions(availability: MediaActionAvailability): List<MediaActionSp
     if (availability.canOpenInFileViewer) {
         actions += MediaActionSpec(
             id = MediaActionId.OPEN_FILE,
-            title = if (availability.isOpeningFileViewer) "Opening file viewer…" else "Open in file viewer",
+            title = resources.getString(
+                if (availability.isOpeningFileViewer) {
+                    R.string.media_action_opening_file_viewer
+                } else {
+                    R.string.files_open_in_viewer
+                },
+            ),
             enabled = !busy,
         )
     }
@@ -272,7 +283,13 @@ fun buildMediaActions(availability: MediaActionAvailability): List<MediaActionSp
     if (availability.canCopyImage && isCopyableRasterImage(availability.mimeType)) {
         actions += MediaActionSpec(
             id = MediaActionId.COPY_IMAGE,
-            title = if (availability.isCopyingImage) "Copying image…" else "Copy image",
+            title = resources.getString(
+                if (availability.isCopyingImage) {
+                    R.string.media_action_copying_image
+                } else {
+                    R.string.media_action_copy_image
+                },
+            ),
             enabled = !busy,
         )
     }
@@ -280,7 +297,13 @@ fun buildMediaActions(availability: MediaActionAvailability): List<MediaActionSp
     if (availability.canShare) {
         actions += MediaActionSpec(
             id = MediaActionId.SAVE,
-            title = if (availability.isSharing) "Opening share sheet…" else "Save or share",
+            title = resources.getString(
+                if (availability.isSharing) {
+                    R.string.files_opening_share_sheet
+                } else {
+                    R.string.files_save_or_share
+                },
+            ),
             enabled = !busy,
         )
     }

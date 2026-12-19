@@ -42,6 +42,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -49,6 +51,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.ArtifactRecord
 import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.ui.theme.GoatTheme
@@ -81,7 +84,7 @@ fun ArtifactsBrowser(
         when (cacheState) {
             ArtifactCacheState.Denied -> {
                 Text(
-                    text = "Could not load artifacts",
+                    text = stringResource(R.string.artifacts_load_failed),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -133,13 +136,16 @@ private fun ScopedArtifactsList(
     onOpenActions: ((ArtifactRecord) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val strings = remember(context) { ResourcesArtifactStrings(context.resources) }
     val scope = rememberCoroutineScope()
-    val controller = remember(host, environmentId, cache) {
+    val controller = remember(host, environmentId, cache, strings) {
         ArtifactsController(
             host = host,
             environmentId = environmentId,
             cache = cache,
             scope = scope,
+            strings = strings,
             hasInitialArtifact = false,
         )
     }
@@ -157,10 +163,10 @@ private fun ScopedArtifactsList(
 
     when {
         list is ArtifactListState.Loading -> {
-            ArtifactStatusCard(text = "Loading artifacts...")
+            ArtifactStatusCard(text = stringResource(R.string.artifacts_loading))
         }
         list is ArtifactListState.Error && !connected && connecting -> {
-            ArtifactStatusCard(text = "Waiting for connection…")
+            ArtifactStatusCard(text = stringResource(R.string.artifacts_waiting_for_connection))
         }
         list is ArtifactListState.Error -> {
             Surface(
@@ -175,9 +181,9 @@ private fun ScopedArtifactsList(
                 ) {
                     Text(
                         text = if (connected) {
-                            "Could not load artifacts"
+                            stringResource(R.string.artifacts_load_failed)
                         } else {
-                            "Connect to $machineLabel to browse artifacts"
+                            stringResource(R.string.artifacts_connect_to_browse, machineLabel)
                         },
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.foreground,
@@ -185,13 +191,14 @@ private fun ScopedArtifactsList(
                     Text(
                         text = when {
                             list.message.isNotEmpty() -> list.message
-                            connected -> "Try again in a moment."
-                            else -> "Artifacts you open while connected stay readable here offline."
+                            connected -> stringResource(R.string.artifacts_try_again_moment)
+                            else -> stringResource(R.string.artifacts_offline_hint)
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
                     if (connected) {
+                        val retryLoadingA11y = stringResource(R.string.artifacts_retry_loading_a11y)
                         Button(
                             onClick = { controller.loadList(connected = true) },
                             shape = RoundedCornerShape(999.dp),
@@ -201,9 +208,9 @@ private fun ScopedArtifactsList(
                             ),
                             modifier = Modifier
                                 .heightIn(min = GoatTokens.MinTouchTarget)
-                                .semantics { contentDescription = "Retry loading artifacts" },
+                                .semantics { contentDescription = retryLoadingA11y },
                         ) {
-                            Text(text = "Retry", style = MaterialTheme.typography.labelLarge)
+                            Text(text = stringResource(R.string.action_retry), style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -229,10 +236,10 @@ private fun ScopedArtifactsList(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for ((value, label) in ARTIFACT_KIND_FILTERS) {
+                    for ((value, labelRes) in ARTIFACT_KIND_FILTERS) {
                         val isSelected = state.kindFilter == value
                         ArtifactKindChip(
-                            label = label,
+                            label = stringResource(labelRes),
                             selected = isSelected,
                             onClick = { controller.setKindFilter(value) },
                         )
@@ -252,15 +259,15 @@ private fun ScopedArtifactsList(
                         ) {
                             Text(
                                 text = if (searchQuery.trim().isNotEmpty() || state.kindFilter != "all") {
-                                    "No matching artifacts"
+                                    stringResource(R.string.artifacts_empty_matching)
                                 } else {
-                                    "No artifacts yet"
+                                    stringResource(R.string.artifacts_empty)
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.foreground,
                             )
                             Text(
-                                text = "Pages, diagrams and reports your agents save on $machineLabel show up here.",
+                                text = stringResource(R.string.artifacts_empty_detail, machineLabel),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
                             )
@@ -270,9 +277,10 @@ private fun ScopedArtifactsList(
 
                 if (groups.pinned.isNotEmpty()) {
                     ArtifactGroupSection(
-                        title = "Pinned",
+                        title = stringResource(R.string.threads_pinned),
                         records = groups.pinned,
                         source = list.source,
+                        strings = strings,
                         onOpenArtifact = onOpenArtifact,
                         onOpenActions = onOpenActions,
                     )
@@ -280,9 +288,10 @@ private fun ScopedArtifactsList(
 
                 if (groups.recent.isNotEmpty()) {
                     ArtifactGroupSection(
-                        title = "Recent",
+                        title = stringResource(R.string.artifacts_section_recent),
                         records = groups.recent,
                         source = list.source,
+                        strings = strings,
                         onOpenArtifact = onOpenArtifact,
                         onOpenActions = onOpenActions,
                     )
@@ -355,6 +364,7 @@ private fun ArtifactGroupSection(
     title: String,
     records: List<ArtifactRecord>,
     source: ArtifactSource,
+    strings: ArtifactStrings,
     onOpenArtifact: (ArtifactRecord) -> Unit,
     onOpenActions: ((ArtifactRecord) -> Unit)?,
 ) {
@@ -369,6 +379,7 @@ private fun ArtifactGroupSection(
             ArtifactRow(
                 record = record,
                 source = source,
+                strings = strings,
                 onOpen = { onOpenArtifact(record) },
                 onActions = onOpenActions?.let { handler -> { handler(record) } },
             )
@@ -380,10 +391,12 @@ private fun ArtifactGroupSection(
 private fun ArtifactRow(
     record: ArtifactRecord,
     source: ArtifactSource,
+    strings: ArtifactStrings,
     onOpen: () -> Unit,
     onActions: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
+    val openA11y = stringResource(R.string.action_open_named, record.title)
     Surface(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
@@ -398,7 +411,7 @@ private fun ArtifactRow(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = "Open ${record.title}" }
+                    .semantics { contentDescription = openA11y }
                     .clickable(role = Role.Button, onClick = onOpen)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -430,7 +443,7 @@ private fun ArtifactRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = artifactRowSubtitle(record, source),
+                        text = artifactRowSubtitle(record, source, strings),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         maxLines = 1,
@@ -440,7 +453,7 @@ private fun ArtifactRow(
                 if (record.starred) {
                     Icon(
                         imageVector = Icons.Rounded.Star,
-                        contentDescription = "Starred",
+                        contentDescription = stringResource(R.string.artifacts_starred),
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(16.dp),
                     )
@@ -459,7 +472,7 @@ private fun ArtifactRow(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = "More options",
+                        contentDescription = stringResource(R.string.action_more_options),
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(20.dp),
                     )
@@ -476,7 +489,9 @@ internal fun ArtifactSourceBadge(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val label = remember(source) { artifactSourceBadgeLabel(source) }
+    val context = LocalContext.current
+    val strings = remember(context) { ResourcesArtifactStrings(context.resources) }
+    val label = remember(source, strings) { artifactSourceBadgeLabel(source, strings) }
     val icon = when (source) {
         ArtifactSource.Live -> Icons.Rounded.Wifi
         is ArtifactSource.Cached -> Icons.Rounded.Schedule
@@ -519,8 +534,10 @@ internal fun ArtifactSourceText(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val strings = remember(context) { ResourcesArtifactStrings(context.resources) }
     val language = remember(kind, title) { artifactLanguage(kind, title) }
-    val badgeLabel = remember(language, kind) { if (language == kind) kindLabel(kind) else language }
+    val badgeLabel = remember(language, kind, strings) { if (language == kind) kindLabel(kind, strings) else language }
     val lineNumbers = remember(text) { artifactLineNumbers(text) }
 
     Column(

@@ -1,5 +1,7 @@
 package si.goat.mobile.features.richcontent.mermaid
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
 import si.goat.mobile.ui.theme.GoatColorTokens
 
@@ -148,10 +150,20 @@ data class ParsedMermaidDiagram(
         get() = xySeries.firstOrNull()?.values.orEmpty()
 }
 
-/** Parse outcome mirroring RN `mermaidDiagrams.ts` (`ready` vs `error` with message). */
+/** Parse outcome mirroring RN `mermaidDiagrams.ts` (`ready` vs `error` with localized string resource). */
 sealed interface MermaidParseResult {
     data class Ready(val diagram: ParsedMermaidDiagram) : MermaidParseResult
-    data class Error(val message: String) : MermaidParseResult
+    data class Error(
+        @StringRes val messageRes: Int,
+        val formatArgs: List<Any> = emptyList(),
+    ) : MermaidParseResult {
+        fun formatMessage(resources: Resources): String =
+            if (formatArgs.isEmpty()) {
+                resources.getString(messageRes)
+            } else {
+                resources.getString(messageRes, *formatArgs.toTypedArray())
+            }
+    }
 }
 
 /**

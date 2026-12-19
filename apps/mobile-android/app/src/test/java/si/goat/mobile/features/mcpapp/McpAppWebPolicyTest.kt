@@ -1,10 +1,17 @@
 package si.goat.mobile.features.mcpapp
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class McpAppWebPolicyTest {
     private val appUri = "http://127.0.0.1:43123/api/assets/tok/app.html?goat-color-scheme=dark"
     private val frameDomains = listOf(
@@ -193,40 +200,41 @@ class McpAppWebPolicyTest {
 
     @Test
     fun confirmCopyAndConstantsMatchRnStrings() {
+        val strings = ResourcesMcpAppStrings(ApplicationProvider.getApplicationContext<Context>().resources)
         assertEquals("__goatMcpAppReceive", GOAT_MCP_APP_RECEIVE_GLOBAL)
         assertEquals("__t3McpAppReceive", LEGACY_MCP_APP_RECEIVE_GLOBAL)
         assertEquals(25 * 1024 * 1024, MCP_APP_MAX_DOWNLOAD_BYTES)
-        assertEquals("Cancel", MCP_APP_CANCEL_LABEL)
-        assertEquals("Exit full screen", MCP_APP_EXIT_FULLSCREEN_LABEL)
-        assertEquals("This app cannot be shown.", MCP_APP_UNAVAILABLE_TEXT)
+        assertEquals("Cancel", strings.cancel())
+        assertEquals("Exit full screen", strings.exitFullscreen())
+        assertEquals("This app cannot be shown.", strings.unavailable())
 
-        val openLink = McpAppConfirmCopy.openLink("Linear", "https://linear.app")
+        val openLink = McpAppConfirmCopy.openLink("Linear", "https://linear.app", strings)
         assertEquals("Open a link from Linear?", openLink.title)
         assertEquals("https://linear.app", openLink.message)
         assertEquals("Open", openLink.action)
         assertEquals("Cancel", openLink.cancelLabel)
 
-        val sendMessage = McpAppConfirmCopy.sendMessage("Linear", "Create issue")
+        val sendMessage = McpAppConfirmCopy.sendMessage("Linear", "Create issue", strings)
         assertEquals("Send this message from Linear?", sendMessage.title)
         assertEquals("Create issue", sendMessage.message)
         assertEquals("Send", sendMessage.action)
 
-        val saveFile = McpAppConfirmCopy.saveFile("Linear", listOf("report.csv", "chart.png"))
+        val saveFile = McpAppConfirmCopy.saveFile("Linear", listOf("report.csv", "chart.png"), strings)
         assertEquals("Save a file from Linear?", saveFile.title)
         assertEquals("report.csv, chart.png", saveFile.message)
         assertEquals("Save", saveFile.action)
 
-        val toolWithTitle = McpAppConfirmCopy.callTool("Linear", "create_issue", "Create Issue", "{}")
+        val toolWithTitle = McpAppConfirmCopy.callTool("Linear", "create_issue", "Create Issue", "{}", strings)
         assertEquals("Allow Linear to run Create Issue?", toolWithTitle.title)
         assertEquals("{}", toolWithTitle.message)
         assertEquals("Allow", toolWithTitle.action)
 
-        val toolWithoutTitle = McpAppConfirmCopy.callTool("Linear", "create_issue", null, "{}")
+        val toolWithoutTitle = McpAppConfirmCopy.callTool("Linear", "create_issue", null, "{}", strings)
         assertEquals("Allow Linear to run create_issue?", toolWithoutTitle.title)
 
-        assertEquals("Unable to load the Linear app", mcpAppUnableToLoadText("Linear"))
-        assertEquals("The Linear app was closed", mcpAppClosedText("Linear"))
-        assertEquals("The Linear app left its page and was stopped", mcpAppNavigatedAwayText("Linear"))
-        assertEquals("Linear app", mcpAppWebViewLabel("Linear"))
+        assertEquals("Unable to load the Linear app", mcpAppUnableToLoadText("Linear", strings))
+        assertEquals("The Linear app was closed", mcpAppClosedText("Linear", strings))
+        assertEquals("The Linear app left its page and was stopped", mcpAppNavigatedAwayText("Linear", strings))
+        assertEquals("Linear app", mcpAppWebViewLabel("Linear", strings))
     }
 }

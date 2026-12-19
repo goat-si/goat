@@ -1,11 +1,18 @@
 package si.goat.mobile.features.richcontent.mermaid
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import si.goat.mobile.ui.theme.GoatTokens
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class MermaidParserAndLayoutTest {
     @Test
     fun parseFlowchart_supportsDirectionsShapesChainingFanoutAndQuotedArrows() {
@@ -130,21 +137,22 @@ class MermaidParserAndLayoutTest {
 
     @Test
     fun parseErrors_reportUnknownMalformedUnsupportedAndOverLimit() {
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
         val empty = MermaidParser.parse("   ")
         assertTrue(empty is MermaidParseResult.Error)
 
         val unknown = MermaidParser.parse("gantt\n  title A Gantt Diagram")
         assertTrue(unknown is MermaidParseResult.Error)
-        assertTrue((unknown as MermaidParseResult.Error).message.isNotBlank())
+        assertTrue((unknown as MermaidParseResult.Error).formatMessage(resources).isNotBlank())
 
         val malformed = MermaidParser.parse("flowchart LR\n  A[Client --> ")
         assertTrue(malformed is MermaidParseResult.Error)
-        assertTrue((malformed as MermaidParseResult.Error).message.contains("Parse error", ignoreCase = true))
+        assertTrue((malformed as MermaidParseResult.Error).formatMessage(resources).contains("Parse error", ignoreCase = true))
 
         val hugeLabel = "x".repeat(60_000)
         val overLimit = MermaidParser.parse("flowchart LR\n  A[$hugeLabel] --> B")
         assertTrue(overLimit is MermaidParseResult.Error)
-        assertTrue((overLimit as MermaidParseResult.Error).message.contains("limit", ignoreCase = true))
+        assertTrue((overLimit as MermaidParseResult.Error).formatMessage(resources).contains("limit", ignoreCase = true))
 
         val unsupportedSubgraph = MermaidParser.parse("flowchart TD\n  subgraph S\n    A --> B\n  end")
         assertTrue(unsupportedSubgraph is MermaidParseResult.Error)

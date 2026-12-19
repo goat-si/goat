@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -43,6 +44,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -75,7 +77,10 @@ fun RichMarkdownImage(
 ) {
     val scope = LocalRichContentScope.current
     val colors = GoatTheme.colors
-    val fallbackLabel = remember(image) { markdownImageFallbackLabel(image) }
+    val defaultImageLabel = stringResource(R.string.media_studio_kind_image)
+    val fallbackLabel = remember(image, defaultImageLabel) {
+        markdownImageFallbackLabel(image, defaultImageLabel)
+    }
 
     // Only a missing host scope falls back to link text; null/blank threadId loads against the machine (artifacts).
     if (scope == null) {
@@ -125,7 +130,7 @@ fun RichMarkdownImage(
         is DecodedMedia.Svg -> state.mimeType
         else -> defaultMimeType
     }
-    val mediaActions = remember(reference, resolvedMimeType, busyAction) {
+    val mediaActions = remember(reference, resolvedMimeType, busyAction, context) {
         buildMediaActions(
             MediaActionAvailability(
                 reference = reference,
@@ -137,6 +142,7 @@ fun RichMarkdownImage(
                 isSharing = busyAction == MediaActionId.SAVE,
                 isOpeningFileViewer = busyAction == MediaActionId.OPEN_FILE,
             ),
+            resources = context.resources,
         )
     }
     val menuTitle = remember(reference) { mediaActionsTitle(reference) }
@@ -178,13 +184,19 @@ fun RichMarkdownImage(
     }
 
     val shape = RoundedCornerShape(MARKDOWN_IMAGE_CORNER_RADIUS)
-    val accessibilityLabel = image.alt.trim().ifEmpty { "Markdown image" }
+    val accessibilityLabel = image.alt.trim().ifEmpty {
+        stringResource(R.string.media_markdown_image_a11y)
+    }
     val openLongPressMenu: (() -> Unit)? = if (mediaActions.isNotEmpty()) {
         { menuExpanded = true }
     } else {
         null
     }
-    val longPressLabel: String? = if (mediaActions.isNotEmpty()) "Media actions" else null
+    val longPressLabel: String? = if (mediaActions.isNotEmpty()) {
+        stringResource(R.string.media_actions_a11y)
+    } else {
+        null
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val availableWidthDp = maxWidth.value.coerceAtLeast(1f)
@@ -281,12 +293,17 @@ fun RichMarkdownImage(
 
                     is DecodedMedia.Failed -> {
                         val isRetrying = loading && retryRevision > 0
+                        val retryImageA11y = stringResource(R.string.media_retry_image_a11y)
                         val failureCopy = if (isRetrying) {
-                            "Retrying image…"
+                            stringResource(R.string.media_retrying_image)
                         } else {
                             val detail = state.message
-                            val base = if (detail != null) "Image unavailable. $detail" else "Image unavailable"
-                            "$base · Tap to retry"
+                            val base = if (detail != null) {
+                                stringResource(R.string.media_image_unavailable_detail, detail)
+                            } else {
+                                stringResource(R.string.media_image_unavailable)
+                            }
+                            stringResource(R.string.media_tap_to_retry_suffix, base)
                         }
 
                         Surface(
@@ -305,7 +322,7 @@ fun RichMarkdownImage(
                                     onLongClickLabel = longPressLabel,
                                 )
                                 .semantics {
-                                    contentDescription = "Retry image"
+                                    contentDescription = retryImageA11y
                                     stateDescription = failureCopy
                                 },
                         ) {
@@ -333,6 +350,7 @@ fun RichMarkdownImage(
                     }
 
                     null -> {
+                        val loadingImageText = stringResource(R.string.media_loading_image)
                         Surface(
                             shape = shape,
                             color = colors.groupedCard,
@@ -348,7 +366,7 @@ fun RichMarkdownImage(
                                     onLongClick = openLongPressMenu,
                                     onLongClickLabel = longPressLabel,
                                 )
-                                .semantics { contentDescription = "Loading image…" },
+                                .semantics { contentDescription = loadingImageText },
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxSize(),
@@ -361,7 +379,7 @@ fun RichMarkdownImage(
                                     modifier = Modifier.size(22.dp),
                                 )
                                 Text(
-                                    text = "Loading image…",
+                                    text = loadingImageText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.foregroundMuted,
                                 )
@@ -406,9 +424,9 @@ fun RichMarkdownImage(
                 keyOf = { it.source },
             )
         }
-        val entries = remember(dedupedRefs, scope.environmentId, threadId) {
+        val entries = remember(dedupedRefs, scope.environmentId, threadId, defaultImageLabel) {
             dedupedRefs.map { ref ->
-                val label = markdownImageFallbackLabel(ref)
+                val label = markdownImageFallbackLabel(ref, defaultImageLabel)
                 GalleryEntry(
                     id = "md:${ref.source}",
                     title = ref.alt.ifBlank { ref.title?.ifBlank { null } ?: label },

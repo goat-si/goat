@@ -23,6 +23,7 @@ class ArtifactsController(
     internal val environmentId: String,
     internal val cache: ArtifactCache,
     private val scope: CoroutineScope,
+    internal val strings: ArtifactStrings,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val hasInitialArtifact: Boolean = false,
     initialActions: Boolean = false,

@@ -4,11 +4,13 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.net.Uri
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
 import java.io.File
 import java.util.UUID
@@ -47,10 +49,11 @@ object AttachmentFileViewer {
     private const val SHARE_CACHE_FOLDER = "rich-content-shares"
     private const val FALLBACK_MIME = "application/octet-stream"
 
-    const val NO_APP_MESSAGE: String =
-        "No app on this device can show this format. Save or share it to open it elsewhere."
-    const val GENERIC_OPEN_ERROR_MESSAGE: String =
-        "The file could not be opened. Check the connection and try again."
+    fun noAppMessage(resources: Resources): String =
+        resources.getString(R.string.files_no_app_message)
+
+    fun genericOpenErrorMessage(resources: Resources): String =
+        resources.getString(R.string.files_open_error_generic)
 
     /** Normalizes a MIME type for `Intent.setDataAndType`, falling back to `application/octet-stream`. */
     fun resolvedMimeType(mimeType: String?): String =
@@ -131,20 +134,21 @@ object AttachmentFileViewer {
             mimeType = mimeType,
             addNewTaskFlag = context !is Activity,
         )
+        val noApp = noAppMessage(context.resources)
         val hasHandler = runCatching {
             intent.resolveActivity(context.packageManager) != null
         }.getOrDefault(false)
         if (!hasHandler) {
-            return ExternalViewerOpenResult.NoHandler(NO_APP_MESSAGE)
+            return ExternalViewerOpenResult.NoHandler(noApp)
         }
         return try {
             context.startActivity(intent)
             ExternalViewerOpenResult.Opened
         } catch (error: ActivityNotFoundException) {
-            ExternalViewerOpenResult.NoHandler(nativeViewerErrorMessage(error))
+            ExternalViewerOpenResult.NoHandler(nativeViewerErrorMessage(error, context.resources))
         } catch (error: Exception) {
-            val message = nativeViewerErrorMessage(error)
-            if (message == NO_APP_MESSAGE) {
+            val message = nativeViewerErrorMessage(error, context.resources)
+            if (message == noApp) {
                 ExternalViewerOpenResult.NoHandler(message)
             } else {
                 ExternalViewerOpenResult.Failed(message)
@@ -161,24 +165,24 @@ object AttachmentFileViewer {
         nowMs: Long = System.currentTimeMillis(),
     ): ExternalViewerOpenResult {
         if (!canOpenInFileViewer(context, mimeType)) {
-            return ExternalViewerOpenResult.NoHandler(NO_APP_MESSAGE)
+            return ExternalViewerOpenResult.NoHandler(noAppMessage(context.resources))
         }
         val uri = try {
             prepareContentUri(context, fileName, bytes, nowMs)
         } catch (error: Exception) {
-            return ExternalViewerOpenResult.Failed(nativeViewerErrorMessage(error))
+            return ExternalViewerOpenResult.Failed(nativeViewerErrorMessage(error, context.resources))
         }
         return launchContentUri(context, uri, mimeType)
     }
 
     /** Exact RN copy (`lib/attachmentDownload.ts:174-179`). */
-    fun nativeViewerErrorMessage(cause: Throwable?): String {
-        if (cause is ActivityNotFoundException) return NO_APP_MESSAGE
+    fun nativeViewerErrorMessage(cause: Throwable?, resources: Resources): String {
+        if (cause is ActivityNotFoundException) return noAppMessage(resources)
         val text = cause?.message.orEmpty()
         return if (NO_HANDLER_PATTERN.containsMatchIn(text)) {
-            NO_APP_MESSAGE
+            noAppMessage(resources)
         } else {
-            GENERIC_OPEN_ERROR_MESSAGE
+            genericOpenErrorMessage(resources)
         }
     }
 
@@ -210,7 +214,17 @@ internal fun shouldAutoOpenExternalViewer(
 }
 
 /** Exact RN subtitle (`AttachmentFileScreen.tsx:246`). */
-internal fun buildAttachmentSubtitle(isDraft: Boolean, sizeBytes: Long): String {
-    val prefix = if (isDraft) "Draft attachment" else "Attachment"
-    return if (sizeBytes > 0L) "$prefix · ${formatAttachmentSize(sizeBytes)}" else prefix
+internal fun buildAttachmentSubtitle(
+    isDraft: Boolean,
+    sizeBytes: Long,
+    resources: Resources,
+): String {
+    val prefix = resources.getString(
+        if (isDraft) R.string.files_draft_attachment else R.string.files_attachment_default_title,
+    )
+    return if (sizeBytes > 0L) {
+        resources.getString(R.string.files_subtitle_with_size, prefix, formatAttachmentSize(sizeBytes))
+    } else {
+        prefix
+    }
 }

@@ -2,6 +2,7 @@ package si.goat.mobile.features.richcontent.media
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
@@ -47,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -59,6 +61,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 import java.io.IOException
@@ -116,10 +119,13 @@ internal fun PdfZoomablePageList(
     }
 
     val zoomStateDescription = if (isPdfZoomed(zoomScale)) {
-        "Zoomed ${(zoomScale * 100).roundToInt()} percent"
+        stringResource(R.string.media_zoomed_percent, (zoomScale * 100).roundToInt())
     } else {
-        "Default zoom"
+        stringResource(R.string.media_default_zoom)
     }
+    val zoomActionLabel = stringResource(
+        if (isPdfZoomed(zoomScale)) R.string.media_reset_zoom else R.string.media_zoom_in,
+    )
 
     Box(
         modifier = modifier
@@ -142,7 +148,7 @@ internal fun PdfZoomablePageList(
                 stateDescription = zoomStateDescription
                 customActions = listOf(
                     CustomAccessibilityAction(
-                        label = if (isPdfZoomed(zoomScale)) "Reset zoom" else "Zoom in",
+                        label = zoomActionLabel,
                     ) {
                         toggleZoom()
                         true
@@ -300,13 +306,14 @@ private fun PdfPageCard(
         }
     }
 
+    val pageOfA11y = stringResource(R.string.files_pdf_page_of, pageIndex + 1, totalPages)
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = colors.card,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = Modifier
             .fillMaxWidth()
-            .semantics { contentDescription = "Page ${pageIndex + 1} of $totalPages" },
+            .semantics { contentDescription = pageOfA11y },
     ) {
         val activePage = renderedPage
         if (activePage != null) {
@@ -348,7 +355,10 @@ internal data class PdfAccessibleLink(
     val boundsPt: PdfPageRect,
 )
 
-internal fun pdfLinkAccessibilityLabel(resolvedUrl: String): String {
+internal fun pdfLinkAccessibilityLabel(
+    resolvedUrl: String,
+    formatLabel: (String) -> String,
+): String {
     val target = runCatching {
         val parsed = URI(resolvedUrl)
         val host = parsed.host?.takeIf { it.isNotBlank() } ?: return@runCatching resolvedUrl
@@ -360,21 +370,37 @@ internal fun pdfLinkAccessibilityLabel(resolvedUrl: String): String {
             combined
         }
     }.getOrDefault(resolvedUrl)
-    return "Open link $target"
+    return formatLabel(target)
+}
+
+internal fun pdfLinkAccessibilityLabel(
+    resolvedUrl: String,
+    resources: Resources,
+): String = pdfLinkAccessibilityLabel(resolvedUrl) { target ->
+    resources.getString(R.string.files_pdf_open_link_a11y, target)
 }
 
 internal fun resolveAccessiblePdfLinks(
     links: List<PdfPageLink>,
     sourceUri: String?,
+    formatLabel: (String) -> String,
 ): List<PdfAccessibleLink> = links.mapNotNull { link ->
     val resolved = pdfLinkUrl(link.uri, sourceUri) ?: return@mapNotNull null
     val unionRect = unionPdfPageRects(link.bounds) ?: return@mapNotNull null
     PdfAccessibleLink(
         rawUri = link.uri,
         resolvedUrl = resolved,
-        label = pdfLinkAccessibilityLabel(resolved),
+        label = pdfLinkAccessibilityLabel(resolved, formatLabel),
         boundsPt = unionRect,
     )
+}
+
+internal fun resolveAccessiblePdfLinks(
+    links: List<PdfPageLink>,
+    sourceUri: String?,
+    resources: Resources,
+): List<PdfAccessibleLink> = resolveAccessiblePdfLinks(links, sourceUri) { target ->
+    resources.getString(R.string.files_pdf_open_link_a11y, target)
 }
 
 internal fun mapPdfPageRectToContainerPx(
@@ -435,9 +461,10 @@ internal fun PdfPageContent(
     onOpenUrl: (String) -> Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var imageSize by remember(pageBitmap) { mutableStateOf(IntSize.Zero) }
-    val accessibleLinks = remember(links, sourceUri) {
-        resolveAccessiblePdfLinks(links, sourceUri)
+    val accessibleLinks = remember(links, sourceUri, context) {
+        resolveAccessiblePdfLinks(links, sourceUri, context.resources)
     }
 
     Box(
@@ -448,7 +475,7 @@ internal fun PdfPageContent(
     ) {
         Image(
             bitmap = pageBitmap,
-            contentDescription = "Page $pageNumber of $totalPages",
+            contentDescription = stringResource(R.string.files_pdf_page_of, pageNumber, totalPages),
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .fillMaxSize()

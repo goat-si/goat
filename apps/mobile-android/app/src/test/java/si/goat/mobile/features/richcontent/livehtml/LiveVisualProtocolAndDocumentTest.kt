@@ -66,6 +66,7 @@ class LiveVisualProtocolAndDocumentTest {
             parseLiveVisualBridgeMessage(
                 """{"secret":"$secretA","type":"goat/error","kind":"unknown","message":"   "}""",
                 secretA,
+                defaultErrorMessage = "Render error",
             ),
         )
         assertEquals(

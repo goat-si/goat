@@ -116,6 +116,7 @@ class MediaActionsTest {
 
     @Test
     fun buildMediaActions_matchesRnOrderCopyAndHidesImpossibleItems() {
+        val resources = ApplicationProvider.getApplicationContext<Application>().resources
         // File reference with relative path + raster image
         val fileActions = buildMediaActions(
             MediaActionAvailability(
@@ -124,6 +125,7 @@ class MediaActionsTest {
                 canOpenInFileViewer = true,
                 canShare = true,
             ),
+            resources = resources,
         )
         assertEquals(
             listOf(
@@ -144,6 +146,7 @@ class MediaActionsTest {
                 canOpenInFileViewer = true,
                 canShare = true,
             ),
+            resources = resources,
         )
         assertEquals(
             listOf(
@@ -163,6 +166,7 @@ class MediaActionsTest {
                 canShare = true,
                 isCopyingImage = true,
             ),
+            resources = resources,
         )
         val copyImage = busyActions.first { it.id == MediaActionId.COPY_IMAGE }
         assertEquals("Copying image…", copyImage.title)
@@ -306,6 +310,7 @@ class MediaActionsTest {
                     canOpenInFileViewer = true,
                     canShare = true,
                 ),
+                resources = activity.resources,
             )
             activity.setContent {
                 GoatNativeTheme(darkTheme = true) {

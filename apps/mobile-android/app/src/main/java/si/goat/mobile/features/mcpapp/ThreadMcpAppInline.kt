@@ -22,7 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.McpAppDocument
@@ -63,12 +65,14 @@ fun ThreadMcpAppInline(
                 .padding(bottom = MCP_APP_INLINE_BOTTOM_MARGIN_DP.dp)
                 .height(MCP_APP_INLINE_MAX_HEIGHT_DP.dp),
         ) {
-            McpAppCenteredStatusMessage(text = MCP_APP_UNAVAILABLE_TEXT)
+            McpAppCenteredStatusMessage(text = stringResource(R.string.mcp_app_unavailable))
         }
         return
     }
 
     val context = LocalContext.current
+    val cancelLabel = stringResource(R.string.action_cancel)
+    val defaultTitle = stringResource(R.string.mcp_app_default_title)
     val navigator = LocalGoatNavigator.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val slotKey = remember(environmentId, threadId, itemId) {
@@ -102,7 +106,9 @@ fun ThreadMcpAppInline(
     val isHostFocused = presentationController.isHostFocused
     val latestIsHostFocused = rememberUpdatedState(isHostFocused)
 
-    val confirmController = remember(environmentId, threadId, itemId) { McpAppConfirmController() }
+    val confirmController = remember(environmentId, threadId, itemId, cancelLabel) {
+        McpAppConfirmController(cancelLabel = cancelLabel)
+    }
     val pendingConfirm by confirmController.pending.collectAsState()
 
     var heightDp by remember(slotKey) {
@@ -175,9 +181,9 @@ fun ThreadMcpAppInline(
         .height(heightDp.dp)
 
     if (presentedFullscreen) {
-        val server = McpAppStateMachine.serverLabel(lastDocument?.server)
+        val server = McpAppStateMachine.serverLabel(lastDocument?.server, defaultTitle)
         McpAppInlineBorderedBox(modifier = containerModifier) {
-            McpAppCenteredStatusMessage(text = mcpAppOpenFullscreenText(server))
+            McpAppCenteredStatusMessage(text = stringResource(R.string.mcp_app_open_fullscreen, server))
         }
     } else {
         when (val current = phase) {
@@ -188,13 +194,14 @@ fun ThreadMcpAppInline(
             }
             McpAppBodyPhase.Unavailable -> {
                 McpAppInlineBorderedBox(modifier = containerModifier) {
-                    McpAppCenteredStatusMessage(text = MCP_APP_UNAVAILABLE_TEXT)
+                    McpAppCenteredStatusMessage(text = stringResource(R.string.mcp_app_unavailable))
                 }
             }
             is McpAppBodyPhase.Closed -> {
+                val server = McpAppStateMachine.serverLabel(current.server, defaultTitle)
                 McpAppInlineBorderedBox(modifier = containerModifier) {
                     McpAppClosedBody(
-                        server = current.server,
+                        server = server,
                         onRestore = {
                             heightDp = MCP_APP_INLINE_MAX_HEIGHT_DP
                             documentKeyCounter += 1
@@ -204,13 +211,19 @@ fun ThreadMcpAppInline(
                 }
             }
             is McpAppBodyPhase.NavigatedAway -> {
+                val server = McpAppStateMachine.serverLabel(current.server, defaultTitle)
                 Box(modifier = containerModifier) {
-                    McpAppCenteredStatusMessage(text = mcpAppNavigatedAwayText(current.server))
+                    McpAppCenteredStatusMessage(
+                        text = stringResource(R.string.mcp_app_navigated_away, server),
+                    )
                 }
             }
             is McpAppBodyPhase.Failed -> {
+                val server = McpAppStateMachine.serverLabel(current.server, defaultTitle)
                 Box(modifier = containerModifier) {
-                    McpAppCenteredStatusMessage(text = mcpAppUnableToLoadText(current.server))
+                    McpAppCenteredStatusMessage(
+                        text = stringResource(R.string.mcp_app_unable_to_load, server),
+                    )
                 }
             }
             is McpAppBodyPhase.Active -> {

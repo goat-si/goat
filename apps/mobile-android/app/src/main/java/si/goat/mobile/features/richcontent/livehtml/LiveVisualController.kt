@@ -14,6 +14,7 @@ internal class LiveVisualPatchController(
     private val scope: CoroutineScope,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val chartRuntimeLoader: () -> String? = { null },
+    private val processTerminatedMessage: String = "",
     private val onEvaluateScript: (String) -> Unit,
 ) {
     var generation: Int = 0
@@ -85,7 +86,7 @@ internal class LiveVisualPatchController(
         if (crashCount > LIVE_VISUAL_MAX_CRASH_RECOVERIES) {
             return LiveVisualRuntimeError(
                 kind = LiveVisualErrorKind.RUNTIME,
-                message = "Visual process terminated repeatedly.",
+                message = processTerminatedMessage,
             )
         }
         throttleJob?.cancel()

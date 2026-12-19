@@ -110,7 +110,7 @@ class AttachmentFileViewerTest {
 
         assertTrue(result is ExternalViewerOpenResult.NoHandler)
         assertEquals(
-            AttachmentFileViewer.NO_APP_MESSAGE,
+            AttachmentFileViewer.noAppMessage(activity.resources),
             (result as ExternalViewerOpenResult.NoHandler).message,
         )
         assertEquals(null, shadowOf(activity).nextStartedActivity)
@@ -118,22 +118,24 @@ class AttachmentFileViewerTest {
 
     @Test
     fun nativeViewerErrorMessage_matchesRnCopy() {
+        val resources = ApplicationProvider.getApplicationContext<android.content.Context>().resources
         assertEquals(
             "No app on this device can show this format. Save or share it to open it elsewhere.",
-            AttachmentFileViewer.nativeViewerErrorMessage(android.content.ActivityNotFoundException("none")),
+            AttachmentFileViewer.nativeViewerErrorMessage(android.content.ActivityNotFoundException("none"), resources),
         )
         assertEquals(
             "No app on this device can show this format. Save or share it to open it elsewhere.",
-            AttachmentFileViewer.nativeViewerErrorMessage(IllegalStateException("File cannot be previewed")),
+            AttachmentFileViewer.nativeViewerErrorMessage(IllegalStateException("File cannot be previewed"), resources),
         )
         assertEquals(
             "The file could not be opened. Check the connection and try again.",
-            AttachmentFileViewer.nativeViewerErrorMessage(RuntimeException("socket timeout")),
+            AttachmentFileViewer.nativeViewerErrorMessage(RuntimeException("socket timeout"), resources),
         )
     }
 
     @Test
     fun shouldAutoOpenExternalViewer_andSubtitle_matchRnRules() {
+        val resources = ApplicationProvider.getApplicationContext<android.content.Context>().resources
         assertTrue(shouldAutoOpenExternalViewer(AttachmentPreviewKind.VIDEO, "clip.mp4", "video/mp4"))
         assertTrue(shouldAutoOpenExternalViewer(AttachmentPreviewKind.UNSUPPORTED, "blob.bin", "application/octet-stream"))
         assertTrue(shouldAutoOpenExternalViewer(AttachmentPreviewKind.SQLITE, "app.db", "application/vnd.sqlite3"))
@@ -144,10 +146,10 @@ class AttachmentFileViewerTest {
         assertFalse(shouldAutoOpenExternalViewer(AttachmentPreviewKind.IMAGE, "a.png", "image/png"))
         assertFalse(shouldAutoOpenExternalViewer(AttachmentPreviewKind.PDF, "a.pdf", "application/pdf"))
 
-        assertEquals("Attachment", buildAttachmentSubtitle(isDraft = false, sizeBytes = 0L))
-        assertEquals("Attachment · 2 KB", buildAttachmentSubtitle(isDraft = false, sizeBytes = 2048L))
-        assertEquals("Draft attachment", buildAttachmentSubtitle(isDraft = true, sizeBytes = 0L))
-        assertEquals("Draft attachment · 1 KB", buildAttachmentSubtitle(isDraft = true, sizeBytes = 500L))
+        assertEquals("Attachment", buildAttachmentSubtitle(isDraft = false, sizeBytes = 0L, resources = resources))
+        assertEquals("Attachment · 2 KB", buildAttachmentSubtitle(isDraft = false, sizeBytes = 2048L, resources = resources))
+        assertEquals("Draft attachment", buildAttachmentSubtitle(isDraft = true, sizeBytes = 0L, resources = resources))
+        assertEquals("Draft attachment · 1 KB", buildAttachmentSubtitle(isDraft = true, sizeBytes = 500L, resources = resources))
     }
 
     private fun registerContentViewHandler(activity: Activity, mimeType: String) {

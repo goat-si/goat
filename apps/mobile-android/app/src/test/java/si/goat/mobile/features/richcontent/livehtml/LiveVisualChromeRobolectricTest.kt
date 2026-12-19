@@ -64,16 +64,17 @@ class LiveVisualChromeRobolectricTest {
 
     @Test
     fun resolvesCardCopyAndAccessibilityLabelsMatchingRn() {
-        assertEquals("Live Visual", resolveLiveVisualTitle(null))
-        assertEquals("Live Visual", resolveLiveVisualTitle("   "))
-        assertEquals("Sales KPI", resolveLiveVisualTitle("  Sales KPI  "))
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+        assertEquals("Live Visual", resolveLiveVisualTitle(null, resources))
+        assertEquals("Live Visual", resolveLiveVisualTitle("   ", resources))
+        assertEquals("Sales KPI", resolveLiveVisualTitle("  Sales KPI  ", resources))
 
-        assertEquals("Sales KPI", formatLiveVisualHeaderText("Sales KPI", LiveVisualMode.INLINE))
-        assertEquals("Sales KPI (Wide)", formatLiveVisualHeaderText("Sales KPI", LiveVisualMode.WIDE))
-        assertEquals("Expand Sales KPI", liveVisualExpandContentDescription("Sales KPI"))
-        assertEquals("Restore Sales KPI", liveVisualRestoreContentDescription("Sales KPI"))
-        assertEquals("Close Sales KPI", liveVisualCloseContentDescription("Sales KPI"))
-        assertEquals("Visual error: Boom", formatLiveVisualErrorMessage("Boom"))
+        assertEquals("Sales KPI", formatLiveVisualHeaderText("Sales KPI", LiveVisualMode.INLINE, resources))
+        assertEquals("Sales KPI (Wide)", formatLiveVisualHeaderText("Sales KPI", LiveVisualMode.WIDE, resources))
+        assertEquals("Expand Sales KPI", liveVisualExpandContentDescription("Sales KPI", resources))
+        assertEquals("Restore Sales KPI", liveVisualRestoreContentDescription("Sales KPI", resources))
+        assertEquals("Close Sales KPI", liveVisualCloseContentDescription("Sales KPI", resources))
+        assertEquals("Visual error: Boom", formatLiveVisualErrorMessage("Boom", resources))
     }
 
     @Test

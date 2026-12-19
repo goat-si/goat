@@ -1,5 +1,7 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -38,6 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -45,17 +49,21 @@ import si.goat.mobile.ui.theme.GoatTokens
  * Supported artifact template kinds matching RN `CODEX_ARTIFACT_TEMPLATE_KINDS`
  * (`packages/goat2-client/src/shared/codexArtifactTemplates.ts`).
  */
-enum class CodexArtifactTemplateKind(val wireName: String, val presentationLabel: String) {
-    DOCUMENT("document", "Document template"),
-    PRESENTATION("presentation", "Presentation template"),
-    SPREADSHEET("spreadsheet", "Spreadsheet template"),
-    SITE("site", "Site template"),
-    GOOGLE_DOCS("google-docs", "Google Doc template"),
-    GOOGLE_SLIDES("google-slides", "Google Slides template"),
-    GOOGLE_SHEETS("google-sheets", "Google Sheet template"),
-    IMAGE("image", "Image template"),
-    EMAIL("email", "Email template"),
-    SLACK("slack", "Slack template");
+enum class CodexArtifactTemplateKind(
+    val wireName: String,
+    @StringRes val presentationLabelRes: Int,
+    @StringRes val usePromptRes: Int,
+) {
+    DOCUMENT("document", R.string.rich_template_kind_document, R.string.rich_template_prompt_document),
+    PRESENTATION("presentation", R.string.rich_template_kind_presentation, R.string.rich_template_prompt_presentation),
+    SPREADSHEET("spreadsheet", R.string.rich_template_kind_spreadsheet, R.string.rich_template_prompt_spreadsheet),
+    SITE("site", R.string.rich_template_kind_site, R.string.rich_template_prompt_site),
+    GOOGLE_DOCS("google-docs", R.string.rich_template_kind_google_docs, R.string.rich_template_prompt_google_docs),
+    GOOGLE_SLIDES("google-slides", R.string.rich_template_kind_google_slides, R.string.rich_template_prompt_google_slides),
+    GOOGLE_SHEETS("google-sheets", R.string.rich_template_kind_google_sheets, R.string.rich_template_prompt_google_sheets),
+    IMAGE("image", R.string.rich_template_kind_image, R.string.rich_template_prompt_image),
+    EMAIL("email", R.string.rich_template_kind_email, R.string.rich_template_prompt_email),
+    SLACK("slack", R.string.rich_template_kind_slack, R.string.rich_template_prompt_slack);
 
     companion object {
         fun fromWireName(value: String?): CodexArtifactTemplateKind? =
@@ -100,24 +108,15 @@ private val LEAF_DIRECTIVE_LINE = Regex("""^ {0,3}::artifact-template(?:\[[^\]]*
 private val DIRECTIVE_ATTR = Regex("""([A-Za-z_][A-Za-z0-9_-]*)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s}]+)))?""")
 private val TEMPLATE_FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
 
-fun codexArtifactTemplatePresentationLabel(kind: CodexArtifactTemplateKind): String =
-    kind.presentationLabel
+fun codexArtifactTemplatePresentationLabel(
+    kind: CodexArtifactTemplateKind,
+    resources: Resources,
+): String = resources.getString(kind.presentationLabelRes)
 
-fun codexArtifactTemplateUsePrompt(template: CodexArtifactTemplate): String {
-    val skill = "$${template.skillName}"
-    return when (template.artifactKind) {
-        CodexArtifactTemplateKind.DOCUMENT -> "Create a document using this $skill about\u2026"
-        CodexArtifactTemplateKind.PRESENTATION -> "Create a presentation using the $skill template about\u2026"
-        CodexArtifactTemplateKind.SPREADSHEET -> "Create a spreadsheet using this $skill about\u2026"
-        CodexArtifactTemplateKind.SITE -> "Create a Site using this $skill about\u2026"
-        CodexArtifactTemplateKind.GOOGLE_DOCS -> "Create a Google Doc using this $skill about\u2026"
-        CodexArtifactTemplateKind.GOOGLE_SLIDES -> "Create a Google Slides presentation using this $skill about\u2026"
-        CodexArtifactTemplateKind.GOOGLE_SHEETS -> "Create a Google Sheet using this $skill about\u2026"
-        CodexArtifactTemplateKind.IMAGE -> "Create an image using this $skill of\u2026"
-        CodexArtifactTemplateKind.EMAIL -> "Draft an email using this $skill about\u2026"
-        CodexArtifactTemplateKind.SLACK -> "Draft a Slack message using this $skill about\u2026"
-    }
-}
+fun codexArtifactTemplateUsePrompt(
+    template: CodexArtifactTemplate,
+    resources: Resources,
+): String = resources.getString(template.artifactKind.usePromptRes, "$${template.skillName}")
 
 private fun isAbsoluteSkillDirectory(value: String): Boolean =
     (value.startsWith("/") && !value.startsWith("//")) ||
@@ -337,13 +336,13 @@ fun ArtifactTemplateCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = codexArtifactTemplatePresentationLabel(template.artifactKind),
+                    text = stringResource(template.artifactKind.presentationLabelRes),
                     style = MaterialTheme.typography.bodySmall.copy(color = colors.foregroundMuted),
                 )
             }
 
             if (onUse != null) {
-                val useA11yLabel = "Use ${template.displayName} template"
+                val useA11yLabel = stringResource(R.string.rich_template_use_a11y, template.displayName)
                 Box(
                     modifier = Modifier
                         .heightIn(min = GoatTokens.MinTouchTarget)
@@ -363,7 +362,7 @@ fun ArtifactTemplateCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Use template",
+                        text = stringResource(R.string.rich_template_use),
                         style = MaterialTheme.typography.labelLarge.copy(
                             color = colors.onSecondarySurface,
                             fontWeight = FontWeight.Medium,

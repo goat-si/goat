@@ -135,7 +135,11 @@ fun isAllowedExternalHttpUrl(url: String): Boolean {
  * Validates the per-instance 128-bit [expectedSecret] on every bridge message and parses
  * canonical `goat` bridge messages only. Mirrors RN `parseLiveVisualBridgeMessage`.
  */
-fun parseLiveVisualBridgeMessage(raw: String, expectedSecret: String): LiveVisualBridgeMessage? {
+fun parseLiveVisualBridgeMessage(
+    raw: String,
+    expectedSecret: String,
+    defaultErrorMessage: String = "",
+): LiveVisualBridgeMessage? {
     if (expectedSecret.length != BRIDGE_SECRET_HEX_LENGTH) return null
     val record = parseStrictJsonObject(raw) ?: return null
     val secret = record["secret"] as? String ?: return null
@@ -168,7 +172,7 @@ fun parseLiveVisualBridgeMessage(raw: String, expectedSecret: String): LiveVisua
                 else -> LiveVisualErrorKind.RUNTIME
             }
             val rawMessage = (record["message"] as? String)?.trim().orEmpty()
-            val message = if (rawMessage.isNotEmpty()) rawMessage.take(500) else "Render error"
+            val message = if (rawMessage.isNotEmpty()) rawMessage.take(500) else defaultErrorMessage
             val line = (record["line"] as? Double)?.takeIf { it.isFinite() }?.toInt()
             LiveVisualBridgeMessage.Error(kind = kind, message = message, line = line)
         }

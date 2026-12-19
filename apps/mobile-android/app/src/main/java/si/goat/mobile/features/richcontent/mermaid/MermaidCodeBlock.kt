@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -42,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import si.goat.mobile.R
 import si.goat.mobile.features.mediaviewer.ImageLightboxView
 import si.goat.mobile.features.mediaviewer.LightboxImageItem
 import si.goat.mobile.features.mediaviewer.LightboxImageSource
@@ -61,7 +63,7 @@ internal const val MAX_MERMAID_RENDER_CACHE_ENTRIES: Int = 64
 internal sealed interface MermaidRenderState {
     data object Loading : MermaidRenderState
     data class Ready(val layout: MermaidLayout) : MermaidRenderState
-    data class Error(val message: String) : MermaidRenderState
+    data class Error(val error: MermaidParseResult.Error) : MermaidRenderState
 }
 
 internal object MermaidRenderCache {
@@ -96,7 +98,7 @@ internal suspend fun computeMermaidRenderState(
         is MermaidParseResult.Ready -> MermaidRenderState.Ready(
             MermaidLayoutEngine.layout(parsed.diagram),
         )
-        is MermaidParseResult.Error -> MermaidRenderState.Error(parsed.message)
+        is MermaidParseResult.Error -> MermaidRenderState.Error(parsed)
     }
 }
 
@@ -135,27 +137,33 @@ fun MermaidCodeBlock(
     }
 
     val layout = (renderState as? MermaidRenderState.Ready)?.layout
-    val errorMessage = (renderState as? MermaidRenderState.Error)?.message
+    val error = (renderState as? MermaidRenderState.Error)?.error
+    val errorMessage = error?.formatMessage(context.resources)
 
     var showCode by remember(code) { mutableStateOf(false) }
     var expandedBitmap by remember(code) { mutableStateOf<Bitmap?>(null) }
+    val mermaidLabel = stringResource(R.string.artifacts_kind_mermaid)
+    val mermaidDiagramTitle = stringResource(R.string.mermaid_diagram_title)
+    val openFullscreenHint = stringResource(R.string.mermaid_open_fullscreen_hint)
 
     CodeBlockFrame(
-        label = "Mermaid",
+        label = mermaidLabel,
         modifier = modifier,
         actions = {
             if (layout != null) {
                 CodeBlockHeaderButton(
                     icon = if (showCode) Icons.Outlined.AccountTree else Icons.Outlined.Code,
-                    label = if (showCode) "Show diagram" else "Show code",
+                    label = stringResource(
+                        if (showCode) R.string.mermaid_show_diagram else R.string.mermaid_show_code,
+                    ),
                     onClick = { showCode = !showCode },
                 )
             }
             CodeBlockHeaderButton(
                 icon = Icons.Outlined.ContentCopy,
-                label = "Copy code",
+                label = stringResource(R.string.rich_code_copy),
                 onClick = {
-                    RichContentSharing.copyText(context, code, label = "Mermaid")
+                    RichContentSharing.copyText(context, code, label = mermaidLabel)
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 },
             )
@@ -168,7 +176,7 @@ fun MermaidCodeBlock(
         ) {
             if (errorMessage != null) {
                 Text(
-                    text = "Unable to render diagram: $errorMessage",
+                    text = stringResource(R.string.mermaid_render_error, errorMessage),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.foregroundMuted,
                     modifier = Modifier.padding(bottom = 8.dp),
@@ -188,7 +196,7 @@ fun MermaidCodeBlock(
                             .aspectRatio(aspectRatio)
                             .clickable(
                                 role = Role.Button,
-                                onClickLabel = "Opens the diagram full screen",
+                                onClickLabel = openFullscreenHint,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     expandedBitmap = renderMermaidToBitmap(
@@ -199,7 +207,7 @@ fun MermaidCodeBlock(
                                 },
                             )
                             .semantics {
-                                contentDescription = "Mermaid diagram"
+                                contentDescription = mermaidDiagramTitle
                                 role = Role.Button
                             },
                     ) {
@@ -236,11 +244,11 @@ fun MermaidCodeBlock(
 
     val activeBitmap = expandedBitmap
     if (activeBitmap != null) {
-        val lightboxItem = remember(activeBitmap) {
+        val lightboxItem = remember(activeBitmap, mermaidDiagramTitle) {
             LightboxImageItem(
                 id = "mermaid-${code.hashCode()}",
-                title = "Mermaid diagram",
-                contentDescription = "Mermaid diagram",
+                title = mermaidDiagramTitle,
+                contentDescription = mermaidDiagramTitle,
                 mimeType = "image/png",
                 source = LightboxImageSource.BitmapSource(activeBitmap.asImageBitmap()),
             )

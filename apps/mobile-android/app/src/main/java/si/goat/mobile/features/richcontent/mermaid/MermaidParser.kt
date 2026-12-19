@@ -1,5 +1,7 @@
 package si.goat.mobile.features.richcontent.mermaid
 
+import si.goat.mobile.R
+
 /**
  * Pure-Kotlin offline Mermaid parser ported from iOS
  * `apps/mobile-ios/Sources/Features/RichRenderers/MermaidDiagramView.swift`.
@@ -29,22 +31,23 @@ object MermaidParser {
     ): MermaidParseResult {
         val trimmed = rawSource.trim()
         if (trimmed.isEmpty()) {
-            return MermaidParseResult.Error("Empty diagram source.")
+            return MermaidParseResult.Error(R.string.mermaid_error_empty)
         }
         if (trimmed.length > MAX_MERMAID_SOURCE_CHARACTERS) {
             return MermaidParseResult.Error(
-                "Diagram exceeds source size limit ($MAX_MERMAID_SOURCE_CHARACTERS characters).",
+                R.string.mermaid_error_source_limit,
+                listOf(MAX_MERMAID_SOURCE_CHARACTERS),
             )
         }
 
         val cleanLines = strippedLines(trimmed)
         val rawFirstLine = cleanLines.firstOrNull()
-            ?: return MermaidParseResult.Error("Empty diagram source.")
+            ?: return MermaidParseResult.Error(R.string.mermaid_error_empty)
 
         val headerParts = MermaidFlowchartParser.splitTopLevelStatements(rawFirstLine, ';')
             .filter { it.isNotEmpty() }
         val firstLine = headerParts.firstOrNull()
-            ?: return MermaidParseResult.Error("Empty diagram source.")
+            ?: return MermaidParseResult.Error(R.string.mermaid_error_empty)
         val headerLower = firstLine.lowercase()
         val bodyLines = headerParts.drop(1) + cleanLines.drop(1)
 
@@ -65,7 +68,7 @@ object MermaidParser {
             headerLower.startsWith("xychart") -> parseXYChart(bodyLines, rawSource, counters)
             else -> {
                 val token = firstLine.split(Regex("\\s+")).firstOrNull().orEmpty()
-                MermaidParseResult.Error("Unsupported diagram type '$token'.")
+                MermaidParseResult.Error(R.string.mermaid_error_unsupported_type, listOf(token))
             }
         }
     }
@@ -133,14 +136,18 @@ object MermaidParser {
                 lower.startsWith("loop ") || lower.startsWith("par ") ||
                 lower.startsWith("rect ") || lower.startsWith("critical ")
             ) {
-                return MermaidParseResult.Error("Unsupported sequence block in '$line'.")
+                return MermaidParseResult.Error(
+                    R.string.mermaid_error_unsupported_sequence_block,
+                    listOf(line),
+                )
             }
             if (lower.startsWith("participant ") || lower.startsWith("actor ")) {
                 val rest = line.split(Regex("\\s+"), limit = 2).getOrNull(1).orEmpty()
                 val aliasFirst = rest.split(" as ", ignoreCase = true).firstOrNull().orEmpty()
                 if (!addParticipant(aliasFirst.ifEmpty { rest })) {
                     return MermaidParseResult.Error(
-                        "Diagram exceeds participant limit ($MAX_MERMAID_NODES participants).",
+                        R.string.mermaid_error_participant_limit,
+                        listOf(MAX_MERMAID_NODES),
                     )
                 }
                 continue
@@ -149,7 +156,8 @@ object MermaidParser {
             if (match != null) {
                 if (exceedsEdgeBudget(messages.size, leftGroupSize = 1, rightGroupSize = 1)) {
                     return MermaidParseResult.Error(
-                        "Diagram exceeds message limit ($MAX_MERMAID_EDGES messages).",
+                        R.string.mermaid_error_message_limit,
+                        listOf(MAX_MERMAID_EDGES),
                     )
                 }
                 val sender = match.groupValues[1].trim()
@@ -158,7 +166,8 @@ object MermaidParser {
                 val label = match.groupValues[4].trim()
                 if (!addParticipant(sender) || !addParticipant(receiver)) {
                     return MermaidParseResult.Error(
-                        "Diagram exceeds participant limit ($MAX_MERMAID_NODES participants).",
+                        R.string.mermaid_error_participant_limit,
+                        listOf(MAX_MERMAID_NODES),
                     )
                 }
                 messages.add(
@@ -175,7 +184,7 @@ object MermaidParser {
         }
 
         if (participants.isEmpty() && messages.isEmpty()) {
-            return MermaidParseResult.Error("Parse error: sequence diagram has no participants or messages.")
+            return MermaidParseResult.Error(R.string.mermaid_error_empty_sequence)
         }
         return MermaidParseResult.Ready(
             ParsedMermaidDiagram(
@@ -211,16 +220,16 @@ object MermaidParser {
 
         for (line in lines) {
             if (line.contains('{')) {
-                return MermaidParseResult.Error("Unsupported composite state block.")
+                return MermaidParseResult.Error(R.string.mermaid_error_composite_state)
             }
             val match = STATE_EDGE_REGEX.matchEntire(line) ?: continue
             if (exceedsEdgeBudget(edges.size, leftGroupSize = 1, rightGroupSize = 1)) {
-                return MermaidParseResult.Error("Diagram exceeds edge limit ($MAX_MERMAID_EDGES edges).")
+                return MermaidParseResult.Error(R.string.mermaid_error_edge_limit, listOf(MAX_MERMAID_EDGES))
             }
             val fromId = registerState(match.groupValues[1])
-                ?: return MermaidParseResult.Error("Diagram exceeds node limit ($MAX_MERMAID_NODES nodes).")
+                ?: return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
             val toId = registerState(match.groupValues[2])
-                ?: return MermaidParseResult.Error("Diagram exceeds node limit ($MAX_MERMAID_NODES nodes).")
+                ?: return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
             val label = match.groupValues[3].trim().takeIf { it.isNotEmpty() }
             edges.add(
                 MermaidEdge(
@@ -235,7 +244,7 @@ object MermaidParser {
 
         val nodes = nodesById.values.toList()
         if (nodes.isEmpty() && edges.isEmpty()) {
-            return MermaidParseResult.Error("Parse error: state diagram has no transitions.")
+            return MermaidParseResult.Error(R.string.mermaid_error_empty_state)
         }
         return MermaidParseResult.Ready(
             ParsedMermaidDiagram(
@@ -272,14 +281,14 @@ object MermaidParser {
             val match = CLASS_REL_REGEX.matchEntire(line)
             if (match != null) {
                 if (exceedsEdgeBudget(edges.size, leftGroupSize = 1, rightGroupSize = 1)) {
-                    return MermaidParseResult.Error("Diagram exceeds edge limit ($MAX_MERMAID_EDGES edges).")
+                    return MermaidParseResult.Error(R.string.mermaid_error_edge_limit, listOf(MAX_MERMAID_EDGES))
                 }
                 val left = match.groupValues[1]
                 val op = match.groupValues[2]
                 val right = match.groupValues[3]
                 val label = match.groupValues[4].trim().takeIf { it.isNotEmpty() }
                 if (!registerClass(left) || !registerClass(right)) {
-                    return MermaidParseResult.Error("Diagram exceeds node limit ($MAX_MERMAID_NODES nodes).")
+                    return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
                 }
                 edges.add(
                     MermaidEdge(
@@ -294,19 +303,19 @@ object MermaidParser {
             } else if (line.startsWith("class ")) {
                 val name = line.drop(6).split(Regex("""[\s{]""")).firstOrNull().orEmpty()
                 if (!registerClass(name)) {
-                    return MermaidParseResult.Error("Diagram exceeds node limit ($MAX_MERMAID_NODES nodes).")
+                    return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
                 }
             } else if (line.contains(':')) {
                 val name = line.substringBefore(':')
                 if (!registerClass(name)) {
-                    return MermaidParseResult.Error("Diagram exceeds node limit ($MAX_MERMAID_NODES nodes).")
+                    return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
                 }
             }
         }
 
         val nodes = nodesById.values.toList()
         if (nodes.isEmpty() && edges.isEmpty()) {
-            return MermaidParseResult.Error("Parse error: class diagram has no classes.")
+            return MermaidParseResult.Error(R.string.mermaid_error_empty_class)
         }
         return MermaidParseResult.Ready(
             ParsedMermaidDiagram(
@@ -342,14 +351,14 @@ object MermaidParser {
         for (line in lines) {
             val match = ER_REL_REGEX.matchEntire(line) ?: continue
             if (exceedsEdgeBudget(edges.size, leftGroupSize = 1, rightGroupSize = 1)) {
-                return MermaidParseResult.Error("Diagram exceeds edge limit ($MAX_MERMAID_EDGES edges).")
+                return MermaidParseResult.Error(R.string.mermaid_error_edge_limit, listOf(MAX_MERMAID_EDGES))
             }
             val left = match.groupValues[1]
             val rel = match.groupValues[2]
             val right = match.groupValues[3]
             val label = match.groupValues[4].trim('"', '\'', ' ').takeIf { it.isNotEmpty() }
             if (!registerEntity(left) || !registerEntity(right)) {
-                return MermaidParseResult.Error("Diagram exceeds node limit ($MAX_MERMAID_NODES nodes).")
+                return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
             }
             edges.add(
                 MermaidEdge(
@@ -365,7 +374,7 @@ object MermaidParser {
 
         val nodes = nodesById.values.toList()
         if (nodes.isEmpty() && edges.isEmpty()) {
-            return MermaidParseResult.Error("Parse error: ER diagram has no entities.")
+            return MermaidParseResult.Error(R.string.mermaid_error_empty_er)
         }
         return MermaidParseResult.Ready(
             ParsedMermaidDiagram(
@@ -397,7 +406,8 @@ object MermaidParser {
                     extractBracketList(line)?.let { items ->
                         if (items.size > MAX_MERMAID_NODES) {
                             return MermaidParseResult.Error(
-                                "Diagram exceeds data point limit ($MAX_MERMAID_NODES points).",
+                                R.string.mermaid_error_point_limit,
+                                listOf(MAX_MERMAID_NODES),
                             )
                         }
                         labels.clear()
@@ -413,7 +423,8 @@ object MermaidParser {
                     if (values.isNotEmpty()) {
                         if (exceedsNodeBudget(totalPoints, additionalNodes = values.size)) {
                             return MermaidParseResult.Error(
-                                "Diagram exceeds data point limit ($MAX_MERMAID_NODES points).",
+                                R.string.mermaid_error_point_limit,
+                                listOf(MAX_MERMAID_NODES),
                             )
                         }
                         totalPoints += values.size
@@ -425,12 +436,12 @@ object MermaidParser {
         }
 
         if (series.isEmpty()) {
-            return MermaidParseResult.Error("Parse error: XY chart has no bar or line series.")
+            return MermaidParseResult.Error(R.string.mermaid_error_empty_xy)
         }
 
         val maxCount = series.maxOf { it.values.size }
         if (maxCount > MAX_MERMAID_NODES) {
-            return MermaidParseResult.Error("Diagram exceeds data point limit ($MAX_MERMAID_NODES points).")
+            return MermaidParseResult.Error(R.string.mermaid_error_point_limit, listOf(MAX_MERMAID_NODES))
         }
         while (labels.size < maxCount) {
             labels.add("#${labels.size + 1}")

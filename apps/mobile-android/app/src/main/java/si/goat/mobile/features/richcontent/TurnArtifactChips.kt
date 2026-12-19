@@ -17,11 +17,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.TurnArtifactTarget
 import si.goat.mobile.features.artifacts.artifactViewerRoute
@@ -42,9 +44,11 @@ fun TurnArtifactChips(targets: List<TurnArtifactTarget>, modifier: Modifier = Mo
     val navigator = LocalGoatNavigator.current
     if (targets.isEmpty() || !navigator.canOpen(GoatRouteName.ArtifactViewer)) return
     val colors = GoatTheme.colors
+    val defaultTitle = stringResource(R.string.artifacts_default_title)
     Column(modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         targets.forEach { target ->
-            val title = target.title ?: "Artifact"
+            val title = target.title ?: defaultTitle
+            val openA11y = stringResource(R.string.action_open_named, title)
             Surface(
                 onClick = {
                     navigator.navigate(
@@ -63,7 +67,7 @@ fun TurnArtifactChips(targets: List<TurnArtifactTarget>, modifier: Modifier = Mo
                     .fillMaxWidth()
                     .heightIn(min = GoatTokens.MinTouchTarget)
                     .semantics {
-                        contentDescription = "Open $title"
+                        contentDescription = openA11y
                         role = Role.Button
                     },
             ) {

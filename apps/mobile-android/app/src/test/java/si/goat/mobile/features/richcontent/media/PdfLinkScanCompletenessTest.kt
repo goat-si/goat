@@ -1,6 +1,8 @@
 package si.goat.mobile.features.richcontent.media
 
+import android.content.Context
 import android.graphics.Bitmap
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -8,9 +10,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.R
 
 /** Every cap of the link reader that can cut a document short makes the scan incomplete, so the notice shows. */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class PdfLinkScanCompletenessTest {
 
     private fun pdf(objects: List<Pair<Int, String>>, extra: String = ""): ByteArray {
@@ -111,7 +119,11 @@ class PdfLinkScanCompletenessTest {
         var incomplete = false
         holder.runWithSession(byteArrayOf(1)) { session -> incomplete = session.linksIncomplete }
         assertTrue(incomplete)
-        assertEquals("Some links in this PDF can't be opened here. Use Save or share to open it in another app.", PDF_LINKS_UNAVAILABLE_COPY)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(
+            "Some links in this PDF can't be opened here. Use Save or share to open it in another app.",
+            context.getString(R.string.files_pdf_links_unavailable),
+        )
     }
 
     private fun objectStream(data: ByteArray, n: Int, first: Int, filter: String): String =

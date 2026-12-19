@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.MessageAttachmentRef
 import si.goat.mobile.features.richcontent.LocalRichContentScope
@@ -217,8 +219,8 @@ private fun MessageAttachmentFileRow(
     val isPdf = remember(attachment.name, attachment.mimeType) {
         isPdfFile(attachment.name, attachment.mimeType)
     }
-    val fileTypeLabel = remember(attachment.name, attachment.mimeType) {
-        attachmentFileTypeLabel(attachment.name, attachment.mimeType)
+    val fileTypeLabel = remember(attachment.name, attachment.mimeType, context) {
+        attachmentFileTypeLabel(attachment.name, attachment.mimeType, context.resources)
     }
     val sizeLabel = remember(attachment.sizeBytes) {
         formatAttachmentSize(attachment.sizeBytes)
@@ -261,7 +263,8 @@ private fun MessageAttachmentFileRow(
                     }
                     when (result) {
                         is HostCallResult.Failure -> {
-                            alertMessage = result.error.displayMessage ?: "The attachment is unavailable."
+                            alertMessage = result.error.displayMessage
+                                ?: context.getString(R.string.media_attachment_unavailable)
                         }
                         is HostCallResult.Success -> {
                             val payload = result.value
@@ -274,7 +277,7 @@ private fun MessageAttachmentFileRow(
                                 )
                             }
                             if (!shared) {
-                                alertMessage = "The attachment could not be opened."
+                                alertMessage = context.getString(R.string.media_attachment_open_failed)
                             }
                         }
                     }
@@ -286,6 +289,8 @@ private fun MessageAttachmentFileRow(
     }
 
     val cardShape = RoundedCornerShape(12.dp)
+    val openA11y = stringResource(R.string.action_open_named, attachment.name)
+    val fileStateA11y = stringResource(R.string.media_file_state_a11y, fileTypeLabel, sizeLabel)
     Surface(
         shape = cardShape,
         color = colors.card,
@@ -302,8 +307,8 @@ private fun MessageAttachmentFileRow(
                 onLongClick = { if (canLongPress) handleLongPress() },
             )
             .semantics {
-                contentDescription = "Open ${attachment.name}"
-                stateDescription = "$fileTypeLabel, $sizeLabel"
+                contentDescription = openA11y
+                stateDescription = fileStateA11y
             },
     ) {
         Row(
@@ -350,7 +355,7 @@ private fun MessageAttachmentFileRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "$fileTypeLabel · $sizeLabel",
+                    text = stringResource(R.string.files_subtitle_with_size, fileTypeLabel, sizeLabel),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     maxLines = 1,
@@ -370,11 +375,11 @@ private fun MessageAttachmentFileRow(
     alertMessage?.let { message ->
         AlertDialog(
             onDismissRequest = { alertMessage = null },
-            title = { Text("Could not open attachment") },
+            title = { Text(stringResource(R.string.media_attachment_open_failed_title)) },
             text = { Text(message) },
             confirmButton = {
                 TextButton(onClick = { alertMessage = null }) {
-                    Text("OK")
+                    Text(stringResource(R.string.action_ok))
                 }
             },
         )

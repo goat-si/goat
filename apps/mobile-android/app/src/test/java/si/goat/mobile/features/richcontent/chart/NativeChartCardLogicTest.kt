@@ -1,12 +1,17 @@
 package si.goat.mobile.features.richcontent.chart
 
+import android.content.Context
 import androidx.compose.ui.graphics.Color
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import si.goat.mobile.ui.theme.GoatTokens
 
 /**
@@ -17,6 +22,8 @@ import si.goat.mobile.ui.theme.GoatTokens
  * - Legend series visibility toggles & all-hidden hint copy
  * - Light & Dark theme color token resolution and CSS hex color parsing
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class NativeChartCardLogicTest {
 
     @Test
@@ -112,13 +119,14 @@ class NativeChartCardLogicTest {
         assertEquals(4, restored.bars.size)
 
         // All series hidden -> exact RN hint copy
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
         assertEquals(
             "All series hidden. Tap a legend item to restore.",
-            resolveReadoutHint(parsed.spec, allHidden = true),
+            resolveReadoutHint(parsed.spec, allHidden = true, resources = resources),
         )
         assertEquals(
             "Tap a data point to inspect",
-            resolveReadoutHint(parsed.spec, allHidden = false),
+            resolveReadoutHint(parsed.spec, allHidden = false, resources = resources),
         )
 
         // Dark and Light theme color resolution both produce valid distinct 6-color palettes

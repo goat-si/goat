@@ -49,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.HostMediaPayload
 import si.goat.mobile.features.mediaviewer.LightboxMath
@@ -92,13 +94,13 @@ internal fun AttachmentModeSwitch(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             ModeSwitchTab(
-                label = "Preview",
+                label = stringResource(R.string.notes_preview),
                 isSelected = rendered,
                 onClick = { onChange(true) },
                 modifier = Modifier.weight(1f),
             )
             ModeSwitchTab(
-                label = "Source",
+                label = stringResource(R.string.files_mode_source),
                 isSelected = !rendered,
                 onClick = { onChange(false) },
                 modifier = Modifier.weight(1f),
@@ -331,7 +333,7 @@ internal fun AttachmentDelimitedTableBody(
     Column(modifier = modifier.fillMaxSize().background(colors.card)) {
         if (table.truncated) {
             AttachmentPreviewNotice(
-                message = "Table limited to the first 100 rows and 30 columns. Source shows the rest.",
+                message = stringResource(R.string.files_table_truncated_notice),
             )
         }
         SelectionContainer(
@@ -395,12 +397,12 @@ internal fun AttachmentZoomableImageBody(
     }
 
     when (val media = decoded) {
-        null -> AttachmentLoadingState(message = "Loading image…", modifier = modifier)
+        null -> AttachmentLoadingState(message = stringResource(R.string.media_loading_image), modifier = modifier)
 
         is DecodedMedia.Failed -> AttachmentMessageState(
-            title = "File unavailable",
-            detail = media.message ?: "Image unavailable",
-            actionLabel = "Try again",
+            title = stringResource(R.string.files_unavailable_title),
+            detail = media.message ?: stringResource(R.string.media_image_unavailable),
+            actionLabel = stringResource(R.string.action_try_again),
             onAction = onRetry,
             modifier = modifier,
         )
@@ -430,10 +432,13 @@ internal fun AttachmentZoomableImageBody(
             val imageH = media.bitmap.height.toFloat()
 
             val zoomLabel = if (LightboxMath.isZoomed(scale)) {
-                "Zoomed ${(scale * 100).roundToInt()} percent"
+                stringResource(R.string.media_zoomed_percent, (scale * 100).roundToInt())
             } else {
-                "Default zoom"
+                stringResource(R.string.media_default_zoom)
             }
+            val zoomActionLabel = stringResource(
+                if (LightboxMath.isZoomed(scale)) R.string.media_reset_zoom else R.string.media_zoom_in,
+            )
 
             Box(
                 contentAlignment = Alignment.Center,
@@ -446,7 +451,7 @@ internal fun AttachmentZoomableImageBody(
                         stateDescription = zoomLabel
                         customActions = listOf(
                             CustomAccessibilityAction(
-                                label = if (LightboxMath.isZoomed(scale)) "Reset zoom" else "Zoom in",
+                                label = zoomActionLabel,
                             ) {
                                 scale = LightboxMath.toggleDoubleTapZoom(scale)
                                 offsetX = 0f

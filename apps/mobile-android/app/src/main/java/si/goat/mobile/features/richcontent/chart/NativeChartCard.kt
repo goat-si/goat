@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.chart
 
+import android.content.res.Resources
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,7 +33,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -43,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 import kotlin.math.abs
@@ -98,11 +102,29 @@ internal fun resolveChartCardState(
     )
 }
 
-internal fun resolveReadoutHint(spec: NormalizedChartSpec, allHidden: Boolean): String = when {
-    allHidden -> "All series hidden. Tap a legend item to restore."
-    !spec.yLabel.isNullOrEmpty() -> "${spec.yLabel} (tap chart to inspect)"
-    else -> "Tap a data point to inspect"
+internal fun resolveReadoutHint(
+    spec: NormalizedChartSpec,
+    allHidden: Boolean,
+    allHiddenText: String,
+    inspectWithAxisText: (String) -> String,
+    tapToInspectText: String,
+): String = when {
+    allHidden -> allHiddenText
+    !spec.yLabel.isNullOrEmpty() -> inspectWithAxisText(spec.yLabel)
+    else -> tapToInspectText
 }
+
+internal fun resolveReadoutHint(
+    spec: NormalizedChartSpec,
+    allHidden: Boolean,
+    resources: Resources,
+): String = resolveReadoutHint(
+    spec = spec,
+    allHidden = allHidden,
+    allHiddenText = resources.getString(R.string.chart_all_series_hidden),
+    inspectWithAxisText = { label -> resources.getString(R.string.chart_inspect_with_axis, label) },
+    tapToInspectText = resources.getString(R.string.chart_tap_to_inspect),
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -114,6 +136,7 @@ fun NativeChartCard(
     renderFallback: (@Composable (String) -> Unit)? = null,
 ) {
     val tokens = GoatTheme.colors
+    val context = LocalContext.current
     val colors = remember(tokens) { resolveChartThemeColors(tokens) }
     val density = LocalDensity.current
 
@@ -170,11 +193,10 @@ fun NativeChartCard(
 
     val displayTitle = activeSpec.title ?: title?.trim()?.takeIf { it.isNotEmpty() }
     val allHidden = layout.legend.isNotEmpty() && layout.legend.all { it.index in hiddenSeries }
-    val cardA11yLabel = if (displayTitle != null) {
-        "$displayTitle chart"
-    } else {
-        "${activeSpec.type.wireValue} chart"
-    }
+    val cardA11yLabel = stringResource(
+        R.string.chart_card_a11y,
+        displayTitle ?: activeSpec.type.wireValue,
+    )
 
     Surface(
         modifier = modifier
@@ -223,7 +245,7 @@ fun NativeChartCard(
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = "Live",
+                                text = stringResource(R.string.live_view_badge_live),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.mutedForeground,
                             )
@@ -291,7 +313,7 @@ fun NativeChartCard(
                     }
                 } else {
                     Text(
-                        text = resolveReadoutHint(activeSpec, allHidden),
+                        text = resolveReadoutHint(activeSpec, allHidden, context.resources),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.mutedForeground,
                         maxLines = 1,
@@ -336,6 +358,10 @@ fun NativeChartCard(
                 ) {
                     layout.legend.forEach { entry ->
                         val isHidden = entry.index in hiddenSeries
+                        val toggleA11y = stringResource(R.string.chart_toggle_series_a11y, entry.name)
+                        val stateLabel = stringResource(
+                            if (isHidden) R.string.chart_series_hidden else R.string.chart_series_visible,
+                        )
                         val swatchColor = resolveSeriesColor(
                             entry.color,
                             entry.colorIndex,
@@ -358,9 +384,9 @@ fun NativeChartCard(
                                 }
                                 .semantics {
                                     role = Role.Button
-                                    contentDescription = "Toggle ${entry.name}"
+                                    contentDescription = toggleA11y
                                     selected = !isHidden
-                                    stateDescription = if (isHidden) "Hidden" else "Visible"
+                                    stateDescription = stateLabel
                                 }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -406,11 +432,12 @@ private fun ChartJsonCodeFallback(
     modifier: Modifier = Modifier,
 ) {
     val tokens = GoatTheme.colors
+    val fallbackA11y = stringResource(R.string.chart_json_fallback_a11y)
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp)
-            .semantics { contentDescription = "Chart JSON code fallback" },
+            .semantics { contentDescription = fallbackA11y },
         shape = RoundedCornerShape(12.dp),
         color = tokens.groupedCard,
         border = BorderStroke(GoatTokens.BorderWidth, tokens.border),
@@ -430,12 +457,14 @@ private fun ChartStreamingSkeletonCard(
     colors: ResolvedChartColors,
     modifier: Modifier = Modifier,
 ) {
-    val skeletonTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: "Chart"
+    val skeletonTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+        ?: stringResource(R.string.artifacts_kind_chart)
+    val loadingA11y = stringResource(R.string.common_loading_named, skeletonTitle)
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp)
-            .semantics { contentDescription = "Loading $skeletonTitle" },
+            .semantics { contentDescription = loadingA11y },
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
         border = BorderStroke(GoatTokens.BorderWidth, colors.grid),
@@ -457,7 +486,7 @@ private fun ChartStreamingSkeletonCard(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 Text(
-                    text = "Streaming...",
+                    text = stringResource(R.string.chart_streaming),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.mutedForeground,
                 )
@@ -471,7 +500,7 @@ private fun ChartStreamingSkeletonCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "Preparing chart...",
+                    text = stringResource(R.string.chart_preparing),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.mutedForeground,
                 )

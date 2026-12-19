@@ -26,10 +26,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.HostMediaPayload
@@ -156,7 +158,8 @@ private fun AttachmentFileScreenContent(
         when (result) {
             is HostCallResult.Failure -> {
                 document = null
-                loadError = result.error.displayMessage ?: "The attachment is unavailable."
+                loadError = result.error.displayMessage
+                    ?: context.getString(R.string.media_attachment_unavailable)
             }
             is HostCallResult.Success -> {
                 val payload = result.value
@@ -188,9 +191,10 @@ private fun AttachmentFileScreenContent(
 
     val activeDoc = document
     val payload = activeDoc?.payload
-    val fileName = payload?.name?.ifBlank { "Attachment" } ?: "Attachment"
+    val defaultAttachmentTitle = stringResource(R.string.files_attachment_default_title)
+    val fileName = payload?.name?.ifBlank { defaultAttachmentTitle } ?: defaultAttachmentTitle
     val sizeBytes = payload?.bytes?.size?.toLong() ?: 0L
-    val subtitle = buildAttachmentSubtitle(isDraft = isDraft, sizeBytes = sizeBytes)
+    val subtitle = buildAttachmentSubtitle(isDraft = isDraft, sizeBytes = sizeBytes, resources = context.resources)
 
     val triggerShare: () -> Unit = {
         val currentPayload = payload
@@ -207,7 +211,8 @@ private fun AttachmentFileScreenContent(
                 }
                 sharing = false
                 if (!ok) {
-                    alertDialog = "Could not share file" to "Please try again."
+                    alertDialog = context.getString(R.string.media_share_file_failed_title) to
+                        context.getString(R.string.common_please_try_again)
                 }
             }
         }
@@ -242,7 +247,11 @@ private fun AttachmentFileScreenContent(
                 onDismissRequest = { alertDialog = null },
                 title = { Text(title) },
                 text = { Text(message) },
-                confirmButton = { TextButton(onClick = { alertDialog = null }) { Text("OK") } },
+                confirmButton = {
+                    TextButton(onClick = { alertDialog = null }) {
+                        Text(stringResource(R.string.action_ok))
+                    }
+                },
             )
         }
         return
@@ -260,7 +269,7 @@ private fun AttachmentFileScreenContent(
         externalState = ExternalViewerState.Opening
         if (!AttachmentFileViewer.canOpenInFileViewer(context, payload.mimeType)) {
             externalState = ExternalViewerState.Unavailable(
-                message = AttachmentFileViewer.NO_APP_MESSAGE,
+                message = AttachmentFileViewer.noAppMessage(context.resources),
                 noHandler = true,
             )
             return@LaunchedEffect
@@ -276,7 +285,11 @@ private fun AttachmentFileScreenContent(
         }
         val openResult = uriResult.fold(
             onSuccess = { uri -> AttachmentFileViewer.launchContentUri(context, uri, payload.mimeType) },
-            onFailure = { error -> ExternalViewerOpenResult.Failed(AttachmentFileViewer.nativeViewerErrorMessage(error)) },
+            onFailure = { error ->
+                ExternalViewerOpenResult.Failed(
+                    AttachmentFileViewer.nativeViewerErrorMessage(error, context.resources),
+                )
+            },
         )
         externalState = when (openResult) {
             ExternalViewerOpenResult.Opened -> ExternalViewerState.HandedOff
@@ -304,13 +317,18 @@ private fun AttachmentFileScreenContent(
                     }
                     val openResult = uriResult.fold(
                         onSuccess = { uri -> AttachmentFileViewer.launchContentUri(context, uri, currentPayload.mimeType) },
-                        onFailure = { error -> ExternalViewerOpenResult.Failed(AttachmentFileViewer.nativeViewerErrorMessage(error)) },
+                        onFailure = { error ->
+                            ExternalViewerOpenResult.Failed(
+                                AttachmentFileViewer.nativeViewerErrorMessage(error, context.resources),
+                            )
+                        },
                     )
                     openingViewer = false
+                    val openFailedTitle = context.getString(R.string.files_open_document_failed_title)
                     when (openResult) {
                         ExternalViewerOpenResult.Opened -> Unit
-                        is ExternalViewerOpenResult.NoHandler -> alertDialog = "Could not open document" to openResult.message
-                        is ExternalViewerOpenResult.Failed -> alertDialog = "Could not open document" to openResult.message
+                        is ExternalViewerOpenResult.NoHandler -> alertDialog = openFailedTitle to openResult.message
+                        is ExternalViewerOpenResult.Failed -> alertDialog = openFailedTitle to openResult.message
                     }
                 }
             }
@@ -347,8 +365,8 @@ private fun AttachmentFileScreenContent(
             when (onPasteInline(text)) {
                 PasteInlineResult.Pasted -> navigator.goBack()
                 PasteInlineResult.ExceedsInputLimit -> {
-                    alertDialog = "Cannot paste inline" to
-                        "Unwrapping this pasted text would exceed the message character limit."
+                    alertDialog = context.getString(R.string.files_cannot_paste_inline_title) to
+                        context.getString(R.string.files_cannot_paste_inline_message)
                 }
                 PasteInlineResult.Unavailable -> Unit
             }
@@ -402,14 +420,14 @@ private fun AttachmentFileScreenContent(
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             when {
                 loadError != null -> AttachmentMessageState(
-                    title = "File unavailable",
+                    title = stringResource(R.string.files_unavailable_title),
                     detail = loadError!!,
-                    actionLabel = "Try again",
+                    actionLabel = stringResource(R.string.action_try_again),
                     onAction = { retryRevision++ },
                 )
 
                 loading || activeDoc == null || payload == null -> {
-                    AttachmentLoadingState(message = "Loading file\u2026")
+                    AttachmentLoadingState(message = stringResource(R.string.files_loading))
                 }
 
                 activeDoc.textContent != null -> {
@@ -417,8 +435,8 @@ private fun AttachmentFileScreenContent(
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (content.truncated) {
                             AttachmentPreviewNotice(
-                                title = "Partial file",
-                                message = "Preview limited to the first 1 MB. Save or share the file to read it in full.",
+                                title = stringResource(R.string.files_partial_title),
+                                message = stringResource(R.string.files_partial_message),
                             )
                         }
                         when {
@@ -477,12 +495,14 @@ private fun AttachmentFileScreenContent(
                 autoExternalViewer -> when (val ext = externalState) {
                     ExternalViewerState.Idle,
                     ExternalViewerState.Opening,
-                    -> AttachmentLoadingState(message = "Opening in file viewer\u2026")
+                    -> AttachmentLoadingState(message = stringResource(R.string.files_opening_in_viewer))
 
                     ExternalViewerState.HandedOff -> AttachmentMessageState(
                         title = fileName,
-                        detail = "Open it in the file viewer or save or share it.",
-                        actionLabel = if (canOpenInViewer) "Open in file viewer" else "Save or share",
+                        detail = stringResource(R.string.files_handed_off_detail),
+                        actionLabel = stringResource(
+                            if (canOpenInViewer) R.string.files_open_in_viewer else R.string.files_save_or_share,
+                        ),
                         actionEnabled = if (canOpenInViewer) !openingViewer else !sharing,
                         onAction = if (canOpenInViewer) triggerOpenInViewer else triggerShare,
                     )
@@ -490,13 +510,15 @@ private fun AttachmentFileScreenContent(
                     is ExternalViewerState.Unavailable -> {
                         val canRetryViewer = !ext.noHandler && canOpenInViewer
                         AttachmentMessageState(
-                            title = "No preview for this file",
+                            title = stringResource(R.string.files_no_preview_title),
                             detail = ext.message,
-                            actionLabel = when {
-                                canRetryViewer -> "Try again"
-                                sharing -> "Opening share sheet\u2026"
-                                else -> "Save or share"
-                            },
+                            actionLabel = stringResource(
+                                when {
+                                    canRetryViewer -> R.string.action_try_again
+                                    sharing -> R.string.files_opening_share_sheet
+                                    else -> R.string.files_save_or_share
+                                },
+                            ),
                             actionEnabled = if (canRetryViewer) !openingViewer else !sharing,
                             onAction = if (canRetryViewer) triggerOpenInViewer else triggerShare,
                         )
@@ -504,9 +526,11 @@ private fun AttachmentFileScreenContent(
                 }
 
                 else -> AttachmentMessageState(
-                    title = "No preview for this file",
-                    detail = AttachmentFileViewer.NO_APP_MESSAGE,
-                    actionLabel = if (sharing) "Opening share sheet\u2026" else "Save or share",
+                    title = stringResource(R.string.files_no_preview_title),
+                    detail = stringResource(R.string.files_no_app_message),
+                    actionLabel = stringResource(
+                        if (sharing) R.string.files_opening_share_sheet else R.string.files_save_or_share,
+                    ),
                     actionEnabled = !sharing,
                     onAction = triggerShare,
                 )
@@ -520,7 +544,9 @@ private fun AttachmentFileScreenContent(
             title = { Text(title) },
             text = { Text(message) },
             confirmButton = {
-                TextButton(onClick = { alertDialog = null }) { Text("OK") }
+                TextButton(onClick = { alertDialog = null }) {
+                    Text(stringResource(R.string.action_ok))
+                }
             },
         )
     }

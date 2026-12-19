@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -56,6 +57,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.HostMediaPayload
 import si.goat.mobile.features.richcontent.RichContentSharing
@@ -102,7 +104,8 @@ internal fun PdfPreviewDialog(
             }
             is HostCallResult.Failure -> {
                 payload = null
-                loadError = result.error.displayMessage ?: PDF_LOAD_ERROR_FALLBACK
+                loadError = result.error.displayMessage
+                    ?: context.getString(R.string.files_pdf_load_error)
             }
         }
         loading = false
@@ -134,7 +137,8 @@ internal fun PdfPreviewDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = payload?.name?.ifBlank { title } ?: title.ifBlank { "PDF" },
+                    text = payload?.name?.ifBlank { title }
+                        ?: title.ifBlank { stringResource(R.string.files_type_pdf) },
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                     maxLines = 1,
@@ -160,7 +164,7 @@ internal fun PdfPreviewDialog(
                                     )
                                 }
                                 sharing = false
-                                if (!ok) shareError = "Please try again."
+                                if (!ok) shareError = context.getString(R.string.common_please_try_again)
                             }
                         },
                         enabled = !sharing,
@@ -168,7 +172,7 @@ internal fun PdfPreviewDialog(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Share,
-                            contentDescription = "Save or share",
+                            contentDescription = stringResource(R.string.files_save_or_share),
                             tint = colors.foreground,
                             modifier = Modifier.size(20.dp),
                         )
@@ -185,7 +189,7 @@ internal fun PdfPreviewDialog(
                         modifier = Modifier.padding(horizontal = 16.dp),
                     ) {
                         Text(
-                            text = "Close",
+                            text = stringResource(R.string.action_close),
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.foreground,
                         )
@@ -213,10 +217,12 @@ internal fun PdfPreviewDialog(
         shareError?.let { message ->
             AlertDialog(
                 onDismissRequest = { shareError = null },
-                title = { Text("Could not share file") },
+                title = { Text(stringResource(R.string.media_share_file_failed_title)) },
                 text = { Text(message) },
                 confirmButton = {
-                    TextButton(onClick = { shareError = null }) { Text("OK") }
+                    TextButton(onClick = { shareError = null }) {
+                        Text(stringResource(R.string.action_ok))
+                    }
                 },
             )
         }
@@ -274,13 +280,13 @@ internal fun PdfPagesBody(
                 }
             }
             if (!openedOk) {
-                renderError = PDF_RENDER_ERROR_COPY
+                renderError = context.getString(R.string.files_pdf_render_error)
                 openingRenderer = false
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Throwable) {
-            renderError = PDF_RENDER_ERROR_COPY
+            renderError = context.getString(R.string.files_pdf_render_error)
             openingRenderer = false
         } finally {
             if (closeSignal === signal) {
@@ -308,7 +314,7 @@ internal fun PdfPagesBody(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "COULD NOT LOAD PDF",
+                            text = stringResource(R.string.files_pdf_load_failed_title).uppercase(),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = colors.warning,
                         )
@@ -335,7 +341,7 @@ internal fun PdfPagesBody(
                         ),
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
-                        Text("Try again")
+                        Text(stringResource(R.string.action_try_again))
                     }
                 }
             }
@@ -355,7 +361,7 @@ internal fun PdfPagesBody(
                     modifier = Modifier.size(28.dp),
                 )
                 Text(
-                    text = "Loading PDF…",
+                    text = stringResource(R.string.files_pdf_loading),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                     textAlign = TextAlign.Center,
@@ -371,7 +377,7 @@ internal fun PdfPagesBody(
                     sourceUri = sourceUri,
                     initialPage = initialPage,
                     onRenderError = {
-                        renderError = PDF_RENDER_ERROR_COPY
+                        renderError = context.getString(R.string.files_pdf_render_error)
                         closeSignal?.complete(Unit)
                     },
                     modifier = Modifier.weight(1f),
@@ -382,14 +388,11 @@ internal fun PdfPagesBody(
     }
 }
 
-/** Below API 35 the link reader can miss links (large, encrypted or unusually packed files); this says so. */
-internal const val PDF_LINKS_UNAVAILABLE_COPY = "Some links in this PDF can't be opened here. Use Save or share to open it in another app."
-
 @Composable
 private fun PdfLinksUnavailableNotice() {
     val colors = GoatTheme.colors
     Text(
-        text = PDF_LINKS_UNAVAILABLE_COPY,
+        text = stringResource(R.string.files_pdf_links_unavailable),
         style = MaterialTheme.typography.bodySmall,
         color = colors.foregroundMuted,
         modifier = Modifier

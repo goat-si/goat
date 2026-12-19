@@ -32,10 +32,6 @@ internal const val PDF_MIN_ZOOM = 1f
 internal const val PDF_DOUBLE_TAP_ZOOM = 2.5f
 internal const val PDF_MAX_ZOOM = 4f
 
-internal const val PDF_LOAD_ERROR_FALLBACK = "The PDF could not be loaded."
-internal const val PDF_RENDER_ERROR_COPY =
-    "The PDF could not be rendered. It may be damaged or password protected."
-
 internal data class PdfRenderDimensions(
     val widthPx: Int,
     val heightPx: Int,

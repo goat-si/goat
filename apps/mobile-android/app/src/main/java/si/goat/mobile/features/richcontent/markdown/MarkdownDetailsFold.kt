@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -29,6 +30,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -64,8 +66,13 @@ internal fun MarkdownDetailsFoldView(
     content: @Composable () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val stateLabel = if (expanded) "Expanded" else "Collapsed"
-    val actionLabel = if (expanded) "Collapse" else "Expand"
+    val resolvedSummary = summary.ifBlank { stringResource(R.string.rich_details_default_summary) }
+    val stateLabel = stringResource(
+        if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed,
+    )
+    val actionLabel = stringResource(
+        if (expanded) R.string.rich_details_collapse else R.string.rich_details_expand,
+    )
 
     Column(modifier = modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         HorizontalDivider(color = colors.border, thickness = GoatTokens.BorderWidth)
@@ -80,7 +87,7 @@ internal fun MarkdownDetailsFoldView(
                 )
                 .semantics(mergeDescendants = true) {
                     role = Role.Button
-                    contentDescription = summary
+                    contentDescription = resolvedSummary
                     stateDescription = stateLabel
                 }
                 .padding(vertical = 8.dp),
@@ -96,7 +103,7 @@ internal fun MarkdownDetailsFoldView(
                     .rotate(if (expanded) 90f else 0f),
             )
             Text(
-                text = summary,
+                text = resolvedSummary,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontWeight = FontWeight.Medium,
                     color = colors.foreground,

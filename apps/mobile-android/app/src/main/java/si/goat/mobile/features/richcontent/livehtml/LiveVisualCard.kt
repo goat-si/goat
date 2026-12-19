@@ -1,6 +1,7 @@
 package si.goat.mobile.features.richcontent.livehtml
 
 import android.content.Context
+import android.content.res.Resources
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -51,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,29 +63,40 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 private val LIVE_VISUAL_CARD_SHAPE = RoundedCornerShape(12.dp)
 private val LIVE_VISUAL_BANNER_BUTTON_SHAPE = RoundedCornerShape(8.dp)
 
-internal fun resolveLiveVisualTitle(title: String?): String =
-    title?.trim()?.takeIf { it.isNotEmpty() } ?: "Live Visual"
+internal fun resolveLiveVisualTitle(title: String?, defaultTitle: String): String =
+    title?.trim()?.takeIf { it.isNotEmpty() } ?: defaultTitle
 
-internal fun formatLiveVisualHeaderText(resolvedTitle: String, mode: LiveVisualMode): String =
-    if (mode == LiveVisualMode.WIDE) "$resolvedTitle (Wide)" else resolvedTitle
+internal fun resolveLiveVisualTitle(title: String?, resources: Resources): String =
+    resolveLiveVisualTitle(title, resources.getString(R.string.rich_live_visual_default_title))
 
-internal fun liveVisualExpandContentDescription(resolvedTitle: String): String =
-    "Expand $resolvedTitle"
+internal fun formatLiveVisualHeaderText(
+    resolvedTitle: String,
+    mode: LiveVisualMode,
+    resources: Resources,
+): String = if (mode == LiveVisualMode.WIDE) {
+    resources.getString(R.string.rich_live_visual_wide_header, resolvedTitle)
+} else {
+    resolvedTitle
+}
 
-internal fun liveVisualRestoreContentDescription(resolvedTitle: String): String =
-    "Restore $resolvedTitle"
+internal fun liveVisualExpandContentDescription(resolvedTitle: String, resources: Resources): String =
+    resources.getString(R.string.rich_live_visual_expand_a11y, resolvedTitle)
 
-internal fun liveVisualCloseContentDescription(resolvedTitle: String): String =
-    "Close $resolvedTitle"
+internal fun liveVisualRestoreContentDescription(resolvedTitle: String, resources: Resources): String =
+    resources.getString(R.string.rich_live_visual_restore_a11y, resolvedTitle)
 
-internal fun formatLiveVisualErrorMessage(message: String): String =
-    "Visual error: $message"
+internal fun liveVisualCloseContentDescription(resolvedTitle: String, resources: Resources): String =
+    resources.getString(R.string.rich_live_visual_close_a11y, resolvedTitle)
+
+internal fun formatLiveVisualErrorMessage(message: String, resources: Resources): String =
+    resources.getString(R.string.rich_live_visual_error, message)
 
 private fun readSystemReducedMotion(context: Context): Boolean = runCatching {
     Settings.Global.getFloat(
@@ -219,7 +232,7 @@ internal fun LiveVisualCardInternal(
         pool = pool,
     )
 
-    val resolvedTitle = resolveLiveVisualTitle(title)
+    val resolvedTitle = resolveLiveVisualTitle(title, context.resources)
 
     Column(
         modifier = modifier
@@ -328,8 +341,9 @@ internal fun LiveVisualCardHeader(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val headerText = formatLiveVisualHeaderText(resolvedTitle, mode)
-    val expandDescription = liveVisualExpandContentDescription(resolvedTitle)
+    val resources = LocalContext.current.resources
+    val headerText = formatLiveVisualHeaderText(resolvedTitle, mode, resources)
+    val expandDescription = liveVisualExpandContentDescription(resolvedTitle, resources)
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -374,7 +388,7 @@ internal fun LiveVisualRestorePlaceholder(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val restoreDescription = liveVisualRestoreContentDescription(resolvedTitle)
+    val restoreDescription = liveVisualRestoreContentDescription(resolvedTitle, LocalContext.current.resources)
 
     Column(
         modifier = modifier
@@ -397,7 +411,7 @@ internal fun LiveVisualRestorePlaceholder(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = "Tap or scroll to restore visual",
+            text = stringResource(R.string.rich_live_visual_restore_hint),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )
@@ -412,6 +426,9 @@ internal fun LiveVisualErrorBanner(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val resources = LocalContext.current.resources
+    val fixA11y = stringResource(R.string.rich_live_visual_fix_a11y)
+    val dismissA11y = stringResource(R.string.rich_live_visual_dismiss_a11y)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -424,7 +441,7 @@ internal fun LiveVisualErrorBanner(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = formatLiveVisualErrorMessage(errorMessage),
+            text = formatLiveVisualErrorMessage(errorMessage, resources),
             style = MaterialTheme.typography.bodySmall,
             color = colors.danger,
             maxLines = 2,
@@ -446,10 +463,10 @@ internal fun LiveVisualErrorBanner(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier
                         .heightIn(min = GoatTokens.MinTouchTarget)
-                        .semantics { contentDescription = "Fix visual error" },
+                        .semantics { contentDescription = fixA11y },
                 ) {
                     Text(
-                        text = "Fix",
+                        text = stringResource(R.string.rich_live_visual_fix),
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
@@ -466,10 +483,10 @@ internal fun LiveVisualErrorBanner(
                 modifier = Modifier
                     .heightIn(min = GoatTokens.MinTouchTarget)
                     .widthIn(min = GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = "Dismiss visual error" },
+                    .semantics { contentDescription = dismissA11y },
             ) {
                 Text(
-                    text = "Dismiss",
+                    text = stringResource(R.string.action_dismiss),
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
@@ -484,7 +501,7 @@ internal fun LiveVisualFullscreenDialog(
     content: @Composable () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val closeDescription = liveVisualCloseContentDescription(resolvedTitle)
+    val closeDescription = liveVisualCloseContentDescription(resolvedTitle, LocalContext.current.resources)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -533,7 +550,7 @@ internal fun LiveVisualFullscreenDialog(
                             .semantics { contentDescription = closeDescription },
                     ) {
                         Text(
-                            text = "Done",
+                            text = stringResource(R.string.action_done),
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }

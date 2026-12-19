@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -38,6 +39,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.HostMediaPayload
 import si.goat.mobile.features.mediaviewer.ImageLightboxView
@@ -217,7 +219,7 @@ internal fun MediaImageGalleryDialog(
                             is DecodedMedia.Svg -> decoded.mimeType
                             else -> entry.mimeType
                         }
-                        val actions = remember(entry.reference, resolvedMime, busyAction) {
+                        val actions = remember(entry.reference, resolvedMime, busyAction, context) {
                             buildMediaActions(
                                 MediaActionAvailability(
                                     reference = entry.reference,
@@ -229,6 +231,7 @@ internal fun MediaImageGalleryDialog(
                                     isSharing = busyAction == MediaActionId.SAVE,
                                     isOpeningFileViewer = busyAction == MediaActionId.OPEN_FILE,
                                 ),
+                                resources = context.resources,
                             )
                         }
                         MediaActionsMenuButton(
@@ -275,7 +278,9 @@ internal fun MediaImageGalleryDialog(
                 imageContent = { item ->
                     GalleryPageContent(
                         decoded = decodedMap[item.id],
-                        contentDescriptionText = item.contentDescription ?: item.title ?: "Image",
+                        contentDescriptionText = item.contentDescription
+                            ?: item.title
+                            ?: stringResource(R.string.media_studio_kind_image),
                         onRetry = {
                             decodedMap.remove(item.id)
                             retryTick++
@@ -323,7 +328,9 @@ private fun GalleryPageContent(
                 modifier = Modifier.padding(24.dp),
             ) {
                 Text(
-                    text = decoded.message?.let { "Image unavailable. $it" } ?: "Image unavailable",
+                    text = decoded.message?.let {
+                        stringResource(R.string.media_image_unavailable_detail, it)
+                    } ?: stringResource(R.string.media_image_unavailable),
                     style = MaterialTheme.typography.bodyMedium,
                     color = GoatTokens.DarkColors.foregroundMuted,
                     textAlign = TextAlign.Center,
@@ -333,19 +340,20 @@ private fun GalleryPageContent(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(
-                        text = "Try again",
+                        text = stringResource(R.string.action_try_again),
                         color = GoatTokens.DarkPrimaryInk,
                     )
                 }
             }
         }
         null -> {
+            val loadingImageText = stringResource(R.string.media_loading_image)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .padding(24.dp)
-                    .semantics { contentDescription = "Loading image…" },
+                    .semantics { contentDescription = loadingImageText },
             ) {
                 CircularProgressIndicator(
                     color = GoatTokens.DarkPrimaryInk,
@@ -353,7 +361,7 @@ private fun GalleryPageContent(
                     modifier = Modifier.size(28.dp),
                 )
                 Text(
-                    text = "Loading image…",
+                    text = loadingImageText,
                     style = MaterialTheme.typography.bodySmall,
                     color = GoatTokens.DarkColors.foregroundMuted,
                 )

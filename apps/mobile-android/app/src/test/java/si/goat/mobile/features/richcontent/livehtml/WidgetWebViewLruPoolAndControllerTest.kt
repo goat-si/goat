@@ -138,6 +138,7 @@ class WidgetWebViewLruPoolAndControllerTest {
             nowMs = { testScheduler.currentTime },
             chartRuntimeLoader = { "window.GoatViz={};window.Chart=function(){};" },
             onEvaluateScript = { injected.add(it) },
+            processTerminatedMessage = "Visual process terminated repeatedly.",
         )
 
         val chartHtml =

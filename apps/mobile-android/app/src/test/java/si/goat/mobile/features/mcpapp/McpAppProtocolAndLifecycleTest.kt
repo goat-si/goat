@@ -1,5 +1,7 @@
 package si.goat.mobile.features.mcpapp
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -492,6 +494,7 @@ class McpAppProtocolAndLifecycleTest {
         assertEquals(260, McpAppInlineHeightCache.get(key))
         McpAppInlineHeightCache.clear()
 
-        assertEquals("The Linear app is open full screen", mcpAppOpenFullscreenText("Linear"))
+        val strings = ResourcesMcpAppStrings(ApplicationProvider.getApplicationContext<Context>().resources)
+        assertEquals("The Linear app is open full screen", mcpAppOpenFullscreenText("Linear", strings))
     }
 }

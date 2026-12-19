@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayInputStream
 import kotlin.math.abs
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 
 private const val CHART_RUNTIME_ASSET_PATH = "live_visual/chart_runtime.js"
@@ -253,10 +254,11 @@ internal fun LiveVisualWebViewSurface(
     var overflowX by remember { mutableStateOf(false) }
     val webViewHolder = remember { arrayOfNulls<LiveVisualPlatformWebView>(1) }
 
-    val patchController = remember(scope) {
+    val patchController = remember(scope, context) {
         LiveVisualPatchController(
             scope = scope,
             chartRuntimeLoader = { loadOfflineChartRuntimeAsset(context) },
+            processTerminatedMessage = context.getString(R.string.rich_live_visual_process_terminated),
             onEvaluateScript = { script ->
                 webViewHolder[0]?.evaluateJavascript(script, null)
             },
@@ -334,8 +336,10 @@ internal fun LiveVisualWebViewSurface(
                         }
                     }
 
+                    val defaultErrorMessage = viewContext.getString(R.string.rich_live_visual_render_error)
                     val bridge = LiveVisualJsBridge(mainHandler) { raw ->
-                        val message = parseLiveVisualBridgeMessage(raw, bridgeSecret) ?: return@LiveVisualJsBridge
+                        val message = parseLiveVisualBridgeMessage(raw, bridgeSecret, defaultErrorMessage)
+                            ?: return@LiveVisualJsBridge
                         when (message) {
                             is LiveVisualBridgeMessage.Ready -> {
                                 scheduleDoubleFrameReveal()

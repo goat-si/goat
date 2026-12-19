@@ -32,12 +32,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.MessageAttachmentRef
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.ui.theme.GoatTheme
@@ -286,13 +288,14 @@ private fun MessageAttachmentImageTile(
         when (resolveCollageTileState(hasScope = scope != null, decoded = decoded, loading = loading)) {
             CollageTileRenderState.FAILED -> {
                 val isRetrying = loading && retryRevision > 0
+                val retryNamedA11y = stringResource(R.string.action_retry_named_a11y, attachment.name)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = "Image unavailable",
+                        text = stringResource(R.string.media_image_unavailable),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         maxLines = 1,
@@ -305,10 +308,12 @@ private fun MessageAttachmentImageTile(
                             enabled = !isRetrying,
                             modifier = Modifier
                                 .heightIn(min = GoatTokens.MinTouchTarget)
-                                .semantics { contentDescription = "Retry ${attachment.name}" },
+                                .semantics { contentDescription = retryNamedA11y },
                         ) {
                             Text(
-                                text = if (isRetrying) "Retrying…" else "Retry",
+                                text = stringResource(
+                                    if (isRetrying) R.string.common_retrying else R.string.action_retry,
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.foreground,
                             )
@@ -321,7 +326,7 @@ private fun MessageAttachmentImageTile(
                 val raster = decoded as DecodedMedia.Raster
                 Image(
                     bitmap = raster.imageBitmap,
-                    contentDescription = "Open ${attachment.name}",
+                    contentDescription = stringResource(R.string.action_open_named, attachment.name),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
@@ -331,6 +336,7 @@ private fun MessageAttachmentImageTile(
 
             CollageTileRenderState.SVG -> {
                 val svg = decoded as DecodedMedia.Svg
+                val openNamedA11y = stringResource(R.string.action_open_named, attachment.name)
                 Box(modifier = Modifier.fillMaxSize()) {
                     LockedDownSvgView(
                         svgXml = svg.xml,
@@ -341,18 +347,19 @@ private fun MessageAttachmentImageTile(
                         modifier = Modifier
                             .fillMaxSize()
                             .clickable(role = Role.Image, onClick = onPress)
-                            .semantics { contentDescription = "Open ${attachment.name}" },
+                            .semantics { contentDescription = openNamedA11y },
                     )
                 }
             }
 
             CollageTileRenderState.LOADING -> {
+                val loadingNamedA11y = stringResource(R.string.common_loading_named, attachment.name)
                 CircularProgressIndicator(
                     color = colors.foregroundMuted,
                     strokeWidth = 2.dp,
                     modifier = Modifier
                         .size(22.dp)
-                        .semantics { contentDescription = "Loading ${attachment.name}" },
+                        .semantics { contentDescription = loadingNamedA11y },
                 )
             }
         }

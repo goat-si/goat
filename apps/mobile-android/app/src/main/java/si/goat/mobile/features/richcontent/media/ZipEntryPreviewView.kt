@@ -31,10 +31,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.HostMediaPayload
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
@@ -79,7 +81,11 @@ internal fun ZipEntryPreviewScreen(
     }
 
     val folders = entry.path.split('/').dropLast(1)
-    val subtitle = "${(listOf(archiveName) + folders).joinToString(" / ")} · ${formatAttachmentSize(entry.sizeBytes)}"
+    val subtitle = stringResource(
+        R.string.files_subtitle_with_size,
+        (listOf(archiveName) + folders).joinToString(" / "),
+        formatAttachmentSize(entry.sizeBytes),
+    )
 
     val saveEntry: () -> Unit = {
         if (!busy) {
@@ -95,7 +101,8 @@ internal fun ZipEntryPreviewScreen(
                 }
                 busy = false
                 if (!ok) {
-                    alertDialog = "Could not save file" to "Please try again."
+                    alertDialog = context.getString(R.string.files_save_failed_title) to
+                        context.getString(R.string.common_please_try_again)
                 }
             }
         }
@@ -110,13 +117,18 @@ internal fun ZipEntryPreviewScreen(
                 }
                 val result = uriResult.fold(
                     onSuccess = { uri -> AttachmentFileViewer.launchContentUri(context, uri, entry.mimeType) },
-                    onFailure = { error -> ExternalViewerOpenResult.Failed(AttachmentFileViewer.nativeViewerErrorMessage(error)) },
+                    onFailure = { error ->
+                        ExternalViewerOpenResult.Failed(
+                            AttachmentFileViewer.nativeViewerErrorMessage(error, context.resources),
+                        )
+                    },
                 )
                 busy = false
+                val openFailedTitle = context.getString(R.string.files_open_document_failed_title)
                 when (result) {
                     ExternalViewerOpenResult.Opened -> Unit
-                    is ExternalViewerOpenResult.NoHandler -> alertDialog = "Could not open document" to result.message
-                    is ExternalViewerOpenResult.Failed -> alertDialog = "Could not open document" to result.message
+                    is ExternalViewerOpenResult.NoHandler -> alertDialog = openFailedTitle to result.message
+                    is ExternalViewerOpenResult.Failed -> alertDialog = openFailedTitle to result.message
                 }
             }
         }
@@ -140,7 +152,9 @@ internal fun ZipEntryPreviewScreen(
                     ) {
                         Icon(
                             imageVector = if (rendered) Icons.Outlined.Description else Icons.Outlined.Visibility,
-                            contentDescription = if (rendered) "Show source" else "Show preview",
+                            contentDescription = stringResource(
+                                if (rendered) R.string.files_show_source else R.string.files_show_preview,
+                            ),
                             tint = colors.foreground,
                             modifier = Modifier.size(20.dp),
                         )
@@ -153,7 +167,7 @@ internal fun ZipEntryPreviewScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Share,
-                        contentDescription = "Save file",
+                        contentDescription = stringResource(R.string.files_save_file),
                         tint = colors.foreground,
                         modifier = Modifier.size(20.dp),
                     )
@@ -176,8 +190,8 @@ internal fun ZipEntryPreviewScreen(
                 textPreview != null -> Column(modifier = Modifier.fillMaxSize()) {
                     if (textPreview.truncated) {
                         AttachmentPreviewNotice(
-                            title = "Partial file",
-                            message = "Preview limited to the first 1 MB. Save or share the file to read it in full.",
+                            title = stringResource(R.string.files_partial_title),
+                            message = stringResource(R.string.files_partial_message),
                         )
                     }
                     when {
@@ -240,16 +254,16 @@ internal fun ZipEntryPreviewScreen(
 
                 canOpenExternal -> AttachmentMessageState(
                     title = entry.name,
-                    detail = "Open it in the file viewer or save it.",
-                    actionLabel = "Open in file viewer",
+                    detail = stringResource(R.string.files_zip_entry_open_detail),
+                    actionLabel = stringResource(R.string.files_open_in_viewer),
                     actionEnabled = !busy,
                     onAction = openInViewer,
                 )
 
                 else -> AttachmentMessageState(
-                    title = "No preview for this file",
-                    detail = AttachmentFileViewer.NO_APP_MESSAGE,
-                    actionLabel = "Save file",
+                    title = stringResource(R.string.files_no_preview_title),
+                    detail = stringResource(R.string.files_no_app_message),
+                    actionLabel = stringResource(R.string.files_save_file),
                     actionEnabled = !busy,
                     onAction = saveEntry,
                 )
@@ -262,7 +276,11 @@ internal fun ZipEntryPreviewScreen(
             onDismissRequest = { alertDialog = null },
             title = { Text(title) },
             text = { Text(message) },
-            confirmButton = { TextButton(onClick = { alertDialog = null }) { Text("OK") } },
+            confirmButton = {
+                TextButton(onClick = { alertDialog = null }) {
+                    Text(stringResource(R.string.action_ok))
+                }
+            },
         )
     }
 }

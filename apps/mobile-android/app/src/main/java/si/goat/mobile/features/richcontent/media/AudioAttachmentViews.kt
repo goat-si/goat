@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,6 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.MessageAttachmentRef
 import si.goat.mobile.features.richcontent.RichContentScope
@@ -124,11 +126,15 @@ internal fun AudioFilePreviewBody(
         }
     }
 
-    val playButtonLabel = when {
-        state.playRequested || state.isPlaying -> "Pause"
-        state.phase == AudioPlaybackPhase.LOADING || state.phase == AudioPlaybackPhase.IDLE -> "Loading\u2026"
-        else -> "Play"
-    }
+    val playButtonLabel = stringResource(
+        when {
+            state.playRequested || state.isPlaying -> R.string.fleet_pause
+            state.phase == AudioPlaybackPhase.LOADING || state.phase == AudioPlaybackPhase.IDLE -> R.string.common_loading_ellipsis
+            else -> R.string.media_audio_play
+        },
+    )
+    val back15sA11y = stringResource(R.string.media_audio_back_15s_a11y)
+    val forward15sA11y = stringResource(R.string.media_audio_forward_15s_a11y)
 
     Column(
         modifier = modifier
@@ -153,7 +159,7 @@ internal fun AudioFilePreviewBody(
                 enabled = state.isLoaded,
                 modifier = Modifier
                     .heightIn(min = GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = "Back 15 seconds" },
+                    .semantics { contentDescription = back15sA11y },
             ) {
                 Text(
                     text = "\u221215s",
@@ -179,7 +185,7 @@ internal fun AudioFilePreviewBody(
                 enabled = state.isLoaded,
                 modifier = Modifier
                     .heightIn(min = GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = "Forward 15 seconds" },
+                    .semantics { contentDescription = forward15sA11y },
             ) {
                 Text(
                     text = "+15s",
@@ -194,7 +200,7 @@ internal fun AudioFilePreviewBody(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "This audio could not be played. Try again or save it to open in another app.",
+                    text = stringResource(R.string.media_audio_playback_failed),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foreground,
                     textAlign = TextAlign.Center,
@@ -208,7 +214,7 @@ internal fun AudioFilePreviewBody(
                     ),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text(text = "Try again")
+                    Text(text = stringResource(R.string.action_try_again))
                 }
             }
         }
@@ -266,10 +272,11 @@ internal fun ThreadInlineFilePreviewCard(
     val canNavigateThreadAttachment = scope != null &&
         !scope.threadId.isNullOrBlank() &&
         navigator.canOpen(GoatRouteName.ThreadAttachment)
+    val audioKindLabel = stringResource(R.string.media_studio_kind_audio)
     val subtitle = if (attachment.sizeBytes > 0L) {
-        "Audio · ${formatAttachmentSize(attachment.sizeBytes)}"
+        stringResource(R.string.files_subtitle_with_size, audioKindLabel, formatAttachmentSize(attachment.sizeBytes))
     } else {
-        "Audio"
+        audioKindLabel
     }
 
     val openFullScreen: () -> Unit = {
@@ -299,7 +306,8 @@ internal fun ThreadInlineFilePreviewCard(
                     }
                     when (result) {
                         is HostCallResult.Failure -> {
-                            alertMessage = result.error.displayMessage ?: "The attachment is unavailable."
+                            alertMessage = result.error.displayMessage
+                                ?: context.getString(R.string.media_attachment_unavailable)
                         }
                         is HostCallResult.Success -> {
                             val payload = result.value
@@ -312,7 +320,7 @@ internal fun ThreadInlineFilePreviewCard(
                                 )
                             }
                             if (!shared) {
-                                alertMessage = "The attachment could not be opened."
+                                alertMessage = context.getString(R.string.media_attachment_open_failed)
                             }
                         }
                     }
@@ -359,14 +367,17 @@ internal fun ThreadInlineFilePreviewCard(
 
     val playing = state.playRequested || state.isPlaying
     val busy = state.phase == AudioPlaybackPhase.LOADING
-    val playAccessibilityLabel = when {
-        playing -> "Pause audio"
-        state.hasError -> "Retry audio"
-        else -> "Play audio"
-    }
+    val playAccessibilityLabel = stringResource(
+        when {
+            playing -> R.string.media_audio_pause_a11y
+            state.hasError -> R.string.media_audio_retry_a11y
+            else -> R.string.media_audio_play_a11y
+        },
+    )
+    val openA11y = stringResource(R.string.action_open_named, attachment.name)
     val statusText = when {
-        state.hasError -> "Unavailable · tap play to retry"
-        busy -> "Loading\u2026"
+        state.hasError -> stringResource(R.string.media_audio_unavailable_retry)
+        busy -> stringResource(R.string.common_loading_ellipsis)
         else -> "${formatAudioTimestampMs(state.currentPositionMs)} / ${if (state.isLoaded) formatAudioTimestampMs(state.durationMs) else "--:--"}"
     }
 
@@ -392,7 +403,7 @@ internal fun ThreadInlineFilePreviewCard(
                         onLongClick = { if (scope != null) shareFile() },
                     )
                     .padding(12.dp)
-                    .semantics { contentDescription = "Open ${attachment.name}" },
+                    .semantics { contentDescription = openA11y },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -504,10 +515,12 @@ internal fun ThreadInlineFilePreviewCard(
     alertMessage?.let { message ->
         AlertDialog(
             onDismissRequest = { alertMessage = null },
-            title = { Text("Could not open attachment") },
+            title = { Text(stringResource(R.string.media_attachment_open_failed_title)) },
             text = { Text(message) },
             confirmButton = {
-                TextButton(onClick = { alertMessage = null }) { Text("OK") }
+                TextButton(onClick = { alertMessage = null }) {
+                    Text(stringResource(R.string.action_ok))
+                }
             },
         )
     }

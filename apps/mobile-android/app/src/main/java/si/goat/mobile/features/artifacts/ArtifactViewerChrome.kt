@@ -31,16 +31,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.ArtifactVersionRecord
 import si.goat.mobile.features.richcontent.chart.NativeChartCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
@@ -76,7 +80,7 @@ internal fun ArtifactViewerTopBar(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = stringResource(R.string.action_back),
                     tint = colors.foreground,
                     modifier = Modifier.size(22.dp),
                 )
@@ -116,6 +120,8 @@ internal fun ArtifactViewerMetaRow(
     machineLabel: String,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val strings = remember(context) { ResourcesArtifactStrings(context.resources) }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -126,7 +132,7 @@ internal fun ArtifactViewerMetaRow(
             modifier = Modifier.align(Alignment.CenterVertically),
         ) {
             Text(
-                text = kindLabel(viewer.artifact.kind),
+                text = kindLabel(viewer.artifact.kind, strings),
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -138,6 +144,7 @@ internal fun ArtifactViewerMetaRow(
                 versionCount = versionCount,
                 latestVersion = viewer.artifact.latestVersion,
                 machineLabel = machineLabel,
+                strings = strings,
             ),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
@@ -169,6 +176,7 @@ internal fun ArtifactVersionStrip(
     ) {
         for (v in versions) {
             val active = v.version == selectedVersion
+            val versionA11y = stringResource(R.string.artifacts_version_a11y, v.version)
             Box(
                 modifier = Modifier
                     .heightIn(min = 36.dp)
@@ -176,7 +184,7 @@ internal fun ArtifactVersionStrip(
                     .background(if (active) colors.primary else colors.groupedCard)
                     .semantics {
                         selected = active
-                        contentDescription = "Version ${v.version}"
+                        contentDescription = versionA11y
                     }
                     .clickable(role = Role.Button) { onSelectVersion(v.version) }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -195,7 +203,7 @@ internal fun ArtifactVersionStrip(
                         )
                     }
                     Text(
-                        text = "v${v.version}",
+                        text = stringResource(R.string.artifacts_version_short, v.version),
                         style = GoatTokens.TabularNumericStyle,
                         color = if (active) colors.onPrimary else colors.foreground,
                     )
@@ -215,9 +223,15 @@ internal fun ArtifactPinSection(
     onTogglePin: (Int, Boolean) -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val strings = remember(context) { ResourcesArtifactStrings(context.resources) }
     val pinEnabled = !toggle.disabled && !pinBusy
-    val pinLabel = if (toggle.action == PinAction.PIN) "Pin" else "Unpin"
-    val pinA11y = if (toggle.action == PinAction.PIN) "Pin this version" else "Unpin this version"
+    val pinLabel = stringResource(
+        if (toggle.action == PinAction.PIN) R.string.threads_pin else R.string.threads_unpin,
+    )
+    val pinA11y = stringResource(
+        if (toggle.action == PinAction.PIN) R.string.artifacts_pin_version_a11y else R.string.artifacts_unpin_version_a11y,
+    )
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
@@ -226,7 +240,7 @@ internal fun ArtifactPinSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = artifactVersionDetailLine(currentVersion),
+                text = artifactVersionDetailLine(currentVersion, strings),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 modifier = Modifier.weight(1f),
@@ -264,8 +278,8 @@ internal fun ArtifactPinSection(
         if (toggle.disabled) {
             Text(
                 text = when (toggle.reason) {
-                    PinDisableReason.LIMIT -> artifactPinLimitNoteMessage()
-                    PinDisableReason.OFFLINE, null -> artifactPinOfflineNoteMessage(machineLabel)
+                    PinDisableReason.LIMIT -> artifactPinLimitNoteMessage(strings)
+                    PinDisableReason.OFFLINE, null -> artifactPinOfflineNoteMessage(machineLabel, strings)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
@@ -306,7 +320,7 @@ internal fun ArtifactViewerBody(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = "Opening artifact...",
+                        text = stringResource(R.string.artifacts_opening),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -325,7 +339,7 @@ internal fun ArtifactViewerBody(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Waiting for connection…",
+                            text = stringResource(R.string.artifacts_waiting_for_connection),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -338,7 +352,7 @@ internal fun ArtifactViewerBody(
                         ArtifactSourceBadge(source = ArtifactSource.Unavailable)
                         Text(
                             text = textState.message
-                                ?: "This version was never opened on this phone. Connect to $machineLabel to read it.",
+                                ?: stringResource(R.string.artifacts_version_offline_unavailable, machineLabel),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -416,6 +430,8 @@ internal fun ArtifactViewerBottomBar(
     onOpenMore: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val previewLabel = stringResource(R.string.notes_preview)
+    val sourceLabel = stringResource(R.string.files_mode_source)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -429,30 +445,30 @@ internal fun ArtifactViewerBottomBar(
                 .heightIn(min = GoatTokens.MinTouchTarget)
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.groupedCard)
-                .semantics { contentDescription = if (showSource) "Preview" else "Source" }
+                .semantics { contentDescription = if (showSource) previewLabel else sourceLabel }
                 .clickable(role = Role.Button, onClick = onToggleShowSource)
                 .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SegmentPill(label = "Preview", selected = !showSource)
-            SegmentPill(label = "Source", selected = showSource)
+            SegmentPill(label = previewLabel, selected = !showSource)
+            SegmentPill(label = sourceLabel, selected = showSource)
         }
 
         BottomBarAction(
             icon = Icons.AutoMirrored.Rounded.List,
-            label = "Versions",
+            label = stringResource(R.string.artifacts_versions),
             enabled = true,
             onClick = onOpenVersions,
         )
         BottomBarAction(
             icon = Icons.Rounded.Share,
-            label = "Share",
+            label = stringResource(R.string.action_share),
             enabled = shareEnabled,
             onClick = onOpenShare,
         )
         BottomBarAction(
             icon = Icons.Rounded.MoreHoriz,
-            label = "More",
+            label = stringResource(R.string.common_more),
             enabled = true,
             onClick = onOpenMore,
         )
