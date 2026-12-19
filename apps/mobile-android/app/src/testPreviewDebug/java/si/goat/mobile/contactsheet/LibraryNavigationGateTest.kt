@@ -17,12 +17,13 @@ import si.goat.mobile.ui.features.library.LibraryDestination
 import si.goat.mobile.ui.features.library.LibrarySearchState
 import si.goat.mobile.ui.features.library.LibrarySegment
 import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class LibraryNavigationGateTest {
-    private fun render(client: GoatCoreClient, registered: Boolean, assertion: (ComposeWindowDriver, GoatNavigator) -> Unit) {
+    private fun render(client: GoatCoreClient, registered: Boolean, fleet: FleetSelectionStore? = null, assertion: (ComposeWindowDriver, GoatNavigator) -> Unit) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val registry = GoatDestinationRegistry()
         if (registered) {
@@ -32,10 +33,18 @@ class LibraryNavigationGateTest {
         val navigator = GoatNavigator(GoatNavigationState(), registry)
         val search = LibrarySearchState().apply { segment = LibrarySegment.FILES }
         val host = DeterministicComposeHost(controller.get()) {
-            GoatNativeTheme { CompositionLocalProvider(LocalGoatNavigator provides navigator) { LibraryDestination(client, search) } }
+            GoatNativeTheme { CompositionLocalProvider(LocalGoatNavigator provides navigator, LocalFleetSelectionStore provides fleet) { LibraryDestination(client, search) } }
         }
         try { val ui = ComposeWindowDriver(host.clock); ui.settle(); assertion(ui, navigator) }
         finally { host.dispose(); controller.pause().stop().destroy() }
+    }
+
+    @Test fun sharedRemoteSelectionStaysSelectedInDestination() {
+        val fleet = FleetSelectionStore(InMemoryFleetKeyValueStore()).apply { select("remote-preview") }
+        render(PreviewGoatCoreClient(), false, fleet) { ui, _ ->
+            ui.assertShows("Remote preview")
+            ui.assertShows("Files are not available for this machine.")
+        }
     }
 
     @Test fun pairingControlsFollowRegistry() {

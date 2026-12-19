@@ -1,7 +1,12 @@
 package si.goat.mobile.ui.features.library
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.GoatRemoteMachinesSource
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
@@ -11,9 +16,12 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 @Composable
 fun LibraryDestination(coreClient: GoatCoreClient, search: LibrarySearchState) {
     val navigator = LocalGoatNavigator.current
+    val remoteMachines by ((coreClient as? GoatRemoteMachinesSource)?.remoteMachines
+        ?: remember { MutableStateFlow(emptyMap()) }).collectAsStateWithLifecycle()
     LibraryScreen(
         coreClient = coreClient,
         search = search,
+        remoteMachines = remoteMachines,
         onOpenPairing = if (navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {
             {
                 val page = checkNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew))
