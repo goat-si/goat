@@ -44,7 +44,11 @@ differ. Native applies that as "refuse what either refuses", except where RN's r
 | Substring, prefix and segment checks | UTF-16 code units | bytes | UTF-8 bytes; Swift's String `contains`, `hasPrefix` and `split` compare graphemes, so `http://` + U+0301 or `/` + U+0301 slipped past them before review round 3 |
 | `open_file` path length | 512 UTF-16 units (:168) | 512 UTF-8 bytes (:153) | both (UTF-8 is never shorter) |
 | `open_file` URI scheme | any `scheme:` refused (:180) | only `file:` | RN's refusal kept, on ASCII-lowercased text, so `\u{212A}:x` (refused by RN only through its fold) is accepted, as by the contract |
-| String length | 4,096 UTF-16 units | 4,096 Unicode scalars (:115) | UTF-16, the stricter count |
+| String length | 4,096 UTF-16 units | 4,096 Unicode scalars (:115) | scalars, the contract (parity pass 18 P18G-08) |
+| Integer fields (`version`, `columns`, `level`, `line`) | `Number.isInteger`, so `1.0` and `1e0` pass | integer literals only (serde u8/u32) | integer literals only (P18G-05) |
+| `initialState`, `bindings`, `intents` set to `null` | treated as absent | refused (`default`, not `Option`) | refused (P18G-06); RN's "accepts null optional fields" case keeps its other nulls |
+| Duplicate keys | last wins everywhere | a struct refuses a duplicated field; the two maps keep the last | as the contract (P18G-07); native also refuses a duplicated unknown field of a struct, which serde ignores |
+| Nesting | none | 128 | 128 |
 
 Conformance: `GenUiContractGoldenTests` reads the four contract fixtures (`crates/goat2-contracts/tests/fixtures/genui_*/basic.json`)
 from the repository, parses each, encodes the model back with a test-only wire encoder and compares it with the golden JSON, then
@@ -108,10 +112,30 @@ strip. Quadratic, all on the trunk and outside this module, fixed in a separate 
 the Markdown image paragraph (1.2 s at 10,000 `![`). The feed's own fence detection (`MarkdownBlockParser`,
 `RichBlockDetector.parseFenceOpener`, `ThreadRichFenceRoute.endsInsideOpenFence`) is hand-scanned already.
 
-Open, fix forward: JSONSerialization keeps the first of two duplicate keys where `JSON.parse` keeps the last (round 5 P2).
-Native still validates the value it keeps.
+## Parity pass 18 P18G-05..10
 
-## Tests (51)
+Coordinator ruling: follow the contract on the strictness rows and list them in the PR. Foundation's JSONSerialization cannot tell
+`1` from `1.0` reliably and keeps the first of two duplicate keys, so `GenUiJSON` replaces it: a reader that follows serde_json
+(RFC 8259 grammar, integer literals kept as integers, lone surrogates and control characters refused, numbers out of range refused,
+nesting stopped at 128), keeps every object's members in order with keys compared by UTF-16 unit, refuses a duplicated key in a
+struct and keeps the last in the root's `initialState` and `intents` maps. It also replaces `exactKeys`: a non-ASCII key still
+becomes a placeholder no lookup finds. Each unit is read once and recursion stops at the nesting limit.
+
+| Row | Red result before the fix | Fix |
+|---|---|---|
+| Lone surrogate test (missing) | passed already: JSONSerialization refuses them too | `testLoneSurrogatesAreInvalidJSON` |
+| P18G-05 integer literals | 5 failures in `testIntegerFieldsTakeIntegerLiteralsOnly` | `GenUiValidator.integer` takes an integer NSNumber only |
+| P18G-06 null collections | 3 failures in `testNullCollectionsAreRefusedAndNullOptionalsAreAbsent` | refused in `card()` |
+| P18G-07 duplicate keys | 5 failures in `testDuplicateKeysFollowTheContract` | `GenUiJSON` |
+| P18G-08 string cap | 1 failure in `testTheStringCapCountsScalars` | scalar count |
+| nesting and grammar | 2 failures (`testNestingStopsAt128Levels`, `testNumberAndLiteralGrammarIsStrict`) | `GenUiJSON` |
+| P18G-09 `type!` after a check | n/a | bound `case let type?` patterns |
+| P18G-10 interpolation builds the whole text before the cut | not seen failing: the output is the same, only the allocation changes | `BoundedText` stops at 8,192 units while it builds |
+
+`testTheReaderAgreesWithFoundationWithoutDuplicates` compares the reader with JSONSerialization on both all-features cards and a
+mixed document. P18G-02 (the `<details>` fold budget, depth 8) belongs to part 2, where the renderer wiring lives.
+
+## Tests (59)
 - `GenUiValidatorTests` (21): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5), the boolean trap, the
   full path refusal list, the node and depth limits, and the four RN-versus-contract cases above.
 - `GenUiRuntimeTests` (9): `genui.test.ts` "evaluates all 5 bindings and resolves all 8 typed intents deterministically", the reducer,
