@@ -45,10 +45,13 @@ public struct ThreadsTabView: View {
 
     /// RN's Unsent drafts, under the list's machine, project and search filters (`useThreadListV2.ts:350-367`).
     private var pendingDrafts: [NewTaskPendingDraft] {
-        NewTaskPendingDrafts.filtered(
+        let projectScope = viewModel.showsTerminals
+            ? nil
+            : viewModel.scopedProjectKey(in: viewModel.projectOptions(from: threads))
+        return NewTaskPendingDrafts.filtered(
             workspace.pendingNewTaskDrafts?.drafts ?? [],
             machineID: viewModel.selectedMachineID,
-            projectKey: viewModel.selectedProjectName,
+            projectKey: projectScope,
             searchQuery: viewModel.isSearchPresented ? viewModel.searchQuery : ""
         )
     }
@@ -188,10 +191,11 @@ public struct ThreadsTabView: View {
 
     @ViewBuilder
     private func list(_ layout: ThreadListLayout) -> some View {
+        let allPending = workspace.pendingNewTaskDrafts?.drafts ?? []
         let pending = pendingDrafts
         if case .loaded(let snapshot) = workspace.loadState,
-           viewModel.hasAnyThreads(layout: layout, snapshot: snapshot) || !pending.isEmpty {
-                let split = Self.pendingInsertion(in: layout.items, hasPending: !pending.isEmpty)
+           viewModel.hasAnyThreads(layout: layout, snapshot: snapshot) || !allPending.isEmpty {
+                let displayItems = ThreadsListDisplayItems.build(items: layout.items, pending: pending)
                 List {
                     // RN DecisionInboxRow heads the split-view thread sidebar (ThreadNavigationSidebar.tsx:775).
                     if Self.showsDecisionsRow(usesColumns: workspace.navigator.usesColumns) {
@@ -200,59 +204,14 @@ public struct ThreadsTabView: View {
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                     }
-                    ForEach(Array(layout.items[..<split.index])) { item in
-                        itemView(item, layout: layout)
+                    ForEach(displayItems) { item in
+                        displayItemView(item, layout: layout)
                             .threadsScrollOffset(scrollOffset)
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
                             .listRowBackground(palette.screen.color)
                     }
-                    if split.addsThreadsLabel {
-                        ThreadListSectionLabel(label: "Threads")
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
-                    }
-                    if !pending.isEmpty {
-                        ThreadListSectionLabel(label: "Unsent")
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
-                        let nextItem = split.index < layout.items.count ? layout.items[split.index] : nil
-                        ForEach(Array(pending.enumerated()), id: \.element.id) { index, draft in
-                            let pendingList = workspace.pendingNewTaskDrafts
-                            let machineLabel = machines.count > 1 ? machines.first { $0.id == draft.environmentId }?.name : nil
-                            ThreadPendingDraftRow(
-                                draft: draft,
-                                hasProject: pendingList?.hasProject(for: draft) ?? false,
-                                projectTitle: pendingList?.projectTitle(for: draft),
-                                fallbackBranch: pendingList?.resolvedBranch(for: draft),
-                                machineLabel: machineLabel,
-                                machineKind: pendingList?.environmentKind(for: draft),
-                                showTrailingDivider: Self.pendingTrailingDivider(at: index, count: pending.count, nextItem: nextItem),
-                                onOpen: { pendingList?.open(draft) },
-                                onDiscard: { draftToDiscard = draft },
-                                onRetryUpload: draft.canRetryUpload ? {
-                                    Task {
-                                        if let error = await pendingList?.retryUpload(draft) {
-                                            viewModel.alert = ThreadsAlert(title: "Upload failed", message: error)
-                                        }
-                                    }
-                                } : nil
-                            )
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
-                        }
-                    }
-                    ForEach(Array(layout.items[split.index...])) { item in
-                        itemView(item, layout: layout)
-                            .threadsScrollOffset(scrollOffset)
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
-                    }
-                    if layout.items.isEmpty, pending.isEmpty, let empty = listEmpty() {
+                    if displayItems.isEmpty, let empty = listEmpty() {
                         ThreadsMessageView(title: empty.title, detail: empty.detail,
                                            actionTitle: empty.offersNewThread && destinations.newThread != nil ? "New thread" : nil,
                                            onAction: destinations.newThread)
@@ -317,7 +276,7 @@ public struct ThreadsTabView: View {
     }
 
     @ViewBuilder
-    private func itemView(_ item: ThreadListItem, layout: ThreadListLayout) -> some View {
+    private func displayItemView(_ item: ThreadsListDisplayItem, layout: ThreadListLayout) -> some View {
         switch item {
         case .priorityHeader(let count):
             ThreadListPriorityHeader(
@@ -333,6 +292,29 @@ public struct ThreadsTabView: View {
             )
         case .threadsDivider:
             ThreadListSectionLabel(label: "Threads")
+        case .unsentHeader:
+            ThreadListSectionLabel(label: "Unsent")
+        case .pending(let draft, let showTrailingDivider):
+            let pendingList = workspace.pendingNewTaskDrafts
+            let machineLabel = machines.count > 1 ? machines.first { $0.id == draft.environmentId }?.name : nil
+            ThreadPendingDraftRow(
+                draft: draft,
+                hasProject: pendingList?.hasProject(for: draft) ?? false,
+                projectTitle: pendingList?.projectTitle(for: draft),
+                fallbackBranch: pendingList?.resolvedBranch(for: draft),
+                machineLabel: machineLabel,
+                machineKind: pendingList?.environmentKind(for: draft),
+                showTrailingDivider: showTrailingDivider,
+                onOpen: { pendingList?.open(draft) },
+                onDiscard: { draftToDiscard = draft },
+                onRetryUpload: draft.canRetryUpload ? {
+                    Task {
+                        if let error = await pendingList?.retryUpload(draft) {
+                            viewModel.alert = ThreadsAlert(title: "Upload failed", message: error)
+                        }
+                    }
+                } : nil
+            )
         case .shelfHeader(let shelf, let count, let expanded):
             ThreadListShelfHeader(shelf: shelf, count: count, expanded: expanded) { viewModel.toggleShelf(shelf) }
         case .row(let row):

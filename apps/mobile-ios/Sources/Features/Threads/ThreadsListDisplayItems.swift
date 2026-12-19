@@ -22,37 +22,67 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Combines partitioned thread items and visible Unsent rows into the flat list `ThreadsTabView` renders.
+/// Combines partitioned thread items and visible Unsent rows into the flat list `ThreadsTabView` renders,
+/// guaranteeing no empty Priority, Threads, Unsent, or shelf header is ever drawn.
 enum ThreadsListDisplayItems {
+    private enum Section { case none, priority, active, shelf }
+
     static func build(items: [ThreadListItem], pending: [NewTaskPendingDraft]) -> [ThreadsListDisplayItem] {
-        let split = ThreadsTabView.pendingInsertion(in: items, hasPending: !pending.isEmpty)
-        var result: [ThreadsListDisplayItem] = items[..<split.index].map(mapItem)
-        if split.addsThreadsLabel {
-            result.append(.threadsDivider)
-        }
-        if !pending.isEmpty {
-            result.append(.unsentHeader)
-            let nextItem = split.index < items.count ? items[split.index] : nil
-            for (index, draft) in pending.enumerated() {
-                result.append(.pending(
-                    draft,
-                    showTrailingDivider: ThreadsTabView.pendingTrailingDivider(
-                        at: index, count: pending.count, nextItem: nextItem
-                    )
-                ))
+        var section: Section = .none
+        var priorityRows: [ThreadListRowModel] = []
+        var activeRows: [ThreadListRowModel] = []
+        var shelves: [(shelf: ThreadListShelf, count: Int, expanded: Bool, rows: [ThreadListRowModel])] = []
+
+        for item in items {
+            switch item {
+            case .priorityHeader:
+                section = .priority
+            case .threadsDivider:
+                section = .active
+            case .shelfHeader(let shelf, let count, let expanded):
+                section = .shelf
+                shelves.append((shelf: shelf, count: count, expanded: expanded, rows: []))
+            case .row(let row):
+                switch section {
+                case .priority:
+                    priorityRows.append(row)
+                case .none, .active:
+                    activeRows.append(row)
+                case .shelf:
+                    if !shelves.isEmpty {
+                        shelves[shelves.count - 1].rows.append(row)
+                    } else {
+                        activeRows.append(row)
+                    }
+                }
             }
         }
-        result += items[split.index...].map(mapItem)
-        return result
-    }
 
-    private static func mapItem(_ item: ThreadListItem) -> ThreadsListDisplayItem {
-        switch item {
-        case .priorityHeader(let count): return .priorityHeader(count: count)
-        case .threadsDivider: return .threadsDivider
-        case .row(let row): return .row(row)
-        case .shelfHeader(let shelf, let count, let expanded):
-            return .shelfHeader(shelf, count: count, expanded: expanded)
+        var result: [ThreadsListDisplayItem] = []
+        if !priorityRows.isEmpty {
+            result.append(.priorityHeader(count: priorityRows.count))
+            result += priorityRows.map { .row($0) }
         }
+
+        let showsThreadsDivider = !priorityRows.isEmpty && !activeRows.isEmpty
+        if !pending.isEmpty {
+            result.append(.unsentHeader)
+            for (index, draft) in pending.enumerated() {
+                let nextIsPending = index + 1 < pending.count
+                let nextIsDirectThreadRow = !showsThreadsDivider && !activeRows.isEmpty
+                result.append(.pending(draft, showTrailingDivider: nextIsPending || nextIsDirectThreadRow))
+            }
+        }
+
+        if showsThreadsDivider {
+            result.append(.threadsDivider)
+        }
+        result += activeRows.map { .row($0) }
+
+        for entry in shelves where entry.count > 0 || !entry.rows.isEmpty {
+            result.append(.shelfHeader(entry.shelf, count: max(entry.count, entry.rows.count), expanded: entry.expanded))
+            result += entry.rows.map { .row($0) }
+        }
+        return result
     }
 }
