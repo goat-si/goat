@@ -106,6 +106,7 @@ impl Held {
 struct Slot {
     machine: String,
     server: String,
+    port: u16,
     held: Held,
 }
 
@@ -224,6 +225,7 @@ impl LoopbackListeners {
                 Slot {
                     machine: machine.to_owned(),
                     server: server.to_owned(),
+                    port: 0,
                     held: Held::Reserved(None),
                 },
             );
@@ -240,12 +242,18 @@ impl LoopbackListeners {
             };
             (reservation, replaced)
         };
+        let preferred = preferred_port(machine, server);
+        let replaced_owned_preferred = replaced.as_ref().is_some_and(|slot| slot.port == preferred);
         if let Some(replaced) = replaced {
             replaced.held.close().await;
             tracing::info!(machine, server, "MCP sign-in callback listener replaced");
         }
-        let (port, listener) = match bind_loopback(preferred_port(machine, server))
-            .or_else(|_| bind_loopback(0))
+        let (port, listener) = match bind_preferred_or_ephemeral(
+            preferred,
+            replaced_owned_preferred,
+            bind_loopback,
+        )
+        .await
         {
             Ok(bound) => bound,
             Err(err) => {
@@ -255,6 +263,7 @@ impl LoopbackListeners {
         };
         let stored = match self.shared.lock().slots.get_mut(&reservation.id) {
             Some(slot) => {
+                slot.port = port;
                 slot.held = Held::Reserved(Some(listener));
                 true
             }
@@ -395,6 +404,40 @@ fn preferred_port(machine: &str, server: &str) -> u16 {
     use sha2::Digest as _;
     let digest = sha2::Sha256::digest(format!("{machine}\0{server}").as_bytes());
     49152 + u16::from_be_bytes([digest[0], digest[1]]) % 16384
+}
+
+/// Bounded backoff (ms) when reclaiming a preferred port that our own replaced listener just
+/// closed: another thread in this process may have forked a child that holds a `SOCK_CLOEXEC` copy
+/// of the closed listener descriptor until `execve()` runs, keeping the port briefly in
+/// `AddrInUse`. Total wait is at most 100 ms before falling back to an ephemeral port.
+const PREFERRED_PORT_RECLAIM_BACKOFF_MS: &[u64] = &[0, 1, 2, 5, 10, 20, 30, 32];
+
+async fn bind_preferred_or_ephemeral<T, F>(
+    preferred: u16,
+    retry_on_addr_in_use: bool,
+    mut bind: F,
+) -> std::io::Result<(u16, T)>
+where
+    F: FnMut(u16) -> std::io::Result<(u16, T)>,
+{
+    match bind(preferred) {
+        Ok(bound) => return Ok(bound),
+        Err(err) if retry_on_addr_in_use && err.kind() == std::io::ErrorKind::AddrInUse => {}
+        Err(_) => return bind(0),
+    }
+    for &delay_ms in PREFERRED_PORT_RECLAIM_BACKOFF_MS {
+        if delay_ms == 0 {
+            tokio::task::yield_now().await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+        match bind(preferred) {
+            Ok(bound) => return Ok(bound),
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(_) => break,
+        }
+    }
+    bind(0)
 }
 
 /// A listener on `127.0.0.1:<port>` (0: the system picks) and the port it got.
