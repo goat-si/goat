@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.update
 internal class PreviewNewTaskStore(
     hosts: List<HostConnectionSummary>,
     private val createThread: suspend (title: String) -> String?,
-    private val sendFirstMessage: suspend (NewTaskStartRequest, String) -> CoreActionResult,
+    private val sendFirstMessage: suspend (threadId: String, text: String, selection: ComposerSelection, attachments: List<ComposerAttachment>) -> CoreActionResult,
     private val placeThread: (threadId: String, environmentId: String, environmentName: String, projectName: String) -> Unit,
 ) {
     private val projects = listOf(
@@ -95,7 +95,7 @@ internal class PreviewNewTaskStore(
         val threadId = createThread(title) ?: return CoreValueResult.Failure("The host returned no thread ID.")
         val projectName = find(request.environmentId, request.projectId)?.title ?: "No project"
         placeThread(threadId, environment.environmentId, environment.label, projectName)
-        return when (val sent = sendFirstMessage(request, threadId)) {
+        return when (val sent = sendFirstMessage(threadId, request.text, request.selection, request.attachments)) {
             CoreActionResult.Accepted -> CoreValueResult.Success(NewTaskStarted(environment.environmentId, threadId))
             is CoreActionResult.QueuedOffline -> CoreValueResult.Success(NewTaskStarted(environment.environmentId, threadId, queued = true))
             is CoreActionResult.Unavailable -> CoreValueResult.Failure(sent.reason, isUnavailable = true)
@@ -128,14 +128,21 @@ internal class PreviewNewTaskStore(
     fun uploadForFleet(attachments: List<ComposerAttachment>): CoreValueResult<List<NewTaskUploadedAttachment>> =
         CoreValueResult.Success(attachments.map { NewTaskUploadedAttachment(it.id, "relay/" + it.id) })
 
-    /** Demo relayed start: a demo thread on the relaying host's side. */
+    /** Demo relayed start: a demo thread on the relaying host's side with its first message. */
     suspend fun startOnFleet(request: NewTaskFleetStartRequest): NewTaskFleetStartResult {
         val transport = _catalog.value.environment(request.transportEnvironmentId)
             ?: return NewTaskFleetStartResult.Refused("That machine's relay is not paired with this device.")
         val title = request.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(80) ?: "New thread"
         val threadId = createThread(title) ?: return NewTaskFleetStartResult.UnknownOutcome("The relay did not answer.")
         placeThread(threadId, transport.environmentId, transport.label, find(request.machineEnvironmentId, request.projectId)?.title ?: "No project")
-        return NewTaskFleetStartResult.Started(threadId)
+        val attachments = request.uploadedAttachments.map {
+            ComposerAttachment(it.attachmentId, it.attachmentId, AttachmentKind.FILE, "")
+        }
+        return when (val sent = sendFirstMessage(threadId, request.text, request.selection, attachments)) {
+            CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> NewTaskFleetStartResult.Started(threadId)
+            is CoreActionResult.Unavailable -> NewTaskFleetStartResult.UnknownOutcome(sent.reason)
+            is CoreActionResult.Rejected -> NewTaskFleetStartResult.Refused(sent.message)
+        }
     }
 
     /** Demo: thread-m3b on the Mac is linked to goat-si/goat#6423. */

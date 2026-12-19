@@ -94,7 +94,7 @@ class PreviewGoatCoreClient(
     private val newTaskStore = PreviewNewTaskStore(
         hosts = PreviewFixtures.initialHosts,
         createThread = { title -> createThread(title = title).second },
-        sendFirstMessage = { request, threadId -> sendMessageWithOptions(threadId, request.text, request.selection, request.attachments) },
+        sendFirstMessage = { threadId, text, selection, attachments -> sendMessageWithOptions(threadId, text, selection, attachments) },
         placeThread = { threadId, environmentId, environmentName, projectName ->
             _workspace.update { ws ->
                 ws.copy(
