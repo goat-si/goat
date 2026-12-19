@@ -10,7 +10,9 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     var reachabilityOverride: [String: Bool]?
     var accessSnapshotOverride: [String: GoatCoreLegacyMemoryAccessSnapshot] = [:]
     var deviceIDOverride: String?
+    private(set) var subscribeMemoryStatusCallCount: Int = 0
     private var settingsContinuations: [AsyncThrowingStream<GoatCoreMemorySettingsState, any Error>.Continuation] = []
+    private var accessContinuations: [String: [AsyncThrowingStream<GoatCoreLegacyMemoryAccessSnapshot, any Error>.Continuation]] = [:]
 
     init(
         legacyMemoryFixture: PreviewLegacyMemoryFixture = .userAuthored,
@@ -33,6 +35,14 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
         for continuation in continuations { continuation.finish() }
     }
 
+    func emitAccess(_ snapshot: GoatCoreLegacyMemoryAccessSnapshot, for environmentID: String) {
+        let continuations = lock.withLock { () -> [AsyncThrowingStream<GoatCoreLegacyMemoryAccessSnapshot, any Error>.Continuation] in
+            accessSnapshotOverride[environmentID] = snapshot
+            return accessContinuations[environmentID] ?? []
+        }
+        for continuation in continuations { continuation.yield(snapshot) }
+    }
+
     // MARK: - Memory Overrides
 
     func loadMemoryReachability() async throws -> [String: Bool] {
@@ -41,6 +51,7 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     }
 
     func subscribeMemoryStatus(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemoryLiveStatus, any Error> {
+        lock.withLock { subscribeMemoryStatusCallCount += 1 }
         let base = try await preview.subscribeMemoryStatus(environmentID: environmentID)
         guard let overrideID = deviceIDOverride else { return base }
         return AsyncThrowingStream { continuation in
@@ -141,8 +152,9 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     // MARK: - Legacy Memory Forwarding
 
     func subscribeLegacyMemoryAccess(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryAccessSnapshot, any Error> {
-        if let custom = accessSnapshotOverride[environmentID] {
+        if let custom = lock.withLock({ accessSnapshotOverride[environmentID] }) {
             return AsyncThrowingStream { continuation in
+                self.lock.withLock { self.accessContinuations[environmentID, default: []].append(continuation) }
                 continuation.yield(custom)
             }
         }
