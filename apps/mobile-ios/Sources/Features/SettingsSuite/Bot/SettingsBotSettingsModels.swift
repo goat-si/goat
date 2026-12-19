@@ -40,6 +40,11 @@ final class SettingsBotChannelsModel {
         loading || busyActions.contains(busyKey("connection:" + linkKey(platform: platform, connectionID: connectionID), revision: revision))
     }
     func isConnecting(_ platform: SettingsBotChannelPlatform) -> Bool { loading || busyActions.contains(busyKey("connect:" + platform.rawValue, revision: revision)) }
+    /// MobileBotChannelsParts.tsx:528-538: "Connecting..." only while this platform's connect runs, else the RN CTA.
+    func connectButtonTitle(_ platform: SettingsBotChannelPlatform, count: Int) -> String {
+        busyActions.contains(busyKey("connect:" + platform.rawValue, revision: revision))
+            ? "Connecting..." : SettingsChannelPresentation.connectLabel(platform, count: count)
+    }
     func isConfiguring(_ platform: SettingsBotChannelPlatform) -> Bool { loading || busyActions.contains(busyKey("configure:" + platform.rawValue, revision: revision)) }
     private func actionKey(_ operation: SettingsBotChannelOperation) -> String {
         switch operation {
