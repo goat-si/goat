@@ -19,6 +19,7 @@ public final class GitOverviewViewModel {
     public let feedbackStore: ThreadGitActionFeedbackStore
 
     public private(set) var status: ThreadGitStatusSnapshot?
+    private var fallbackProjectId: String?
     public private(set) var isLoading = false
     public private(set) var isRefreshing = false
     public private(set) var isBusy = false
@@ -85,7 +86,11 @@ public final class GitOverviewViewModel {
     }
 
     public var openPullRequestRoute: GoatRoute? {
-        ThreadGitPullRequestRouting.route(thread: thread, status: status)
+        ThreadGitPullRequestRouting.route(
+            thread: thread,
+            status: status,
+            projectIdOverride: resolvedProjectId(preferring: nil)
+        )
     }
 
     /// Hides the `View PR` row until the in-app `.pullRequest` route is registered and resolvable.
@@ -138,8 +143,26 @@ public final class GitOverviewViewModel {
             thread: thread,
             status: status,
             urlOverride: link.url,
-            projectIdOverride: link.projectId
+            projectIdOverride: resolvedProjectId(preferring: link.projectId)
         )
+    }
+
+    private func resolvedProjectId(preferring override: String?) -> String? {
+        for candidate in [override, status?.pr?.projectId, status?.projectId, fallbackProjectId] {
+            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
+    private func resolveFallbackProjectIdIfNeeded() async {
+        guard resolvedProjectId(preferring: nil) == nil else { return }
+        if let chromeProjectId = try? await client.loadThreadChrome(threadID: thread.threadId).projectId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !chromeProjectId.isEmpty {
+            fallbackProjectId = chromeProjectId
+        }
     }
 
     public func load() async {
@@ -153,6 +176,7 @@ public final class GitOverviewViewModel {
             loadErrorMessage = nil
             connectionErrorMessage = nil
             allowsLoadRetry = true
+            await resolveFallbackProjectIdIfNeeded()
         } catch {
             loadErrorMessage = error.localizedDescription
             allowsLoadRetry = !ThreadGitPullRequestRouting.isUnattachedClientError(error)
@@ -172,6 +196,7 @@ public final class GitOverviewViewModel {
             loadErrorMessage = nil
             connectionErrorMessage = nil
             allowsLoadRetry = true
+            await resolveFallbackProjectIdIfNeeded()
             if let refreshToken {
                 feedbackStore.dismissIfCurrent(for: thread, actionToken: refreshToken)
             }
@@ -275,6 +300,7 @@ public final class GitOverviewViewModel {
             )
             status = outcome.updatedStatus
             connectionErrorMessage = nil
+            await resolveFallbackProjectIdIfNeeded()
             let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
             feedbackStore.recordSuccess(
                 title: title.isEmpty ? "Source control updated" : title,
@@ -309,6 +335,7 @@ public final class GitOverviewViewModel {
             let outcome = try await client.pullThreadGitBranch(thread: thread)
             status = outcome.updatedStatus
             connectionErrorMessage = nil
+            await resolveFallbackProjectIdIfNeeded()
             let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
             feedbackStore.recordSuccess(
                 title: title.isEmpty ? "Pulled latest" : title,

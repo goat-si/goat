@@ -74,11 +74,28 @@ final class ThreadsWokeQueuedTests: XCTestCase {
     /// the row out of Priority as RN's visit does.
     func testThePreviewReadCallClearsUnreadAndWoke() async throws {
         let client = PreviewGoatCoreClient()
-        try await client.markThreadRead(threadID: "thr-ci-nightly")
+        try await client.markThreadRead(threadID: "thr-ci-nightly", visitedAt: nil)
         let page = try await client.searchThreads(query: ThreadSearchQuery(limit: 200))
         XCTAssertEqual(page.items.first { $0.id == "thr-ci-nightly" }?.unreadCount, 0)
         let life = try await client.loadThreadListLifecycle(threadIDs: ["thr-ci-nightly"])
         XCTAssertFalse(life.lifecycle(for: "thr-ci-nightly").isWoke)
     }
-}
 
+    /// P14B-07: RN's Mark all as read takes every operable Priority row with an unseen completion or a wake, whatever
+    /// its rank, releases it and visits it (`threadListPriority.ts:228-248`, `thread-list-v2-priority-header.tsx:43,78-81`).
+    /// It uses the same visit as a single row; there is no bulk call.
+    func testMarkAllReadTakesEveryUnreadPriorityRow() async {
+        let client = PreviewGoatCoreClient()
+        let vm = F.viewModel()
+        await F.loadHostPage(vm, client)
+        let threads = vm.listedThreads(snapshot: nil)
+        await vm.loadLifecycle(threads: threads, client: client)
+        let plan = vm.priorityMarkAllPlan(threads: threads)
+        XCTAssertEqual(Set(plan.markReadIDs), ["thr-keychain", "thr-ios-scaffold", "thr-ci-nightly"])
+        XCTAssertEqual(Set(plan.releaseIDs), Set(plan.markReadIDs))
+        XCTAssertFalse(plan.markReadIDs.contains("thr-pen-route"), "an input request with nothing unseen stays")
+        XCTAssertTrue(vm.canMarkAllRead(threads: threads))
+        await vm.loadLifecycle(threads: threads, client: UnconfiguredGoatCoreClient())
+        XCTAssertFalse(vm.canMarkAllRead(threads: threads), "no read call, nothing to mark")
+    }
+}

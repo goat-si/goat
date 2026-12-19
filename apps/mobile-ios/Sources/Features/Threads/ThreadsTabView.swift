@@ -225,9 +225,11 @@ public struct ThreadsTabView: View {
         case .priorityHeader(let count):
             ThreadListPriorityHeader(
                 count: count,
-                canMarkAllRead: false,
+                canMarkAllRead: viewModel.canMarkAllRead(threads: threads),
                 canClearRead: viewModel.canClearRead(threads: threads),
-                onMarkAllRead: {},
+                onMarkAllRead: {
+                    Task { await viewModel.markAllRead(threads: threads, client: workspace.client, refresh: refreshAll) }
+                },
                 onClearRead: {
                     Task { await viewModel.clearReadThreads(threads: threads, client: workspace.client, refresh: refreshAll) }
                 }

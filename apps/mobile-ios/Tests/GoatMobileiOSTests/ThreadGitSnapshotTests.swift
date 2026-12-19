@@ -122,6 +122,23 @@ final class ThreadGitSnapshotTests: XCTestCase {
             initialStatus: defaultAheadStatus
         )
 
+        // 6. GitOverview — M3-A after Commit, push & PR (shows View PR + Linked PR #6599)
+        let afterCreatePRClient = PreviewGoatCoreClient()
+        let m3aThread = GoatThreadRef(environmentId: "mac-studio", threadId: "thr-ios-scaffold")
+        _ = try await afterCreatePRClient.runThreadGitAction(
+            thread: m3aThread,
+            input: ThreadGitActionRequest(action: .commitPushPR)
+        )
+        let overviewAfterPRVM = GitOverviewViewModel(
+            thread: m3aThread,
+            client: afterCreatePRClient,
+            feedbackStore: feedbackStore
+        )
+        await overviewAfterPRVM.load()
+        let snapshotRegistry = GoatDestinationRegistry()
+        snapshotRegistry.register(.pullRequest) { _ in EmptyView() }
+        let snapshotNavigator = GoatNavigator(registry: snapshotRegistry)
+
         for scheme in [ColorScheme.light, .dark] {
             let palette = GoatColorPalette.resolved(for: scheme)
             let suffix = scheme == .dark ? "dark" : "light"
@@ -142,6 +159,16 @@ final class ThreadGitSnapshotTests: XCTestCase {
                 size: CGSize(width: 402, height: 820),
                 scheme: scheme,
                 to: directory.appendingPathComponent("git-overview-behind-\(suffix).png")
+            )
+
+            try render(
+                NavigationStack { GitOverviewSheetView(viewModel: overviewAfterPRVM) }
+                    .environment(snapshotNavigator)
+                    .environment(\.goatPalette, palette)
+                    .tint(palette.focus.color),
+                size: CGSize(width: 402, height: 820),
+                scheme: scheme,
+                to: directory.appendingPathComponent("git-overview-after-create-pr-\(suffix).png")
             )
 
             try render(
