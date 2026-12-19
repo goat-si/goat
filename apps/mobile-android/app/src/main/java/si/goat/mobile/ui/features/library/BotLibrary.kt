@@ -4,10 +4,15 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.LocalDate
@@ -77,7 +82,12 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
                     if (files.isNotEmpty()) {
                         Text(libraryText(period), style = MaterialTheme.typography.labelMedium)
                         files.forEach { file ->
-                            GoatLibraryRow(file.relativePath.substringAfterLast('/'), file.relativePath.substringBeforeLast('/', ""),
+                            val name = file.relativePath.substringAfterLast('/')
+                            val folder = file.relativePath.substringBeforeLast('/', "")
+                            val detail = listOf(folder, memoryBytes(file.size)).filter { it.isNotEmpty() }.joinToString(" · ")
+                            val openLabel = libraryFormat("Open {name}", "name" to name)
+                            val isMedia = filterBotLibraryFiles(listOf(file), BotLibraryFilter.MEDIA, "").isNotEmpty()
+                            GoatLibraryRow(name, detail, modifier = Modifier.semantics { contentDescription = openLabel },
                                 onClick = if (opening == null) ({
                                     scope.launch {
                                         opening = file.relativePath; message = null
@@ -89,7 +99,7 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
                                         catch (_: Exception) { message = "Couldn't load GOAT Bot's files." }
                                         finally { opening = null }
                                     }
-                                }) else null, leading = {})
+                                }) else null, leading = { Icon(if (isMedia) Icons.Rounded.Image else Icons.Rounded.Description, contentDescription = null) })
                         }
                     }
                 }
