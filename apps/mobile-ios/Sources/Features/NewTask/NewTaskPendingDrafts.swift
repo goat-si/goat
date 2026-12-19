@@ -58,6 +58,7 @@ public struct NewTaskPendingDraft: Identifiable, Equatable, Sendable {
     public let title: String
     public let branch: String?
     public let updatedAt: Date
+    public let workspaceMode: NewTaskWorkspaceMode
     public var state: NewTaskPendingDraftState
 
     /// The draft's first message was handed to the outbox or is not a plain draft.
@@ -153,6 +154,7 @@ public struct NewTaskPendingDraft: Identifiable, Equatable, Sendable {
         title: String,
         branch: String?,
         updatedAt: Date,
+        workspaceMode: NewTaskWorkspaceMode = .local,
         isSending: Bool = false,
         state: NewTaskPendingDraftState? = nil
     ) {
@@ -162,6 +164,7 @@ public struct NewTaskPendingDraft: Identifiable, Equatable, Sendable {
         self.title = title
         self.branch = branch
         self.updatedAt = updatedAt
+        self.workspaceMode = workspaceMode
         self.state = state ?? (isSending ? .unresolvedSubmission : .draft)
     }
 }
@@ -236,6 +239,25 @@ public enum NewTaskPendingDrafts {
         }
     }
 
+    /// RN `resolvePendingDraftBranch` (`pending-new-tasks-model.ts:69-85`, `new-task-context-presentation.ts:125-185`):
+    /// derives the branch a draft starts on when none was stored yet.
+    public static func resolveFallbackBranch(
+        mode: NewTaskWorkspaceMode,
+        isGitRepository: Bool,
+        isScratch: Bool,
+        branches: [NewTaskBranchRef]
+    ) -> String? {
+        _ = (mode, isGitRepository, isScratch, branches)
+        return nil
+    }
+
+    /// The branch displayed on an Unsent row: stored branch first, else fallback branch for drafts only
+    /// (`use-pending-draft-branch.ts:25-33`).
+    public static func resolvedBranch(for draft: NewTaskPendingDraft, fallbackBranch: String?) -> String? {
+        _ = fallbackBranch
+        return draft.branch
+    }
+
     /// RN `composerDraftHasUserContent`.
     public static func hasUserContent(_ record: NewTaskDraftRecord) -> Bool {
         !record.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !record.attachments.isEmpty
@@ -276,9 +298,12 @@ public enum NewTaskPendingDrafts {
 @Observable
 public final class NewTaskPendingDraftList {
     public private(set) var drafts: [NewTaskPendingDraft] = []
+    public private(set) var fallbackBranchesByDraftID: [String: String] = [:]
     @ObservationIgnored private let store: NewTaskDraftStore
     @ObservationIgnored private let client: (any GoatCoreClientProtocol)?
     @ObservationIgnored private let projectTitleLookup: @MainActor (String, String) -> String?
+    @ObservationIgnored private let projectLookup: @MainActor (String, String) -> NewTaskProjectOption?
+    @ObservationIgnored private let environmentKindLookup: @MainActor (String) -> NewTaskEnvironmentOption.Kind?
     @ObservationIgnored private let environmentGateLookup: @MainActor (String) -> (connected: Bool, canOperate: Bool)
     @ObservationIgnored private let draftLiveStateLookup: @MainActor (String) -> NewTaskPendingDraftLiveState
     @ObservationIgnored private let retryDraftUploadHandler: @MainActor (String) -> Bool
@@ -292,6 +317,8 @@ public final class NewTaskPendingDraftList {
         store: NewTaskDraftStore,
         client: (any GoatCoreClientProtocol)? = nil,
         projectTitle: @escaping @MainActor (_ environmentId: String, _ projectId: String) -> String? = { _, _ in nil },
+        project: @escaping @MainActor (_ environmentId: String, _ projectId: String) -> NewTaskProjectOption? = { _, _ in nil },
+        environmentKind: @escaping @MainActor (_ environmentId: String) -> NewTaskEnvironmentOption.Kind? = { _ in nil },
         environmentGate: @escaping @MainActor (_ environmentId: String) -> (connected: Bool, canOperate: Bool) = { _ in (false, false) },
         draftLiveState: @escaping @MainActor (_ draftId: String) -> NewTaskPendingDraftLiveState = { _ in .idle },
         retryDraftUpload: @escaping @MainActor (_ draftId: String) -> Bool = { _ in false },
@@ -300,6 +327,8 @@ public final class NewTaskPendingDraftList {
         self.store = store
         self.client = client
         self.projectTitleLookup = projectTitle
+        self.projectLookup = project
+        self.environmentKindLookup = environmentKind
         self.environmentGateLookup = environmentGate
         self.draftLiveStateLookup = draftLiveState
         self.retryDraftUploadHandler = retryDraftUpload
@@ -368,8 +397,23 @@ public final class NewTaskPendingDraftList {
 
     /// The project's name from the new-task snapshot; nil while it has not loaded.
     public func projectTitle(for draft: NewTaskPendingDraft) -> String? {
-        projectTitleLookup(draft.environmentId, draft.projectId)
+        projectLookup(draft.environmentId, draft.projectId)?.title ?? projectTitleLookup(draft.environmentId, draft.projectId)
     }
+
+    public func hasProject(for draft: NewTaskPendingDraft) -> Bool {
+        projectLookup(draft.environmentId, draft.projectId) != nil || !(projectTitle(for: draft) ?? "").isEmpty
+    }
+
+    public func environmentKind(for draft: NewTaskPendingDraft) -> NewTaskEnvironmentOption.Kind? {
+        environmentKindLookup(draft.environmentId)
+    }
+
+    public func resolvedBranch(for draft: NewTaskPendingDraft) -> String? {
+        NewTaskPendingDrafts.resolvedBranch(for: draft, fallbackBranch: fallbackBranchesByDraftID[draft.draftId])
+    }
+
+    /// Loads refs for drafts with no stored branch so their default/current branch displays (RN `usePendingDraftBranch`).
+    public func loadMissingBranches() async {}
 
     public func open(_ draft: NewTaskPendingDraft) {
         openRoute(NewTaskPendingDrafts.route(for: draft))

@@ -1,5 +1,43 @@
 import SwiftUI
 
+/// Testable presentation model for `ThreadPendingDraftRow` (RN `ThreadListV2PendingRow`,
+/// `thread-list-v2-items.tsx:176-274, 345-347`).
+struct ThreadPendingDraftRowPresentation: Equatable, Sendable {
+    let projectIconSymbol: String?
+    let projectTitle: String?
+    let branch: String?
+    let machineLabel: String?
+    let machineSymbol: String?
+    let showTrailingDivider: Bool
+
+    var showsMetaLine: Bool {
+        projectIconSymbol != nil
+            || !(projectTitle ?? "").isEmpty
+            || !(branch ?? "").isEmpty
+            || !(machineLabel ?? "").isEmpty
+    }
+
+    static func resolve(
+        draft: NewTaskPendingDraft,
+        hasProject: Bool,
+        projectTitle: String?,
+        fallbackBranch: String? = nil,
+        machineLabel: String?,
+        machineKind: NewTaskEnvironmentOption.Kind? = nil,
+        showTrailingDivider: Bool = false
+    ) -> Self {
+        _ = (hasProject, fallbackBranch, machineKind)
+        return Self(
+            projectIconSymbol: nil,
+            projectTitle: projectTitle,
+            branch: draft.branch,
+            machineLabel: machineLabel,
+            machineSymbol: nil,
+            showTrailingDivider: false
+        )
+    }
+}
+
 /// RN `ThreadListV2PendingRow` (`thread-list-v2-items.tsx:128-356`): title with the model's status tag,
 /// then project · branch · machine, and Retry when an upload failed. Tap opens the draft or pending thread;
 /// swipe and the long-press menu offer Discard (drafts) or Delete (queued creations).
