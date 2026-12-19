@@ -357,7 +357,7 @@ public struct ThreadDetailView: View {
                 snapshot: chrome.snapshot,
                 threadTitle: detail.summary.title,
                 threadID: viewModel.threadID,
-                firstPrompt: viewModel.messages.first { $0.role == .user }.map { ThreadUnsentTitle.Prompt(text: $0.body) }
+                firstPrompt: ThreadHeaderLogic.firstPrompt(in: viewModel.messages)
             )
         }
         return "Thread"

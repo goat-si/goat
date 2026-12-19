@@ -403,6 +403,11 @@ public enum ThreadHeaderLogic {
         return firstPrompt.map(ThreadUnsentTitle.derive) ?? "Thread"
     }
 
+    /// The thread's first user message, as RN derives the unsent title from it.
+    public static func firstPrompt(in messages: [ThreadMessageItem]) -> ThreadUnsentTitle.Prompt? {
+        messages.first { $0.role == .user }.map { ThreadUnsentTitle.Prompt(text: $0.body) }
+    }
+
     /// RN subtitle (iOS 26 glass header only): sync label, remote notice, side-chat line, then project · machine
     /// (`ThreadRouteScreen.tsx:616-623,1230-1232`).
     /// RN `headerSubtitle` (`ThreadRouteScreen.tsx:616-623`): the project record's title and the machine. The project
