@@ -103,6 +103,7 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     func loadMemoryDreamProviders(environmentID: String) async throws -> [GoatCoreMemoryDreamProvider] {
         if stallDreamProviders {
             try await withTaskCancellationHandler {
+                // discipline-allow: test-fixed-sleep Simulates a stalled in-process provider RPC until task cancellation; no child process.
                 try await Task.sleep(for: .seconds(30))
             } onCancel: {}
         }

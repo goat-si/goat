@@ -90,8 +90,8 @@ struct SettingsMemoryLegacyRouteTests {
             for: legacyEnvID
         )
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        // discipline-allow: test-fixed-sleep Bounded polling of an in-process access stream; no child process.
         while revokeRoute.state != .noPermission && ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep Bounded polling of an in-process access stream; no child process.
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(revokeRoute.state == .noPermission)

@@ -148,8 +148,8 @@ struct SettingsMemoryReviewFixesTests {
             loadFinished = true
         }
         let loadDeadline = ContinuousClock.now.advanced(by: .milliseconds(500))
-        // discipline-allow: test-fixed-sleep Bounds in-process hang check on a silent settings stream; no child process.
         while !loadFinished && ContinuousClock.now < loadDeadline {
+            // discipline-allow: test-fixed-sleep Bounds in-process hang check on a silent settings stream; no child process.
             try await Task.sleep(for: .milliseconds(10))
         }
         let completed = loadFinished
@@ -171,8 +171,8 @@ struct SettingsMemoryReviewFixesTests {
             )
         ))
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        // discipline-allow: test-fixed-sleep Bounded polling of an in-process stream; no child process is started.
         while route.v2.settingsAccess.unavailableReason != nil && ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep Bounded polling of an in-process stream; no child process is started.
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(route.v2.settingsAccess.unavailableReason == nil)

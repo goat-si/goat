@@ -29,8 +29,8 @@ struct SettingsMemoryV2TabsTests {
         #expect(route.v2.snapshot?.historyRuns.first?.runID == "run-1")
         #expect(route.v2.snapshot?.effectivePromptSlots.first?.path == "USER.md")
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        // discipline-allow: test-fixed-sleep Bounded polling of independent async settings/providers feeds; no child process.
         while (route.v2.settingsAccess.unavailableReason != nil || route.v2.dreamConsent?.providers == nil) && ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep Bounded polling of independent async settings/providers feeds; no child process.
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(route.v2.settingsAccess.unavailableReason == nil)
@@ -180,8 +180,8 @@ struct SettingsMemoryV2TabsTests {
         await route.load()
         defer { route.stop() }
         let readyDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-        // discipline-allow: test-fixed-sleep Bounded polling of independent async settings feed; no child process.
         while route.v2.settingsAccess.unavailableReason != nil && ContinuousClock.now < readyDeadline {
+            // discipline-allow: test-fixed-sleep Bounded polling of independent async settings feed; no child process.
             try await Task.sleep(for: .milliseconds(10))
         }
 
