@@ -1,24 +1,8 @@
 package si.goat.mobile.ui.features.threads
 
 import si.goat.mobile.core.CoreConnectionState
+import si.goat.mobile.core.FleetMachine
 import si.goat.mobile.core.ThreadSummary
-
-enum class ThreadGroupingMode(val label: String) {
-    BY_PROJECT("Grouped"),
-    FLAT("Flat"),
-}
-
-enum class ThreadStatusFilter(val label: String) {
-    ACTIVE("Active"),
-    RUNNING("Running"),
-    NEEDS_ATTENTION("Needs you"),
-    ARCHIVED("Archived"),
-}
-
-data class ThreadProjectGroup(
-    val projectName: String,
-    val threads: List<ThreadSummary>,
-)
 
 data class UndoArchiveState(
     val threadId: String,
@@ -44,34 +28,64 @@ data class ThreadsConnectionBanner(
     val actionLabel: String = "Retry",
 )
 
+/**
+ * Threads tab presentation state matching RN `ThreadsTabHeader` and `ThreadListFilters`
+ * (features/workspace/ThreadsTabHeader.tsx, features/home/ThreadListFilters.tsx).
+ */
 data class ThreadsUiState(
     val connectionState: CoreConnectionState = CoreConnectionState.Disconnected,
+    val isOffline: Boolean = false,
     val isLoading: Boolean = false,
+    val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
-    val groupingMode: ThreadGroupingMode = ThreadGroupingMode.BY_PROJECT,
-    val statusFilter: ThreadStatusFilter = ThreadStatusFilter.ACTIVE,
-    val selectedMachine: String? = null,
-    val ownedAgentsOnly: Boolean = false,
-    val availableMachines: List<String> = emptyList(),
+    val fleetMachines: List<FleetMachine> = emptyList(),
+    val selectedMachineId: String? = null,
+    val fleetPinnedIds: List<String> = emptyList(),
+    val fleetRecentIds: List<String> = emptyList(),
+    val fleetHubId: String? = null,
+    val availableProjects: List<ThreadProjectOption> = emptyList(),
+    val selectedProjectKey: String? = null,
+    val terminalsSelected: Boolean = false,
+    val runningTerminalsCount: Int? = null,
     val allThreads: List<ThreadSummary> = emptyList(),
     val flatThreads: List<ThreadSummary> = emptyList(),
-    val projectGroups: List<ThreadProjectGroup> = emptyList(),
     val hasMorePages: Boolean = false,
     val isLoadingMore: Boolean = false,
     val undoArchive: UndoArchiveState? = null,
     val feedbackMessage: String? = null,
 ) {
+    val selectedMachineLabel: String?
+        get() = fleetMachines.find { it.id == selectedMachineId }?.label
+
+    val selectedProject: ThreadProjectOption?
+        get() = selectedProjectKey?.let { key ->
+            availableProjects.find { it.key == normalizeProjectKey(key) }
+        }
+
+    /** RN HomeScreen.tsx:261: hide Terminals chip while searching unless already selected. */
+    val showsTerminalsChip: Boolean
+        get() = !(isSearchOpen && !terminalsSelected)
+
+    /** RN ThreadListFilters.tsx:344: hide project control while Terminals is selected. */
+    val showsProjectsControl: Boolean
+        get() = !terminalsSelected
+
+    /** RN ThreadListFilters.tsx:443: Reset shows only when a machine or visible project is selected. */
+    val showsResetFilters: Boolean
+        get() = showThreadFilterReset(
+            machine = selectedMachineId,
+            project = selectedProjectKey,
+            terminalsSelected = terminalsSelected,
+        )
+
     val hasActiveFilters: Boolean
-        get() = searchQuery.isNotBlank() ||
-            selectedMachine != null ||
-            ownedAgentsOnly ||
-            statusFilter != ThreadStatusFilter.ACTIVE
+        get() = searchQuery.isNotBlank() || selectedMachineId != null || selectedProjectKey != null
 }
 
 /**
  * Surfaces an inline cached-data warning + `"Retry"` action whenever Threads still holds cached
  * items while the underlying connection is `Error`, `AuthExpired`, `Disconnected`, or
- * `Reconnecting` (C-Gate R1 P1).
+ * `Reconnecting`. Replaced by RN empty states in the next task.
  */
 internal fun resolveThreadsConnectionBanner(
     connectionState: CoreConnectionState,
@@ -103,8 +117,7 @@ internal fun resolveThreadsConnectionBanner(
 }
 
 /**
- * Pure presentation mapping for the empty/error Threads state (Audit-N1 P0-6).
- * Always surfaces `Error` / `AuthExpired` + `"Retry"` even when `isLoading == true`.
+ * Presentation mapping for the empty/error Threads state. Replaced by RN home-empty-state in the next task.
  */
 internal fun resolveThreadsEmptyPresentation(
     connectionState: CoreConnectionState,
@@ -179,22 +192,16 @@ internal fun resolveThreadsEmptyPresentation(
 internal fun projectThreads(
     threads: List<ThreadSummary>,
     query: String,
-    statusFilter: ThreadStatusFilter,
-    selectedMachine: String?,
-    ownedAgentsOnly: Boolean,
+    selectedMachineId: String?,
+    selectedProjectKey: String?,
+    hostLabelsById: Map<String, String> = emptyMap(),
 ): List<ThreadSummary> {
     val normalized = query.trim().lowercase()
     return threads
         .filter { thread ->
-            val matchesStatus = when (statusFilter) {
-                ThreadStatusFilter.ACTIVE -> !thread.isArchived
-                ThreadStatusFilter.RUNNING -> !thread.isArchived && thread.isRunning
-                ThreadStatusFilter.NEEDS_ATTENTION -> !thread.isArchived && thread.needsAttention
-                ThreadStatusFilter.ARCHIVED -> thread.isArchived
-            }
-            if (!matchesStatus) return@filter false
-            if (selectedMachine != null && thread.environmentName != selectedMachine) return@filter false
-            if (ownedAgentsOnly && !thread.isOwnedByMe) return@filter false
+            if (thread.isArchived) return@filter false
+            if (!threadMatchesMachine(thread, selectedMachineId, hostLabelsById)) return@filter false
+            if (!threadMatchesProject(thread, selectedProjectKey)) return@filter false
             if (normalized.isEmpty()) return@filter true
             thread.title.lowercase().contains(normalized) ||
                 thread.projectName.lowercase().contains(normalized) ||
@@ -207,16 +214,3 @@ internal fun projectThreads(
                 .thenBy { it.title },
         )
 }
-
-internal fun groupThreadsByProject(threads: List<ThreadSummary>): List<ThreadProjectGroup> =
-    threads
-        .groupBy { it.projectName.ifBlank { "Workspace" } }
-        .entries
-        .sortedWith(
-            compareByDescending<Map.Entry<String, List<ThreadSummary>>> { entry ->
-                entry.value.any { it.isPinned }
-            }.thenByDescending { entry ->
-                entry.value.maxOfOrNull { it.updatedEpochMs } ?: 0L
-            }.thenBy { it.key },
-        )
-        .map { (project, items) -> ThreadProjectGroup(projectName = project, threads = items) }

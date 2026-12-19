@@ -15,29 +15,33 @@ import si.goat.mobile.core.PreviewGoatCoreClient
 class ThreadsViewModelTest {
 
     @Test
-    fun threadsGroupingFiltersPinArchiveReverseStatesAndPagination() = runTest(UnconfinedTestDispatcher()) {
+    fun threadsFiltersPinArchiveUndoAndPaginationFollowRnRules() = runTest(UnconfinedTestDispatcher()) {
         val client = PreviewGoatCoreClient()
         val vm = ThreadsViewModel(coreClient = client, scope = backgroundScope)
 
-        // Active excludes archived by default; grouped by project
-        assertEquals(ThreadGroupingMode.BY_PROJECT, vm.uiState.value.groupingMode)
+        // Active list excludes archived threads by default (RN HomeScreen.tsx).
         assertEquals(3, vm.uiState.value.flatThreads.size)
-        assertEquals(2, vm.uiState.value.projectGroups.size)
+        assertEquals(2, vm.uiState.value.availableProjects.size)
 
-        // Flat mode + OwnedAgentsOnly + Machine filter + Search
-        vm.setGroupingMode(ThreadGroupingMode.FLAT)
-        vm.toggleOwnedAgentsOnly()
-        assertEquals(2, vm.uiState.value.flatThreads.size)
-
-        vm.selectMachine("cc-03 (Linux Builder)")
+        // Machine filter + project filter + reset + search
+        vm.selectMachine("host-cc03-ts")
         assertEquals(1, vm.uiState.value.flatThreads.size)
         assertEquals("thread-pen-relay", vm.uiState.value.flatThreads.first().id)
 
-        vm.resetFilters()
+        vm.resetThreadFilters()
+        assertEquals(3, vm.uiState.value.flatThreads.size)
+
+        vm.selectProject("goat-docs")
+        assertEquals(1, vm.uiState.value.flatThreads.size)
+        assertEquals("thread-fleet-sync", vm.uiState.value.flatThreads.first().id)
+
+        vm.resetThreadFilters()
+        vm.openSearch()
         vm.updateSearchQuery("backoff")
         assertEquals(1, vm.uiState.value.flatThreads.size)
         assertEquals("thread-pen-relay", vm.uiState.value.flatThreads.first().id)
-        vm.resetFilters()
+        vm.cancelSearch()
+        assertEquals(3, vm.uiState.value.flatThreads.size)
 
         // Reverse state: Pin / Unpin updates pinned flag
         vm.togglePin("thread-pen-relay")
@@ -45,21 +49,15 @@ class ThreadsViewModelTest {
         vm.togglePin("thread-pen-relay")
         assertFalse(vm.uiState.value.flatThreads.first { it.id == "thread-pen-relay" }.isPinned)
 
-        // Regression (P2 #8): Archiving a pinned thread and pressing Undo restores BOTH archive & pin!
+        // Archiving a pinned thread and pressing Undo restores BOTH archive & pin
         val pinnedThread = vm.uiState.value.flatThreads.first { it.id == "thread-m3b" }
         assertTrue(pinnedThread.isPinned)
         vm.setArchived(pinnedThread, archived = true)
         assertFalse(vm.uiState.value.flatThreads.any { it.id == "thread-m3b" })
         assertNotNull(vm.uiState.value.undoArchive)
 
-        vm.setStatusFilter(ThreadStatusFilter.ARCHIVED)
-        val archivedView = vm.uiState.value.flatThreads.first { it.id == "thread-m3b" }
-        assertTrue(archivedView.isArchived)
-        assertFalse(archivedView.isPinned)
-
         vm.undoLastArchiveChange()
         assertNull(vm.uiState.value.undoArchive)
-        vm.setStatusFilter(ThreadStatusFilter.ACTIVE)
         val restored = vm.uiState.value.flatThreads.first { it.id == "thread-m3b" }
         assertFalse(restored.isArchived)
         assertTrue(restored.isPinned)

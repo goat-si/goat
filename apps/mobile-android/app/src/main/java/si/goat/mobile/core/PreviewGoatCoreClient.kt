@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, FleetHubClient {
+) : GoatCoreClient, FleetHubClient, ThreadsTerminalClient {
 
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
     override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
@@ -94,21 +94,11 @@ class PreviewGoatCoreClient(
         } else {
             CoreActionResult.Accepted
         }
-
-    override suspend fun submitPairingLink(rawLink: String): CoreActionResult =
-        hostStore.submitPairingLink(rawLink)
-
-    override suspend fun switchActiveHost(hostId: String): CoreActionResult =
-        hostStore.switchActiveHost(hostId)
-
-    override suspend fun reconnectActiveHost(): CoreActionResult =
-        hostStore.reconnectActiveHost()
-
-    override suspend fun disconnectHost(hostId: String): CoreActionResult =
-        hostStore.disconnectHost(hostId)
-
-    override suspend fun removeHost(hostId: String): CoreActionResult =
-        hostStore.removeHost(hostId)
+    override suspend fun submitPairingLink(rawLink: String): CoreActionResult = hostStore.submitPairingLink(rawLink)
+    override suspend fun switchActiveHost(hostId: String): CoreActionResult = hostStore.switchActiveHost(hostId)
+    override suspend fun reconnectActiveHost(): CoreActionResult = hostStore.reconnectActiveHost()
+    override suspend fun disconnectHost(hostId: String): CoreActionResult = hostStore.disconnectHost(hostId)
+    override suspend fun removeHost(hostId: String): CoreActionResult = hostStore.removeHost(hostId)
 
     override suspend fun launchBotQuickPrompt(
         botId: String,
@@ -511,6 +501,7 @@ class PreviewGoatCoreClient(
     override suspend fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> =
         CoreValueResult.Success(PreviewPaletteData.projects(_workspace.value))
 
+    override suspend fun loadThreadsTerminals() = previewThreadsTerminals(devSurfaceStore, _workspace.value)
     override suspend fun searchThreadMessages(
         environmentIds: List<String>,
         query: String,
