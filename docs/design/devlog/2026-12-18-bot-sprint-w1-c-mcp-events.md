@@ -295,3 +295,8 @@ branch merged `origin/goat2` at `96ba69dc85` once, on top of `08611944b2ad` (no 
 - TypeScript: client-runtime keeps #6383's capture and delivery mappers next to
   `isAppScheduleView`, the contracts tests keep both suites, and `packages/contracts-rs` is
   regenerated.
+- Size limit: with #6383's webhook text, `schedule.create` and `schedule.update` exceeded the 7,500-byte
+  `goat_describe` cap (7,758 and 7,565 bytes with the output schema). Only B-15's additions were
+  shortened: tighter event trigger lines and description on create, no length limits on the create
+  `server` field, and plain objects for update's payload predicates (the server still validates
+  them in full). #6383's text is unchanged. Both now pass the describe size tests.
