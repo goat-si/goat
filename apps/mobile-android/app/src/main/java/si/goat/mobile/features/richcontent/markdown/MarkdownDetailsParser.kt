@@ -14,6 +14,8 @@ sealed interface MarkdownDetailsSegment {
         val body: String,
         val open: Boolean,
         override val sourceOffset: Int,
+        /** Where [body] starts in the markdown that was split (after the opening tag and the summary block). */
+        val bodyOffset: Int = sourceOffset,
     ) : MarkdownDetailsSegment
 }
 
@@ -95,6 +97,7 @@ fun splitMarkdownDetails(
             body = body,
             open = fold.open,
             sourceOffset = fold.start,
+            bodyOffset = fold.openTagEnd + (summaryMatch?.value?.length ?: 0),
         )
         cursor = fold.end
     }

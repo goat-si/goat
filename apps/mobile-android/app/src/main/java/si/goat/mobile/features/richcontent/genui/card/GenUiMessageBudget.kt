@@ -32,8 +32,6 @@ data class GenUiMessageBudgetPlan(
     val remaining: GenUiBudget,
 )
 
-private val OPEN_DETAILS_TAG = Regex("""^<details\b(?:[^>"']|"[^"]*"|'[^']*')*>""", RegexOption.IGNORE_CASE)
-private val DETAILS_SUMMARY_BLOCK = Regex("""^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>""", RegexOption.IGNORE_CASE)
 private val ARTIFACT_DIRECTIVE_LINE = Regex("""^ {0,3}::artifact-template(?:\[[^\]]*])?\{[^}]*\}[ \t]*$""")
 // The linear-time opener (MarkdownLinearScanners.kt); the greedy regex backtracked over long backtick lines.
 private val FENCE_OPEN_LINE = MARKDOWN_FENCE_OPEN
@@ -124,7 +122,7 @@ private fun planInternal(
                 // The fold renders with the budget it is handed at any depth (RN AssistantMarkdownBlocks.tsx:165-180);
                 // past MAX_GENUI_FOLD_DEPTH only the count stops: everything after it gets nothing
                 // (assistantMarkdownGenUi.ts:40-47).
-                val bodyOffset = baseOffset + detailsBodyStartOffset(markdown, segment.sourceOffset)
+                val bodyOffset = baseOffset + segment.bodyOffset
                 val afterFold = planInternal(
                     markdown = segment.body,
                     baseOffset = bodyOffset,
@@ -151,20 +149,6 @@ private fun planInternal(
         }
     }
     return remaining
-}
-
-/**
- * Finds the exact start offset of a `<details>` segment's body inside [markdown], skipping the
- * opening `<details ...>` tag and any leading `<summary>...</summary>` block, matching
- * `MarkdownDetailsParser.kt:71-75`.
- */
-private fun detailsBodyStartOffset(markdown: String, foldStart: Int): Int {
-    if (foldStart < 0 || foldStart >= markdown.length) return foldStart
-    val tail = markdown.substring(foldStart)
-    val openMatch = OPEN_DETAILS_TAG.find(tail) ?: return foldStart
-    val afterOpen = openMatch.range.last + 1
-    val summaryMatch = DETAILS_SUMMARY_BLOCK.find(tail.substring(afterOpen))
-    return foldStart + afterOpen + (summaryMatch?.value?.length ?: 0)
 }
 
 /**
