@@ -614,6 +614,7 @@ pub(crate) struct LinuxSessionGateError {
 }
 
 /// True for every typed Linux session/display blocking code that must be preserved end-to-end.
+#[cfg(target_os = "linux")]
 pub(crate) fn is_linux_blocking_code(code: &str) -> bool {
     matches!(
         code,

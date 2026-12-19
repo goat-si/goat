@@ -6,7 +6,6 @@
 //!   unsandboxed retries, and approval-wait decoupling from command execution deadlines
 //! - Direct execution of absolute paths containing `=` and BusyBox `argv[0]` preservation
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -15,7 +14,7 @@ use goat2_sandbox::{
     ExecApprovalError, ExecExecutionMode, ExecRejectionTracker, ImmutableExecGrant,
     ImmutableSafetyGate, PermissionCeiling, ReviewerDecision, SanitizedReviewerInput,
     TurnPermissionState, compute_script_bytes_sha256, parse_direct_exec_target,
-    resolve_exec_target_preserving_argv0, sanitize_reviewer_payload,
+    sanitize_reviewer_payload,
 };
 use serde_json::json;
 
@@ -271,8 +270,6 @@ fn approval_wait_is_decoupled_from_command_execution_deadline() {
 
 #[test]
 fn direct_exec_supports_absolute_paths_with_equals_and_preserves_busybox_argv0() {
-    let env = BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
-
     // Absolute path containing `=` is parsed as direct executable, NOT an env assignment.
     let parsed = parse_direct_exec_target(&["/opt/tool=v2/bin/run=fast", "--flag=1"]).unwrap();
     assert!(parsed.env_assignments.is_empty());
@@ -291,7 +288,10 @@ fn direct_exec_supports_absolute_paths_with_equals_and_preserves_busybox_argv0()
     // BusyBox symlink preserves original applet argv[0] even when canonical target is `busybox`.
     #[cfg(unix)]
     {
+        use goat2_sandbox::resolve_exec_target_preserving_argv0;
+        use std::collections::BTreeMap;
         use std::os::unix::fs::{PermissionsExt, symlink};
+        let env = BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
         let dir = tempfile::tempdir().unwrap();
         let busybox = dir.path().join("busybox");
         std::fs::write(&busybox, b"#!/bin/sh\necho \"$0\"\n").unwrap();

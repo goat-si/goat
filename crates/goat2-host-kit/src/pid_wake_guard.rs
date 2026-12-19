@@ -84,11 +84,13 @@ impl PidWakeReservation {
         expected_identity: impl Into<String>,
         wake_epoch: u64,
     ) -> Result<Self, PidWakeGuardError> {
-        let mut res = Self::reserve(pid, expected_identity, wake_epoch)?;
+        let res = Self::reserve(pid, expected_identity, wake_epoch)?;
         #[cfg(target_os = "linux")]
-        {
+        let res = {
+            let mut res = res;
             res.pidfd = open_linux_pidfd(pid)?;
-        }
+            res
+        };
         Ok(res)
     }
 
