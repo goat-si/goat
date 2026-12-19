@@ -25,6 +25,7 @@ import si.goat.mobile.core.BotLibraryListing
 import si.goat.mobile.core.GoatBotLibraryClient
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatLibraryRow
+import si.goat.mobile.ui.components.GoatLibrarySectionHeader
 import si.goat.mobile.ui.components.GoatLibrarySheet
 
 /** RN features/goat-bot/MobileBotLibrary.tsx:41-213. */
@@ -80,7 +81,7 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
                         when (period) { "Today" -> days <= 0; "This week" -> days in 1..6; else -> days > 6 }
                     }
                     if (files.isNotEmpty()) {
-                        Text(libraryText(period), style = MaterialTheme.typography.labelMedium)
+                        GoatLibrarySectionHeader(libraryText(period))
                         files.forEach { file ->
                             val name = file.relativePath.substringAfterLast('/')
                             val folder = file.relativePath.substringBeforeLast('/', "")
