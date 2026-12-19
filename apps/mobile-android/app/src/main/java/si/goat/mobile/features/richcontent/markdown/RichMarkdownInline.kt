@@ -37,35 +37,44 @@ fun findInlineImages(text: String): List<InlineImageMatch> = IMAGE.findAll(text)
  * `[label](href)`, `<https://…>` and bare https links, and backslash escapes. A link carries a string
  * annotation with tag [LINK_TAG] holding its href; the renderer turns it into a clickable link.
  * When [allowFileLinks] is true (caller verified `navigator.canOpen(GoatRouteName.ThreadFile)` and a
- * conversation thread is in scope), workspace file links become clickable links too.
+ * conversation thread is in scope), workspace file links become clickable links too. An app link
+ * (`goat2://…`) is a link only when [canOpenAppLink] says the app can open it (the navigator's
+ * [canOpenLink]); without a check it stays plain text.
  */
 fun inlineMarkdown(
     text: String,
     colors: InlineMarkdownColors,
     allowFileLinks: Boolean = false,
+    canOpenAppLink: (GoatDeepLink) -> Boolean = { false },
 ): AnnotatedString {
     val builder = AnnotatedString.Builder()
-    appendInline(builder, text, colors, allowFileLinks)
+    appendInline(builder, text, colors, LinkRules(allowFileLinks, canOpenAppLink))
     return builder.toAnnotatedString()
 }
 
 const val LINK_TAG = "rich-link"
 
+private class LinkRules(val allowFileLinks: Boolean, val canOpenAppLink: (GoatDeepLink) -> Boolean)
+
 /**
- * Whether a Markdown link opens something here: a web page, an app deep link the navigator parses,
- * or — only when [allowFileLinks] is true — a workspace file link that opens `GoatRoute.ThreadFile`.
+ * Whether a Markdown link opens something here: a web page, an app link whose route [canOpenAppLink]
+ * confirms, or — only when [allowFileLinks] is true — a workspace file link that opens `GoatRoute.ThreadFile`.
  */
-fun isOpenableMarkdownHref(href: String, allowFileLinks: Boolean = false): Boolean =
+fun isOpenableMarkdownHref(
+    href: String,
+    allowFileLinks: Boolean = false,
+    canOpenAppLink: (GoatDeepLink) -> Boolean = { false },
+): Boolean =
     href.startsWith("http://", ignoreCase = true) ||
         href.startsWith("https://", ignoreCase = true) ||
-        GoatDeepLink.parse(href) != null ||
+        GoatDeepLink.parse(href)?.let(canOpenAppLink) == true ||
         (allowFileLinks && parseMarkdownFileLink(href)?.let { resolveFileLinkPath(it.path) } != null)
 
 private fun appendInline(
     builder: AnnotatedString.Builder,
     text: String,
     colors: InlineMarkdownColors,
-    allowFileLinks: Boolean,
+    rules: LinkRules,
 ) {
     var i = 0
     val plain = StringBuilder()
@@ -99,15 +108,15 @@ private fun appendInline(
             val link = matchLink(text, i)
             if (link != null) {
                 flush()
-                if (isOpenableMarkdownHref(link.href, allowFileLinks)) {
+                if (isOpenableMarkdownHref(link.href, rules.allowFileLinks, rules.canOpenAppLink)) {
                     builder.pushStringAnnotation(LINK_TAG, link.href)
                     builder.pushStyle(SpanStyle(color = colors.link))
-                    appendInline(builder, link.label, colors, allowFileLinks)
+                    appendInline(builder, link.label, colors, rules)
                     builder.pop()
                     builder.pop()
                 } else {
                     // A link the app cannot open (an unopenable file path, an unknown scheme) reads as its plain label.
-                    appendInline(builder, link.label, colors, allowFileLinks)
+                    appendInline(builder, link.label, colors, rules)
                 }
                 i = link.end
                 continue
@@ -146,7 +155,7 @@ private fun appendInline(
                         else -> SpanStyle(fontStyle = FontStyle.Italic)
                     },
                 )
-                appendInline(builder, text.substring(i + delimiter.length, close), colors, allowFileLinks)
+                appendInline(builder, text.substring(i + delimiter.length, close), colors, rules)
                 builder.pop()
                 i = close + delimiter.length
                 continue

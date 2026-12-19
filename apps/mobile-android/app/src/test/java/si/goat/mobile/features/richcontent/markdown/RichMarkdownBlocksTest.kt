@@ -103,6 +103,8 @@ class RichMarkdownInlineTest {
         val text = inlineMarkdown(
             "Open [the log](/Users/me/build.log), [notes](file:///tmp/n.md), [thread](goat2://threads/env-1/thread-9) and [web](https://goat.si).",
             colors,
+            // The thread screen is registered in this case; MarkdownAppLinkTest covers unregistered routes.
+            canOpenAppLink = { true },
         )
         assertEquals("Open the log, notes, thread and web.", text.text)
         assertEquals(listOf("goat2://threads/env-1/thread-9", "https://goat.si"), text.getStringAnnotations(LINK_TAG, 0, text.length).map { it.item })

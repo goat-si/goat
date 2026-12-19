@@ -230,6 +230,7 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
             text = text,
             colors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard),
             allowFileLinks = allowFileLinks,
+            canOpenAppLink = navigator::canOpenLink,
         )
         withClickableLinks(parsed) { href -> openMarkdownLink(context, navigator, scope, href) }
     }
@@ -270,8 +271,9 @@ private fun openMarkdownLink(
         }
         return
     }
-    if (GoatDeepLink.parse(href) != null) {
-        navigator.open(href)
+    val appLink = GoatDeepLink.parse(href)
+    if (appLink != null) {
+        if (navigator.canOpenLink(appLink)) navigator.open(appLink)
         return
     }
     if (canOpenMarkdownFileLinks(navigator, scope)) {
