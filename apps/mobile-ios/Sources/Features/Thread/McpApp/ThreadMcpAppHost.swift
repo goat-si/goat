@@ -51,6 +51,8 @@ struct ThreadMcpAppHostOptions {
 final class ThreadMcpAppHost {
     static let protocolVersion = "2026-01-26"
     nonisolated static let maxMessageBytes = 256 * 1024
+    /// The longest string request id the host reads (the client frame id bound); a longer one is never echoed.
+    nonisolated static let maxRequestIDLength = 256
     static let maxPendingRequests = 16
 
     let options: ThreadMcpAppHostOptions
@@ -94,9 +96,11 @@ final class ThreadMcpAppHost {
         post(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
     }
 
-    /// A request the relay refused before it left the page (RN `host.ts:413-422`).
+    /// A request the relay refused before it left the page (RN `host.ts:413-422`). An id that is missing or over the bound is
+    /// answered as `null`, never echoed.
     enum Rejection: Equatable { case tooLarge, notJSON }
-    func reject(_ id: Any, _ rejection: Rejection) {
+    func reject(_ id: Any?, _ rejection: Rejection) {
+        let id: Any = Self.requestID(id) ?? NSNull()
         switch rejection {
         case .tooLarge: fail(id, -32600, "Message too large.")
         case .notJSON: fail(id, -32602, "Params must be JSON.")
@@ -156,13 +160,18 @@ final class ThreadMcpAppHost {
 
     /// One message the app posted (UTF-8 JSON text); the relay has already checked where it came from.
     func receive(_ data: Data) {
-        guard !disposed,
-              let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) as? [String: Any],
+        guard !disposed else { return }
+        // Checked before any parse, so the id cannot be read: the reply carries `id: null` (independent review P1-5).
+        if data.count > Self.maxMessageBytes {
+            fail(NSNull(), -32600, "Message too large.")
+            return
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) as? [String: Any],
               object["jsonrpc"] as? String == "2.0" else { return }
         let id = Self.requestID(object["id"])
         let method = object["method"] as? String
-        if data.count > Self.maxMessageBytes {
-            if let id, method != nil { fail(id, -32600, "Message too large.") }
+        if id == nil, object["id"] is String, method != nil {
+            fail(NSNull(), -32600, "Invalid request id.")
             return
         }
         guard let method else {
@@ -177,9 +186,11 @@ final class ThreadMcpAppHost {
         }
     }
 
-    /// A JSON-RPC id: a string or a finite number (never a boolean).
+    /// A JSON-RPC id: a string of at most 256 characters or a finite number (never a boolean).
     static func requestID(_ value: Any?) -> Any? {
-        if let string = value as? String { return string }
+        if let string = value as? String {
+            return string.utf16.prefix(maxRequestIDLength + 1).count <= maxRequestIDLength ? string : nil
+        }
         if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite { return number }
         return nil
     }

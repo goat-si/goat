@@ -17,12 +17,12 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     var onTerminated: () -> Void
     var onLoaded: () -> Void
     var onFailed: () -> Void
-    var onRejected: (Any, ThreadMcpAppHost.Rejection) -> Void
+    var onRejected: (Any?, ThreadMcpAppHost.Rejection) -> Void
     private(set) var webView: WKWebView?
 
     init(asset: URL, secret: String, generation: Int, allowsInlineDocument: Bool = false, onMessage: @escaping (Data, Bool) -> Void,
          onNavigated: @escaping () -> Void, onTerminated: @escaping () -> Void, onLoaded: @escaping () -> Void = {},
-         onFailed: @escaping () -> Void = {}, onRejected: @escaping (Any, ThreadMcpAppHost.Rejection) -> Void = { _, _ in }) {
+         onFailed: @escaping () -> Void = {}, onRejected: @escaping (Any?, ThreadMcpAppHost.Rejection) -> Void = { _, _ in }) {
         self.asset = asset; self.secret = secret; self.generation = generation; self.allowsInlineDocument = allowsInlineDocument
         self.onMessage = onMessage; self.onNavigated = onNavigated; self.onTerminated = onTerminated
         self.onLoaded = onLoaded; self.onFailed = onFailed; self.onRejected = onRejected
@@ -47,12 +47,20 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         if ThreadMcpAppDocument.isTrue(body["navigated"]) { onNavigated(); return }
         if ThreadMcpAppDocument.isTrue(body["loaded"]) { onLoaded(); return }
         if let rejected = body["rejected"] as? String {
-            guard let id = ThreadMcpAppHost.requestID(body["id"]) else { return }
+            // The relay bounds the id; it is bounded again here, and a missing or oversized one answers as `null`.
+            let id = ThreadMcpAppHost.requestID(body["id"])
             switch rejected {
             case "too-large": onRejected(id, .tooLarge)
             case "not-json": onRejected(id, .notJSON)
             default: break
             }
+            return
+        }
+        // The page is untrusted: an oversized message is refused here too, before it becomes Data (UTF-8 bytes are never
+        // fewer than UTF-16 units, so the O(1) length settles most cases).
+        if let json = body["json"] as? String,
+           (json as NSString).length > ThreadMcpAppHost.maxMessageBytes || json.utf8.count > ThreadMcpAppHost.maxMessageBytes {
+            onRejected(nil, .tooLarge)
             return
         }
         guard let data = ThreadMcpAppDocument.accept(body, secret: secret, generation: generation) else { return }
@@ -88,9 +96,17 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
                  decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
         decisionHandler(responsePolicy(response.response, canShowMIMEType: response.canShowMIMEType))
     }
-    // RN `onError` (`McpAppWebView.tsx:756`).
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { onFailed() }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { onFailed() }
+    // RN `onError` (`McpAppWebView.tsx:756`); a load WebKit cancelled for a newer one is not a failure.
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        if !Self.isCancellation(error) { onFailed() }
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        if !Self.isCancellation(error) { onFailed() }
+    }
+    static func isCancellation(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
+    }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,

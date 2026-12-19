@@ -73,9 +73,12 @@ enum ThreadMcpAppDocument {
         return """
         (() => {
           const secret = \(secretValue), generation = \(generation), limit = \(ThreadMcpAppHost.maxMessageBytes);
+          const maxId = \(ThreadMcpAppHost.maxRequestIDLength);
           const relay = body => window.webkit.messageHandlers.mcpRelay.postMessage(Object.assign({secret,generation,source:true}, body));
-          const requestId = data => (data && typeof data === 'object' && typeof data.method === 'string' &&
-            (typeof data.id === 'string' || (typeof data.id === 'number' && isFinite(data.id)))) ? data.id : null;
+          // A request's id goes back only when it is short; a missing or oversized one is answered as null, never echoed.
+          const isRequest = data => !!(data && typeof data === 'object' && typeof data.method === 'string' && 'id' in data);
+          const requestId = data => (typeof data.id === 'string' && data.id.length <= maxId) ||
+            (typeof data.id === 'number' && isFinite(data.id)) ? data.id : null;
           let loads = 0, live = true;
           const frame = document.getElementById('app');
           if (!frame) return;
@@ -90,11 +93,11 @@ enum ThreadMcpAppDocument {
             const active = !!(navigator.userActivation && navigator.userActivation.isActive && document.activeElement === frame);
             let json;
             try { json = JSON.stringify(event.data); } catch (_) { json = undefined; }
-            const id = requestId(event.data);
-            if (typeof json !== 'string') { if (id !== null) relay({rejected:'not-json', id}); return; }
+            const request = isRequest(event.data);
+            if (typeof json !== 'string') { if (request) relay({rejected:'not-json', id: requestId(event.data)}); return; }
             // Over the host's limit the message never leaves the page; only its id goes back for the error reply.
             if (json.length > limit / 3 && new TextEncoder().encode(json).byteLength > limit) {
-              if (id !== null) relay({rejected:'too-large', id});
+              if (request) relay({rejected:'too-large', id: requestId(event.data)});
               return;
             }
             relay({active, json});
