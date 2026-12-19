@@ -10,6 +10,7 @@ import org.json.JSONObject
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.pairing.PenPairingOutcome
 import si.goat.mobile.core.pairing.PenPairingView
+import si.goat.mobile.cutover.CutoverPairedMachineStore
 import si.goat.mobile.cutover.SecureSecretStore
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
@@ -117,6 +118,14 @@ internal class LiveGoatCoreClientPairing(
 
     fun getHost(environmentId: String): PersistedPairedHost? =
         synchronized(lock) { hostsByEnvId[environmentId] }
+
+    /** The machine the person last chose (the RN hub after cutover), saved as `goat.native.active-host-id.v1`. */
+    fun loadSavedActiveHostId(): String? =
+        secretStore?.getString(CutoverPairedMachineStore.KEY_ACTIVE_HOST_ID)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun saveActiveHostId(environmentId: String) {
+        secretStore?.putString(CutoverPairedMachineStore.KEY_ACTIVE_HOST_ID, environmentId)
+    }
 
     fun allHosts(): List<PersistedPairedHost> =
         synchronized(lock) { hostsByEnvId.values.toList() }

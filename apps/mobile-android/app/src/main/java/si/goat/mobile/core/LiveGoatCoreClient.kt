@@ -110,6 +110,7 @@ class LiveGoatCoreClient(
                 phoneKeyProblems.remove(host.environmentId)
                 runtime.clearUserDisconnected(host.environmentId)
                 runtime.activeEnvironmentId = host.environmentId
+                pairingController.saveActiveHostId(host.environmentId)
                 runtime.rebuildHostList()
             },
             onOpenManagedSocket = { host, identity -> runtime.openManagedSocket(host, identity) },
@@ -119,8 +120,11 @@ class LiveGoatCoreClient(
         runCatching { bridge.subscribeWake { _, _ -> runtime.scheduleDrain() } }
         runtime.paintHotShellFromCache()
         runtime.scope.launch {
-            val hosts = pairingController.loadPersistedHosts()
-            if (hosts.isEmpty()) return@launch
+            val loaded = pairingController.loadPersistedHosts()
+            if (loaded.isEmpty()) return@launch
+            // Boot on the saved machine (RN one-hop-boot-order.ts:35-44), dialing it first.
+            val saved = pairingController.loadSavedActiveHostId()
+            val hosts = loaded.sortedByDescending { it.environmentId == saved }
             if (runtime.activeEnvironmentId == null) {
                 runtime.activeEnvironmentId = hosts.first().environmentId
             }
@@ -220,6 +224,7 @@ class LiveGoatCoreClient(
         val host = pairingController.getHost(hostId)
             ?: return CoreActionResult.Rejected("Unknown host '$hostId'.")
         runtime.activeEnvironmentId = host.environmentId
+        pairingController.saveActiveHostId(host.environmentId)
         runtime.rebuildHostList()
         if (runtime.projectConnectedActiveHost(host)) return CoreActionResult.Accepted
         if (runtime.reconnect.isRevoked(host.environmentId)) {
