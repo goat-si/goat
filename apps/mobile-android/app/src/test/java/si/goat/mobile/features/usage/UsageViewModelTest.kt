@@ -455,6 +455,51 @@ class UsageViewModelTest {
         assertFalse(vm.uiState.value.canPullToRefresh)
     }
 
+    @Test
+    fun scopedRefreshAndSummaryLoadDoNotCrossTalkIsRefreshingAcrossTabsAndRanges() = runTest(testDispatcher) {
+        val scopedGate = CompletableDeferred<CoreValueResult<ScopedUsageLedgerData>>()
+        val studioEnv = UsageEnvironmentSummary("e1", "Studio", localNodeId = "node-studio", connected = true)
+        val peer = UsagePeerMachine("node-lidge", "lidge", "e1", online = true)
+        val client = RecordingUsageCoreClient(
+            onLoadSummary = { window, _ ->
+                CoreValueResult.Success(
+                    UsageSnapshotData(window = window, environments = listOf(studioEnv), peers = listOf(peer)),
+                )
+            },
+            onLoadScoped = { _, refresh ->
+                if (refresh) scopedGate.await()
+                else CoreValueResult.Success(ScopedUsageLedgerData(status = ScopedLedgerResultStatus.READY, viaHostLabel = "Studio"))
+            },
+        )
+        val vm = UsageViewModel(
+            coreClient = client,
+            initialTabParam = "usage",
+            clock = { fixedMorningMs },
+            zoneId = utc,
+            autoLoad = true,
+        )
+
+        vm.selectAllMachines()
+        vm.refresh()
+        assertTrue(vm.uiState.value.isRefreshing)
+
+        // Non-refresh range load completing must NOT clear the in-flight scoped refresh spinner.
+        vm.selectRange(UsageRange.DAYS_30)
+        assertTrue(vm.uiState.value.isRefreshing)
+
+        // Switching to LIMITS while scoped USAGE is still refreshing must NOT spin LIMITS or block LIMITS refresh.
+        vm.selectTab(UsageTab.LIMITS)
+        assertFalse(vm.uiState.value.isRefreshing)
+        vm.refresh()
+        assertEquals(1, client.limitsRefreshCallCount)
+
+        // Returning to scoped USAGE still reflects the in-flight scoped refresh until it finishes.
+        vm.selectTab(UsageTab.USAGE)
+        assertTrue(vm.uiState.value.isRefreshing)
+        scopedGate.complete(CoreValueResult.Success(ScopedUsageLedgerData(status = ScopedLedgerResultStatus.READY, viaHostLabel = "Studio")))
+        assertFalse(vm.uiState.value.isRefreshing)
+    }
+
     private class RecordingUsageCoreClient(
         private val delegate: GoatCoreClient = PreviewGoatCoreClient(),
         private val onLoadSummary: suspend (UsageWindowRequest, Boolean) -> CoreValueResult<UsageSnapshotData>,

@@ -56,7 +56,8 @@ data class UsageScreenUiState(
     val snapshot: UsageSnapshotData? = null,
     val scopedLedger: ScopedUsageLedgerData? = null,
     val isLoading: Boolean = false,
-    val isRefreshing: Boolean = false,
+    val isSummaryRefreshing: Boolean = false,
+    val isScopedRefreshing: Boolean = false,
     val isNotAttached: Boolean = false,
     val errorMessage: String? = null,
     val scopedErrorMessage: String? = null,
@@ -87,6 +88,13 @@ data class UsageScreenUiState(
         get() = selectedEnvironmentIds == null ||
             (environments.isNotEmpty() && environments.all { it.environmentId in selectedEnvironmentIds })
 
+    val isRefreshing: Boolean
+        get() = when (tab) {
+            UsageTab.FLEET -> false
+            UsageTab.LIMITS -> isSummaryRefreshing
+            UsageTab.USAGE -> if (scope == UsageScope.Connected) isSummaryRefreshing else isScopedRefreshing
+        }
+
     val hasVisibleDirectEnvironment: Boolean
         get() = when (val currentScope = scope) {
             is UsageScope.Machine -> environments.any { it.connected && it.localNodeId == currentScope.nodeId }
@@ -106,14 +114,11 @@ data class UsageScreenUiState(
             UsageTab.LIMITS -> hasVisibleDirectEnvironment
             UsageTab.USAGE -> when (scope) {
                 UsageScope.Connected -> {
-                    val selected = if (selectedEnvironmentIds == null) {
-                        environments
-                    } else {
-                        environments.filter { it.environmentId in selectedEnvironmentIds }
-                    }
+                    val selected = if (selectedEnvironmentIds == null) environments else environments.filter { it.environmentId in selectedEnvironmentIds }
                     selected.any { it.canReadDiagnostics } || snapshot == null
                 }
-                UsageScope.Fleet, is UsageScope.Machine -> true
+                UsageScope.Fleet, is UsageScope.Machine ->
+                    environments.any { it.connected && it.canReadDiagnostics }
             }
         }
 
@@ -272,7 +277,7 @@ class UsageViewModel(
             current.copy(
                 nowEpochMs = now,
                 isLoading = !refresh && current.snapshot == null,
-                isRefreshing = refresh,
+                isSummaryRefreshing = refresh,
                 isNotAttached = false,
                 errorMessage = null,
             )
@@ -311,7 +316,7 @@ class UsageViewModel(
                                 availableTabs = tabs,
                                 snapshot = snap,
                                 isLoading = false,
-                                isRefreshing = false,
+                                isSummaryRefreshing = false,
                                 isNotAttached = false,
                                 errorMessage = null,
                             )
@@ -320,7 +325,7 @@ class UsageViewModel(
                     is CoreValueResult.Failure -> _uiState.update {
                         it.copy(
                             isLoading = false,
-                            isRefreshing = false,
+                            isSummaryRefreshing = false,
                             isNotAttached = result.isUnavailable,
                             errorMessage = result.message,
                         )
@@ -328,7 +333,7 @@ class UsageViewModel(
                 }
             } finally {
                 if (gen == requestGeneration.get()) {
-                    _uiState.update { it.copy(isLoading = false, isRefreshing = false) }
+                    _uiState.update { it.copy(isLoading = false, isSummaryRefreshing = false) }
                 }
             }
         }
@@ -384,7 +389,7 @@ class UsageViewModel(
                 scope = UsageScope.Connected,
                 scopedLedger = null,
                 scopedErrorMessage = null,
-                isRefreshing = if (activeLoadJob?.isActive == true) it.isRefreshing else false,
+                isScopedRefreshing = false,
             )
         }
     }
@@ -412,27 +417,33 @@ class UsageViewModel(
                 scope = UsageScope.Connected,
                 scopedLedger = null,
                 scopedErrorMessage = null,
-                isRefreshing = if (activeLoadJob?.isActive == true) current.isRefreshing else false,
+                isScopedRefreshing = false,
             )
         }
     }
 
     fun refresh() {
         val current = _uiState.value
-        if (current.isRefreshing) return
         when (current.tab) {
             UsageTab.FLEET -> return
             UsageTab.LIMITS -> {
+                if (current.isSummaryRefreshing) return
                 if (!current.hasVisibleDirectEnvironment && current.snapshot != null) return
                 load(refresh = true)
             }
             UsageTab.USAGE -> when (val currentScope = current.scope) {
-                UsageScope.Connected -> load(refresh = true)
-                UsageScope.Fleet -> loadScopedLedger(UsageScopedTarget.Fleet, refresh = true)
-                is UsageScope.Machine -> loadScopedLedger(
-                    UsageScopedTarget.Machine(currentScope.nodeId, currentScope.name),
-                    refresh = true,
-                )
+                UsageScope.Connected -> {
+                    if (current.isSummaryRefreshing) return
+                    load(refresh = true)
+                }
+                UsageScope.Fleet -> {
+                    if (current.isScopedRefreshing || !current.canPullToRefresh) return
+                    loadScopedLedger(UsageScopedTarget.Fleet, refresh = true)
+                }
+                is UsageScope.Machine -> {
+                    if (current.isScopedRefreshing || !current.canPullToRefresh) return
+                    loadScopedLedger(UsageScopedTarget.Machine(currentScope.nodeId, currentScope.name), refresh = true)
+                }
             }
         }
     }
@@ -515,7 +526,7 @@ class UsageViewModel(
         _uiState.update {
             it.copy(
                 isLoading = !refresh && it.scopedLedger == null,
-                isRefreshing = refresh,
+                isScopedRefreshing = refresh,
                 scopedErrorMessage = null,
             )
         }
@@ -531,7 +542,7 @@ class UsageViewModel(
                             scopedLedger = result.value,
                             scopedErrorMessage = null,
                             isLoading = false,
-                            isRefreshing = if (refresh) false else it.isRefreshing,
+                            isScopedRefreshing = false,
                         )
                     }
                     is CoreValueResult.Failure -> _uiState.update {
@@ -539,18 +550,13 @@ class UsageViewModel(
                             scopedLedger = null,
                             scopedErrorMessage = result.message,
                             isLoading = false,
-                            isRefreshing = if (refresh) false else it.isRefreshing,
+                            isScopedRefreshing = false,
                         )
                     }
                 }
             } finally {
                 if (gen == scopedGeneration.get()) {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            isRefreshing = if (refresh) false else it.isRefreshing,
-                        )
-                    }
+                    _uiState.update { it.copy(isLoading = false, isScopedRefreshing = false) }
                 }
             }
         }

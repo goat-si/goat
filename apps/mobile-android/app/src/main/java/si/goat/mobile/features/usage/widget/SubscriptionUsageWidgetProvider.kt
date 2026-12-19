@@ -167,16 +167,12 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
                 ?: context.getColor(R.color.widget_ink_danger)
 
             val views = RemoteViews(context.packageName, R.layout.widget_subscription_usage)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (palette != null || isDarkSurface) {
-                    views.setColorStateList(
-                        R.id.widget_root,
-                        "setBackgroundTintList",
-                        ColorStateList.valueOf(surfaceColor),
-                    )
-                }
-            } else if (palette != null) {
-                views.setInt(R.id.widget_root, "setBackgroundColor", surfaceColor)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (palette != null || isDarkSurface)) {
+                views.setColorStateList(
+                    R.id.widget_root,
+                    "setBackgroundTintList",
+                    ColorStateList.valueOf(surfaceColor),
+                )
             }
 
             views.removeAllViews(R.id.widget_rows_container)

@@ -41,6 +41,7 @@ class UnboundGoatCoreClient(
     )
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
 
+    private val preferencesLock = Any()
     private val _preferences = MutableStateFlow(preferencesStore?.load() ?: AppPreferences())
     override val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
 
@@ -198,11 +199,11 @@ class UnboundGoatCoreClient(
     }
 
     private fun updatePreferences(transform: (AppPreferences) -> AppPreferences) {
-        var next = _preferences.value
-        _preferences.update { current ->
-            transform(current).also { next = it }
+        synchronized(preferencesLock) {
+            val next = transform(_preferences.value)
+            _preferences.value = next
+            preferencesStore?.save(next)
         }
-        preferencesStore?.save(next)
     }
 
     override suspend fun clearVolatileCache(): CoreActionResult {

@@ -70,6 +70,7 @@ fun UsageLimitsPane(
     onOpenAccount: (accountKey: String, windowId: String?, windowKind: UsageLimitWindowKind?) -> Unit,
     onEnableCursorKeychain: (environmentId: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (state.limitsContentPhase == UsageContentPhase.LOADING) {
@@ -79,6 +80,8 @@ fun UsageLimitsPane(
     if (state.isNotAttached || (!state.errorMessage.isNullOrBlank() && state.snapshot == null)) {
         UsageCenteredMessage(
             message = state.limitsEmptyMessage ?: GoatCoreClient.USAGE_NOT_ATTACHED_REASON,
+            actionLabel = if (!state.isNotAttached && onRetry != null) "Retry" else null,
+            onAction = if (!state.isNotAttached) onRetry else null,
             modifier = modifier.fillMaxSize(),
         )
         return

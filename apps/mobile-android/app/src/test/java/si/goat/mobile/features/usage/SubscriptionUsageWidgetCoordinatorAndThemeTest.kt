@@ -1,5 +1,7 @@
 package si.goat.mobile.features.usage
 
+import android.app.AlarmManager
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -9,7 +11,6 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
-import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.DemoLaunch
@@ -34,6 +36,8 @@ import si.goat.mobile.MainActivity
 import si.goat.mobile.R
 import si.goat.mobile.core.AppPreferences
 import si.goat.mobile.core.AppThemeMode
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.core.UsageEnvironmentSummary
@@ -43,6 +47,8 @@ import si.goat.mobile.core.UsageLimitOriginKind
 import si.goat.mobile.core.UsageLimitWindow
 import si.goat.mobile.core.UsageLimitWindowKind
 import si.goat.mobile.core.UsageProviderKind
+import si.goat.mobile.core.UsageSnapshotData
+import si.goat.mobile.core.UsageWindowRequest
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetPalette
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetSnapshot
@@ -230,6 +236,66 @@ class SubscriptionUsageWidgetCoordinatorAndThemeTest {
         assertEquals("light", unboundPublished.theme?.mode)
         assertEquals(SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl(), unboundPublished.url)
         assertEquals(unboundPublished, SubscriptionUsageWidgetStore.loadSnapshot(context))
+    }
+
+    @Test
+    fun transientFailureAndExceptionsPreserveCachedSnapshotAndExpiryAlarm() = runTest {
+        val prefs = AppPreferences(themeMode = AppThemeMode.SYSTEM, lightThemeId = "grove", darkThemeId = "grove")
+        Shadows.shadowOf(AppWidgetManager.getInstance(context)).createWidget(
+            SubscriptionUsageWidgetProvider::class.java,
+            R.layout.widget_subscription_usage,
+        )
+        val previewPublished = publishUsageWidgetFromClient(
+            context = context,
+            coreClient = PreviewGoatCoreClient(),
+            preferences = prefs,
+            nowEpochMs = 1_797_645_300_000L,
+            zoneId = utc,
+            sdkInt = 34,
+        )
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val initialAlarm = Shadows.shadowOf(alarmManager).peekNextScheduledAlarm()
+        assertNotNull(previewPublished.providers)
+        assertNotNull(initialAlarm)
+
+        val transientFailureClient = object : GoatCoreClient by PreviewGoatCoreClient() {
+            override suspend fun loadUsageSummary(
+                window: UsageWindowRequest,
+                environmentIds: Set<String>?,
+                refresh: Boolean,
+            ): CoreValueResult<UsageSnapshotData> =
+                CoreValueResult.Failure("Temporary relay timeout", isUnavailable = false)
+        }
+        val afterFailure = publishUsageWidgetFromClient(
+            context = context,
+            coreClient = transientFailureClient,
+            preferences = prefs,
+            nowEpochMs = 1_797_645_360_000L,
+            zoneId = utc,
+            sdkInt = 34,
+        )
+        assertEquals(previewPublished.providers, afterFailure.providers)
+        assertEquals(previewPublished.checkedAt, afterFailure.checkedAt)
+        assertEquals(previewPublished.providers, SubscriptionUsageWidgetStore.loadSnapshot(context)?.providers)
+        assertNotNull("Transient failure must not cancel expiry alarm", Shadows.shadowOf(alarmManager).peekNextScheduledAlarm())
+
+        val throwingClient = object : GoatCoreClient by PreviewGoatCoreClient() {
+            override suspend fun loadUsageSummary(
+                window: UsageWindowRequest,
+                environmentIds: Set<String>?,
+                refresh: Boolean,
+            ): CoreValueResult<UsageSnapshotData> = error("socket reset")
+        }
+        val afterThrow = publishUsageWidgetFromClient(
+            context = context,
+            coreClient = throwingClient,
+            preferences = prefs,
+            nowEpochMs = 1_797_645_420_000L,
+            zoneId = utc,
+            sdkInt = 34,
+        )
+        assertEquals(previewPublished.providers, afterThrow.providers)
+        assertNotNull("Unexpected throw must not cancel expiry alarm", Shadows.shadowOf(alarmManager).peekNextScheduledAlarm())
     }
 
     @Test

@@ -11,7 +11,6 @@ import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.pairing.openAddEnvironment
 
 internal data class UsageFleetNavigationActions(
     val onOpenConnections: (() -> Unit)?,
@@ -48,7 +47,8 @@ internal fun resolveUsageFleetNavigationActions(
 
     val onOpenScanQr: ((String) -> Unit)? = if (navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {
         { environmentId ->
-            navigator.openAddEnvironment(
+            val route = GoatRoute.settingsPageRoute(
+                GoatRouteName.SettingsEnvironmentNew,
                 GoatRouteParams(
                     mapOf(
                         "routeFor" to environmentId,
@@ -56,6 +56,9 @@ internal fun resolveUsageFleetNavigationActions(
                     ),
                 ),
             )
+            if (route != null) {
+                navigator.navigate(route)
+            }
         }
     } else {
         null

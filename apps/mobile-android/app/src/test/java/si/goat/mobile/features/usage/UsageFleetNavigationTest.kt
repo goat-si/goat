@@ -92,6 +92,8 @@ class UsageFleetNavigationTest {
         val withSettingsRoot = GoatDestinationRegistry().apply {
             register(GoatRouteName.Settings) {}
             register(GoatRouteName.SettingsEnvironments) {}
+            register(GoatRouteName.SettingsUsage) {}
+            register(GoatRouteName.SettingsEnvironmentNew) {}
         }
         val navSettings = GoatNavigator(GoatNavigationState(), withSettingsRoot)
         val settingsActions = resolveUsageFleetNavigationActions(navSettings)
@@ -100,5 +102,19 @@ class UsageFleetNavigationTest {
             listOf(GoatRouteName.Settings, GoatRouteName.SettingsEnvironments),
             navSettings.stack.map { it.route.name },
         )
+
+        // Scan new QR must push SettingsEnvironmentNew over SettingsUsage (preserving Back stack,
+        // matching RN HubAccessNotice.tsx:60-63) even when Settings is registered.
+        val usageRoute = GoatRoute.settingsPageRoute(GoatRouteName.SettingsUsage)!!
+        navSettings.openSettings(usageRoute)
+        assertNotNull(settingsActions.onOpenScanQr)
+        settingsActions.onOpenScanQr!!.invoke("env-hub")
+        assertEquals(
+            listOf(GoatRouteName.Settings, GoatRouteName.SettingsUsage, GoatRouteName.SettingsEnvironmentNew),
+            navSettings.stack.map { it.route.name },
+        )
+        val qrRoute = navSettings.topRoute as GoatRoute.SettingsPage
+        assertEquals("env-hub", qrRoute.params["routeFor"])
+        assertEquals("true", qrRoute.params["preferRoute"])
     }
 }

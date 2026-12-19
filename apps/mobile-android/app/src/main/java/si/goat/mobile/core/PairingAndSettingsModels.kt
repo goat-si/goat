@@ -127,8 +127,13 @@ data class AppPreferences(
 
     fun withThemeIdForAppearance(darkTheme: Boolean, rawThemeId: String): AppPreferences {
         val normalized = normalizeThemeId(rawThemeId)
-        val nextLight = if (darkTheme) normalizeThemeId(lightThemeId) else normalized
-        val nextDark = if (darkTheme) normalized else normalizeThemeId(darkThemeId)
+        val legacyMaterialYouBoth = dynamicColorEnabled &&
+            normalizeThemeId(lightThemeId) == DEFAULT_THEME_ID &&
+            normalizeThemeId(darkThemeId) == DEFAULT_THEME_ID
+        val currentLight = if (legacyMaterialYouBoth) MATERIAL_YOU_THEME_ID else normalizeThemeId(lightThemeId)
+        val currentDark = if (legacyMaterialYouBoth) MATERIAL_YOU_THEME_ID else normalizeThemeId(darkThemeId)
+        val nextLight = if (darkTheme) currentLight else normalized
+        val nextDark = if (darkTheme) normalized else currentDark
         return copy(
             themeId = normalized,
             lightThemeId = nextLight,

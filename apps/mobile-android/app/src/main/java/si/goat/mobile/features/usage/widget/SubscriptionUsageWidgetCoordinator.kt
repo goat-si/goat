@@ -27,8 +27,10 @@ const val WIDGET_REFRESH_INTERVAL_MS: Long = 5L * 60_000L
 
 /**
  * Queries [coreClient] for current subscription limits, attaches the resolved [AppPreferences]
- * widget theme, and publishes the resulting snapshot (including the unpaired state when no
- * environments are connected or the client is unattached) to [SubscriptionUsageWidgetStore].
+ * widget theme, and publishes the resulting snapshot to [SubscriptionUsageWidgetStore].
+ *
+ * Transient failures (`isUnavailable == false`) and unexpected runtime errors preserve any
+ * cached snapshot and its scheduled expiry alarms instead of overwriting with the unpaired state.
  */
 suspend fun publishUsageWidgetFromClient(
     context: Context,
@@ -41,7 +43,9 @@ suspend fun publishUsageWidgetFromClient(
     val deepLinkUrl = SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl()
     val theme = buildWidgetTheme(preferences = preferences, context = context, sdkInt = sdkInt)
     val window = usageRangeWindow(UsageRange.DAYS_7, nowEpochMs, zoneId)
-    val snapshot = try {
+    val cached = SubscriptionUsageWidgetStore.loadSnapshot(context)
+
+    val nextSnapshot: SubscriptionUsageWidgetSnapshot? = try {
         when (val result = coreClient.loadUsageSummary(window = window, environmentIds = null, refresh = false)) {
             is CoreValueResult.Success -> buildWidgetSnapshot(
                 environments = result.value.environments,
@@ -50,31 +54,49 @@ suspend fun publishUsageWidgetFromClient(
                 zoneId = zoneId,
                 theme = theme,
             )
-            is CoreValueResult.Failure -> SubscriptionUsageWidgetSnapshot.unpaired(
-                deepLinkUrl = deepLinkUrl,
-                theme = theme,
-            )
+            is CoreValueResult.Failure -> {
+                if (result.isUnavailable) {
+                    SubscriptionUsageWidgetSnapshot.unpaired(deepLinkUrl = deepLinkUrl, theme = theme)
+                } else {
+                    null
+                }
+            }
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Throwable) {
-        SubscriptionUsageWidgetSnapshot.unpaired(
-            deepLinkUrl = deepLinkUrl,
-            theme = theme,
-        )
+        null
     }
-    SubscriptionUsageWidgetStore.publishSnapshot(
-        context = context,
-        snapshot = snapshot,
-        nowEpochMs = nowEpochMs,
-    )
-    return snapshot
+
+    if (nextSnapshot != null) {
+        SubscriptionUsageWidgetStore.publishSnapshot(
+            context = context,
+            snapshot = nextSnapshot,
+            nowEpochMs = nowEpochMs,
+        )
+        return nextSnapshot
+    }
+
+    // Transient failure: keep cached providers/checkedAt/expiry alarms intact, updating only theme if changed.
+    if (cached != null) {
+        val themedCached = if (cached.theme == theme) cached else cached.copy(theme = theme)
+        if (themedCached != cached) {
+            SubscriptionUsageWidgetStore.publishSnapshot(
+                context = context,
+                snapshot = themedCached,
+                nowEpochMs = nowEpochMs,
+            )
+        }
+        return themedCached
+    }
+
+    return SubscriptionUsageWidgetSnapshot.unpaired(deepLinkUrl = deepLinkUrl, theme = theme)
 }
 
 /**
  * Attaches an Activity-lifecycle-scoped coordinator to [activity] (mirroring RN
  * `widgets/SubscriptionUsageCoordinator.tsx` in `App.tsx`) so the Android home-screen widget
- * publishes immediately on start/resume, on workspace or theme preference changes, and every
+ * publishes immediately on start/resume, on connectivity or theme preference changes, and every
  * 5 minutes while in the foreground without requiring the user to open `UsageScreen`.
  */
 fun attachSubscriptionUsageWidgetCoordinator(
@@ -85,8 +107,20 @@ fun attachSubscriptionUsageWidgetCoordinator(
 ): Job = activity.lifecycleScope.launch {
     activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
         combine(
-            coreClient.workspace.map { it.connectionState to it.hosts }.distinctUntilChanged(),
-            coreClient.preferences,
+            coreClient.workspace
+                .map { it.connectionState to it.hosts.map { h -> h.id to h.isOnline } }
+                .distinctUntilChanged(),
+            coreClient.preferences
+                .map {
+                    AppPreferences(
+                        themeMode = it.themeMode,
+                        themeId = it.themeId,
+                        lightThemeId = it.lightThemeId,
+                        darkThemeId = it.darkThemeId,
+                        dynamicColorEnabled = it.dynamicColorEnabled,
+                    )
+                }
+                .distinctUntilChanged(),
         ) { _, preferences -> preferences }
             .collectLatest { preferences ->
                 while (isActive) {

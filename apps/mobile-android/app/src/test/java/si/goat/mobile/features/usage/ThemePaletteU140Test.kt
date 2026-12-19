@@ -178,6 +178,12 @@ class ThemePaletteU140Test {
         assertTrue(legacyDynamicOnly.isMaterialYouActive(darkTheme = false, sdkInt = 34))
         assertTrue(legacyDynamicOnly.isMaterialYouActive(darkTheme = true, sdkInt = 34))
         assertFalse(legacyDynamicOnly.isMaterialYouActive(darkTheme = false, sdkInt = 30))
+
+        val legacyOverriddenLight = legacyDynamicOnly.withThemeIdForAppearance(darkTheme = false, rawThemeId = "grove")
+        assertEquals("grove", legacyOverriddenLight.lightThemeId)
+        assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, legacyOverriddenLight.darkThemeId)
+        assertFalse(legacyOverriddenLight.isMaterialYouActive(darkTheme = false, sdkInt = 34))
+        assertTrue(legacyOverriddenLight.isMaterialYouActive(darkTheme = true, sdkInt = 34))
     }
 
     @Test

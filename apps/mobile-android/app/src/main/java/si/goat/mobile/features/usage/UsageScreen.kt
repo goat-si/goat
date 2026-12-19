@@ -30,7 +30,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -322,7 +324,18 @@ fun UsageScreenContent(
             }
 
             UsageTab.LIMITS -> {
-                val limitsBody: @Composable (Modifier) -> Unit = { paneModifier ->
+                val pullState = rememberPullToRefreshState()
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pullToRefresh(
+                            isRefreshing = state.isRefreshing,
+                            state = pullState,
+                            enabled = state.canPullToRefresh,
+                            onRefresh = onRefresh,
+                        ),
+                ) {
                     UsageLimitsPane(
                         state = state,
                         onOpenAccount = { accountKey, windowId, windowKind ->
@@ -330,30 +343,32 @@ fun UsageScreenContent(
                         },
                         onEnableCursorKeychain = onEnableCursorKeychain,
                         onOpenExternalUrl = onOpenExternalUrl,
-                        modifier = paneModifier,
+                        onRetry = onRefresh,
+                        modifier = Modifier.fillMaxSize(),
                     )
-                }
-                if (state.canPullToRefresh) {
-                    PullToRefreshBox(
-                        isRefreshing = state.isRefreshing,
-                        onRefresh = onRefresh,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    ) {
-                        limitsBody(Modifier.fillMaxSize())
+                    if (state.canPullToRefresh) {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullState,
+                            isRefreshing = state.isRefreshing,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
                     }
-                } else {
-                    limitsBody(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    )
                 }
             }
 
             UsageTab.USAGE -> {
-                val tokensBody: @Composable (Modifier) -> Unit = { paneModifier ->
+                val pullState = rememberPullToRefreshState()
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pullToRefresh(
+                            isRefreshing = state.isRefreshing,
+                            state = pullState,
+                            enabled = state.canPullToRefresh,
+                            onRefresh = onRefresh,
+                        ),
+                ) {
                     UsageTokensPane(
                         state = state,
                         onSelectRange = onSelectRange,
@@ -367,25 +382,15 @@ fun UsageScreenContent(
                         onRetry = onRefresh,
                         onEnableCursorKeychain = onEnableCursorKeychain,
                         onOpenExternalUrl = onOpenExternalUrl,
-                        modifier = paneModifier,
+                        modifier = Modifier.fillMaxSize(),
                     )
-                }
-                if (state.canPullToRefresh) {
-                    PullToRefreshBox(
-                        isRefreshing = state.isRefreshing,
-                        onRefresh = onRefresh,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    ) {
-                        tokensBody(Modifier.fillMaxSize())
+                    if (state.canPullToRefresh) {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullState,
+                            isRefreshing = state.isRefreshing,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
                     }
-                } else {
-                    tokensBody(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    )
                 }
             }
         }
