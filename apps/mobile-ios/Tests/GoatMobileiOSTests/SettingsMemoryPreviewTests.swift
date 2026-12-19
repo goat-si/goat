@@ -128,4 +128,21 @@ struct SettingsMemoryPreviewTests {
         #expect(document.path == file.path)
         #expect(document.content == "Synthetic memory body")
     }
+
+    @Test func previewFileHistoryTracksEditsAndForgetScrubsIt() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let original = try await client.readMemoryFile(environmentID: environment, path: "USER.md", includeHistory: false)
+        let edit = try await client.writeMemoryFile(environmentID: environment, path: original.path,
+            content: "Updated body", baseRevision: original.revision)
+        let withoutHistory = try await client.readMemoryFile(environmentID: environment, path: original.path, includeHistory: false)
+        #expect(withoutHistory.history == nil)
+        let withHistory = try await client.readMemoryFile(environmentID: environment, path: original.path, includeHistory: true)
+        #expect(withHistory.revision == edit.revision)
+        #expect(withHistory.history?.contains { $0.content == original.content } == true)
+        _ = try await client.forgetMemoryFile(environmentID: environment, path: original.path)
+        _ = try await client.writeMemoryFile(environmentID: environment, path: original.path, content: "New body", baseRevision: "")
+        let recreated = try await client.readMemoryFile(environmentID: environment, path: original.path, includeHistory: true)
+        #expect(recreated.history?.contains { $0.content == original.content || $0.content == "Updated body" } == false)
+    }
 }
