@@ -93,7 +93,7 @@ internal object GoatLinkMatcher {
             GoatRouteName.NewTaskProject -> GoatRoute.NewTaskProject(query["defaultMachine"] == "1", GoatRouteParams(query - "defaultMachine"))
             GoatRouteName.NewTaskEnvironment -> GoatRoute.NewTaskEnvironment
             GoatRouteName.NewTaskBranch -> GoatRoute.NewTaskBranch
-            GoatRouteName.AddProject -> GoatRoute.AddProject()
+            GoatRouteName.AddProject -> GoatRoute.AddProject(bag)
             GoatRouteName.AddProjectRepository -> GoatRoute.AddProjectRepository(bag)
             GoatRouteName.AddProjectDestination -> GoatRoute.AddProjectDestination(bag)
             GoatRouteName.AddProjectLocal -> GoatRoute.AddProjectLocal(bag)
