@@ -31,7 +31,7 @@ final class FenceOpenerParityTests: XCTestCase {
         }
     }
 
-    func testFeedAndStreamingRejectFourSpaceAndBacktickInfo() {
+    func testFeedAndStreamingDifferOnBackticksInInfo() {
         XCTAssertNil(MarkdownBlockParser.parseOpeningFence("    ```swift"))
         XCTAssertNil(MarkdownBlockParser.parseOpeningFence("```a`b"))
         XCTAssertFalse(ThreadRichFenceRoute.endsInsideOpenFence("    ```swift\nbody"))
@@ -67,6 +67,25 @@ final class FenceOpenerParityTests: XCTestCase {
         let text = marker + "\n" + ref + "\n![hidden](https://example.com/a.png)\n" + marker + "\n![visible](https://example.com/b.png)"
         XCTAssertTrue(ThreadPromptLink.promptText(text).contains(ref))
         XCTAssertEqual(ThreadMarkdownImage.all(in: text).map(\.source), ["https://example.com/b.png"])
+    }
+
+    func testCRLFKeepsUTF16OffsetsAndSkipsOnlyFencedContent() {
+        let ref = "[a](goat-context://v1/file/f1)"
+        let closed = "문서🙂\r\n~~~swift\r\n" + ref + "\r\n![in](in.png)\r\n~~~\r\n"
+        let input = closed + ref + "\r\n![out](out.png)"
+        XCTAssertEqual(ThreadPromptLink.promptText(input), closed + "a\r\n![out](out.png)")
+        XCTAssertEqual(ThreadMarkdownImage.all(in: input).map(\.source), ["out.png"])
+        XCTAssertEqual(ThreadPromptLink.promptText("~~~\n" + ref), "~~~\na")
+        XCTAssertTrue(ThreadMarkdownImage.all(in: "~~~\n![in](in.png)").isEmpty)
+    }
+
+    func testWhitespaceAndInfoUseJavaScriptScalars() {
+        XCTAssertNil(MarkdownBlockParser.parseOpeningFence("```a`\u{301}"))
+        XCTAssertTrue(ThreadRichFenceRoute.endsInsideOpenFence("```x\n```\u{85}"))
+        XCTAssertFalse(ThreadRichFenceRoute.endsInsideOpenFence("```x\n```\u{FEFF}"))
+        XCTAssertFalse(ThreadRichFenceRoute.endsInsideOpenFence("```x\u{2028}y"))
+        let library = HostMemoryReader.readView(of: "title\n\u{FEFF}~~~swift\ninside\n~~~")
+        XCTAssertEqual(library.lines.last?.kind, .code)
     }
 
     func testLibraryLongFenceKeepsCode() {
