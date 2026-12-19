@@ -17,6 +17,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     public let suspensionParticipant: NativeClientSuspensionParticipant
     let reconnectBaseDelaySeconds: TimeInterval
     let reconnectMaxDelaySeconds: TimeInterval
+    let botSettingsHostStatusWaitTimeoutNanoseconds: UInt64
 
     let lock = NSLock()
     let drainQueue = DispatchQueue(label: "si.goat.native.live-client.drain", qos: .userInitiated)
@@ -47,6 +48,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var activePairingGeneration: UInt64 = 0
     var activePairingHandleID: String?
     var activePairingHandleGeneration: UInt64 = 0
+    var lastConnectorsEnvironmentID: String?
 
     var pendingRPCs: [String: (environmentID: String, continuation: CheckedContinuation<String?, any Error>)] = [:]
     var earlyRPCResponses: [String: Result<String?, any Error>] = [:]
@@ -68,6 +70,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         cutoverState: CutoverMigrationState = .noLegacyData,
         reconnectBaseDelaySeconds: TimeInterval = 1.0,
         reconnectMaxDelaySeconds: TimeInterval = 30.0,
+        botSettingsHostStatusWaitTimeoutNanoseconds: UInt64 = 3_000_000_000,
         enableNetworkMonitor: Bool = true
     ) {
         self.bridge = bridge
@@ -76,6 +79,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)
+        self.botSettingsHostStatusWaitTimeoutNanoseconds = botSettingsHostStatusWaitTimeoutNanoseconds
 
         let hydrated = CutoverMachineHydrator.hydrateIfNeeded(
             cutoverState: cutoverState,
@@ -117,6 +121,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     deinit {
+        frames.botSettings.cancelAllHostStatusWaiters()
         stopReconnectAndNetworkMonitoring()
         let openPairingHandle = lock.withLock { () -> String? in
             let handle = activePairingHandleID
@@ -239,6 +244,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             reconnectAttemptByEnv.removeValue(forKey: id)
             revokedEnvIDs.remove(id)
             if activeMachineID == id { activeMachineID = machineOrder.first }
+            if lastConnectorsEnvironmentID == id { lastConnectorsEnvironmentID = nil }
             return socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id)
         }
         if let oldSocket {

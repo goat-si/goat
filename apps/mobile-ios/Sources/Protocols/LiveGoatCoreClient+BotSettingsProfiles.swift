@@ -26,15 +26,16 @@ extension LiveGoatCoreClient {
         let envID = try requireConnectedBotSettingsEnvironment(environmentID)
         let rawBots = try await fetchRawBotProfiles(environmentID: envID)
         let bots = rawBots.compactMap(Self.parseSettingsBotProfile)
-        let envSnap = frames.botSettings.snapshot(for: envID)
         let imageModels = await fetchAvailableImageModels(environmentID: envID)
+        let connected = botSettingsMachineSnapshot().statuses[envID] == .online
+        let latestSnap = frames.botSettings.snapshot(for: envID)
         return SettingsBotProfileSnapshot(
             environmentID: envID,
-            connected: true,
-            writable: envSnap.canWriteSettings(connected: true),
+            connected: connected,
+            writable: latestSnap.canWriteSettings(connected: connected),
             supportsProfileEditing: true,
-            canManage: envSnap.canOperate(connected: true),
-            supportsMemoryIsolation: envSnap.hostMemory,
+            canManage: latestSnap.canOperate(connected: connected),
+            supportsMemoryIsolation: latestSnap.hostMemory,
             supportsAvatarUpload: true,
             supportsColor: true,
             supportsInstructions: true,

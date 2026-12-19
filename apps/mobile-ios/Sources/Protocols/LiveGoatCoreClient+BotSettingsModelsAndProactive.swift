@@ -37,18 +37,20 @@ extension LiveGoatCoreClient {
             return SettingsBotFallback(selection: sel, consent: consent)
         }
 
+        let connected = botSettingsMachineSnapshot().statuses[envID] == .online
+        let latestSnap = frames.botSettings.snapshot(for: envID)
         return SettingsBotModelsSnapshot(
             environmentID: envID,
             botID: botID,
-            connected: true,
-            writable: envSnap.canOperate(connected: true),
+            connected: connected,
+            writable: latestSnap.canOperate(connected: connected),
             selected: selected,
             choices: choices,
-            backupsSupported: envSnap.supportsBotModelPolicy,
+            backupsSupported: latestSnap.supportsBotModelPolicy,
             fallbacks: fallbacks,
             sessionRouting: nil,
             autoPlacement: nil,
-            settingsWritable: envSnap.canWriteSettings(connected: true)
+            settingsWritable: latestSnap.canWriteSettings(connected: connected)
         )
     }
 
@@ -146,12 +148,14 @@ extension LiveGoatCoreClient {
             }
         }
 
+        let finalConnected = botSettingsMachineSnapshot().statuses[environmentID] == .online
+        let latestSnap = frames.botSettings.snapshot(for: environmentID)
         return SettingsBotProactiveSnapshot(
             environmentID: environmentID,
             computer: computer,
-            connected: connected,
-            canWrite: envSnap.canWriteSettings(connected: connected),
-            canOperate: envSnap.canOperate(connected: connected),
+            connected: finalConnected,
+            canWrite: latestSnap.canWriteSettings(connected: finalConnected),
+            canOperate: latestSnap.canOperate(connected: finalConnected),
             discordTokenConfigured: discordConfigured,
             settings: settings,
             audit: audit
@@ -162,10 +166,10 @@ extension LiveGoatCoreClient {
         environmentID: String,
         settings: SettingsBotProactiveSettings
     ) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
-        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
-            throw GoatCoreError.rpcFailure(message: "Permission required to save proactive settings.")
-        }
+        let envID = try requireWritableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to save proactive settings."
+        )
         _ = try await performCanonicalRPC(
             environmentID: envID,
             method: "update_settings",

@@ -1,5 +1,43 @@
 import Foundation
 
+/// Logical-clock home claim matching `packages/contracts/src/settings.ts` (`GoatBotHomeClaim`).
+struct GoatBotHomeClaim: Equatable, Sendable {
+    let environmentID: String
+    let claimedAt: Int64
+    let claimID: String
+
+    static func compare(_ lhs: GoatBotHomeClaim, _ rhs: GoatBotHomeClaim) -> Int {
+        if lhs.claimedAt != rhs.claimedAt {
+            return lhs.claimedAt < rhs.claimedAt ? -1 : 1
+        }
+        if lhs.claimID == rhs.claimID { return 0 }
+        return lhs.claimID < rhs.claimID ? -1 : 1
+    }
+
+    static func makeNext(
+        environmentID: String,
+        nowMs: Int64,
+        observedMax: GoatBotHomeClaim?,
+        randomID: () -> String = { UUID().uuidString }
+    ) -> GoatBotHomeClaim {
+        let floor = max(0, nowMs)
+        let logical = observedMax.map { $0.claimedAt < Int64.max ? $0.claimedAt + 1 : Int64.max } ?? 0
+        return GoatBotHomeClaim(
+            environmentID: environmentID,
+            claimedAt: max(floor, logical),
+            claimID: randomID()
+        )
+    }
+
+    var wireObject: [String: Any] {
+        [
+            "environmentId": environmentID,
+            "claimedAt": claimedAt,
+            "claimId": claimID,
+        ]
+    }
+}
+
 /// Per-environment host capabilities, granted phone scopes, and live `settings` / `proactive_changed`
 /// state cached from `phone_hello`, `host_status`, `settings`, `providers`, and `fleet` frames
 /// for `LiveGoatCoreClient`'s `GoatCoreBotSettingsCalling` implementation.
@@ -8,14 +46,19 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var phoneHelloReceived = false
         var scopes: Set<String>?
         var hostStatusReceived = false
+        var settingsReceived = false
         var botChannels = false
         var slackChannel = false
         var botModelPolicy = false
         var helloBotModelPolicy = false
         var hostMemory = false
+        var goatBotHomeCapability = false
+        var channelLedgerSupported = false
         var poolBrainSupported = false
-        var poolBrainPrimarySet: Bool?
+        var poolBrainPrimarySetNodeID: String?
         var poolBrainPrimaryNodeID: String?
+        var poolBrainAnsweringNodeID: String?
+        var goatBotHomeClaim: GoatBotHomeClaim?
         var settingsReadIssuePresent = false
         var goatBotAlerts: SettingsBotAlertChoice = .needsYou
         var proactiveSettings: SettingsBotProactiveSettings?
@@ -25,6 +68,15 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
         var supportsBotModelPolicy: Bool {
             botModelPolicy || helloBotModelPolicy
+        }
+
+        /// True only when the host explicitly advertises `goatBotHome` capability or `host_status.poolBrain`.
+        var supportsHome: Bool {
+            goatBotHomeCapability || poolBrainSupported
+        }
+
+        var supportsBot: Bool {
+            channelLedgerSupported || poolBrainSupported
         }
 
         func canWriteSettings(connected: Bool) -> Bool {
@@ -42,15 +94,145 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
     private let lock = NSLock()
     private var byEnv: [String: EnvironmentSnapshot] = [:]
+    private var observedMaxHomeClaim: GoatBotHomeClaim?
+    private var hostStatusWaitersByEnv: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
 
     func clearEnvironment(_ environmentID: String) {
-        lock.withLock {
+        let waiters: [CheckedContinuation<Bool, Never>] = lock.withLock {
             _ = byEnv.removeValue(forKey: environmentID)
+            return hostStatusWaitersByEnv.removeValue(forKey: environmentID).map { Array($0.values) } ?? []
         }
+        for waiter in waiters {
+            waiter.resume(returning: false)
+        }
+    }
+
+    func cancelHostStatusWaiters(for environmentID: String) {
+        let waiters: [CheckedContinuation<Bool, Never>] = lock.withLock {
+            hostStatusWaitersByEnv.removeValue(forKey: environmentID).map { Array($0.values) } ?? []
+        }
+        for waiter in waiters {
+            waiter.resume(returning: false)
+        }
+    }
+
+    func cancelAllHostStatusWaiters() {
+        let waiters: [CheckedContinuation<Bool, Never>] = lock.withLock {
+            let all = hostStatusWaitersByEnv.values.flatMap(\.values)
+            hostStatusWaitersByEnv.removeAll()
+            return all
+        }
+        for waiter in waiters {
+            waiter.resume(returning: false)
+        }
+    }
+
+    /// Awaits `host_status` for `environmentID` up to `timeoutNanoseconds`.
+    /// Resumes immediately when `host_status` arrives, on disconnect, on cancellation, or on timeout.
+    func waitForHostStatus(environmentID: String, timeoutNanoseconds: UInt64) async -> Bool {
+        if lock.withLock({ byEnv[environmentID]?.hostStatusReceived == true }) {
+            return true
+        }
+        guard timeoutNanoseconds > 0 else { return false }
+
+        let waiterID = UUID()
+        let timeoutTask = Task<Void, Never> { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: timeoutNanoseconds)
+            } catch {
+                return
+            }
+            self?.finishHostStatusWaiter(environmentID: environmentID, waiterID: waiterID, result: false)
+        }
+        defer { timeoutTask.cancel() }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let alreadyReceived = lock.withLock { () -> Bool in
+                    if byEnv[environmentID]?.hostStatusReceived == true {
+                        return true
+                    }
+                    var envWaiters = hostStatusWaitersByEnv[environmentID] ?? [:]
+                    envWaiters[waiterID] = continuation
+                    hostStatusWaitersByEnv[environmentID] = envWaiters
+                    return false
+                }
+                if alreadyReceived {
+                    continuation.resume(returning: true)
+                } else if Task.isCancelled {
+                    finishHostStatusWaiter(environmentID: environmentID, waiterID: waiterID, result: false)
+                }
+            }
+        } onCancel: { [weak self] in
+            self?.finishHostStatusWaiter(environmentID: environmentID, waiterID: waiterID, result: false)
+        }
+    }
+
+    private func finishHostStatusWaiter(environmentID: String, waiterID: UUID, result: Bool) {
+        let continuation: CheckedContinuation<Bool, Never>? = lock.withLock {
+            guard var envWaiters = hostStatusWaitersByEnv[environmentID],
+                  let removed = envWaiters.removeValue(forKey: waiterID) else {
+                return nil
+            }
+            if envWaiters.isEmpty {
+                hostStatusWaitersByEnv.removeValue(forKey: environmentID)
+            } else {
+                hostStatusWaitersByEnv[environmentID] = envWaiters
+            }
+            return removed
+        }
+        continuation?.resume(returning: result)
     }
 
     func snapshot(for environmentID: String) -> EnvironmentSnapshot {
         lock.withLock { byEnv[environmentID] ?? EnvironmentSnapshot() }
+    }
+
+    func currentObservedMaxHomeClaim() -> GoatBotHomeClaim? {
+        lock.withLock { observedMaxHomeClaim }
+    }
+
+    func recordObservedHomeClaim(_ claim: GoatBotHomeClaim) {
+        lock.withLock {
+            if let existing = observedMaxHomeClaim {
+                if GoatBotHomeClaim.compare(claim, existing) > 0 {
+                    observedMaxHomeClaim = claim
+                }
+            } else {
+                observedMaxHomeClaim = claim
+            }
+        }
+    }
+
+    func updateHostReportedGoatBotHomeClaim(environmentID: String, claim: GoatBotHomeClaim?) {
+        lock.withLock {
+            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+            entry.settingsReceived = true
+            entry.goatBotHomeClaim = claim
+            byEnv[environmentID] = entry
+            if let claim {
+                if let existing = observedMaxHomeClaim {
+                    if GoatBotHomeClaim.compare(claim, existing) > 0 {
+                        observedMaxHomeClaim = claim
+                    }
+                } else {
+                    observedMaxHomeClaim = claim
+                }
+            }
+        }
+    }
+
+    func updateHostReportedPoolPrimary(environmentIDs: [String], primarySet: String?) {
+        lock.withLock {
+            for envID in environmentIDs {
+                var entry = byEnv[envID] ?? EnvironmentSnapshot()
+                entry.poolBrainPrimarySetNodeID = primarySet
+                if let primarySet {
+                    entry.poolBrainPrimaryNodeID = primarySet
+                }
+                byEnv[envID] = entry
+            }
+        }
     }
 
     func updateLocalAlerts(environmentID: String, choice: SettingsBotAlertChoice) {
@@ -90,14 +272,16 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 parsedScopes = nil
             }
             let helloObj = root["hello"] as? [String: Any]
-            let rawCaps = (helloObj?["capabilities"] as? [String]) ?? (root["capabilities"] as? [String]) ?? []
-            let caps = Set(rawCaps)
+            let capsRaw: Any? = helloObj?["capabilities"] ?? root["capabilities"]
+            let parsedCaps = Self.parseHelloCapabilities(capsRaw)
             lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                 entry.phoneHelloReceived = true
                 entry.scopes = parsedScopes
-                entry.hostMemory = caps.contains("host_memory")
-                entry.helloBotModelPolicy = caps.contains("bot_model_policy/1")
+                entry.hostMemory = parsedCaps.hostMemory
+                entry.helloBotModelPolicy = parsedCaps.botModelPolicy
+                entry.goatBotHomeCapability = parsedCaps.goatBotHome
+                entry.channelLedgerSupported = parsedCaps.channelLedger
                 byEnv[environmentID] = entry
             }
             return false
@@ -108,19 +292,24 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let botModelPolicy = (root["botModelPolicy"] as? Bool) ?? false
             let poolObj = root["poolBrain"] as? [String: Any]
             let poolBrainSupported = poolObj != nil
-            let poolBrainPrimarySet = poolObj?["primarySet"] as? Bool
-            let poolBrainPrimaryNodeID = Self.nonEmpty((poolObj?["primary"] as? [String: Any])?["nodeId"])
-                ?? Self.nonEmpty(poolObj?["primary"])
-            lock.withLock {
+            let poolBrainPrimarySetNodeID = Self.parseNodeID(poolObj?["primarySet"])
+            let poolBrainPrimaryNodeID = Self.parseNodeID(poolObj?["primary"])
+            let poolBrainAnsweringNodeID = Self.parseNodeID(poolObj?["answering"])
+            let waiters: [CheckedContinuation<Bool, Never>] = lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                 entry.hostStatusReceived = true
                 entry.botChannels = botChannels
                 entry.slackChannel = slackChannel
                 entry.botModelPolicy = botModelPolicy
                 entry.poolBrainSupported = poolBrainSupported
-                entry.poolBrainPrimarySet = poolBrainPrimarySet
+                entry.poolBrainPrimarySetNodeID = poolBrainPrimarySetNodeID
                 entry.poolBrainPrimaryNodeID = poolBrainPrimaryNodeID
+                entry.poolBrainAnsweringNodeID = poolBrainAnsweringNodeID
                 byEnv[environmentID] = entry
+                return hostStatusWaitersByEnv.removeValue(forKey: environmentID).map { Array($0.values) } ?? []
+            }
+            for waiter in waiters {
+                waiter.resume(returning: true)
             }
             return true
 
@@ -131,11 +320,25 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let hasReadIssue = root["settingsReadIssue"].map { !($0 is NSNull) } ?? false
             let parsedAlerts = (settingsObj?["goatBotAlerts"] as? String).flatMap(SettingsBotAlertChoice.init(rawValue:))
             let parsedProactive = (settingsObj?["proactiveBot"] as? [String: Any]).map(Self.parseProactiveSettings)
+            let parsedHomeClaim = Self.parseGoatBotHomeClaim(settingsObj?["goatBotHome"])
             lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+                entry.settingsReceived = true
                 entry.settingsReadIssuePresent = hasReadIssue
                 if let parsedAlerts { entry.goatBotAlerts = parsedAlerts }
                 if let parsedProactive { entry.proactiveSettings = parsedProactive }
+                if settingsObj != nil {
+                    entry.goatBotHomeClaim = parsedHomeClaim
+                }
+                if let parsedHomeClaim {
+                    if let existing = observedMaxHomeClaim {
+                        if GoatBotHomeClaim.compare(parsedHomeClaim, existing) > 0 {
+                            observedMaxHomeClaim = parsedHomeClaim
+                        }
+                    } else {
+                        observedMaxHomeClaim = parsedHomeClaim
+                    }
+                }
                 byEnv[environmentID] = entry
             }
             return true
@@ -185,6 +388,54 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         default:
             return false
         }
+    }
+
+    private struct ParsedHelloCapabilities {
+        let hostMemory: Bool
+        let botModelPolicy: Bool
+        let goatBotHome: Bool
+        let channelLedger: Bool
+    }
+
+    private static func parseHelloCapabilities(_ raw: Any?) -> ParsedHelloCapabilities {
+        if let arr = raw as? [String] {
+            let caps = Set(arr)
+            return ParsedHelloCapabilities(
+                hostMemory: caps.contains("host_memory"),
+                botModelPolicy: caps.contains("bot_model_policy/1"),
+                goatBotHome: caps.contains("goatBotHome") || caps.contains("goat_bot_home") || caps.contains("goat_bot_home/1"),
+                channelLedger: true
+            )
+        }
+        if let dict = raw as? [String: Any] {
+            return ParsedHelloCapabilities(
+                hostMemory: (dict["host_memory"] as? Bool) ?? (dict["hostMemory"] as? Bool) ?? false,
+                botModelPolicy: (dict["botModelPolicy"] as? Bool) ?? (dict["bot_model_policy/1"] as? Bool) ?? false,
+                goatBotHome: (dict["goatBotHome"] as? Bool) ?? (dict["goat_bot_home"] as? Bool) ?? false,
+                channelLedger: (dict["channelLedger"] as? Bool) ?? true
+            )
+        }
+        return ParsedHelloCapabilities(hostMemory: false, botModelPolicy: false, goatBotHome: false, channelLedger: true)
+    }
+
+    static func parseGoatBotHomeClaim(_ raw: Any?) -> GoatBotHomeClaim? {
+        guard let obj = raw as? [String: Any],
+              let envID = nonEmpty(obj["environmentId"]),
+              let claimID = nonEmpty(obj["claimId"]),
+              claimID.count <= 64,
+              let num = obj["claimedAt"] as? NSNumber,
+              CFGetTypeID(num) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        let val = num.int64Value
+        guard val >= 0 else { return nil }
+        return GoatBotHomeClaim(environmentID: envID, claimedAt: val, claimID: claimID)
+    }
+
+    static func parseNodeID(_ raw: Any?) -> String? {
+        if let str = nonEmpty(raw) { return str }
+        if let dict = raw as? [String: Any] { return nonEmpty(dict["nodeId"]) }
+        return nil
     }
 
     static func defaultProactiveSettings() -> SettingsBotProactiveSettings {
