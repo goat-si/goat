@@ -279,7 +279,7 @@ public struct LiveHtmlWebView: View {
     private func evictedPlaceholderView(displayTitle: String, slotKey: String) -> some View {
         Button {
             isReady = false
-            pool.acquire(slotID: slotKey)
+            pool.acquire(slotID: slotKey, holder: poolHolder)
         } label: {
             VStack(spacing: 4) {
                 Text(displayTitle)

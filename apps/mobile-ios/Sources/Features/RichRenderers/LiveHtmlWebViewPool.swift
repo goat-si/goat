@@ -138,18 +138,19 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
     }
 
     /// A view copy leaves; the slot is freed only when no other copy still holds it (a lazy list can show the new copy before
-    /// the old one disappears).
+    /// the old one disappears). Unknown holders are ignored so they cannot release slots acquired without a holder.
     public func release(slotID: String, holder: UUID) {
+        guard holders[slotID]?.remove(holder) != nil else { return }
         cancelVisibilityRestore(slotID: slotID, holder: holder)
         clearHidden(slotID: slotID, holder: holder)
-        holders[slotID]?.remove(holder)
-        guard holders[slotID]?.isEmpty ?? true else { return }
+        guard holders[slotID]?.isEmpty == true else { return }
         holders[slotID] = nil
         release(slotID: slotID)
     }
 
     /// The slot's view has gone (RN `unregisterSlot`); it frees its place and does not come back on its own.
     public func release(slotID: String) {
+        holders[slotID] = nil
         cancelVisibilityRestores(for: slotID)
         hiddenHolders[slotID] = nil
         onScreen.removeAll { $0 == slotID }
