@@ -13,9 +13,9 @@ import si.goat.mobile.core.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class InboxQueueActionsTest {
     private val approval = InboxQueueItem("a", InboxQueueKind.APPROVAL, "m", "Mac", "Thread", "Approval",
-        requestId = "r", canOperate = true, responseCapability = InboxResponseCapability.LIVE)
+        requestId = "r", threadId = "thread", canOperate = true, responseCapability = InboxResponseCapability.LIVE)
     private val question = InboxQueueItem("q", InboxQueueKind.QUESTION, "m", "Mac", "Thread", "Question",
-        requestId = "rq", canOperate = true, responseCapability = InboxResponseCapability.LIVE,
+        requestId = "rq", threadId = "thread", canOperate = true, responseCapability = InboxResponseCapability.LIVE,
         questions = listOf(InboxQuestion("one", "One?", listOf(InboxQuestionOption("A", "value-a"))),
             InboxQuestion("two", "Two?", listOf(InboxQuestionOption("B")))))
 
@@ -87,6 +87,8 @@ class InboxQueueActionsTest {
         assertFalse(actions.approve(approval, "accept", true))
         client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(responseCapability = InboxResponseCapability.OTHER)))
         assertFalse(actions.approve(approval, "accept", true))
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(threadId = "")))
+        assertFalse(actions.approve(approval.copy(threadId = ""), "accept", true))
     }
 
     @Test fun changedApprovalOptionsCannotBeCommitted() = runTest {
@@ -96,6 +98,16 @@ class InboxQueueActionsTest {
         runCurrent()
         client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(
             approvalOptions = listOf(InboxApprovalOption("decline", "Decline")))))
+        advanceTimeBy(3_500); runCurrent()
+        assertTrue(client.approvals.isEmpty())
+    }
+
+    @Test fun approvalCannotMoveToAnotherMachineDuringUndoWindow() = runTest {
+        val client = Client(listOf(approval))
+        val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        assertTrue(actions.approve(approval, "accept", true))
+        runCurrent()
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(machineId = "other")))
         advanceTimeBy(3_500); runCurrent()
         assertTrue(client.approvals.isEmpty())
     }

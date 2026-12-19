@@ -35,8 +35,13 @@ class InboxQueueActions(
     private val timers = mutableMapOf<String, Job>()
     private val sends = mutableSetOf<Job>()
 
-    private fun current(item: InboxQueueItem): InboxQueueItem? = client.inboxQueue.value.items
-        .find { it.id == item.id && it.requestId != null && it.requestId == item.requestId }
+    private fun current(item: InboxQueueItem): InboxQueueItem? {
+        if (item.machineId.isBlank() || item.threadId.isBlank()) return null
+        return client.inboxQueue.value.items.find {
+            it.id == item.id && it.machineId == item.machineId && it.threadId == item.threadId &&
+                it.requestId != null && it.requestId == item.requestId
+        }
+    }
 
     private fun enabled(item: InboxQueueItem): Boolean = item.canOperate && !item.paused &&
         !item.responding && item.id !in state.value.busy && item.id !in state.value.pending

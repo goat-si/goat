@@ -18,7 +18,8 @@ class PreviewGoatCoreClient(
     fun setPreviewInboxQueue(snapshot: InboxQueueSnapshot) = synchronized(_inboxQueue) { _inboxQueue.value = snapshot }
     override suspend fun respondInboxApproval(itemId: String, requestId: String, decision: String): CoreActionResult = synchronized(_inboxQueue) {
         val item = _inboxQueue.value.items.find { it.id == itemId }
-        if (item == null || item.requestId != requestId || item.kind != InboxQueueKind.APPROVAL || !item.canOperate || item.paused ||
+        if (item == null || item.requestId != requestId || item.machineId.isBlank() || item.threadId.isBlank() ||
+            item.kind != InboxQueueKind.APPROVAL || !item.canOperate || item.paused ||
             item.responding || item.responseCapability !in listOf(null, InboxResponseCapability.LIVE) ||
             item.groupedApprovalOptions.none { it.decision == decision }) {
             CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
@@ -29,7 +30,8 @@ class PreviewGoatCoreClient(
     }
     override suspend fun answerInboxQuestions(itemId: String, requestId: String, answers: Map<String, InboxQuestionAnswer>): CoreActionResult = synchronized(_inboxQueue) {
         val item = _inboxQueue.value.items.find { it.id == itemId }
-        if (item == null || item.requestId != requestId || item.kind != InboxQueueKind.QUESTION || !item.canOperate || item.paused ||
+        if (item == null || item.requestId != requestId || item.machineId.isBlank() || item.threadId.isBlank() ||
+            item.kind != InboxQueueKind.QUESTION || !item.canOperate || item.paused ||
             item.responding || item.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
             !previewAnswersValid(item, answers)) {
             CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
