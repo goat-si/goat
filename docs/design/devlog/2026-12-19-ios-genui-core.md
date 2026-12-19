@@ -79,7 +79,39 @@ a fence info string (RN refuses the fence) and in the fallback fence's backtick 
 
 The truthiness and `Number()` assertions were added with the fix commit, so they were not seen failing.
 
-## Tests (48)
+## Parity pass 18 P0 (P18G-01): fence scanning hang
+
+`GenUiFence.fenceOpen` was the ICU regex `^ {0,3}(\`{3,}|~{3,})([^\r\n]*)$`, run on every line of any reply that mentions genui.
+A run of N backticks or tildes followed by `\r` and another character backtracks about N²/2 times. Measured on this Mac with
+`swiftc -O`: 5,000 / 10,000 / 20,000 backticks took 1.1 s / 4.5 s / 18.6 s.
+
+The module now has no regular expressions. Each is a hand scan that reads every UTF-16 unit of a line a bounded number of times:
+
+| Was | Now | Parity notes |
+|---|---|---|
+| `fenceOpen` | `GenUiFence.openingFence` | refuses `\r` or `\n` anywhere after the fence run, as JavaScript's `$` does; ICU's `$` also matched before a final `\r`, so `\`\`\`genui\r\r` opened a card natively and not in RN |
+| `quickCheck` (ICU case-insensitive) | ASCII-lowercased byte search | |
+| `titleMeta` | `GenUiFence.title(fromMeta:)` scan | JavaScript `\s` for the boundary and the bare value (ICU's `\s` includes U+0085 and leaves out U+FEFF) |
+| `templateKey` | scan in `GenUiRuntime.interpolate` | JavaScript `\s`; a key run over 64 never matches, a miss resumes at the next unit as `String.replace` with `/g` does |
+
+Tests: `testFenceScanningIsLinearOnALongFenceRunWithAnInnerCarriageReturn` (200,000 backticks and tildes, `\r`, `x`, in a
+message that mentions genui; an injected `ScanCounter` bounds the work by 4 × the UTF-16 length + 64, no wall clock),
+`testAnOpeningLineWithAnInnerCarriageReturnIsNotAFence`, `testTitleMetaUsesJavaScriptWhitespace` and the template cases in
+`testInterpolation`. Red: the counter test failed to compile against the old API; the other three failed 5 assertions on
+the old regex path (the 200,000-unit case was not run on it, since it would take minutes).
+
+Other patterns over reply text, timed the same way. Linear: RN's title pattern in `ThreadRichFenceRoute.fenceTitle` and
+`RichBlockDetector.parseFenceMetadata`, the fence mode pattern, the artifact-template directive, prompt links, the SVG href
+strip. Quadratic, all on the trunk and outside this module, fixed in a separate feed PR: the live-html sanitizer's
+`\s+on[a-z]+…` attribute strip (15.0 s at 20,000 spaces) and its lazy `<iframe>`, `<script>`, `<object>`,
+`<foreignObject>`, `<base>`, `<link>`, `<embed>` strips, the artifact-template attribute pairs (5.2 s at 20,000 letters), and
+the Markdown image paragraph (1.2 s at 10,000 `![`). The feed's own fence detection (`MarkdownBlockParser`,
+`RichBlockDetector.parseFenceOpener`, `ThreadRichFenceRoute.endsInsideOpenFence`) is hand-scanned already.
+
+Open, fix forward: JSONSerialization keeps the first of two duplicate keys where `JSON.parse` keeps the last (round 5 P2).
+Native still validates the value it keeps.
+
+## Tests (51)
 - `GenUiValidatorTests` (21): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5), the boolean trap, the
   full path refusal list, the node and depth limits, and the four RN-versus-contract cases above.
 - `GenUiRuntimeTests` (9): `genui.test.ts` "evaluates all 5 bindings and resolves all 8 typed intents deterministically", the reducer,
