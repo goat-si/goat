@@ -1,5 +1,10 @@
 package si.goat.mobile.ui.features.library
 
+import si.goat.mobile.core.FleetMachine
+import si.goat.mobile.core.FleetStatus
+import si.goat.mobile.core.rank
+import java.text.Collator
+
 /** Selection precedence from RN features/workspace/LibraryTabScreen.tsx:140-200. */
 internal class LibraryMachineSelection(lastBrowsableId: String? = null) {
     var lastBrowsableId: String? = lastBrowsableId
@@ -25,4 +30,19 @@ internal class LibraryMachineSelection(lastBrowsableId: String? = null) {
             ?: lastBrowsableId?.takeIf { it in browsableIds }
             ?: browsableIds.firstOrNull()
     }
+}
+
+/** LibraryTabScreen.tsx:158-169 puts connecting machines in the online group before sorting by rank. */
+internal fun orderedLibraryMachines(
+    machines: List<FleetMachine>,
+    activity: Map<String, Long>,
+): List<FleetMachine> {
+    val labels = Collator.getInstance()
+    return machines.sortedWith(
+        compareByDescending<FleetMachine> { it.status == FleetStatus.ONLINE || it.status == FleetStatus.CONNECTING }
+            .thenBy { it.rank() }
+            .thenByDescending { activity[it.id] ?: 0L }
+            .thenComparator { left, right -> labels.compare(left.label, right.label) }
+            .thenBy { it.id },
+    )
 }

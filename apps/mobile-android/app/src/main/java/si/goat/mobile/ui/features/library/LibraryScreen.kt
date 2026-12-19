@@ -27,7 +27,7 @@ import si.goat.mobile.ui.components.GoatLibraryRow
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatLibraryChip
 import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
-import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
+import si.goat.mobile.ui.components.fleet.rememberFleetSelectionStore
 
 /** RN features/workspace/LibraryTabScreen.tsx:325-334. */
 @Composable
@@ -45,7 +45,7 @@ fun LibraryScreen(
     coreClient: GoatCoreClient,
     search: LibrarySearchState,
     onOpenPairing: (() -> Unit)?,
-    fleetSelection: FleetSelectionStore? = LocalFleetSelectionStore.current,
+    fleetSelection: FleetSelectionStore = rememberFleetSelectionStore(),
     remoteMachines: Map<String, String> = emptyMap(),
     onOpenProjectFiles: ((LibraryProject) -> Unit)? = null,
     artifactRefreshKey: Int = 0,
@@ -62,18 +62,17 @@ fun LibraryScreen(
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("library", android.content.Context.MODE_PRIVATE) }
     val selection = remember { LibraryMachineSelection(preferences.getString("goat.library.machine.v1", null)) }
-    val localFleet = remember(context) { FleetSelectionStore(FleetPreferences(context.getSharedPreferences("fleet", android.content.Context.MODE_PRIVATE))) }
-    val fleet = fleetSelection ?: localFleet
+    val fleet = fleetSelection
     val fleetState by fleet.stateFlow.collectAsStateWithLifecycle()
     val sharedId = fleetState.selectedMachineId
     val revision = fleetState.selectionRevision
     var pickerOpen by remember { mutableStateOf(false) }
     var selectionVersion by remember { mutableIntStateOf(0) }
     val activity = workspace.threads.groupBy { it.environmentId }.mapValues { (_, threads) -> threads.maxOf { it.updatedEpochMs } }
-    val machines = (workspace.fleetMachines() + remoteMachines.map { (id, name) -> FleetMachine(id, name, FleetStatus.OFFLINE) })
-        .sortedWith(compareByDescending<FleetMachine> { it.status == FleetStatus.ONLINE }
-            .thenBy { if (it.waitingCount > 0) 0 else if (it.status == FleetStatus.ONLINE) 1 else 2 }
-            .thenByDescending { activity[it.id] ?: 0L }.thenBy { it.label.lowercase() }.thenBy { it.id })
+    val machines = orderedLibraryMachines(
+        workspace.fleetMachines() + remoteMachines.map { (id, name) -> FleetMachine(id, name, FleetStatus.OFFLINE) },
+        activity,
+    )
     val activeId = remember(hosts, machines, sharedId, revision, selectionVersion, remoteMachines) {
         val orderedHostIds = machines.map { it.id }.filter { id -> hosts.any { it.id == id } }
         selection.resolve(sharedId, revision, orderedHostIds, remoteMachines.keys)

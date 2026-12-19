@@ -13,3 +13,21 @@ Live gaps: `LiveGoatCoreClient` does not implement `GoatLibraryClient`, `GoatMem
 QA scenarios for the integrator: switch all three segments; switch a paired machine then a remote machine and return to All; confirm path and chip agree and saved browsable selection survives; filter projects and verify route availability; open an artifact and its actions, back and refresh; navigate memory folder/file/back, retry failed reads and revalidate on reconnect; share a bot file and confirm expired cached shares are pruned. Live scenarios depend on the bindings above.
 
 NOT RUN: emulator, contact sheets, full Gradle, CI and PR checks, per lane scope. Live host QA and N15-301 acceptance criteria remain unverified.
+
+## B1 fleet integration and N15-301
+
+N15-301 requires All machines to respect the last browsable choice, followed by RN's online,
+rank and recent activity order. The original regression passed for a saved machine. A second case
+failed by choosing the offline office machine over a connecting studio machine. The Library now
+uses the same fleet provider as the other tabs and RN's grouping of connecting and online hosts.
+A local pick updates recent machines without changing the shared selection. The machine label
+feeds both the path and the chip. See RN `262794c8b540`,
+`apps/mobile/src/features/workspace/LibraryTabScreen.tsx:153-202` and
+`apps/mobile/src/features/fleet/fleetModel.ts:101-123,792-803`.
+
+On the updated sources following `717ea20d38`, focused `:app:testPreviewDebugUnitTest` ran 24 tests
+with zero errors, failures or skips across the four fleet suites, WorkspaceFleetScope, LibraryRules,
+LibrarySelectionRules, LibraryFleetIntegration, MemoryController and BotLibraryShare.
+The A12 browser opens its registered viewer. N15-302 needs no extra adapter change on this base.
+No edits to the pull request fixtures.
+NOT RUN: device, live host, contact sheets, full Gradle and CI under centralized QA.

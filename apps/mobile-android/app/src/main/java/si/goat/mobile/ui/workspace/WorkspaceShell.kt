@@ -130,7 +130,7 @@ fun GoatWorkspaceApp(
     biometricAuthorizer: InboxBiometricAuthorizer = remember { FailClosedInboxBiometricAuthorizer() },
     navigation: GoatNavigationState = remember { GoatNavigationState() },
     modifier: Modifier = Modifier,
-) {
+) = WorkspaceFleetSelection { fleetStorage ->
     val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
     val cutoverState by cutoverStateFlow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
