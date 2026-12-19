@@ -280,6 +280,12 @@ struct UsageAccountDetail: View {
                         Button(redeeming ? "Using…" : choice.actionLabel) { confirmingCredit = true }
                             .disabled(credits.actionDisabled(busy: redeeming))
                     }
+                    // UsageLimitsSection.tsx:305-309.
+                    if !credits.canManage {
+                        Text("This connection cannot manage provider accounts.")
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
                     if let creditStatus { Text(creditStatus) }
                 }
             }
