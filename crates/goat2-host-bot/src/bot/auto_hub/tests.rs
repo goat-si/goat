@@ -762,12 +762,12 @@ pub(crate) async fn expire_during_seal(
 
 pub(crate) async fn slow_replica(hosts: &BTreeMap<String, Host>) {
     let (_locks, _peers) = full_mesh_voters(hosts).await;
-    transfer::tests::blocked_receiver(&hosts["first"], &hosts["second"]).await;
+    transfer::tests::blocked_receiver(&hosts["first"], &[&hosts["second"], &hosts["third"]]).await;
 }
 
 pub(crate) async fn timer_admission(hosts: &BTreeMap<String, Host>) {
     let (_locks, _peers) = full_mesh_voters(hosts).await;
-    transfer::tests::timer_admission(&hosts["first"], &hosts["second"]).await;
+    transfer::tests::timer_admission(&hosts["first"], &[&hosts["second"], &hosts["third"]]).await;
     // The quorum can commit Complete and the subsequent check without
     // waiting for the follower that owns and dispatches this timer.
     lead_from_second(hosts).await;
@@ -797,6 +797,56 @@ pub(crate) async fn timer_admission(hosts: &BTreeMap<String, Host>) {
         "timer returned at {applied} before fence check {confirmed}"
     );
     assert!(state(owner).await.unwrap().clean.is_some());
+}
+
+/// Deterministic proof for the #6470 CI failure on `issue_6135_multivoter_timer_claim_must_have_a_free_seal`:
+/// 1. With one voter (`second`) offline and one voter (`third`) online, `claim_bot_timers` legitimately
+///    replicates to `third` (explaining why blocking only `second` panicked with `Ok(())` whenever
+///    `second` lagged under load), and still blocks while `third`'s incoming gate is held.
+/// 2. With all non-owner voters offline in a 3-voter cluster, `claim_bot_timers` refuses (never
+///    taking the sole-voter `unprotected_alone` path while `voters.len() == 3`).
+pub(crate) async fn timer_admission_with_offline_peers(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    hosts["second"].control_plane().shutdown().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while transfer::online(owner).await.contains("second") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("second dropped from owner online set");
+
+    // Blocking only `third` (the remaining live voter) holds `claim_bot_timers` until unblocked,
+    // then seals cleanly to `third` on the {first, third} 2/3 quorum.
+    transfer::tests::timer_admission(owner, &[&hosts["third"]]).await;
+    let hub = state(owner).await.unwrap();
+    assert!(
+        hub.clean
+            .as_ref()
+            .is_some_and(|c| c.receipts.iter().any(|r| r.replica == "third"))
+    );
+
+    // Shutting down `third` too leaves no other voter reachable; a 3-voter Hub MUST fail closed
+    // and never take the unprotected sole-voter path.
+    hosts["third"].control_plane().shutdown().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !transfer::online(owner).await.iter().all(|m| m == "first") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("third dropped from owner online set");
+    let mut claims = 0;
+    let res = owner
+        .bot_runtime()
+        .claim_bot_timers(owner, &mut || claims += 1, &mut |_: &str| ())
+        .await;
+    assert!(
+        res.is_err(),
+        "3-voter Hub claimed timer with no replica: {res:?}"
+    );
+    assert_eq!(claims, 0);
 }
 
 async fn assert_solo_progress(owner: &Host) {

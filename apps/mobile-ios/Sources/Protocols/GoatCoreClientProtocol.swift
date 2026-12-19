@@ -238,6 +238,11 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
         fileName: String?,
         mimeType: String?
     ) async throws -> MediaDownloadedFile
+    // Scheduled tasks (Settings lane).
+    func loadScheduledTasks(environmentID: String) async throws -> GoatScheduledTasksResult
+    func setScheduledTaskEnabled(environmentID: String, taskID: String, enabled: Bool) async throws
+    func runScheduledTaskNow(environmentID: String, taskID: String) async throws
+
 }
 
 public extension GoatCoreClientProtocol {

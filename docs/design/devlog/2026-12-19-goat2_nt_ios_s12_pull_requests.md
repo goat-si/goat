@@ -84,6 +84,12 @@
 - **`P10O1-05`:** Added `PullRequestMergeButtonPresentation.resolve(...)` and updated `PullRequestOverviewContentView.mergeSplitRow` so conflicting PRs display `"Resolve conflicts to merge"` with `"exclamationmark.triangle.fill"` instead of disabled `"Merge (<method>)"` (matching RN `pullRequestActions.ts:146-147`).
 - **Tests:** Added `S12PullRequestsPass14Tests` covering all four rows (`P14C-05`, `P14C-06`, `P14C-07`, `P10O1-05`).
 
+## Pass-15 Parity Rows (`goat2_nt_ios_s12_pass15_rows`, cut from `352c969333`)
+
+- **`P15B-04`:** Added `PullRequestNumberFormatting.stackLayerStatusLabel(state:isDraft:)` (`Open`, `Draft`, `Merged`, `Closed`) and displayed it beside the chevron for non-current layers in the expanded Stack card (`PullRequestOverviewContentView.swift`, matching RN `PullRequestStackCard.tsx:72`).
+- **`P15B-05`:** Changed conflicting merge button glyph in `PullRequestMergeButtonPresentation.resolve(...)` from filled `exclamationmark.triangle.fill` to outline `exclamationmark.triangle` (matching RN `pullRequestGlyphs.ts:9` / `pullRequestActions.ts:143`).
+- **Tests:** Extended `S12PullRequestsPass14Tests` with `testStackLayerStatusLabelCoversAllStates` and updated the conflict icon assertion to `exclamationmark.triangle`.
+
 ## Verification & `NOT RUN:`
 
 - `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings.

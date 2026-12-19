@@ -14,6 +14,10 @@ public struct PersistedPairedMachineRecord: Codable, Sendable, Equatable {
     public let direct: [String]
     public let hostAddress: String
     public let routeKindRaw: String
+    /// Optional Keychain key reference holding this machine's per-machine Noise private key
+    /// (e.g. `goat.pen.key.<publicKey>` or `goat.mobile.cloud.noiseKey.v1` from RN cutover).
+    /// When `nil`, falls back to the native single-identity key (`goat.secret.phone-identity.v1`).
+    public let phoneKeyRef: String?
 
     public init(
         environmentID: String,
@@ -23,7 +27,8 @@ public struct PersistedPairedMachineRecord: Codable, Sendable, Equatable {
         relays: [String],
         direct: [String],
         hostAddress: String,
-        routeKindRaw: String
+        routeKindRaw: String,
+        phoneKeyRef: String? = nil
     ) {
         self.environmentID = environmentID
         self.nodeID = nodeID
@@ -33,6 +38,7 @@ public struct PersistedPairedMachineRecord: Codable, Sendable, Equatable {
         self.direct = direct
         self.hostAddress = hostAddress
         self.routeKindRaw = routeKindRaw
+        self.phoneKeyRef = phoneKeyRef
     }
 
     public func toMachineSummary(
@@ -61,6 +67,7 @@ public struct PersistedPairedMachineRecord: Codable, Sendable, Equatable {
 /// subsequent socket opens to regenerate a mismatched Noise identity (`4401`).
 public final class NativePairedMachineStore: @unchecked Sendable {
     private static let nativeMachinesKey = "goat.native.ios.paired-machines.v1"
+    private static let nativeActiveMachineKey = "goat.native.ios.active-machine-id.v1"
 
     private let backend: any KeychainStorageBackend
     private let accessGroup: String?
@@ -96,6 +103,38 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         writeString(noiseKeyB64, forKey: LegacyExpoSecureStoreKeys.phoneIdentityV1)
     }
 
+    public func loadPhoneNoiseKeyB64(forKeyRef keyRef: String) -> String? {
+        guard let raw = readMigratedString(forKey: keyRef) else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public func readMigratedString(forKey key: String) -> String? {
+        guard let raw = readString(forKey: key),
+              !raw.isEmpty,
+              raw != LegacyExpoSecureStoreKeys.removedStorageTombstone else {
+            return nil
+        }
+        return raw
+    }
+
+    public func persistedMachinesKeyLookup() -> KeychainLookupOutcome {
+        if let cached = cacheLock.withLock({ memoryCache[Self.nativeMachinesKey] }) {
+            return .found(Data(cached.utf8))
+        }
+        let query = LegacyKeychainLookupQuery(service: service, logicalKey: Self.nativeMachinesKey, accessGroup: accessGroup)
+        return backend.copyMatching(query)
+    }
+
+    public func hasPersistedMachinesEntry() -> Bool {
+        if case .found = persistedMachinesKeyLookup() {
+            return true
+        }
+        return false
+    }
+
     public func loadPairedMachines() -> [PersistedPairedMachineRecord] {
         guard let raw = readString(forKey: Self.nativeMachinesKey),
               let data = raw.data(using: .utf8),
@@ -111,6 +150,41 @@ public final class NativePairedMachineStore: @unchecked Sendable {
             return
         }
         writeString(raw, forKey: Self.nativeMachinesKey)
+    }
+
+    @discardableResult
+    public func savePairedMachinesIfAbsent(_ machines: [PersistedPairedMachineRecord]) -> Bool {
+        guard let data = try? JSONEncoder().encode(machines),
+              let raw = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        return writeStringIfAbsent(raw, forKey: Self.nativeMachinesKey)
+    }
+
+    public func loadActiveMachineID() -> String? {
+        guard let raw = readString(forKey: Self.nativeActiveMachineKey) else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public func saveActiveMachineID(_ environmentID: String?) {
+        let trimmed = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            cacheLock.withLock { _ = memoryCache.removeValue(forKey: Self.nativeActiveMachineKey) }
+            let query = LegacyKeychainLookupQuery(service: service, logicalKey: Self.nativeActiveMachineKey, accessGroup: accessGroup)
+            _ = backend.delete(query)
+            return
+        }
+        writeString(trimmed, forKey: Self.nativeActiveMachineKey)
+    }
+
+    @discardableResult
+    public func saveActiveMachineIDIfAbsent(_ environmentID: String) -> Bool {
+        let trimmed = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return writeStringIfAbsent(trimmed, forKey: Self.nativeActiveMachineKey)
     }
 
     private func readString(forKey key: String) -> String? {
@@ -140,6 +214,25 @@ public final class NativePairedMachineStore: @unchecked Sendable {
             GoatCoreLog.warning("Keychain upsert for \(key) returned OSStatus=\(status); retained in memory cache for session")
         }
     }
+
+    private func writeStringIfAbsent(_ value: String, forKey key: String) -> Bool {
+        let item = NativeKeychainWriteItem(
+            service: service,
+            logicalKey: key,
+            valueData: Data(value.utf8),
+            accessGroup: accessGroup,
+            accessibility: .afterFirstUnlock
+        )
+        let status = backend.addIfAbsent(item)
+        if status == errSecDuplicateItem {
+            return false
+        }
+        cacheLock.withLock { memoryCache[key] = value }
+        if status != errSecSuccess {
+            GoatCoreLog.warning("Keychain addIfAbsent for \(key) returned OSStatus=\(status); retained in memory cache for session")
+        }
+        return true
+    }
 }
 
 /// Executes Path 1 (Pen QR v1/v2 + pairing link) real-hub pairing handshake over `PenPairingService`:
@@ -149,6 +242,23 @@ enum LiveGoatCoreClientPairing {
     private static let pairPostTimeoutMs: UInt32 = 20_000
     private static let pairResultPollTimeoutMs: UInt32 = 35_000
     private static let maxResultPollAttempts = 4
+
+    static func loadPhoneIdentity(
+        for machine: PersistedPairedMachineRecord,
+        bridge: any NativeClientBridgeProtocol,
+        store: NativePairedMachineStore
+    ) throws -> PenPhoneIdentityRecord {
+        if let keyRef = machine.phoneKeyRef?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !keyRef.isEmpty {
+            guard let existingKey = store.loadPhoneNoiseKeyB64(forKeyRef: keyRef) else {
+                throw GoatCoreError.rpcFailure(
+                    message: "Missing migrated phone Noise key for '\(machine.displayName)'."
+                )
+            }
+            return try bridge.phoneIdentity(fromNoiseKeyB64: existingKey)
+        }
+        return try loadOrCreatePhoneIdentity(bridge: bridge, store: store)
+    }
 
     static func loadOrCreatePhoneIdentity(
         bridge: any NativeClientBridgeProtocol,
@@ -191,8 +301,14 @@ enum LiveGoatCoreClientPairing {
         bridge: any NativeClientBridgeProtocol,
         store: NativePairedMachineStore,
         deviceName: String? = nil,
-        onSasCode: (@Sendable (String) -> Void)? = nil
+        onSasCode: (@Sendable (String) -> Void)? = nil,
+        isCurrent: (@Sendable () -> Bool)? = nil,
+        onHandleOpened: (@Sendable (String) -> Bool)? = nil,
+        onHandleClosed: (@Sendable (String) -> Bool)? = nil
     ) throws -> PersistedPairedMachineRecord {
+        if let isCurrent, !isCurrent() {
+            throw CancellationError()
+        }
         let phoneIdentity = try loadOrCreatePhoneIdentity(bridge: bridge, store: store)
         let dialRelays = qr.relays.isEmpty ? bridge.compiledRelays() : qr.relays
         GoatCoreLog.info("Pen pairing dial started nodeId=\(qr.nodeID) service=goat2 relays=\(dialRelays.count) direct=\(qr.direct.count)")
@@ -206,8 +322,31 @@ enum LiveGoatCoreClientPairing {
             service: "goat2",
             timeoutMs: pairPostTimeoutMs
         )
-        let opened = try bridge.pairOpen(request: dial)
-        defer { bridge.pairClose(handleID: opened.handleID) }
+        if let isCurrent, !isCurrent() {
+            throw CancellationError()
+        }
+        let opened: PenPairingOpenedRecord
+        do {
+            opened = try bridge.pairOpen(request: dial)
+        } catch {
+            if let isCurrent, !isCurrent() {
+                throw CancellationError()
+            }
+            throw error
+        }
+        if let onHandleOpened, !onHandleOpened(opened.handleID) {
+            bridge.pairClose(handleID: opened.handleID)
+            throw CancellationError()
+        }
+        defer {
+            let shouldClose = onHandleClosed?(opened.handleID) ?? true
+            if shouldClose {
+                bridge.pairClose(handleID: opened.handleID)
+            }
+        }
+        if let isCurrent, !isCurrent() {
+            throw CancellationError()
+        }
         onSasCode?(opened.sasCode)
         GoatCoreLog.info("Pen pairing opened nodeId=\(qr.nodeID) awaiting host confirmation")
 
@@ -220,13 +359,27 @@ enum LiveGoatCoreClientPairing {
             "platform": "ios",
             "appVersion": appVersion,
         ])
-        let postResp = try bridge.pairHttp(
-            handleID: opened.handleID,
-            method: "POST",
-            path: "/api/pen/pair",
-            bodyText: requestBody,
-            timeoutMs: pairPostTimeoutMs
-        )
+        if let isCurrent, !isCurrent() {
+            throw CancellationError()
+        }
+        let postResp: PenPairingHttpResponse
+        do {
+            postResp = try bridge.pairHttp(
+                handleID: opened.handleID,
+                method: "POST",
+                path: "/api/pen/pair",
+                bodyText: requestBody,
+                timeoutMs: pairPostTimeoutMs
+            )
+        } catch {
+            if let isCurrent, !isCurrent() {
+                throw CancellationError()
+            }
+            throw error
+        }
+        if let isCurrent, !isCurrent() {
+            throw CancellationError()
+        }
         guard (200..<300).contains(postResp.status) else {
             throw GoatCoreError.rpcFailure(
                 message: "Host pairing request rejected (HTTP \(postResp.status))."
@@ -241,13 +394,27 @@ enum LiveGoatCoreClientPairing {
             // Poll `GET /api/pen/pair/result` (bound to Pen stream; 204 = pending, 200 = approved, 409 = refused).
             var approved = false
             for _ in 0..<maxResultPollAttempts {
-                let pollResp = try bridge.pairHttp(
-                    handleID: opened.handleID,
-                    method: "GET",
-                    path: "/api/pen/pair/result",
-                    bodyText: nil,
-                    timeoutMs: pairResultPollTimeoutMs
-                )
+                if let isCurrent, !isCurrent() {
+                    throw CancellationError()
+                }
+                let pollResp: PenPairingHttpResponse
+                do {
+                    pollResp = try bridge.pairHttp(
+                        handleID: opened.handleID,
+                        method: "GET",
+                        path: "/api/pen/pair/result",
+                        bodyText: nil,
+                        timeoutMs: pairResultPollTimeoutMs
+                    )
+                } catch {
+                    if let isCurrent, !isCurrent() {
+                        throw CancellationError()
+                    }
+                    throw error
+                }
+                if let isCurrent, !isCurrent() {
+                    throw CancellationError()
+                }
                 if pollResp.status == 204 {
                     continue
                 }
@@ -275,6 +442,10 @@ enum LiveGoatCoreClientPairing {
             if !approved {
                 throw GoatCoreError.rpcFailure(message: "Timed out waiting for pairing approval on the host (SAS \(opened.sasCode)).")
             }
+        }
+
+        if let isCurrent, !isCurrent() {
+            throw CancellationError()
         }
 
         let envID = (finalObj?["environmentId"] as? String)

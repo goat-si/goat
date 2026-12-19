@@ -2,6 +2,7 @@
 //! Moved out of goat2-host (PART_HOT Wave 1a); `goat2_host::channels::...` keeps resolving.
 
 pub mod agent_rule;
+pub mod app_event_sink;
 pub mod attachments;
 pub mod bot_address;
 pub mod bridge_client;

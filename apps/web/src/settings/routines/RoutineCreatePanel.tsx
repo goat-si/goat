@@ -1,5 +1,8 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import type { AppEventCatalogItem } from "@goat2/contracts-rs";
+import { useOptionalHostClient } from "../../host/HostProvider.tsx";
+import type { HostClient } from "../../host/client.ts";
 import { t, type WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import {
@@ -14,6 +17,8 @@ import {
   SELECT_STYLE,
 } from "../projects/styles.tsx";
 import type { RoutinesCopy } from "./copy.ts";
+import { AppEventTriggerForm, buildAppEventSchedule, emptyAppEventTriggerValue, type AppEventTriggerValue } from "./AppEventTriggerForm.tsx";
+import { listAppEventCatalog } from "./appEventHost.ts";
 import { GateScriptSection, parseGateTimeoutSecondsToMs } from "./GateScriptSection.tsx";
 import { CREATABLE_SCHEDULE_TYPES, loadRoutinesGlobalSettings } from "./globalSettings.ts";
 import type { RoutineStarterTemplate } from "./starterTemplates.ts";
@@ -66,7 +71,7 @@ const ERROR_TEXT: CSSProperties = {
   ...text(12, "var(--goat2-danger, #D83A3A)"),
 };
 
-const SCHEDULE_TYPES: readonly RoutineScheduleType[] = CREATABLE_SCHEDULE_TYPES;
+const SCHEDULE_TYPES: readonly RoutineScheduleType[] = [...CREATABLE_SCHEDULE_TYPES, "app_event"];
 
 /** A policy the chosen owner can use: with no bot, Important updates (which posts into a chat) becomes every run. */
 function policyFor(policy: RoutineNotificationPolicy, boundThreadId: string | null): RoutineNotificationPolicy {
@@ -82,11 +87,14 @@ export interface RoutineCreatePanelProps {
   readonly initialBotThreadId?: string | null;
   /** Optional empty-state starter template that pre-fills the form fields on mount. */
   readonly initialTemplate?: RoutineStarterTemplate | null;
+  readonly hostClient?: HostClient | null;
   readonly onSubmit: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onCancel: () => void;
 }
 
-export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId = null, initialTemplate = null, onSubmit, onCancel }: RoutineCreatePanelProps) {
+export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId = null, initialTemplate = null, hostClient: hostClientProp, onSubmit, onCancel }: RoutineCreatePanelProps) {
+  const contextHostClient = useOptionalHostClient();
+  const hostClient = hostClientProp === undefined ? contextHostClient : hostClientProp;
   const imeForm = useImeSafeFormProps();
   const idPrefix = useId();
   const titleId = `${idPrefix}-title`;
@@ -120,6 +128,10 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
   const [webhookSecretError, setWebhookSecretError] = useState<string | null>(null);
   const [webhookFilters, setWebhookFilters] = useState<readonly WebhookFilterDraft[]>([]);
   const [webhookFilterError, setWebhookFilterError] = useState<string | null>(null);
+  const [appEventValue, setAppEventValue] = useState<AppEventTriggerValue>(emptyAppEventTriggerValue);
+  const [appEventCatalog, setAppEventCatalog] = useState<readonly AppEventCatalogItem[]>([]);
+  const [catalogState, setCatalogState] = useState<"loading" | "ready" | "disconnected" | "unavailable" | "error">("loading");
+  const catalogRequestRef = useRef(0);
   const [gateScript, setGateScript] = useState("");
   const [gateTimeoutSeconds, setGateTimeoutSeconds] = useState("15");
   const [gateError, setGateError] = useState<string | null>(null);
@@ -141,6 +153,28 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
   const [formError, setFormError] = useState<string | null>(null);
 
   const weekdayLabels = getWeekdayLabels(locale);
+
+  const loadAppEventCatalog = async () => {
+    const request = ++catalogRequestRef.current;
+    setCatalogState("loading");
+    const result = await listAppEventCatalog(hostClient);
+    if (request !== catalogRequestRef.current) return;
+    if (result.ok) {
+      setAppEventCatalog(result.value);
+      setCatalogState("ready");
+    } else {
+      setCatalogState(result.kind);
+    }
+  };
+
+  const chooseScheduleType = (next: RoutineScheduleType) => {
+    setScheduleType(next);
+    setScheduleError(null);
+    setWebhookSecretError(null);
+    if (next !== "webhook") setWebhookSecret("");
+    setWebhookFilterError(null);
+    if (next === "app_event") void loadAppEventCatalog();
+  };
 
   const toggleWeekday = (dayIndex: number) => {
     setWeekdays((prev) =>
@@ -184,6 +218,10 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
           ...(normalizedDays ? { weekdays: normalizedDays } : {}),
         };
       }
+    } else if (scheduleType === "app_event") {
+      const result = buildAppEventSchedule(appEventValue);
+      if (result.ok) schedule = result.schedule;
+      else nextScheduleError = copy.appEvent.errors[result.errorKey];
     } else {
       const presetConfig = getWebhookPreset(webhookPreset);
       const isSignedPreset = isSignedWebhookPreset(webhookPreset);
@@ -307,6 +345,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
           setWebhookSecretError(null);
           setWebhookFilters([]);
           setWebhookFilterError(null);
+          setAppEventValue(emptyAppEventTriggerValue());
           setGateScript("");
           setGateTimeoutSeconds("15");
           setGateError(null);
@@ -457,20 +496,12 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                     const nextItem = SCHEDULE_TYPES[nextIdx];
                     if (!nextItem) return;
                     event.preventDefault();
-                    setScheduleType(nextItem);
-                    setScheduleError(null);
-                    setWebhookSecretError(null);
-                    if (nextItem !== "webhook") setWebhookSecret("");
-                    setWebhookFilterError(null);
+                    chooseScheduleType(nextItem);
                     const radios = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
                     radios?.[nextIdx]?.focus();
                   }}
                   onClick={() => {
-                    setScheduleType(item);
-                    setScheduleError(null);
-                    setWebhookSecretError(null);
-                    if (item !== "webhook") setWebhookSecret("");
-                    setWebhookFilterError(null);
+                    chooseScheduleType(item);
                   }}
                   style={segmentButtonStyle(active)}
                 >
@@ -581,6 +612,35 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
               </div>
               <div style={text(12, FAINT)}>{copy.weekdaysHint}</div>
             </div>
+          </div>
+        ) : scheduleType === "app_event" ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {catalogState === "loading" ? (
+              <div role="status" style={text(12, FAINT)}>{copy.appEvent.catalogLoading}</div>
+            ) : catalogState !== "ready" ? (
+              <div role="alert" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", ...ERROR_TEXT }}>
+                <span>{catalogState === "disconnected"
+                  ? copy.appEvent.catalogDisconnected
+                  : catalogState === "unavailable"
+                    ? copy.appEvent.catalogUnavailable
+                    : copy.appEvent.catalogError}</span>
+                <button type="button" onClick={() => void loadAppEventCatalog()} style={SECONDARY_BUTTON}>
+                  {copy.retryButton}
+                </button>
+              </div>
+            ) : null}
+            <AppEventTriggerForm
+              value={appEventValue}
+              catalog={appEventCatalog}
+              locale={locale}
+              copy={copy}
+              disabled={submitting}
+              onChange={(next) => {
+                setAppEventValue(next);
+                setScheduleError(null);
+              }}
+            />
+            {scheduleError ? <div role="alert" style={ERROR_TEXT}>{scheduleError}</div> : null}
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>

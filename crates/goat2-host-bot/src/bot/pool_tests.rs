@@ -1549,6 +1549,16 @@ async fn issue_6135_multivoter_timer_claim_must_have_a_free_seal() {
 }
 
 #[tokio::test]
+async fn issue_6470_multivoter_timer_claim_blocks_on_remaining_receiver_and_refuses_no_replica() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::timer_admission_with_offline_peers(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn timers_6212_ignore_non_hub_learner() {
     let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
     crate::bot::auto_hub::tests::ineligible_learner(&hosts).await;

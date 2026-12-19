@@ -192,6 +192,11 @@ vi.mock("../../lib/appState", () => ({
   useReduceMotionEnabled: () => state.reduceMotion,
 }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+// The host capability read goes through the connection runtime; the bot home shows an older host here.
+vi.mock("../../state/hostRoutineCrud", () => ({
+  useHostRoutineCrud: () => null,
+  useHostRoutineCrudCapabilities: () => new Map(),
+}));
 vi.mock("../../state/entities", () => ({
   useThreadShell: () => null,
   // No config: the Machines card asks as it does on a server without bot members.
@@ -286,6 +291,7 @@ vi.mock("../../state/server", () => ({
       state.routinesAsked(target);
       return "routines";
     },
+    upsertScheduledTask: { permissionAtom: () => "permission" },
     setScheduledTaskEnabled: {
       label: "set enabled",
       permissionAtom: () => "permission",

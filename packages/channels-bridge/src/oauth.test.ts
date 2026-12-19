@@ -14,12 +14,14 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
       "goat2://oauth/callback",
       "goat2-dev://oauth/callback",
       "goat2-preview://oauth/callback",
+      "goat2-native://oauth/callback",
+      "goat2-native-dev://oauth/callback",
       "https://app.trygoat.ai/",
       "https://nightly.app.trygoat.ai/",
       "manual",
     ];
     for (const target of allowed) {
-      expect(() => validateCallbackTarget(target)).not.toThrow();
+      expect(() => validateCallbackTarget(target), target).not.toThrow();
     }
 
     const rejected = [
@@ -32,7 +34,25 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
       "http://127.0.0.1:41234/api/channels/oauth/callback?extra=1",
       "http://127.0.0.1:41234/api/channels/oauth/callback#frag",
       "https://app.trygoat.ai/evil",
+      "goat://oauth/callback",
       "goat2://oauth/callback?evil=1",
+      "goat2-native-evil://oauth/callback",
+      "goat2-nativedev://oauth/callback",
+      "goat2-native.dev://oauth/callback",
+      "GOAT2-NATIVE://oauth/callback",
+      "GOAT2-NATIVE-DEV://oauth/callback",
+      "goat2-native://oauth:8080/callback",
+      "goat2-native-dev://oauth:8080/callback",
+      "goat2-native://oauth/callback?x=1",
+      "goat2-native-dev://oauth/callback?x=1",
+      "goat2-native://user@oauth/callback",
+      "goat2-native://user:pass@oauth/callback",
+      "goat2-native://oauth/callback#frag",
+      "goat2-native://oauth/other",
+      "goat2-native://oauth/callback/",
+      "goat2-native://other/callback",
+      "goat2-native://",
+      "goat2-native-dev://oauth/other",
       "javascript:alert(1)",
     ];
     for (const target of rejected) {
