@@ -18,6 +18,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let reconnectBaseDelaySeconds: TimeInterval
     let reconnectMaxDelaySeconds: TimeInterval
     let botSettingsHostStatusWaitTimeoutNanoseconds: UInt64
+    /// The GOAT Bot computer this device saved or picked (goat.preferences), read by the non-claim Home resolver.
+    let goatBotSelection: @Sendable () -> GoatBotDeviceSelection
 
     let lock = NSLock()
     let drainQueue = DispatchQueue(label: "si.goat.native.live-client.drain", qos: .userInitiated)
@@ -76,7 +78,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         reconnectBaseDelaySeconds: TimeInterval = 1.0,
         reconnectMaxDelaySeconds: TimeInterval = 30.0,
         botSettingsHostStatusWaitTimeoutNanoseconds: UInt64 = 3_000_000_000,
-        enableNetworkMonitor: Bool = true
+        enableNetworkMonitor: Bool = true,
+        goatBotSelection: @escaping @Sendable () -> GoatBotDeviceSelection = { .none }
     ) {
         self.bridge = bridge
         self.identity = identity
@@ -85,6 +88,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)
         self.botSettingsHostStatusWaitTimeoutNanoseconds = botSettingsHostStatusWaitTimeoutNanoseconds
+        self.goatBotSelection = goatBotSelection
 
         let hydrated = CutoverMachineHydrator.hydrateIfNeeded(
             cutoverState: cutoverState,
