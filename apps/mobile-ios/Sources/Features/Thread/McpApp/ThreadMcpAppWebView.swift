@@ -7,10 +7,19 @@ import WebKit
 /// coordinator for every document, so a restart always gets a fresh view (`ThreadMcpAppWebContainer`).
 @MainActor
 final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-    static func mediaDecision(_ type: WKMediaCaptureType, permissions: GoatMcpAppPermissions?) -> WKPermissionDecision { .deny }
+    static func mediaDecision(_ type: WKMediaCaptureType, permissions: GoatMcpAppPermissions?) -> WKPermissionDecision {
+        guard let permissions else { return .deny }
+        switch type {
+        case .camera: return permissions.camera ? .prompt : .deny
+        case .microphone: return permissions.microphone ? .prompt : .deny
+        case .cameraAndMicrophone: return permissions.camera && permissions.microphone ? .prompt : .deny
+        @unknown default: return .deny
+        }
+    }
     let asset: URL
     let secret: String
     let generation: Int
+    let permissions: GoatMcpAppPermissions?
     /// Only the demo client may load an inline `data:` document.
     let allowsInlineDocument: Bool
     var onMessage: (Data, Bool) -> Void
@@ -21,10 +30,10 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     var onRejected: (Any?, ThreadMcpAppHost.Rejection) -> Void
     private(set) var webView: WKWebView?
 
-    init(asset: URL, secret: String, generation: Int, allowsInlineDocument: Bool = false, onMessage: @escaping (Data, Bool) -> Void,
+    init(asset: URL, secret: String, generation: Int, permissions: GoatMcpAppPermissions? = nil, allowsInlineDocument: Bool = false, onMessage: @escaping (Data, Bool) -> Void,
          onNavigated: @escaping () -> Void, onTerminated: @escaping () -> Void, onLoaded: @escaping () -> Void = {},
          onFailed: @escaping () -> Void = {}, onRejected: @escaping (Any?, ThreadMcpAppHost.Rejection) -> Void = { _, _ in }) {
-        self.asset = asset; self.secret = secret; self.generation = generation; self.allowsInlineDocument = allowsInlineDocument
+        self.asset = asset; self.secret = secret; self.generation = generation; self.permissions = permissions; self.allowsInlineDocument = allowsInlineDocument
         self.onMessage = onMessage; self.onNavigated = onNavigated; self.onTerminated = onTerminated
         self.onLoaded = onLoaded; self.onFailed = onFailed; self.onRejected = onRejected
     }
@@ -112,7 +121,7 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) { decisionHandler(Self.mediaDecision(type, permissions: permissions)) }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onTerminated() }
 
     func post(_ data: Data) {
@@ -164,7 +173,7 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         view.scrollView.backgroundColor = .clear
         #endif
         view.navigationDelegate = self; view.uiDelegate = self; webView = view
-        view.loadHTMLString(ThreadMcpAppDocument.html(), baseURL: nil)
+        view.loadHTMLString(ThreadMcpAppDocument.html(permissions: permissions), baseURL: nil)
         return view
     }
 }

@@ -83,7 +83,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
             // Every callback belongs to this document; a replaced web view's late callbacks are dropped (RN guards the current
             // host, `McpAppWebView.tsx:533-540`).
             let frameURL = ThreadMcpAppDocument.frameURL(asset.url, dark: context["theme"] as? String == "dark")
-            coordinator = ThreadMcpAppWebCoordinator(asset: frameURL, secret: secret, generation: current,
+            coordinator = ThreadMcpAppWebCoordinator(asset: frameURL, secret: secret, generation: current, permissions: reference.permissions,
                 allowsInlineDocument: allowsInlineDocument,
                 onMessage: { [weak self] data, _ in
                     guard let self, self.generation == current else { return }
@@ -221,7 +221,6 @@ final class ThreadMcpAppRuntime: ObservableObject {
             var value: [String: Any] = [:]
             if permissions.camera { value["camera"] = [:] as [String: Any] }
             if permissions.microphone { value["microphone"] = [:] as [String: Any] }
-            if permissions.geolocation { value["geolocation"] = [:] as [String: Any] }
             if permissions.clipboardWrite { value["clipboardWrite"] = [:] as [String: Any] }
             result["permissions"] = value
         }
