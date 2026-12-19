@@ -21,6 +21,15 @@ private enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    func subscribeMemorySettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemorySettingsState, any Error> {
+        try checkForcedError()
+        return memorySettings.subscribe(environmentID: environmentID)
+    }
+
+    func updateMemorySettings(environmentID: String, patch: GoatCoreMemorySettingsPatch) async throws {
+        try checkForcedError()
+        memorySettings.update(environmentID: environmentID, patch: patch)
+    }
     // memoryNativeHarness.tsx:495,649-675 advertises the legacy Memory protocol for this environment.
     func loadMemoryReachability() async throws -> [String: Bool] {
         try checkForcedError()
