@@ -191,25 +191,30 @@ extension LiveGoatCoreClient {
     public func markInboxItemRead(itemID: String) async throws {
         let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: itemID)
         let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
-        let seq = max(UInt64(1), lock.withLock { maxSeqByScopedThread[scoped] ?? 1 })
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
-            "seq": seq,
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
-            method: "mark_read",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
-        )
+        try await markThreadRead(threadID: scoped, visitedAt: nil)
     }
 
     public func markAllInboxRead() async throws {
-        let items = (try? bridge.listActivityItems(environmentID: nil)) ?? []
-        for item in items where item.unread {
+        var targetScopedIDs: [String] = []
+        var seen = Set<String>()
+        let cachedItems = (try? bridge.listActivityItems(environmentID: nil)) ?? []
+        for item in cachedItems where item.unread {
             let scoped = HostScopedThreadID.format(environmentID: item.environmentID, threadID: item.threadID)
-            try await markInboxItemRead(itemID: scoped)
+            if seen.insert(scoped).inserted { targetScopedIDs.append(scoped) }
         }
+        let now = Date()
+        for summary in frames.liveThreads() {
+            let life = frames.threadList.buildThreadListLifecycle(
+                forScopedID: summary.id,
+                hasLocalOutboxSend: false,
+                isConnected: true,
+                now: now
+            )
+            if (summary.unreadCount > 0 || life.isWoke), seen.insert(summary.id).inserted {
+                targetScopedIDs.append(summary.id)
+            }
+        }
+        try await markAllThreadsRead(threadIDs: targetScopedIDs, visitedAt: nil)
     }
 
     // MARK: - Path 3 & 4: Thread Detail, Streaming Feed & Send-First Outbox

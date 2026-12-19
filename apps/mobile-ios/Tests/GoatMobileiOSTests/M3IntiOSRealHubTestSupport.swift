@@ -241,7 +241,11 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
-        lock.withLock { outboxEntries.filter { $0.environmentID == environmentID && $0.scopeID == scopeID } }
+        lock.withLock {
+            outboxEntries.filter {
+                $0.environmentID == environmentID && (scopeID.isEmpty || $0.scopeID == scopeID)
+            }
+        }
     }
 
     func ackOutboxDelivered(clientRequestID: String) throws {
