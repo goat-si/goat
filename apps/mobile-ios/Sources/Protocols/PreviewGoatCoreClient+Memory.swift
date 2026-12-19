@@ -146,7 +146,7 @@ public extension PreviewGoatCoreClient {
 
     func updateMemorySettings(environmentID: String, patch: GoatCoreMemorySettingsPatch) async throws {
         try checkForcedError()
-        memorySettings.update(environmentID: environmentID, patch: patch)
+        try memorySettings.update(environmentID: environmentID, patch: patch)
     }
 
     // GOAT 2 snapshot inputs: apps/mobile/src/features/settings/Goat2Memory.test.ts:12-65.
@@ -157,7 +157,10 @@ public extension PreviewGoatCoreClient {
 
     func loadMemoryDreamProviders(environmentID: String) async throws -> [GoatCoreMemoryDreamProvider] {
         try checkForcedError()
-        return []
+        // apps/mobile/src/features/settings/SettingsMemoryRouteScreen.memorySettings.test.tsx:84-87.
+        return [.init(instanceId: "codex", name: "Codex", canAuthorize: true),
+                .init(instanceId: "claudeAgent", name: "Claude", canAuthorize: true),
+                .init(instanceId: "cursor", name: "Cursor", canAuthorize: false)]
     }
 
     func listMemoryHistoryRuns(environmentID: String, limit: Int) async throws -> [GoatCoreMemoryHistoryRun] {

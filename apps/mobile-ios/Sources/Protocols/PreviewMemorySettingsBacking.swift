@@ -13,6 +13,27 @@ final class PreviewMemorySettingsBacking: @unchecked Sendable {
     private static let initial = GoatCoreMemorySettings(memoryEnabled: true, episodicRetention: "90d", dreamEnabled: true,
         dreamRequireL1Approval: true, dreamAuthorizedProviders: [])
 
+    // crates/goat2-contracts/src/settings.rs:1164-1197.
+    private static func cleanProviders(_ entries: [String]) throws -> [String] {
+        guard entries.count <= 128 else { throw GoatCoreError.rpcFailure(message: "Too many Preview memory provider entries") }
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in entries {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if value != "!*" {
+                let id = value.hasPrefix("!") ? String(value.dropFirst()) : value
+                let bytes = Array(id.utf8)
+                let firstIsLetter = bytes.first.map { (65...90).contains($0) || (97...122).contains($0) } == true
+                let restValid = bytes.dropFirst().allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45 }
+                guard bytes.count <= 64, firstIsLetter, restValid else {
+                    throw GoatCoreError.rpcFailure(message: "Invalid Preview memory provider entry")
+                }
+            }
+            if seen.insert(value).inserted { result.append(value) }
+        }
+        return result
+    }
+
     // apps/mobile/src/features/settings/Goat2Memory.test.ts:12-38; settings values track the Preview feed.
     private static func status(_ settings: GoatCoreMemorySettings, tombstones: Int) -> GoatCoreMemoryLiveStatus {
         GoatCoreMemoryLiveStatus(enabled: settings.memoryEnabled, syncEnabled: true, deviceId: "device-1",
@@ -54,14 +75,18 @@ final class PreviewMemorySettingsBacking: @unchecked Sendable {
         lock.withLock { _ = statusSubscribers[environmentID]?.removeValue(forKey: id) }
     }
 
-    func update(environmentID: String, patch: GoatCoreMemorySettingsPatch) {
+    func update(environmentID: String, patch: GoatCoreMemorySettingsPatch) throws {
+        if let retention = patch.memoryEpisodicRetention, !["never", "30d", "90d"].contains(retention) {
+            throw GoatCoreError.rpcFailure(message: "Invalid Preview memory retention")
+        }
+        let providers = try patch.memoryDreamAuthorizedProviders.map(Self.cleanProviders)
         lock.withLock {
             let old = settings[environmentID] ?? Self.initial
             let updated = GoatCoreMemorySettings(memoryEnabled: patch.memoryEnabled ?? old.memoryEnabled,
                 episodicRetention: patch.memoryEpisodicRetention ?? old.episodicRetention,
                 dreamEnabled: patch.memoryDreamEnabled ?? old.dreamEnabled,
                 dreamRequireL1Approval: patch.memoryDreamRequireL1Approval ?? old.dreamRequireL1Approval,
-                dreamAuthorizedProviders: patch.memoryDreamAuthorizedProviders ?? old.dreamAuthorizedProviders)
+                dreamAuthorizedProviders: providers ?? old.dreamAuthorizedProviders)
             settings[environmentID] = updated
             for continuation in subscribers[environmentID]?.values ?? [:].values {
                 continuation.yield(.init(state: "writable", settings: updated))
