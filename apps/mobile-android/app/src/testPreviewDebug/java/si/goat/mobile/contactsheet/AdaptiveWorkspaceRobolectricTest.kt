@@ -156,9 +156,9 @@ class AdaptiveWorkspaceRobolectricTest {
         ui.settle()
         val title = h.client.workspace.value.threads[0].title
         val route = h.navigator.stack.single().route
-        // N1-02 / U6-14: one thread screen and the same route at every size. The thread screen has one Diff control.
+        // N1-02 / U6-14: one thread screen and the same route at every size. The thread screen has one overflow control.
         fun assertOneThreadScreen() {
-            assertEquals(1, Regex("Open Diff").findAll(clickables()).count())
+            assertEquals(1, Regex("Thread actions").findAll(clickables()).count())
             assertEquals(listOf(route), h.navigator.stack.map { it.route })
         }
         assertOneThreadScreen()

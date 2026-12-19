@@ -173,12 +173,12 @@ class WorkspaceNavigationRobolectricTest {
     private fun anOpenThreadSurvivesRecreationAndBackReturnsToTheList() {
         val controller = launch()
         ui.click("M3-B Android 4-screen interactive MVP")
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
         // Rotation and a system dark-mode switch recreate the activity (pass-2 U1-37).
         controller.recreate()
         removeWindowsExcept(keep = controller.get().window.decorView)
         ui.settle()
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
         ui.assertShows("Load older threads")
@@ -189,14 +189,14 @@ class WorkspaceNavigationRobolectricTest {
     private fun aCancelledBackGestureKeepsThePageAndACompletedOnePopsIt() {
         val controller = launch()
         ui.click("M3-B Android 4-screen interactive MVP")
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
         val dispatcher = controller.get().onBackPressedDispatcher
         dispatcher.dispatchOnBackStarted(BackEventCompat(10f, 400f, 0f, BackEventCompat.EDGE_LEFT))
         dispatcher.dispatchOnBackProgressed(BackEventCompat(120f, 400f, 0.4f, BackEventCompat.EDGE_LEFT))
         ui.settle(400)
         dispatcher.dispatchOnBackCancelled()
         ui.settle()
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
         dispatcher.dispatchOnBackStarted(BackEventCompat(10f, 400f, 0f, BackEventCompat.EDGE_LEFT))
         dispatcher.dispatchOnBackProgressed(BackEventCompat(200f, 400f, 0.7f, BackEventCompat.EDGE_LEFT))
         dispatcher.onBackPressed()

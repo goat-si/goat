@@ -15,6 +15,7 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.pairing.registerPairingDestinations
+import si.goat.mobile.ui.features.thread.ThreadChromeDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 
@@ -40,15 +41,15 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         canDraw = { route -> (route as GoatRoute.Thread).target is GoatThreadTarget.Existing },
     ) { route ->
         val navigator = LocalGoatNavigator.current
+        val ref = checkNotNull(route.threadRef)
         ThreadDetailScreen(
-            threadId = checkNotNull(route.threadRef).threadId,
+            threadId = ref.threadId,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
             draftStore = draftStore,
             isPreviewDemoActive = isPreviewDemoActive,
-            onOpenPullRequests = GoatRoute.ThreadPullRequests(checkNotNull(route.threadRef))
-                .takeIf { navigator.canDraw(it) }
-                ?.let { sheet -> { navigator.navigate(sheet) } },
+            environmentId = ref.environmentId,
+            destinations = ThreadChromeDestinations.routed(navigator, ref),
         )
     }
     registerPairingDestinations(coreClient)

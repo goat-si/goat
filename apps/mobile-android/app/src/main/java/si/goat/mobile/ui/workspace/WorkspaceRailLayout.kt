@@ -19,6 +19,9 @@ import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.features.thread.ThreadChromeDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.theme.GoatTheme
@@ -114,12 +117,18 @@ internal fun AdaptiveRailWorkspace(
             ) {
                 val activeId = selectedThreadId
                 if (activeId != null) {
+                    val navigator = LocalGoatNavigator.current
+                    val envId = snapshot.threads.firstOrNull { it.id == activeId }?.environmentId
+                        ?: snapshot.hosts.firstOrNull { it.isActive }?.id.orEmpty()
+                    val ref = GoatThreadRef(envId, activeId)
                     ThreadDetailScreen(
                         threadId = activeId,
                         coreClient = coreClient,
                         onNavigateBack = null,
                         draftStore = draftStore,
                         isPreviewDemoActive = isPreviewDemoActive,
+                        environmentId = envId,
+                        destinations = ThreadChromeDestinations.routed(navigator, ref),
                     )
                 } else {
                     SplitDetailEmptyPane(onStartThread = onCreateNewThread)

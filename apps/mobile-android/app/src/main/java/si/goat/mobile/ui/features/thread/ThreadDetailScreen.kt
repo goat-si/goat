@@ -1,9 +1,7 @@
 package si.goat.mobile.ui.features.thread
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,27 +11,19 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CallMerge
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,9 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
@@ -62,21 +52,19 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import si.goat.mobile.R
-import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.diffviewer.DiffViewerScreen
-import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
-import si.goat.mobile.features.terminal.TerminalScreen
+import si.goat.mobile.core.ThreadMessageKind
+import si.goat.mobile.features.conversationfind.ConversationFindBar
+import si.goat.mobile.features.conversationfind.ConversationFindEntry
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.ui.adaptive.ThreadCopyTarget
+import si.goat.mobile.ui.adaptive.threadChipClipHtml
+import si.goat.mobile.ui.adaptive.threadChipReference
+import si.goat.mobile.ui.adaptive.writeThreadCopyTarget
 import si.goat.mobile.ui.components.GoatFeedbackBanner
+import si.goat.mobile.ui.components.LocalGoatHaptics
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
-
-enum class ThreadDevSurfaceSheet {
-    DIFF,
-    FILES,
-    TERMINAL,
-}
 
 /**
  * 120Hz-ready thread detail surface:
@@ -94,10 +82,12 @@ fun ThreadDetailScreen(
     draftStore: ThreadDraftStore? = null,
     isPreviewDemoActive: Boolean = false,
     modifier: Modifier = Modifier,
-    /** Opens the thread's linked pull requests (RN ThreadPullRequests sheet); null hides the PRs pill. */
-    onOpenPullRequests: (() -> Unit)? = null,
+    environmentId: String = "",
+    destinations: ThreadChromeDestinations = ThreadChromeDestinations.None,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val haptics = LocalGoatHaptics.current
     val uiScope = rememberCoroutineScope()
     val vmScope = remember(coreClient, threadId) {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -114,50 +104,63 @@ fun ThreadDetailScreen(
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val chrome by remember(coreClient, threadId) {
+        coreClient.observeThreadChrome(threadId)
+    }.collectAsStateWithLifecycle()
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
-    var activeDevSheet by rememberSaveable(threadId) { mutableStateOf<ThreadDevSurfaceSheet?>(null) }
-    var pendingDiffScope by rememberSaveable(threadId) { mutableStateOf(DiffScope.WORKING_TREE) }
-
-    BackHandler(enabled = activeDevSheet != null) {
-        activeDevSheet = null
-    }
-
-    when (activeDevSheet) {
-        ThreadDevSurfaceSheet.DIFF -> {
-            DiffViewerScreen(
-                threadId = threadId,
-                coreClient = coreClient,
-                initialScope = pendingDiffScope,
-                onNavigateBack = { activeDevSheet = null },
-                modifier = modifier,
-            )
-            return
-        }
-        ThreadDevSurfaceSheet.FILES -> {
-            FilesBrowserScreen(
-                threadId = threadId,
-                coreClient = coreClient,
-                onNavigateBack = { activeDevSheet = null },
-                modifier = modifier,
-            )
-            return
-        }
-        ThreadDevSurfaceSheet.TERMINAL -> {
-            TerminalScreen(
-                threadId = threadId,
-                coreClient = coreClient,
-                onNavigateBack = { activeDevSheet = null },
-                modifier = modifier,
-            )
-            return
-        }
-        null -> Unit
-    }
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var findOpen by rememberSaveable(threadId) { mutableStateOf(false) }
+    var findOpenId by rememberSaveable(threadId) { mutableIntStateOf(0) }
 
     // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
     val listState = remember(coreClient, threadId) { LazyListState() }
     val showJumpToBottom by remember(listState) {
         derivedStateOf { listState.canScrollBackward }
+    }
+    val resolvedEnvId = environmentId.ifBlank { chrome?.environmentId.orEmpty() }
+    val resolvedTitle = threadHeaderTitle(state.title, chrome)
+    val resolvedSubtitle = threadHeaderSubtitle(
+        chrome = chrome,
+        fallbackEnvironmentName = if (state.hasSnapshot) state.environmentName else null,
+    )
+    val resolvedDestinations = remember(
+        destinations,
+        resolvedEnvId,
+        threadId,
+        resolvedTitle,
+        context,
+        haptics,
+    ) {
+        destinations.withLocalActions(
+            copyThread = {
+                val ref = GoatThreadRef(resolvedEnvId, threadId)
+                val chip = ThreadCopyTarget.ThreadChip(
+                    text = threadChipReference(ref, resolvedTitle),
+                    html = threadChipClipHtml(ref, resolvedTitle),
+                )
+                if (writeThreadCopyTarget(context, chip)) {
+                    haptics.lightTap()
+                }
+            },
+            openFind = {
+                findOpen = true
+                findOpenId += 1
+            },
+        )
+    }
+    val headerActions = remember(chrome, resolvedDestinations) {
+        threadHeaderActions(chrome, resolvedDestinations)
+    }
+    val menuItems = remember(chrome, resolvedDestinations) {
+        threadActionsMenuItems(chrome, resolvedDestinations)
+    }
+    val findEntries = remember(state.items) {
+        state.items.asReversed()
+            .filter {
+                (it.kind == ThreadMessageKind.USER || it.kind == ThreadMessageKind.ASSISTANT) &&
+                    it.body.isNotEmpty()
+            }
+            .map { ConversationFindEntry(it.id, it.body) }
     }
 
     if (state.showModelPickerSheet) {
@@ -181,34 +184,17 @@ fun ThreadDetailScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.screen)
-            .windowInsetsPadding(WindowInsets.statusBars)
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        ThreadDetailHeader(
-            title = state.title,
-            subtitle = if (state.hasSnapshot) {
-                "${state.environmentName} · ${state.modelLabel}"
-            } else {
-                "Waiting for core runtime"
-            },
-            isStreaming = state.isStreaming,
+        ThreadHeaderBar(
+            title = resolvedTitle,
+            subtitle = resolvedSubtitle,
             onNavigateBack = onNavigateBack,
+            directActions = headerActions,
+            menuItems = menuItems,
+            compact = imeVisible,
         )
-
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-
-        ThreadDevSurfaceToolbarStrip(
-            onOpenDiff = {
-                pendingDiffScope = DiffScope.WORKING_TREE
-                activeDevSheet = ThreadDevSurfaceSheet.DIFF
-            },
-            onOpenFiles = { activeDevSheet = ThreadDevSurfaceSheet.FILES },
-            onOpenTerminal = { activeDevSheet = ThreadDevSurfaceSheet.TERMINAL },
-            onOpenPullRequests = onOpenPullRequests,
-        )
-
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (state.items.isEmpty()) {
@@ -285,6 +271,23 @@ fun ThreadDetailScreen(
                         .padding(16.dp),
                 )
             }
+
+            if (findOpen) {
+                ConversationFindBar(
+                    entries = findEntries,
+                    hasOlderHistory = false,
+                    onRevealMatch = { match ->
+                        state.items.indexOfFirst { it.id == match.entryId }
+                            .takeIf { it >= 0 }
+                            ?.let { index -> uiScope.launch { listState.animateScrollToItem(index) } }
+                    },
+                    onClose = { findOpen = false },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    openId = findOpenId,
+                )
+            }
         }
 
         if (state.outbox.isNotEmpty()) {
@@ -323,105 +326,6 @@ fun ThreadDetailScreen(
             onOpenAttachPicker = viewModel::openAttachPicker,
             onRemoveAttachment = viewModel::removeAttachment,
         )
-    }
-}
-
-@Composable
-private fun ThreadDetailHeader(
-    title: String,
-    subtitle: String,
-    isStreaming: Boolean,
-    onNavigateBack: (() -> Unit)?,
-) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(GoatTokens.HeaderRowHeight)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        if (onNavigateBack != null) {
-            IconButton(
-                onClick = onNavigateBack,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    tint = colors.foreground,
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 8.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = if (isStreaming) "$subtitle · Streaming" else subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isStreaming) colors.statusOnline else colors.foregroundMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ThreadDevSurfaceToolbarStrip(
-    onOpenDiff: () -> Unit,
-    onOpenFiles: () -> Unit,
-    onOpenTerminal: () -> Unit,
-    onOpenPullRequests: (() -> Unit)?,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        DevToolPillButton("Diff", Icons.Rounded.Code, onOpenDiff)
-        DevToolPillButton("Files", Icons.Rounded.Folder, onOpenFiles)
-        DevToolPillButton("Terminal", Icons.Rounded.Terminal, onOpenTerminal)
-        if (onOpenPullRequests != null) DevToolPillButton("PRs", Icons.Rounded.CallMerge, onOpenPullRequests)
-    }
-}
-
-@Composable
-private fun DevToolPillButton(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-) {
-    val colors = GoatTheme.colors
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = colors.groupedCard,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = Modifier.height(GoatTokens.MinTouchTarget),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(icon, contentDescription = "Open $label", tint = colors.foreground, modifier = Modifier.size(16.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge, color = colors.foreground)
-        }
     }
 }
 
