@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,13 +58,16 @@ fun GoatInboxQuestionOption(label: String, detail: String?, selected: Boolean, m
     val colors = GoatTheme.colors
     val interaction = if (multi) Modifier.toggleable(selected, enabled = enabled, role = Role.Checkbox) { onClick() }
         else Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-    Surface(shape = RoundedCornerShape(16.dp), color = colors.screen,
+    Surface(shape = RoundedCornerShape(16.dp), color = if (selected) colors.primary.copy(alpha = .1f) else colors.screen,
         border = BorderStroke(GoatTokens.BorderWidth, if (selected) colors.primary else colors.border),
         modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else .5f)) {
-        Column(interaction.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.Center) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-            if (!detail.isNullOrBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        Row(interaction.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+                if (!detail.isNullOrBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            }
+            if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.primary)
         }
     }
 }
