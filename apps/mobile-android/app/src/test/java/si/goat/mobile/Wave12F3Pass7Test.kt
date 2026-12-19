@@ -95,16 +95,22 @@ class Wave12F3Pass7Test {
 
     @Test
     fun n8206ArtifactRowsOpenTheViewerWithTheBotsMachineAndTheArtifact() {
-        val route = goatBotArtifactRoute(environmentId = "env-studio", machineLabel = "Studio Mac", artifactId = "art_1", version = 2)
+        val route = goatBotArtifactRoute(environmentId = "env-studio", machineLabel = "Mac Studio (Office)", artifactId = "art_1", version = 2)
             as GoatRoute.ArtifactViewer
         assertEquals(
-            mapOf("environmentId" to "env-studio", "machineLabel" to "Studio Mac", "artifactId" to "art_1", "version" to "2"),
+            mapOf(
+                "environmentId" to "env-studio",
+                "machineLabel" to "Mac Studio (Office)",
+                "artifactId" to "art_1",
+                "version" to "2",
+                "showActions" to "false",
+            ),
             route.params.values,
         )
-        val unversioned = goatBotArtifactRoute("env-studio", "Studio Mac", "art_1", null) as GoatRoute.ArtifactViewer
+        val unversioned = goatBotArtifactRoute("env-studio", "Mac Studio (Office)", "art_1", null) as GoatRoute.ArtifactViewer
         assertEquals(null, unversioned.params["version"])
         // RN does nothing without the bot's machine (GoatBotNativeFeed.tsx:690-691).
-        assertEquals(null, goatBotArtifactRoute(null, "Studio Mac", "art_1", 2))
+        assertEquals(null, goatBotArtifactRoute(null, "Mac Studio (Office)", "art_1", 2))
     }
 
     @Test
@@ -115,5 +121,13 @@ class Wave12F3Pass7Test {
         val row = SettingsHub.build(connect, SettingsHubInputs()).flatMap { it.rows }.single { it.id == "goat-connect" }
         assertEquals(SettingsHubValuePosition.BELOW, row.valuePosition)
         assertEquals(SettingsHubValuePosition.TRAILING, SettingsHubRow("x", "X", SettingsRoute.ABOUT).valuePosition)
+    }
+
+    @Test
+    fun n9304TheArtifactRouteCarriesExactlyTheParamsOfLaneA12sArtifactViewerRoute() {
+        // features/artifacts/ArtifactViewerRoute.kt (#6585): environmentId, machineLabel, artifactId, version?, showActions.
+        val route = goatBotArtifactRoute("env-studio", "Mac Studio (Office)", "art_1", null) as GoatRoute.ArtifactViewer
+        assertEquals(setOf("environmentId", "machineLabel", "artifactId", "showActions"), route.params.values.keys)
+        assertEquals("false", route.params["showActions"])
     }
 }

@@ -86,6 +86,8 @@ fun openGoatBotHomeTarget(navigator: GoatNavigator, target: GoatBotHomeActionTar
 }
 
 /**
+ * The same params as lane A12's artifactViewerRoute (features/artifacts/ArtifactViewerRoute.kt on #6585), so its
+ * parseArtifactViewerRoute reads them whichever lands first.
  * RN `navigate("ArtifactViewer", { environmentId, machineLabel, artifactId, version? })` (GoatBotNativeFeed.tsx:690-698);
  * null without the bot's machine, where RN does nothing.
  */
@@ -96,6 +98,7 @@ fun goatBotArtifactRoute(environmentId: String?, machineLabel: String, artifactI
         put("machineLabel", machineLabel)
         put("artifactId", artifactId)
         version?.let { put("version", it.toString()) }
+        put("showActions", "false")
     }
     return GoatRoute.ArtifactViewer(GoatRouteParams(values))
 }
