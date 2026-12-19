@@ -29,10 +29,26 @@ by GitHub-hosted CI, so lanes without Xcode or an Android toolchain still get a 
   with the Windows release caches (infrastructure coordinator).
 
 ## Findings
-- origin/goat2's Android sources do not compile: GitWriteComponents.kt:295 passes a trailing lambda to GitSwitchRow,
-  whose last parameter is modifier. Observed in CI run 50417588140 on the iOS trunk, whose Android tree differs from
-  goat2 only by string resources and one test.
+- origin/goat2's Android sources did not compile before #6522: GitWriteComponents.kt:295 passed a trailing lambda to
+  GitSwitchRow, whose last parameter is modifier. Observed in CI run 50417588140 on the iOS trunk, whose Android tree
+  differed from goat2 only by string resources and one test. The Android trunk merge (#6522, 67b5a7b11ab) made goat2's
+  Android tree identical to the trunk tree that passes below (tree 458ffd2190f).
 - Maven Central returned HTTP 429 to a hosted runner once (run 50416553142). Warm caches from goat2 reduce this.
+- Each pull request run builds the merge with the base's current tip, so test counts move as a trunk moves.
 
 ## Verification
-Proof runs and durations are recorded in the pull request description.
+Throwaway pull requests #6539 (base goat2_native_ios_trunk) and #6540 (base goat2_native_android_trunk) each carried
+only their own workflow file and .github/actionlint.yaml on top of the trunk. Both are closed and their branches deleted.
+- iOS green, run 50419550322: 5 min 51 s total (swift build 2:31, swift test 0:23 with 585 tests, 7 skipped, 0 failures,
+  iOS Simulator build 2:17). Only the iOS workflow started.
+- iOS red, run 50420550394: a String assigned to an Int in GoatTokens.swift failed swift build after 1 min 8 s.
+- Android green, run 50419560484: 4 min 12 s total, cold caches (BUILD SUCCESSFUL in 3m 51s; preview 248, dev 247,
+  production 247 tests, 0 failures). Only the Android workflow started.
+- Android red, run 50420556937: the same error in MainActivity.kt failed all three Kotlin compiles after 3 min 12 s.
+- Earlier runs fixed the README scheme name (run 50416553097) and the Kotlin compiler out-of-memory at 2 GB (run
+  50416564585).
+- Local: actionlint on the three changed workflow files and .github/actionlint.yaml, scripts/check-workflow-pins.py, and
+  check-discipline.
+NOT RUN: a run triggered by a pull request that changes only app files (before landing, every proof run also changed
+the workflow file); the goat2 push run that saves the Android caches (it first happens after landing); a local build of
+either app (this machine was under heavy load).
