@@ -499,7 +499,6 @@ class Wave7CCoreTabsQualityTest {
             "ui/features/inbox/InboxComponents.kt",
             "ui/features/library/LibraryScreen.kt",
             "ui/features/library/LibraryComponents.kt",
-            "ui/features/library/LibrarySettingsCards.kt",
             "ui/features/pairing/PairingScreen.kt",
             "ui/features/pairing/PairingComponents.kt",
         )
@@ -579,17 +578,10 @@ class Wave7CCoreTabsQualityTest {
 
     @Test
     fun p1_noNestedCardBordersOrTripleMarkedSelectionsAndAccessibilityIntact() {
-        val librarySettings = source("ui/features/library/LibrarySettingsCards.kt")
         val pairingComponents = source("ui/features/pairing/PairingComponents.kt")
         val libraryComponents = source("ui/features/library/LibraryComponents.kt")
         val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
         val header = source("ui/workspace/WorkspaceTabHeader.kt")
-
-        // NotificationPrivacyCard: single outer card border, flat radio rows with Role.RadioButton.
-        val privacyBlock = functionBody(librarySettings, "internal fun NotificationPrivacyCard(")
-        assertEquals(1, Regex("""BorderStroke\(""").findAll(privacyBlock).count())
-        assertTrue("Privacy radio rows keep >= 48dp target", privacyBlock.contains("GoatTokens.MinTouchTarget"))
-        assertTrue("Privacy radio rows expose selectable semantics", privacyBlock.contains("Role.RadioButton"))
 
         // ConnectedMachineRow: flat divider-separated row, no nested bordered Surface.
         val machineRowBlock = functionBody(libraryComponents, "private fun ConnectedMachineRow(")

@@ -180,7 +180,32 @@ tasks.register("testDebugUnitTest") {
         "testPreviewDebugUnitTest",
         "testDevDebugUnitTest",
         "testProductionDebugUnitTest",
+        "contactSheetPreviewDebug",
     )
+}
+
+// The headless contact sheet and other app-driving Robolectric tests under
+// src/testPreviewDebug/.../contactsheet run without the Compose test rule, so they depend on Compose's
+// process-wide recomposer getting frames. After other Compose tests in the same JVM it can stop getting
+// them under Robolectric, and clicks no longer recompose. These tests therefore run in their own task,
+// one fresh JVM per test class, and the regular preview debug unit-test task skips them.
+val contactSheetTestPattern = "si.goat.mobile.contactsheet.*"
+tasks.withType<Test>().configureEach {
+    if (name == "testPreviewDebugUnitTest") {
+        filter.excludeTestsMatching(contactSheetTestPattern)
+    }
+}
+afterEvaluate {
+    val previewDebugUnitTest = tasks.named<Test>("testPreviewDebugUnitTest")
+    tasks.register<Test>("contactSheetPreviewDebug") {
+        group = "verification"
+        description = "Runs the headless contact sheet walk (preview debug) with one JVM per test class."
+        testClassesDirs = previewDebugUnitTest.get().testClassesDirs
+        classpath = previewDebugUnitTest.get().classpath
+        filter.includeTestsMatching(contactSheetTestPattern)
+        forkEvery = 1
+        outputs.upToDateWhen { false }
+    }
 }
 
 // Guard M5 production cutover releases against accidentally shipping default versionCode=1.
