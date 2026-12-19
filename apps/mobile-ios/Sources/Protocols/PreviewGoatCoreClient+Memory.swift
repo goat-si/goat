@@ -21,6 +21,19 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    func loadLegacyMemoryOwnerPolicy(environmentID: String) async throws -> GoatCoreLegacyMemoryOwnerPolicyView {
+        try checkForcedError()
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .administer) {
+            try legacyMemoryOwner.get(environmentID: environmentID)
+        }
+    }
+    func updateLegacyMemoryOwnerPolicy(environmentID: String, input: GoatCoreLegacyMemoryOwnerPolicyUpdateInput) async throws -> GoatCoreLegacyMemoryOwnerPolicyView {
+        try checkForcedError()
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .administer) {
+            try legacyMemoryOwner.update(environmentID: environmentID, input: input)
+        }
+    }
+
     func revertLegacyMemoryResolution(environmentID: String, input: GoatCoreLegacyMemoryRevertInput) async throws -> GoatCoreLegacyMemoryRevertResult {
         try checkForcedError()
         return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .revert) {

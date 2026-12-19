@@ -1,6 +1,13 @@
 import Foundation
 
 public extension GoatCoreClientProtocol {
+    func loadLegacyMemoryOwnerPolicy(environmentID: String) async throws -> GoatCoreLegacyMemoryOwnerPolicyView {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadLegacyMemoryOwnerPolicy")
+    }
+    func updateLegacyMemoryOwnerPolicy(environmentID: String, input: GoatCoreLegacyMemoryOwnerPolicyUpdateInput) async throws -> GoatCoreLegacyMemoryOwnerPolicyView {
+        throw GoatCoreError.coreBindingNotAttached(operation: "updateLegacyMemoryOwnerPolicy")
+    }
+
     func revertLegacyMemoryResolution(environmentID: String, input: GoatCoreLegacyMemoryRevertInput) async throws -> GoatCoreLegacyMemoryRevertResult {
         throw GoatCoreError.coreBindingNotAttached(operation: "revertLegacyMemoryResolution")
     }
