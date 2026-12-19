@@ -6,4 +6,8 @@ RN `apps/mobile/src/features/workspace/LibraryTabScreen.tsx:150-182` keeps the s
 
 RN `apps/mobile/src/lib/attachmentDownload.ts:17,84-105` keeps shares for 24 hours and prunes old cache entries on the next share. `BotLibraryRetentionTest.sharingRemovesExpiredFilesButKeepsRecentAndNewFile` failed on its old-file assertion before `cce7ebd136`; the retained test now also exercises the cutoff and provider read grant with an injected clock. An earlier red attempt failed before the assertion because of Robolectric's static FileProvider cache; the isolated run provided the behavior failure.
 
-NOT RUN: final seven-task Android gate, PR route regression, final discipline check, headless capture inspection and push; pending the shared Gradle queue.
+Verification at code head `cce7ebd136`: the locked `library-stage7` gate exited 0. Each of `:app:testDevDebugUnitTest`, `:app:testPreviewDebugUnitTest`, `:app:testProductionDebugUnitTest`, and `:app:testDevCutoverDebugUnitTest` reported 1,583 tests, 0 failures, 0 errors and 6 existing skipped headless-render tests. `:app:contactSheetPreviewDebug` reported 53 tests, 0 failures/errors/skips, including the demo thread routes and eight Library navigation tests. `:app:assemblePreviewDebug` and `:app:assembleDevCutoverDebug` succeeded. The cutover build warns that it used the machine-local debug signing key, so it may not upgrade an RN Dev install.
+
+Inspected regenerated Light and Dark in-shell images in `apps/mobile-android/app/build/outputs/a2-library/`: memory, bot-notes, folder, reader, files, filter, denied, files-pair, remote-selected, artifacts and artifact-viewer. The PR evidence upload is the lead's responsibility.
+
+NOT RUN: emulator or device verification (this lane's brief prohibits emulators on this machine); evidence upload.
