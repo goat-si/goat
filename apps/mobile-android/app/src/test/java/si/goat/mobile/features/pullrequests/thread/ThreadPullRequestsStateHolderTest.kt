@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.thread
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -11,7 +12,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.PullRequestEnvironment
 import si.goat.mobile.features.pullrequests.data.PullRequestStackMembership
 import si.goat.mobile.features.pullrequests.data.PullRequestState
@@ -23,12 +23,12 @@ import si.goat.mobile.navigation.GoatThreadRef
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadPullRequestsStateHolderTest {
 
-    private val officeThread = GoatThreadRef("env-office", "thread-1")
-    private val offlineThread = GoatThreadRef("env-laptop", "thread-1")
+    private val officeThread = GoatThreadRef("host-mac-lan", "thread-1")
+    private val offlineThread = GoatThreadRef("host-cc03-ts", "thread-1")
 
     @Test
     fun loadsOrdersOpenFirstAndComputesHeaderCountsAndTerminology() = runTest(UnconfinedTestDispatcher()) {
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val holder = ThreadPullRequestsStateHolder(officeThread, client, backgroundScope)
         holder.load()
 
@@ -95,13 +95,13 @@ class ThreadPullRequestsStateHolderTest {
 
     @Test
     fun gatesLinkAndWatchOnEnvironmentAndBuildsRowMenuActions() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         val readOnlyClient = object : GoatCoreClient by base {
             override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> =
                 CoreValueResult.Success(
                     listOf(
                         PullRequestEnvironment(
-                            id = "env-office",
+                            id = "host-mac-lan",
                             name = "Office",
                             connected = true,
                             canWriteSourceControl = false,
@@ -144,7 +144,7 @@ class ThreadPullRequestsStateHolderTest {
 
     @Test
     fun linkWatchAndUnlinkMutationsUpdateStateAndSurfaceErrors() = runTest(UnconfinedTestDispatcher()) {
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val holder = ThreadPullRequestsStateHolder(officeThread, client, backgroundScope)
         holder.load()
         assertEquals(2, holder.uiState.value.lines.size)
@@ -174,7 +174,7 @@ class ThreadPullRequestsStateHolderTest {
 
     @Test
     fun offlineEnvironmentShowsUnavailableErrorAndDisablesWrites() = runTest(UnconfinedTestDispatcher()) {
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val holder = ThreadPullRequestsStateHolder(offlineThread, client, backgroundScope)
         holder.load()
 
@@ -186,7 +186,7 @@ class ThreadPullRequestsStateHolderTest {
 
     @Test
     fun gitlabLinksUseMergeRequestTerminology() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         val gitlabClient = object : GoatCoreClient by base {
             override suspend fun loadThreadPullRequests(
                 environmentId: String,

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AddComment
@@ -38,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.pullrequests.activity.PullRequestActivityTab
 import si.goat.mobile.features.pullrequests.activity.PullRequestGuideTab
+import si.goat.mobile.features.pullrequests.files.PullRequestFilesStateHolder
+import si.goat.mobile.features.pullrequests.files.rememberPullRequestFilesSection
 import si.goat.mobile.features.pullrequests.data.PullRequestAction
 import si.goat.mobile.features.pullrequests.data.PullRequestDetail
 import si.goat.mobile.features.pullrequests.data.PullRequestEditField
@@ -123,12 +126,10 @@ fun PullRequestDetailRouteScreen(
     val editBodyRoute = remember(target) { PullRequestRoutes.edit(target, PullRequestEditField.BODY) }
     val reviewersRoute = remember(target) { PullRequestRoutes.reviewers(target) }
     val labelsRoute = remember(target) { PullRequestRoutes.labels(target) }
-    val filesRoute = remember(target) { PullRequestRoutes.files(target) }
     val canDrawReview = navigator.canDraw(reviewRoute)
     val canDrawEdit = navigator.canDraw(editTitleRoute)
     val canDrawReviewers = navigator.canDraw(reviewersRoute)
     val canDrawLabels = navigator.canDraw(labelsRoute)
-    val canDrawFiles = navigator.canDraw(filesRoute)
     val canDrawThread = navigator.canOpen(GoatRouteName.Thread)
     // New-thread agent tasks open a draft; that destination belongs to lane A3 and may not be registered.
     val newThreadRoute = remember(target) {
@@ -144,14 +145,16 @@ fun PullRequestDetailRouteScreen(
         }
     }
 
+    val filesSection = rememberPullRequestFilesSection(target, coreClient, state.refreshGeneration)
+
     PullRequestDetailScreen(
         state = state,
+        filesSection = filesSection,
         pendingReviewCommentCount = pendingReviewCount,
         canDrawReview = canDrawReview,
         canDrawEdit = canDrawEdit,
         canDrawReviewers = canDrawReviewers,
         canDrawLabels = canDrawLabels,
-        canDrawFiles = canDrawFiles,
         canDrawThread = canDrawThread,
         canDrawLayer = { number -> navigator.canDraw(PullRequestRoutes.pullRequest(target.copy(number = number))) },
         onBack = { navigator.goBack() },
@@ -189,7 +192,6 @@ fun PullRequestDetailRouteScreen(
         },
         onOpenReviewers = { if (canDrawReviewers) navigator.navigate(reviewersRoute) },
         onOpenLabels = { if (canDrawLabels) navigator.navigate(labelsRoute) },
-        onOpenFiles = { if (canDrawFiles) navigator.navigate(filesRoute) },
         onOpenReview = { if (canDrawReview) navigator.navigate(reviewRoute) },
         onSelectAgentEvent = { eventId -> openThreadTarget(viewModel.selectAgentEvent(eventId)) },
         onApproveWorkflows = viewModel::requestConfirmApproveWorkflows,
@@ -204,7 +206,7 @@ fun PullRequestDetailRouteScreen(
         onConfirmDialog = viewModel::confirmPendingAction,
         onDismissConfirmDialog = viewModel::dismissConfirmation,
         onDismissAlert = viewModel::dismissAlert,
-        activityTabContent = { detail, mod ->
+        activityTabContent = { detail, mod, header ->
             PullRequestActivityTab(
                 target = target,
                 detail = detail,
@@ -212,9 +214,10 @@ fun PullRequestDetailRouteScreen(
                 coreClient = coreClient,
                 refreshGeneration = state.refreshGeneration,
                 modifier = mod,
+                header = header,
             )
         },
-        guideTabContent = { detail, mod ->
+        guideTabContent = { detail, mod, header ->
             PullRequestGuideTab(
                 target = target,
                 detail = detail,
@@ -222,6 +225,7 @@ fun PullRequestDetailRouteScreen(
                 coreClient = coreClient,
                 refreshGeneration = state.refreshGeneration,
                 modifier = mod,
+                header = header,
             )
         },
     )
@@ -239,7 +243,6 @@ internal fun PullRequestDetailScreen(
     canDrawEdit: Boolean,
     canDrawReviewers: Boolean,
     canDrawLabels: Boolean,
-    canDrawFiles: Boolean,
     canDrawThread: Boolean,
     canDrawLayer: (Int) -> Boolean,
     onBack: () -> Unit,
@@ -251,7 +254,6 @@ internal fun PullRequestDetailScreen(
     onOpenLayer: (Int) -> Unit,
     onOpenReviewers: () -> Unit,
     onOpenLabels: () -> Unit,
-    onOpenFiles: () -> Unit,
     onOpenReview: () -> Unit,
     onSelectAgentEvent: (String) -> Unit,
     onApproveWorkflows: () -> Unit,
@@ -266,11 +268,19 @@ internal fun PullRequestDetailScreen(
     onConfirmDialog: () -> Unit,
     onDismissConfirmDialog: () -> Unit,
     onDismissAlert: () -> Unit,
-    activityTabContent: @Composable (PullRequestDetail, Modifier) -> Unit,
-    guideTabContent: @Composable (PullRequestDetail, Modifier) -> Unit,
+    activityTabContent: @Composable (PullRequestDetail, Modifier, @Composable () -> Unit) -> Unit,
+    guideTabContent: @Composable (PullRequestDetail, Modifier, @Composable () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
+    filesSection: PullRequestFilesStateHolder? = null,
 ) {
     val colors = GoatTheme.colors
+    val overviewListState = rememberLazyListState()
+    var filesJumpPending by remember(state.target) { mutableStateOf(false) }
+    // RN openFiles (PullRequestRouteScreen.tsx:324-331): show Overview, then scroll to its changed files.
+    val openFiles = {
+        filesJumpPending = true
+        if (state.selectedTab != PullRequestDetailTab.OVERVIEW) onSelectTab(PullRequestDetailTab.OVERVIEW)
+    }
     val headerActions = remember(state, canDrawReview, canDrawEdit) {
         state.buildHeaderActions(canDrawReview = canDrawReview, canDrawEdit = canDrawEdit)
     }
@@ -353,16 +363,18 @@ internal fun PullRequestDetailScreen(
                                         onDescriptionExpandedChange = { descriptionExpanded = it },
                                         canDrawReviewers = canDrawReviewers,
                                         canDrawLabels = canDrawLabels,
-                                        canDrawFiles = canDrawFiles,
                                         canDrawThread = canDrawThread,
                                         canDrawLayer = canDrawLayer,
+                                        listState = overviewListState,
+                                        filesSection = filesSection,
+                                        filesJumpPending = filesJumpPending,
+                                        onFilesJumpHandled = { filesJumpPending = false },
                                         onSelectTab = onSelectTab,
                                         onSelectStatusAction = onSelectStatusAction,
                                         onCopyBranch = onCopyBranch,
                                         onOpenLayer = onOpenLayer,
                                         onOpenReviewers = onOpenReviewers,
                                         onOpenLabels = onOpenLabels,
-                                        onOpenFiles = onOpenFiles,
                                         onSelectAgentEvent = onSelectAgentEvent,
                                         onApproveWorkflows = onApproveWorkflows,
                                         onUpdateBranch = onUpdateBranch,
@@ -375,27 +387,24 @@ internal fun PullRequestDetailScreen(
                                         onOpenUrl = onOpenUrl,
                                     )
                                 }
-                                PullRequestDetailTab.GUIDE -> {
+                                // The header is each tab list's first row, so it scrolls away as on Overview (N7-304).
+                                PullRequestDetailTab.GUIDE -> guideTabContent(pr, Modifier.weight(1f).fillMaxWidth()) {
                                     DetailTabHeader(
                                         state = state,
                                         pr = pr,
                                         onSelectTab = onSelectTab,
                                         onSelectStatusAction = onSelectStatusAction,
                                         onCopyBranch = onCopyBranch,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                     )
-                                    guideTabContent(pr, Modifier.weight(1f).fillMaxWidth())
                                 }
-                                PullRequestDetailTab.ACTIVITY -> {
+                                PullRequestDetailTab.ACTIVITY -> activityTabContent(pr, Modifier.weight(1f).fillMaxWidth()) {
                                     DetailTabHeader(
                                         state = state,
                                         pr = pr,
                                         onSelectTab = onSelectTab,
                                         onSelectStatusAction = onSelectStatusAction,
                                         onCopyBranch = onCopyBranch,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                     )
-                                    activityTabContent(pr, Modifier.weight(1f).fillMaxWidth())
                                 }
                             }
                         }
@@ -410,10 +419,9 @@ internal fun PullRequestDetailScreen(
                 pendingReviewCommentCount = pendingReviewCommentCount,
                 canDrawReview = canDrawReview,
                 canDrawThread = canDrawThread,
-                canDrawFiles = canDrawFiles,
                 onOpenReview = onOpenReview,
                 onSelectAgentEvent = onSelectAgentEvent,
-                onOpenFiles = onOpenFiles,
+                onOpenFiles = openFiles,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }

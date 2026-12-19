@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.sheets
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -10,7 +11,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.PendingReviewComment
 import si.goat.mobile.features.pullrequests.data.PullRequestDiffSide
 import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
@@ -22,7 +22,7 @@ import si.goat.mobile.features.pullrequests.data.ReviewDraftPersistence
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestInlineCommentStateHolderTest {
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
 
     @Test
     fun reviewPositionLabelMatchesRnCopyForAllPositionTypes() {
@@ -41,7 +41,7 @@ class PullRequestInlineCommentStateHolderTest {
     @Test
     fun addsDraftAndRetryAfterFlushFailureReplacesWithoutDuplicating() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val detail = (client.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success).value
         var shouldFailSave = true
         val persistence = object : ReviewDraftPersistence {
@@ -90,7 +90,7 @@ class PullRequestInlineCommentStateHolderTest {
     @Test
     fun editsAndDeletesExistingDraftAndBlocksStaleHeadSha() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val detail = (client.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success).value
         val existing = PendingReviewComment(
             id = "draft-1",
@@ -155,7 +155,7 @@ class PullRequestInlineCommentStateHolderTest {
     @Test
     fun blocksSaveWhenInlineCommentPermissionIsAbsent() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : si.goat.mobile.core.GoatCoreClient by delegate {
             override suspend fun loadPullRequestDetail(
                 ref: si.goat.mobile.features.pullrequests.data.PullRequestRef,

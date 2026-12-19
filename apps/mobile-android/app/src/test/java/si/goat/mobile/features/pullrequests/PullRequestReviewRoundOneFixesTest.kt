@@ -56,8 +56,8 @@ class PullRequestReviewRoundOneFixesTest {
         vmScopes.forEach { it.cancel() }
     }
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-    private val target6550 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6550)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+    private val target6550 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6550)
 
     /** Holds the first detail read until [release] completes, returning what the host said when it was asked. */
     private class FirstReadHeld(private val inner: PreviewGoatCoreClient) : GoatCoreClient by inner {
@@ -75,7 +75,7 @@ class PullRequestReviewRoundOneFixesTest {
     @Test
     fun aSlowOlderDetailReadNeverReplacesANewerOne() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val inner = PreviewGoatCoreClient()
+        val inner = previewClientWithOfflineMachine()
         val client = FirstReadHeld(inner)
         val vm = PullRequestDetailViewModel(target6537, client, ThreadDraftStore(), vmScope(), dispatcher)
         runCurrent()
@@ -93,7 +93,7 @@ class PullRequestReviewRoundOneFixesTest {
     @Test
     fun aWriteElsewhereRereadsTheDetailAndItsActivityTab() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val vm = PullRequestDetailViewModel(target6537, client, ThreadDraftStore(), vmScope(), dispatcher)
         advanceUntilIdle()
         val generation = vm.state.value.refreshGeneration
@@ -114,7 +114,7 @@ class PullRequestReviewRoundOneFixesTest {
         runCurrent()
         var dismissed = false
         val holder = PullRequestEditStateHolder(
-            coreClient = PreviewGoatCoreClient(),
+            coreClient = previewClientWithOfflineMachine(),
             target = target6537,
             field = PullRequestEditField.TITLE,
             comment = null,
@@ -135,7 +135,7 @@ class PullRequestReviewRoundOneFixesTest {
     @Test
     fun newThreadTasksStayClosedWhileTheDraftRouteCannotDraw() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val vm = PullRequestDetailViewModel(target6550, PreviewGoatCoreClient(), ThreadDraftStore(), vmScope(), dispatcher)
+        val vm = PullRequestDetailViewModel(target6550, previewClientWithOfflineMachine(), ThreadDraftStore(), vmScope(), dispatcher)
         advanceUntilIdle()
 
         assertTrue(vm.state.value.linkedThreads.isEmpty())

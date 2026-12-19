@@ -196,6 +196,15 @@ class PullRequestFilesStateHolder(
 
     fun refresh() = load()
 
+    private var loadedGeneration: Int? = null
+
+    /** Loads once per [generation] (the detail's refresh count), so recomposition and rotation do not reload. */
+    fun loadFor(generation: Int) {
+        if (loadedGeneration == generation) return
+        loadedGeneration = generation
+        load()
+    }
+
     fun loadMore() {
         val current = _uiState.value
         val next = current.nextCursor ?: return

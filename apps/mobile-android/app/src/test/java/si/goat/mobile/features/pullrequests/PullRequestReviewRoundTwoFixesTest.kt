@@ -37,7 +37,7 @@ import si.goat.mobile.ui.features.thread.ThreadDraftStore
 /** Regressions for review round 2: draft saves outlive the sheet, ordered activity reads, agent destinations. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestReviewRoundTwoFixesTest {
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
     private val scopes = mutableListOf<CoroutineScope>()
 
     private fun TestScope.ownScope(): CoroutineScope =
@@ -60,7 +60,7 @@ class PullRequestReviewRoundTwoFixesTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sheetScope = ownScope()
         val holder = PullRequestReviewStateHolder(
-            coreClient = PreviewGoatCoreClient(),
+            coreClient = previewClientWithOfflineMachine(),
             drafts = drafts,
             target = target6537,
             mode = PullRequestReviewMode.REVIEW,
@@ -94,7 +94,7 @@ class PullRequestReviewRoundTwoFixesTest {
 
     @Test
     fun theActivityTabKeepsTheNewestRead() = runTest {
-        val inner = PreviewGoatCoreClient()
+        val inner = previewClientWithOfflineMachine()
         val client = FirstActivityReadHeld(inner)
         val detail = (inner.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success).value
         val holder = PullRequestActivityStateHolder(
@@ -132,7 +132,7 @@ class PullRequestReviewRoundTwoFixesTest {
     fun aRetainedDetailWritesPromptsIntoTheDraftStoreOfTheRecreatedShell() = runTest {
         val before = ThreadDraftStore()
         val after = ThreadDraftStore()
-        val vm = PullRequestDetailViewModel(target6537, PreviewGoatCoreClient(), before, ownScope(), StandardTestDispatcher(testScheduler))
+        val vm = PullRequestDetailViewModel(target6537, previewClientWithOfflineMachine(), before, ownScope(), StandardTestDispatcher(testScheduler))
         advanceUntilIdle()
 
         vm.attachDraftStore(after)

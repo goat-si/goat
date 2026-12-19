@@ -41,7 +41,7 @@ import si.goat.mobile.ui.theme.GoatNativeTheme
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PullRequestSheetRecreationTest {
     private val ui = ComposeWindowDriver()
-    private val target = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+    private val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
 
     private fun removeWindows() {
         val globalClass = Class.forName("android.view.WindowManagerGlobal")
