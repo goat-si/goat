@@ -144,6 +144,11 @@ public extension PreviewGoatCoreClient {
         return memorySettings.subscribe(environmentID: environmentID)
     }
 
+    /// Changes only the synthetic Preview settings access state.
+    func setPreviewMemorySettingsAccess(environmentID: String, state: String) throws {
+        try memorySettings.setAccess(environmentID: environmentID, state: state)
+    }
+
     func updateMemorySettings(environmentID: String, patch: GoatCoreMemorySettingsPatch) async throws {
         try checkForcedError()
         try memorySettings.update(environmentID: environmentID, patch: patch)

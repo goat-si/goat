@@ -6,6 +6,7 @@ final class PreviewMemorySettingsBacking: @unchecked Sendable {
     typealias StatusContinuation = AsyncThrowingStream<GoatCoreMemoryLiveStatus, any Error>.Continuation
     private let lock = NSLock()
     private var settings: [String: GoatCoreMemorySettings] = [:]
+    private var accessStates: [String: String] = [:]
     private var subscribers: [String: [UUID: Continuation]] = [:]
     private var statusSubscribers: [String: [UUID: StatusContinuation]] = [:]
     private var tombstoneCounts: [String: Int] = [:]
@@ -50,7 +51,7 @@ final class PreviewMemorySettingsBacking: @unchecked Sendable {
         return AsyncThrowingStream { continuation in
             lock.withLock {
                 subscribers[environmentID, default: [:]][id] = continuation
-                continuation.yield(.init(state: "writable", settings: settings[environmentID] ?? Self.initial))
+                continuation.yield(.init(state: accessStates[environmentID] ?? "writable", settings: settings[environmentID] ?? Self.initial))
             }
             continuation.onTermination = { [weak self] _ in self?.remove(environmentID: environmentID, id: id) }
         }
@@ -76,11 +77,14 @@ final class PreviewMemorySettingsBacking: @unchecked Sendable {
     }
 
     func update(environmentID: String, patch: GoatCoreMemorySettingsPatch) throws {
-        if let retention = patch.memoryEpisodicRetention, !["never", "30d", "90d"].contains(retention) {
-            throw GoatCoreError.rpcFailure(message: "Invalid Preview memory retention")
-        }
-        let providers = try patch.memoryDreamAuthorizedProviders.map(Self.cleanProviders)
-        lock.withLock {
+        try lock.withLock {
+            guard (accessStates[environmentID] ?? "writable") == "writable" else {
+                throw GoatCoreError.rpcFailure(message: "Preview memory settings are read-only")
+            }
+            if let retention = patch.memoryEpisodicRetention, !["never", "30d", "90d"].contains(retention) {
+                throw GoatCoreError.rpcFailure(message: "Invalid Preview memory retention")
+            }
+            let providers = try patch.memoryDreamAuthorizedProviders.map(Self.cleanProviders)
             let old = settings[environmentID] ?? Self.initial
             let updated = GoatCoreMemorySettings(memoryEnabled: patch.memoryEnabled ?? old.memoryEnabled,
                 episodicRetention: patch.memoryEpisodicRetention ?? old.episodicRetention,
@@ -93,6 +97,19 @@ final class PreviewMemorySettingsBacking: @unchecked Sendable {
             }
             for continuation in statusSubscribers[environmentID]?.values ?? [:].values {
                 continuation.yield(Self.status(updated, tombstones: tombstoneCounts[environmentID] ?? 0))
+            }
+        }
+    }
+
+    func setAccess(environmentID: String, state: String) throws {
+        guard ["writable", "no_permission", "outdated"].contains(state) else {
+            throw GoatCoreError.rpcFailure(message: "Invalid Preview memory settings access")
+        }
+        lock.withLock {
+            accessStates[environmentID] = state
+            let current = settings[environmentID] ?? Self.initial
+            for continuation in subscribers[environmentID]?.values ?? [:].values {
+                continuation.yield(.init(state: state, settings: current))
             }
         }
     }
