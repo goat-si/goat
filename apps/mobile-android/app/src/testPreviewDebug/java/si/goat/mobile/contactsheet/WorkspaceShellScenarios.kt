@@ -41,6 +41,8 @@ internal class WorkspaceShellScenarios(
         unregisteredDestinationsHaveNoControlsAndHiddenTabsShowNoSheets()
         libraryPairAnotherMachineAddsAServerAndTheTabPairButtonsChangeTheMachine()
         theUsageWidgetLinkOpensUsageOnLimitsColdAndWarm()
+        backClearsTheThreadsSearchBeforeReturningToBots()
+        theLastListItemClearsTheFloatingDock()
         ShellEvidenceCaptures(ui, launch, removeWindowsExcept).captureAll()
     }
 
@@ -77,12 +79,12 @@ internal class WorkspaceShellScenarios(
         assertFalse(ui.isShowing("Change machine"))
         ui.assertShows("paired hosts online")
         ui.assertShows("Pull requests")
-        // Settings (pass-3 N1-04), Pair a machine (lane A5) and Usage (lane A13) are registered; Account and
-        // Paired hosts wait for their screens.
+        // The open menu is modal: nothing under it is reachable (pass-6 N7-504).
+        assertFalse(ui.describeClickables().contains("Quick prompt"))
+        // Settings (lane 12F2), Pair a machine (lane A5) and Usage (lane A13) are registered; their rows show.
         assertTrue(ui.describeClickables().contains("Settings"))
         assertTrue(ui.describeClickables().contains("Pair a machine"))
         assertTrue(ui.describeClickables().contains("Usage"))
-        assertFalse(ui.describeClickables().contains("Paired hosts"))
         // Usage opens over the Settings list (openSettings, AccountMenuPopover.tsx:326): Back returns to Settings.
         ui.click("Usage")
         val stack = ViewModelProvider(controller.get())[si.goat.mobile.navigation.GoatShellViewModel::class.java].navigation.stack
@@ -91,13 +93,14 @@ internal class WorkspaceShellScenarios(
             stack.map { it.route.name },
         )
         back(controller)
+        ui.assertShows("Search settings")
         back(controller)
         ui.click("Account menu")
         back(controller)
         assertFalse(ui.describeClickables().contains("Close account menu"))
         ui.click("Account menu")
         ui.click("Pull requests")
-        ui.assertShows("fix(relay): tighten reconnect backoff jitter")
+        ui.assertShows("All PRs")
         back(controller)
         ui.assertShows("Android Release Bot")
         assertFalse(ui.describeClickables().contains("Close account menu"))
@@ -183,10 +186,13 @@ internal class WorkspaceShellScenarios(
 
     private fun unregisteredDestinationsHaveNoControlsAndHiddenTabsShowNoSheets() {
         val controller = launch(null)
-        // GoatBot has no registered screen on this base: a bot card is not a tap target (pass-3 N1-03),
-        // while its Quick prompt, which needs no route, stays.
-        ui.assertShows("Android Release Bot")
-        assertFalse(ui.describeClickables().contains("Android Release Bot"))
+        // Lane 12F2 registered GoatBot: a bot card opens that bot's GOAT Bot chat (BotsTabScreen.tsx:495-507), never
+        // a thread in its place (pass-3 N1-03; the unregistered case is WorkspaceShellRulesTest's).
+        ui.click("Android Release Bot")
+        val shell = ViewModelProvider(controller.get())[si.goat.mobile.navigation.GoatShellViewModel::class.java].navigation
+        val opened = shell.stack.single().route as si.goat.mobile.navigation.GoatRoute.GoatBot
+        assertTrue("the bot's own chat", opened.botId != null)
+        back(controller)
         ui.click("Quick prompt")
         ui.assertShows("Quick prompt · Android Release Bot")
         // A warm tab link while the sheet is open: the hidden Bots pane keeps the sheet's state, not its window.
@@ -250,6 +256,50 @@ internal class WorkspaceShellScenarios(
         assertEquals(usage, topRoute(warm))
         ui.assertShows("Usage")
         close(warm)
+    }
+
+    /**
+     * RN Back on Threads with search open cancels the search before the return to Bots (ThreadsTabHeader.tsx:62-78,
+     * WorkspaceRootScreen.android.tsx:84-94); the system closes the keyboard on the first Back itself.
+     */
+    private fun backClearsTheThreadsSearchBeforeReturningToBots() {
+        val controller = launch(null)
+        ui.click("Threads")
+        ui.typeInto("Search threads, projects, or snippets", "jitter")
+        ui.assertShows("Pen relay reconnect jitter investigation")
+        assertFalse(ui.isShowing("Team release notes draft"))
+        back(controller)
+        // Search cancelled, still on Threads.
+        ui.assertShows("Team release notes draft")
+        ui.assertShows("Load older threads")
+        back(controller)
+        ui.assertShows("Android Release Bot")
+        close(controller)
+    }
+
+    /**
+     * Lists scroll under the floating dock with RN's bottom clearance (BotsTabScreen.tsx:784,
+     * WorkspaceRootScreen.android.tsx:183-209): at the end of the list the last item sits above the dock.
+     */
+    private fun theLastListItemClearsTheFloatingDock() {
+        val controller = launch(null)
+        // Library is the demo tab whose list is taller than the window.
+        ui.click("Library")
+        fun descendants(node: SemanticsNode): List<SemanticsNode> = node.children.flatMap { listOf(it) + descendants(it) }
+        ui.assertShows("Workspace library")
+        println("A1DEBUG clickables=" + ui.describeClickables().take(600))
+        println("A1DEBUG scrollers=" + scrollables().joinToString(" || ") { l -> descendants(l).flatMap { ui.labelsOf(it) }.take(4).joinToString("/") + "@" + l.boundsInRoot })
+        fun libraryList() = scrollables().single { list -> descendants(list).any { node -> ui.labelsOf(node).any { it == "Workspace library" } } }
+        libraryList().config[SemanticsActions.ScrollBy].action!!.invoke(0f, 100_000f)
+        ui.settle()
+        val list = libraryList()
+        val lastBottom = descendants(list).maxOf { it.boundsInRoot.bottom }
+        val dockTop = ui.topOf("Bots")
+        assertTrue(
+            "the end of the scrolled Library list sits above the dock (last item bottom $lastBottom, dock top $dockTop, list bottom ${list.boundsInRoot.bottom})",
+            lastBottom <= dockTop,
+        )
+        close(controller)
     }
 
     private fun phonesRequestPortrait() {

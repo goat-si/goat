@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.features.library
 
+import si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -76,7 +77,8 @@ fun LibraryScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.screen),
-        contentPadding = PaddingValues(16.dp),
+        // RN's list clearance above the floating dock (BotsTabScreen.tsx:784); 16 outside the phone shell.
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = maxOf(16.dp, LocalWorkspaceDockClearance.current)),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (state.feedbackMessage != null) {

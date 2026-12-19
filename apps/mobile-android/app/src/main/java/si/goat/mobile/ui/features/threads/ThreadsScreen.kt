@@ -1,5 +1,8 @@
 package si.goat.mobile.ui.features.threads
 
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.activity.compose.BackHandler
+import si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,11 +60,20 @@ fun ThreadsScreen(
         return
     }
 
+    // RN Back with Threads search open cancels the search before the return to Bots (ThreadsTabHeader.tsx:62-78);
+    // the system closes the keyboard on the first Back. Lane A2's header search replaces this with RN's search mode.
+    val focusManager = LocalFocusManager.current
+    BackHandler(enabled = state.searchQuery.isNotEmpty()) {
+        activeViewModel.updateSearchQuery("")
+        focusManager.clearFocus()
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(colors.screen),
-        contentPadding = PaddingValues(16.dp),
+        // RN's list clearance above the floating dock (BotsTabScreen.tsx:784); 16 outside the phone shell.
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = maxOf(16.dp, LocalWorkspaceDockClearance.current)),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "threads-filters", contentType = "filters") {

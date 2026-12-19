@@ -116,6 +116,11 @@ internal class ComposeWindowDriver {
         throw AssertionError("'$label' is not on screen. Clickable now:\n" + describeClickables())
     }
 
+    /** Bottom edge, in window pixels, of the first node labelled exactly [label]. */
+    fun bottomOf(label: String): Float = nodesByWindow().flatten().firstOrNull { node -> labelsOf(node).any { it == label } }
+        ?.boundsInRoot?.bottom
+        ?: throw AssertionError("'$label' is not on screen. Clickable now: " + describeClickables())
+
     /** Whether [label] is anywhere on screen now (no waiting). */
     fun isShowing(label: String): Boolean = nodesByWindow().flatten().any { node -> labelsOf(node).any { it.contains(label) } }
 
