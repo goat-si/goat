@@ -110,8 +110,6 @@ public enum ConversationFindEngine {
 
     private static let plainCache = PlainTextBoundedCache(capacity: plainCacheLimit)
     private static let fenceRegex = try? NSRegularExpression(pattern: #"(?m)^[ \t]*(?:```|~~~)[^\n]*(?:\n|$)"#)
-    private static let imageRegex = try? NSRegularExpression(pattern: #"!\[([^\]]*)\]\([^)]*\)"#)
-    private static let linkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]*\)"#)
     private static let headingQuoteRegex = try? NSRegularExpression(pattern: #"(?m)^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?)"#)
     private static let emphasisRegex = try? NSRegularExpression(pattern: #"\*\*|__|~~|`"#)
     private static let whitespaceRegex = try? NSRegularExpression(pattern: #"\s+"#)
@@ -124,8 +122,10 @@ public enum ConversationFindEngine {
         }
         var text = markdown
         text = replacing(text, regex: fenceRegex, with: "")
-        text = replacing(text, regex: imageRegex, with: "$1")
-        text = replacing(text, regex: linkRegex, with: "$1")
+        // RN's image and link patterns (conversationFindMatches.ts:41-42) as a scan (P19G-03).
+        var reads = 0
+        text = ConversationFindLinkStripper.stripImages(text, reads: &reads)
+        text = ConversationFindLinkStripper.stripLinks(text, reads: &reads)
         text = replacing(text, regex: headingQuoteRegex, with: "")
         text = replacing(text, regex: emphasisRegex, with: "")
         plainCache.set(markdown, value: text)
