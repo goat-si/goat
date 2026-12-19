@@ -1,0 +1,21 @@
+# iOS #6568 round 2 (head e24d7e1325e8) against the RN reference (35886fd52328), scratch host only
+
+| Path | Step | Verdict | Difference |
+|---|---|---|---|
+| P1 | 1 | PASS (layout differs) | Unpaired launch works. Native shows 'No bots on this machine' with Pair a machine. RN shows the 'Pair your GOAT machine' card with Scan QR code. The trunk has the RN card (#6536), which this head lacks. |
+| P1 | 2 | PASS (layout differs) | The deep link opens the pair sheet prefilled (link masked). Native uses the old three-tab 'Pair a GOAT 2 host' sheet with Connect via link. RN shows 'Pair with this machine?' with Continue pairing. |
+| P1 | 3 | PASS (layout differs) | Native shows 'Establishing encrypted session…' while the host waits. RN shows the 6-digit Verification code card. Native shows no code. |
+| P1 | 4 | NOT CAPTURED | Native closed the sheet after the host accepted. There is no 'Machine paired · Ready to connect' card to capture. |
+| P1 | 5 | FAIL | Paired, and the core logged phone_hello, but the pill reads 'Demo Mac · 0/1' and Bots says 'No bots on this machine'. RN shows 'All machines · 1/1' and the GOAT card. |
+| P2 | 1 | FAIL | All 16 host threads load. The header is stuck on 'Connecting…' with 0/1. Rows show the project UUID and 'Needs you' with an error icon on idle threads. RN shows Priority and status per row with 'goat-mobile-demo'. |
+| P2 | 2 | NOT RUN | The native Machines sheet was not opened in this run. |
+| P3 | 1 | PASS (layout differs) | Feed history loads from the host. Timestamps are raw ISO strings, and there is no 'Worked for …' fold. Work-log lines render as plain messages. |
+| P3 | 2 | FAIL | There is no work-log fold to expand. RN expands thinking, 'Looking at…' and the summary of searches, edits and commands. |
+| P4 | 1 | PASS | The composer takes 'Native E2E check' and the Send button is enabled. |
+| P4 | 2 | PASS | The user bubble is appended with 'Now'. The host received the input and ran the Replay turn at 04:11:03Z. |
+| P4 | 3 | FAIL | No live reply after 90+ s. After leaving and reopening the thread, the reply shows, but a second local bubble stays and a 'Queued' row with Retry is stuck. |
+| P5 | 1 | FAIL | The Inbox shows 'All caught up / Nothing needs you', 0, while the core logged 'Inbox updated openItems=1'. RN shows Inbox 2 with the approval and the question. |
+| P5 | 2 | FAIL | There is nothing to focus in the Inbox. In the thread, one request is drawn as two approval cards with Approve and Deny. |
+| P5 | 3 | FAIL | Approve, after a simulator Face ID match, fails with "Unable to resolve host thread for inbox item 'codex:1:900'" (LiveGoatCoreClient+Transport.swift:315). No decision reaches the host. |
+| P5 | 4 | NOT RUN | Not reached after the approval failure. |
+| P5 | 5 | NOT RUN | Not reached. |
