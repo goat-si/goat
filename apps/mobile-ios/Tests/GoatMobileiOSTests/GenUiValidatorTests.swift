@@ -1,56 +1,204 @@
+import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
+/// Conformance with RN `packages/goat2-client/src/genui/genui.test.ts` (validator cases) and the Rust contract
+/// `crates/goat2-contracts/src/genui/tests.rs`. Each test names the case it ports.
 final class GenUiValidatorTests: XCTestCase {
-    private func card(_ root: String, extra: String = "") -> String {
-        "{\"version\":1,\"cardId\":\"c1\",\(extra)\"root\":\(root)}"
+    private func parse(_ raw: String, streaming: Bool = false) -> Result<GenUiCardSpec, GenUiParseFailure> {
+        GenUiValidator.parse(raw, streaming: streaming)
     }
 
-    private func accepts(_ raw: String, file: StaticString = #filePath, line: UInt = #line) {
-        if case .failure(let error) = GenUiValidator.parse(raw) {
-            XCTFail("Unexpected rejection: \(error)", file: file, line: line)
+    private func failureCode(_ raw: String) -> String? {
+        if case .failure(let failure) = parse(raw) { return failure.code }
+        return nil
+    }
+
+    private func spec(_ raw: String, file: StaticString = #filePath, line: UInt = #line) -> GenUiCardSpec? {
+        switch parse(raw) {
+        case .success(let spec): return spec
+        case .failure(let failure):
+            XCTFail("rejected: \(failure.code) \(failure.message)", file: file, line: line)
+            return nil
         }
     }
 
-    private func rejects(_ raw: String, file: StaticString = #filePath, line: UInt = #line) {
-        if case .success = GenUiValidator.parse(raw) {
-            XCTFail("Unexpected acceptance", file: file, line: line)
+    private func nodeTypes(_ node: GenUiNode) -> Set<String> {
+        switch node {
+        case .stack(_, _, _, _, _, _, let children): return children.reduce(["stack"]) { $0.union(nodeTypes($1)) }
+        case .grid(_, _, _, let children): return children.reduce(["grid"]) { $0.union(nodeTypes($1)) }
+        case .section(_, _, _, _, let children): return children.reduce(["section"]) { $0.union(nodeTypes($1)) }
+        case .tabs(_, _, let tabs): return tabs.flatMap(\.children).reduce(["tabs"]) { $0.union(nodeTypes($1)) }
+        case .divider: return ["divider"]
+        case .spacer: return ["spacer"]
+        case .heading: return ["heading"]
+        case .text: return ["text"]
+        case .badge: return ["badge"]
+        case .metric: return ["metric"]
+        case .keyValue: return ["key_value"]
+        case .table: return ["table"]
+        case .code: return ["code"]
+        case .progress: return ["progress"]
+        case .callout: return ["callout"]
+        case .list: return ["list"]
+        case .button: return ["button"]
+        case .textInput: return ["text_input"]
+        case .select: return ["select"]
+        case .toggle: return ["toggle"]
+        case .slider: return ["slider"]
+        case .radioGroup: return ["radio_group"]
         }
     }
 
-    // genui.test.ts: caps card source by UTF-8 bytes rather than UTF-16 code units
-    func testClientUtf8Limit() {
-        rejects(card("{\"type\":\"divider\",\"id\":\"d1\"}", extra: "\"title\":\"" + String(repeating: "가", count: 22_000) + "\","))
-    }
-
-    // genui.test.ts and tests.rs: comments are allowed; protocol-relative URLs are not
-    func testClientAndRustCommentsAndProtocolRelativeURL() {
-        accepts(card(#"{"type":"code","id":"c1","code":"// leading comment\nconst n = 42; // trailing comment"}"#))
-        rejects(card(#"{"type":"divider","id":"d1"}"#, extra: #""title":"Load //evil.example/pixel.png","#))
-    }
-
-    // genui.test.ts: accepts null optional fields matching Rust serde and JSON schema
-    func testClientNullOptionalFields() {
-        accepts(card(#"{"type":"stack","id":"root","direction":null,"gap":null,"children":[{"type":"heading","id":"h1","text":"Hello","level":null},{"type":"code","id":"c1","code":"echo ok","language":null,"copyable":null}]}"#, extra: #""title":null,"subtitle":null,"dismissible":null,"initialState":null,"bindings":null,"intents":{"open":{"kind":"open_file","relativePath":"src/index.ts","line":null}},"#))
-    }
-
-    // genui.test.ts and tests.rs: zero egress, traversal, and prototype pollution
-    func testClientAndRustUnsafeInput() {
-        for title in ["Load https://evil.example/a.png", "<script>alert(1)</script>", "background: url(x)"] {
-            let data = try! JSONSerialization.data(withJSONObject: ["version": 1, "cardId": "c1", "title": title, "root": ["type": "divider", "id": "d1"]])
-            rejects(String(decoding: data, as: UTF8.self))
+    private func withOpenFile(_ base: String, _ path: Any, line: Any? = nil, key: String = "open") -> String {
+        GenUiFixtures.changed(base) { card in
+            var intents = card["intents"] as? [String: Any] ?? [:]
+            var open: [String: Any] = ["kind": "open_file", "relativePath": path]
+            if let line { open["line"] = line }
+            intents[key] = open
+            card["intents"] = intents
         }
-        for path in ["../../etc/passwd", "/etc/passwd", "~/Documents/example.txt", "~", "~other/notes.md"] {
-            let data = try! JSONSerialization.data(withJSONObject: ["version": 1, "cardId": "c1", "intents": ["open": ["kind": "open_file", "relativePath": path]], "root": ["type": "divider", "id": "d1"]])
-            rejects(String(decoding: data, as: UTF8.self))
-        }
-        rejects(#"{"version":1,"cardId":"c1","initialState":{"__proto__":true},"root":{"type":"divider","id":"d1"}}"#)
     }
 
-    // Additional regression: JSON booleans must not satisfy numeric fields.
-    func testBooleanIsNotANumber() {
-        rejects(card(#"{"type":"grid","id":"g1","columns":true,"children":[]}"#))
-        rejects(card(#"{"type":"progress","id":"p1","value":true}"#))
-        rejects(card(#"{"type":"heading","id":"h1","text":"Hi","level":true}"#))
+    // MARK: genui.test.ts
+
+    /// "caps card source by UTF-8 bytes rather than UTF-16 code units"
+    func testCapsCardSourceByUTF8Bytes() {
+        let raw = GenUiFixtures.changed(#"{"version":1,"cardId":"utf8-cap","root":{"type":"divider","id":"divider"}}"#) {
+            $0["title"] = String(repeating: "가", count: 22_000)
+        }
+        XCTAssertLessThan(raw.utf16.count, 65_536)
+        XCTAssertGreaterThan(raw.utf8.count, 65_536)
+        XCTAssertEqual(failureCode(raw), "payload_too_large")
+    }
+
+    /// "parses all 22 node types, 5 state bindings, and 8 typed intents"
+    func testParsesAll22NodeTypes5BindingsAnd8Intents() throws {
+        let card = try XCTUnwrap(spec(GenUiFixtures.clientFullCard))
+        XCTAssertEqual(card.bindings.count, 5)
+        XCTAssertEqual(card.intents.count, 8)
+        XCTAssertEqual(nodeTypes(card.root).count, 22)
+    }
+
+    /// "blocks zero-egress violations, script/CSS injection, path traversal, and prototype pollution"
+    func testBlocksEgressScriptsTraversalAndPrototypePollution() {
+        let base = GenUiFixtures.clientFullCard
+        XCTAssertNotNil(failureCode(GenUiFixtures.changed(base) { $0["title"] = "Load https://evil.example/a.png" }))
+        XCTAssertNotNil(failureCode(GenUiFixtures.changed(base) { $0["subtitle"] = "<script>alert(1)</script>" }))
+        XCTAssertNotNil(failureCode(GenUiFixtures.changed(base) { $0["subtitle"] = "background: url(x)" }))
+        XCTAssertNotNil(failureCode(withOpenFile(base, "../../etc/passwd")))
+        XCTAssertNotNil(failureCode(withOpenFile(base, "/etc/passwd")))
+        for path in ["~/Documents/example.txt", "~", "~other/notes.md"] {
+            XCTAssertNotNil(failureCode(withOpenFile(base, path)), path)
+        }
+        XCTAssertNotNil(failureCode(#"{"version":1,"cardId":"c1","initialState":{"__proto__":true},"root":{"type":"divider","id":"d1"}}"#))
+    }
+
+    /// "marks incomplete streaming JSON cleanly without throwing"
+    func testMarksIncompleteStreamingJSON() {
+        guard case .failure(let failure) = parse(#"{"version":1,"cardId":"stream""#, streaming: true) else {
+            return XCTFail("a partial card must not parse")
+        }
+        XCTAssertTrue(failure.incomplete)
+    }
+
+    /// "accepts null optional fields matching Rust serde and JSON schema"
+    func testAcceptsNullOptionalFields() {
+        XCTAssertNotNil(spec(#"""
+        {"version":1,"cardId":"null_opts","title":null,"subtitle":null,"dismissible":null,"initialState":null,"bindings":null,
+         "intents":{"open":{"kind":"open_file","relativePath":"src/index.ts","line":null}},
+         "root":{"type":"stack","id":"root","direction":null,"gap":null,"children":[
+           {"type":"heading","id":"h1","text":"Hello","level":null},
+           {"type":"code","id":"c1","code":"echo ok","language":null,"copyable":null}]}}
+        """#))
+    }
+
+    /// "allows // code comments while blocking protocol-relative URLs"
+    func testAllowsCodeCommentsButNotProtocolRelativeURLs() {
+        XCTAssertNotNil(spec(#"{"version":1,"cardId":"code_comment","root":{"type":"code","id":"c1","language":"ts","code":"// leading comment\nconst n = 42; // trailing comment"}}"#))
+        XCTAssertNotNil(failureCode(#"{"version":1,"cardId":"proto_rel","title":"Load //evil.example/pixel.png","root":{"type":"divider","id":"d1"}}"#))
+    }
+
+    // MARK: tests.rs
+
+    /// `validates_and_roundtrips_all_22_nodes_5_bindings_8_intents` (the serde round trip has no Swift counterpart).
+    func testContractCardValidatesAll22Nodes5BindingsAnd8Intents() throws {
+        let card = try XCTUnwrap(spec(GenUiFixtures.contractFullCard))
+        XCTAssertEqual(card.bindings.count, 5)
+        XCTAssertEqual(card.intents.count, 8)
+        XCTAssertEqual(nodeTypes(card.root).count, 22)
+    }
+
+    /// `rejects_egress_scripts_path_traversal_and_prototype_pollution`, with the contract's codes.
+    func testContractRejectCodes() {
+        let base = GenUiFixtures.contractFullCard
+        XCTAssertEqual(failureCode(GenUiFixtures.changed(base) { $0["title"] = "See https://evil.example/pixel.png" }), "egress_or_script_blocked")
+        XCTAssertEqual(failureCode(GenUiFixtures.changed(base) { $0["subtitle"] = "<script>alert(1)</script>" }), "egress_or_script_blocked")
+        XCTAssertEqual(failureCode(withOpenFile(base, "../etc/passwd")), "unsafe_path")
+        XCTAssertEqual(failureCode(GenUiFixtures.changed(base) { card in
+            var state = card["initialState"] as? [String: Any] ?? [:]
+            state["__proto__"] = true
+            card["initialState"] = state
+        }), "forbidden_key")
+    }
+
+    /// `open_file_line_bounds_match_ts_validator`
+    func testOpenFileLineBounds() {
+        let base = GenUiFixtures.contractFullCard
+        XCTAssertEqual(failureCode(withOpenFile(base, "src/main.rs", line: 0, key: "open_zero")), "invalid_line")
+        XCTAssertEqual(failureCode(withOpenFile(base, "src/main.rs", line: 1_000_001, key: "open_huge")), "invalid_line")
+        XCTAssertNotNil(spec(withOpenFile(base, "src/main.rs", line: 1_000_000, key: "open_max")))
+    }
+
+    /// `code_comments_allowed_while_protocol_relative_urls_blocked`
+    func testContractCodeCommentsAllowedProtocolRelativeBlocked() {
+        let base = GenUiFixtures.contractFullCard
+        XCTAssertNotNil(spec(GenUiFixtures.changed(base) {
+            $0["root"] = ["type": "code", "id": "snippet", "code": "// safe comment\nlet x = 1; // inline comment", "language": "rust", "copyable": true]
+        }))
+        XCTAssertEqual(failureCode(GenUiFixtures.changed(base) { $0["title"] = "Fetch //evil.example/track.gif" }), "egress_or_script_blocked")
+    }
+
+    /// `genui_relative_path_refuses_home_folder_paths`
+    func testRelativePathRefusesHomeFolderPaths() {
+        for path in ["~/Documents/example.txt", "~", "~other/notes.md"] {
+            XCTAssertThrowsError(try GenUiValidator.relativePath(path), path)
+        }
+        XCTAssertEqual(try GenUiValidator.relativePath("docs/~draft.md"), "docs/~draft.md")
+    }
+
+    // MARK: Native
+
+    /// Foundation bridges JSON booleans to NSNumber: `true` must never pass as a number or an integer.
+    func testABooleanIsNeverANumber() {
+        XCTAssertEqual(failureCode(#"{"version":true,"cardId":"c1","root":{"type":"divider","id":"d1"}}"#), "unsupported_version")
+        XCTAssertEqual(failureCode(#"{"version":1,"cardId":"c1","root":{"type":"grid","id":"g1","columns":true,"children":[]}}"#), "invalid_grid_columns")
+        XCTAssertEqual(failureCode(#"{"version":1,"cardId":"c1","root":{"type":"progress","id":"p1","value":true}}"#), "invalid_progress")
+        XCTAssertEqual(failureCode(#"{"version":1,"cardId":"c1","root":{"type":"heading","id":"h1","text":"Hi","level":true}}"#), "invalid_heading_level")
+        XCTAssertEqual(failureCode(withOpenFile(GenUiFixtures.contractFullCard, "src/a.rs", line: true)), "invalid_line")
+        XCTAssertEqual(failureCode(#"{"version":1,"cardId":"c1","root":{"type":"stack","id":"s1","wrap":1,"children":[]}}"#), "invalid_boolean")
+    }
+
+    /// Paths RN refuses beyond the shared cases: schemes, drives, encoded separators, empty and dot segments, control characters.
+    func testRelativePathRefusals() {
+        for path in ["file:///etc/passwd", "C:/Windows/system.ini", "c:foo", "a/%2e%2e/b", "a%2Fb", "a%5cb", "a//b", "./a", "a/.", "a\u{1}b", "", "\\\\server\\share"] {
+            XCTAssertThrowsError(try GenUiValidator.relativePath(path), path)
+        }
+        XCTAssertEqual(try GenUiValidator.relativePath("src\\main.rs"), "src/main.rs")
+    }
+
+    /// The node and depth limits (RN `MAX_NODES`, `MAX_DEPTH`).
+    func testNodeAndDepthLimits() {
+        func nested(_ depth: Int) -> [String: Any] {
+            depth == 1 ? ["type": "divider", "id": "leaf"] : ["type": "stack", "id": "s\(depth)", "children": [nested(depth - 1)]]
+        }
+        let base = #"{"version":1,"cardId":"c1","root":{"type":"divider","id":"d1"}}"#
+        XCTAssertNotNil(spec(GenUiFixtures.changed(base) { $0["root"] = nested(8) }))
+        XCTAssertEqual(failureCode(GenUiFixtures.changed(base) { $0["root"] = nested(9) }), "max_depth_exceeded")
+        let wide: (Int) -> [String: Any] = { count in
+            ["type": "stack", "id": "root", "children": (0..<count).map { ["type": "divider", "id": "d\($0)"] }]
+        }
+        XCTAssertNotNil(spec(GenUiFixtures.changed(base) { $0["root"] = wide(255) }))
+        XCTAssertEqual(failureCode(GenUiFixtures.changed(base) { $0["root"] = wide(256) }), "max_nodes_exceeded")
     }
 }
