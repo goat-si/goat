@@ -1,7 +1,7 @@
 import Foundation
 
 // packages/contracts/src/memory.ts:2079-2214.
-public struct GoatCoreLegacyMemoryImportSource: Codable, Equatable, Sendable {
+public struct GoatCoreLegacyMemoryImportProfile: Codable, Equatable, Sendable {
     public let sourceId: String
     public let format: String
     public let parserVersion: String
@@ -149,7 +149,7 @@ public enum GoatCoreLegacyMemoryImportInput: Equatable, Sendable {
 public enum GoatCoreLegacyMemoryImportResult: Equatable, Sendable {
     case baseline(sourceId: String?, items: [GoatCoreLegacyMemoryImportBaseline], next: String?)
     case compare(sourceText: String, savedText: String)
-    case discover(sources: [GoatCoreLegacyMemoryImportSource])
+    case discover(sources: [GoatCoreLegacyMemoryImportProfile])
     case preview(sourceId: String, sessionId: String, items: [GoatCoreLegacyMemoryImportPreviewItem])
     case apply(receipt: GoatCoreLegacyMemoryImportReceipt, syncStatus: GoatCoreLegacyMemorySyncStatus)
     case status(receipt: GoatCoreLegacyMemoryImportReceipt, syncStatus: GoatCoreLegacyMemorySyncStatus)
@@ -228,7 +228,7 @@ extension GoatCoreLegacyMemoryImportResult: Codable {
         switch try c.decode(String.self, forKey: .action) {
         case "codexBaseline": self = .baseline(sourceId: try c.decode(String?.self, forKey: .sourceId), items: try c.decode([GoatCoreLegacyMemoryImportBaseline].self, forKey: .items), next: try c.decode(String?.self, forKey: .next))
         case "compareCodex": self = .compare(sourceText: try c.decode(String.self, forKey: .sourceText), savedText: try c.decode(String.self, forKey: .savedText))
-        case "discover": self = .discover(sources: try c.decode([GoatCoreLegacyMemoryImportSource].self, forKey: .sources))
+        case "discover": self = .discover(sources: try c.decode([GoatCoreLegacyMemoryImportProfile].self, forKey: .sources))
         case "preview": self = .preview(sourceId: try c.decode(String.self, forKey: .sourceId), sessionId: try c.decode(String.self, forKey: .sessionId), items: try c.decode([GoatCoreLegacyMemoryImportPreviewItem].self, forKey: .items))
         case "apply": self = .apply(receipt: try c.decode(GoatCoreLegacyMemoryImportReceipt.self, forKey: .receipt), syncStatus: try c.decode(GoatCoreLegacyMemorySyncStatus.self, forKey: .syncStatus))
         case "status": self = .status(receipt: try c.decode(GoatCoreLegacyMemoryImportReceipt.self, forKey: .receipt), syncStatus: try c.decode(GoatCoreLegacyMemorySyncStatus.self, forKey: .syncStatus))
