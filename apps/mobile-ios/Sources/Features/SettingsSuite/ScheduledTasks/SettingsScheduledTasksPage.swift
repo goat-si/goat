@@ -1,7 +1,7 @@
 import Combine
 import SwiftUI
 
-/// RN OperationalRoutinesSection.tsx:61-115, 147-274.
+/// RN SettingsScheduledTasksRouteScreen.tsx:210-363,1202-1405 and OperationalRoutinesSection.tsx:61-115,147-274.
 public struct SettingsScheduledTasksPage: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
@@ -27,7 +27,9 @@ public struct SettingsScheduledTasksPage: View {
                 } header: {
                     Label(target.label, systemImage: "desktopcomputer")
                 } footer: {
-                    Text("Create, edit, or delete routines on desktop.")
+                    if let footer = model.sectionFooter(target) {
+                        Text(footer)
+                    }
                 }
             }
         }
@@ -37,7 +39,19 @@ public struct SettingsScheduledTasksPage: View {
         .navigationTitle("Scheduled Tasks")
         // Neutral ink for buttons and switches, as the other Settings pages (RN ThemedSwitch, mobileTheme.ts:447).
         .tint(palette.primary.color)
-        .task(id: model.targets) { for target in model.targets { await model.refresh(target) } }
+        .toolbar {
+            if model.canCreate {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        model.startNewTask()
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel("New task")
+                }
+            }
+        }
+        .task(id: model.targets) { await model.refreshAll(model.targets) }
         .onAppear { visible = true; now = Date() }
         .onDisappear { visible = false }
         .onReceive(clock) { if visible && scenePhase == .active { now = $0 } }
@@ -47,38 +61,84 @@ public struct SettingsScheduledTasksPage: View {
             Button(pending.confirm) { Task { await model.runNow(target: pending.target, task: pending.task) } }
             Button("Cancel", role: .cancel) { confirmation = nil }
         } message: { pending in Text(pending.message) }
+        .alert(model.pendingDelete?.title ?? "", isPresented: Binding(
+            get: { model.pendingDelete != nil }, set: { if !$0 { model.cancelDelete() } }
+        ), presenting: model.pendingDelete) { pending in
+            Button(pending.confirmLabel, role: .destructive) { model.startDelete(pending) }
+            Button(pending.cancelLabel, role: .cancel) { model.cancelDelete() }
+        } message: { pending in Text(pending.message) }
+        .alert(model.alertError?.title ?? "", isPresented: Binding(
+            get: { model.alertError != nil }, set: { if !$0 { model.alertError = nil } }
+        ), presenting: model.alertError) { _ in
+            Button("OK", role: .cancel) { model.alertError = nil }
+        } message: { error in Text(error.message) }
     }
 
     @ViewBuilder private func contents(_ target: SettingsScheduledTasksTarget) -> some View {
         switch model.states[target.id] ?? .loading {
         case .loading:
             Text("Loading routines…")
+                .foregroundStyle(palette.foregroundMuted.color)
         case let .failed(detail):
-            VStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Could not load routines.")
-                Text(detail).font(.footnote)
+                Text(detail).font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                 Button("Try again") { Task { await model.refresh(target) } }
             }.buttonStyle(.settingsRowAction)
         case let .loaded(result):
             let tasks = model.visibleTasks(target)
-            if tasks.isEmpty {
-                Text(target.projectIDs == nil ? "No routines on \(target.label) yet."
-                     : "No routines in this project on \(target.label).")
+            if model.isCrudMode(target) {
+                if tasks.isEmpty {
+                    Text(target.projectIDs == nil ? "No scheduled tasks yet." : "No tasks in this project.")
+                        .foregroundStyle(palette.foregroundMuted.color)
+                } else {
+                    ForEach(tasks) { task in
+                        SettingsScheduledTaskCrudRow(
+                            model: model,
+                            task: task,
+                            target: target,
+                            result: result,
+                            now: now
+                        )
+                    }
+                }
             } else {
-                ForEach(tasks) { task in row(task, target: target, result: result) }
+                if tasks.isEmpty {
+                    Text(target.projectIDs == nil ? "No routines on \(target.label) yet."
+                         : "No routines in this project on \(target.label).")
+                        .foregroundStyle(palette.foregroundMuted.color)
+                } else {
+                    ForEach(tasks) { task in operationalRow(task, target: target, result: result) }
+                }
             }
         }
     }
 
-    private func row(_ task: GoatScheduledTask, target: SettingsScheduledTasksTarget, result: GoatScheduledTasksResult) -> some View {
+    private func operationalRow(
+        _ task: GoatScheduledTask,
+        target: SettingsScheduledTasksTarget,
+        result: GoatScheduledTasksResult
+    ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack { Text(task.title).font(.headline); Text(task.enabled ? "Active" : "Paused").font(.caption) }
+                    HStack {
+                        Text(task.title).font(.headline)
+                        Text(task.enabled ? "Active" : "Paused")
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
                     Text(ScheduledTaskPresentation.summary(task: task, timeZone: result.timeZone, now: now))
                         .font(.subheadline)
-                    Text("Runs on \(target.label)").font(.caption)
-                    if let error = ScheduledTaskPresentation.run(task).error { Text("Run failed: \(error)").font(.footnote) }
+                        .foregroundStyle(palette.foregroundMuted.color)
+                    Text("Runs on \(target.label)")
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                    if let error = ScheduledTaskPresentation.run(task).error {
+                        Text("Run failed: \(error)")
+                            .font(.footnote)
+                            .foregroundStyle(palette.danger.color)
+                    }
                 }
                 Spacer()
                 Toggle(task.enabled ? "Pause \(task.title)" : "Resume \(task.title)", isOn: Binding(
@@ -91,7 +151,9 @@ public struct SettingsScheduledTasksPage: View {
                 }.accessibilityLabel("Run now \(task.title)")
                     .disabled(!result.canRunNow || model.isRunning(target, task))
             }
-            if let error = model.actionError(target, task) { Text(error).font(.footnote) }
+            if let error = model.actionError(target, task) {
+                Text(error).font(.footnote).foregroundStyle(palette.danger.color)
+            }
         }.buttonStyle(.settingsRowAction)
     }
 }
@@ -103,4 +165,80 @@ private struct PendingRun {
     var title: String { copy.title }
     var message: String { copy.message }
     var confirm: String { copy.confirm }
+}
+
+/// RN EnvironmentTasks row (`SettingsScheduledTasksRouteScreen.tsx:1311-1401`).
+/// The row-text Edit button uses `.buttonStyle(.settingsRowAction)` and the overflow Menu uses
+/// `.menuStyle(.button)` + `.buttonStyle(.borderless)` (as `ThreadListSectionViews.swift:85-86`), so
+/// SwiftUI `List` keeps their hit areas separate and a tap on row text opens Edit only.
+struct SettingsScheduledTaskCrudRow: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var model: SettingsScheduledTasksModel
+    let task: GoatScheduledTask
+    let target: SettingsScheduledTasksTarget
+    let result: GoatScheduledTasksResult
+    let now: Date
+
+    var body: some View {
+        let canEdit = model.canEditRow(target)
+        let canDelete = model.canDeleteRow(target)
+        HStack(alignment: .top, spacing: 8) {
+            Button {
+                model.startEditTask(target: target, task: task)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(task.title)
+                        .font(.headline)
+                        .foregroundStyle(palette.foreground.color)
+                        .lineLimit(1)
+                    Text(ScheduledTaskPresentation.crudSummary(task: task, timeZone: result.timeZone, now: now))
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(2)
+                    if let error = ScheduledTaskPresentation.run(task).error {
+                        Text("Run: \(error)")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.danger.color)
+                            .lineLimit(2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.settingsRowAction)
+            .disabled(!canEdit)
+            .accessibilityLabel("Edit \(task.title)")
+
+            Menu {
+                Button("Edit") {
+                    model.startEditTask(target: target, task: task)
+                }
+                .disabled(!canEdit)
+
+                Button(task.enabled ? "Pause" : "Resume") {
+                    Task { await model.setEnabled(!task.enabled, target: target, task: task) }
+                }
+                .disabled(!result.canToggle || model.isToggling(target, task))
+
+                if task.schedule != .webhook {
+                    Button("Run now") {
+                        Task { await model.runNow(target: target, task: task) }
+                    }
+                    .disabled(!result.canRunNow || model.isRunning(target, task))
+                }
+
+                Button("Delete", role: .destructive) {
+                    model.requestDelete(target: target, task: task)
+                }
+                .disabled(!canDelete || model.isDeleting(target, task))
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(palette.icon.color)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Actions for \(task.title)")
+        }
+    }
 }

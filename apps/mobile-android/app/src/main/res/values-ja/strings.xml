@@ -402,6 +402,18 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Webhook 署名シークレット</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">このシークレットは再表示されません。今すぐコピーしてください。</string>
+    <string name="scheduled_tasks_copy_secret">シークレットをコピー</string>
+    <string name="scheduled_tasks_rotate_signing_secret">署名シークレットをローテーション</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">署名シークレットをローテーションしますか？</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">現在のシークレットを使う送信元はすぐに拒否されます。</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">署名シークレットをローテーションできませんでした</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">このローテーションはすでに完了しています。新しいシークレットを取得するには再度ローテーションしてください。</string>
+    <string name="scheduled_tasks_fixed_context_note">紐づいたスレッドのモデルとフォルダ、またはこのコンピュータの既定モデルとプロジェクトフォルダで実行します。</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">このホストでは Webhook の URL ローテーションはできますが、スケジュールの編集はできません。</string>
     <string name="goat_bot_routine_delete_title">ルーティンを削除しますか？</string>
     <string name="goat_bot_routine_delete_failed">このルーティンを削除できませんでした: %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">編集から署名シークレットをローテーションできます。</string>
