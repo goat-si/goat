@@ -128,7 +128,9 @@ fun ThreadDetailScreen(
 ) {
     val colors = GoatTheme.colors
     val uiScope = rememberCoroutineScope()
-    val vmScope = remember(coreClient, threadId) {
+    val threadKey = routeEnvironmentId?.takeIf(String::isNotBlank)?.let { coreClient.threadKey(it, threadId) }
+        ?: threadId
+    val vmScope = remember(coreClient, threadKey) {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     }
     DisposableEffect(vmScope) {
@@ -137,7 +139,7 @@ fun ThreadDetailScreen(
     val resources = LocalContext.current.resources
     val viewModel = remember(coreClient, threadId, vmScope, draftStore, resources) {
         ThreadViewModel(
-            threadId = threadId,
+            threadId = threadKey,
             coreClient = coreClient,
             scope = vmScope,
             draftStore = draftStore,
@@ -145,7 +147,9 @@ fun ThreadDetailScreen(
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val feedController = remember(coreClient, threadId, vmScope) { ThreadFeedController(threadId, coreClient, vmScope) { it.resolve(resources) } }
+    val feedController = remember(coreClient, threadKey, vmScope, resources) {
+        ThreadFeedController(threadKey, coreClient, vmScope) { it.resolve(resources) }
+    }
     val feed by feedController.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
@@ -153,7 +157,8 @@ fun ThreadDetailScreen(
         ?.environmentId?.takeIf { it.isNotBlank() }
         ?: (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId.orEmpty()
     val navigator = LocalGoatNavigator.current
-    val wave11f = rememberWave11FThreadSurfaces(coreClient, environmentId, threadId) // Hook for Wave 11F (N5-201)
+    val rawId = HostScopedThreadId.parse(threadId).threadId
+    val wave11f = rememberWave11FThreadSurfaces(coreClient, environmentId, rawId)
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
     var activeDevSheet by rememberSaveable(threadId) { mutableStateOf<ThreadDevSurfaceSheet?>(null) }
     var pendingDiffScope by rememberSaveable(threadId) { mutableStateOf(DiffScope.WORKING_TREE) }
@@ -195,7 +200,7 @@ fun ThreadDetailScreen(
     }
 
     // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
-    val listState = remember(coreClient, threadId) { LazyListState() }
+    val listState = remember(coreClient, threadKey) { LazyListState() }
     val showJumpToBottom by remember(listState) {
         derivedStateOf { listState.canScrollBackward }
     }
@@ -263,7 +268,7 @@ fun ThreadDetailScreen(
             onOpenGitControls = if (
                 state.localWorkspaceAvailable && environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)
             ) {
-                { navigator.navigate(GoatRoute.GitOverview(GoatThreadRef(environmentId, threadId))) }
+                { navigator.navigate(GoatRoute.GitOverview(GoatThreadRef(environmentId, rawId))) }
             } else {
                 null
             },
@@ -317,7 +322,7 @@ fun ThreadDetailScreen(
                 // RN ThreadRouteScreen.tsx:1220-1224 GitActionProgressOverlay: git actions report here after their sheet closes.
                 if (environmentId.isNotBlank()) {
                     GitActionProgressOverlay(
-                        ref = GoatThreadRef(environmentId, threadId),
+                        ref = GoatThreadRef(environmentId, rawId),
                         prCalls = coreClient,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -348,12 +353,12 @@ fun ThreadDetailScreen(
             )
         }
 
-        if (state.feedbackMessage != null) {
+        if (state.feedbackMessage != null || (feed.errorMessage != null && feed.question == null && feed.approval == null)) {
             Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                 GoatFeedbackBanner(
-                    message = state.feedbackMessage.orEmpty(),
+                    message = state.feedbackMessage ?: feed.errorMessage.orEmpty(),
                     isWarning = true,
-                    onDismiss = viewModel::dismissFeedback,
+                    onDismiss = { viewModel.dismissFeedback(); feedController.dismissError() },
                 )
             }
         }

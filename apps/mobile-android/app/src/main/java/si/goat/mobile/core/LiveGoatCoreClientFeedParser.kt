@@ -150,7 +150,10 @@ internal object LiveGoatCoreClientFeedParser {
                 val keys = answersObj.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
-                    val v = answersObj.optNonNullString(key).trim()
+                    val values = answersObj.optJSONArray(key)
+                    val v = if (values == null) answersObj.optNonNullString(key).trim() else {
+                        (0 until values.length()).map { values.optString(it) }.joinToString(", ")
+                    }
                     if (v.isNotEmpty()) add(v)
                 }
             }

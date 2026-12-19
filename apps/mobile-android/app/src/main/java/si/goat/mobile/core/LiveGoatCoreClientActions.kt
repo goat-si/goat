@@ -20,29 +20,48 @@ internal class LiveGoatCoreClientActions(
     private val clockMs: () -> Long,
 ) {
     private val lastSyncedSelectionByThread = ConcurrentHashMap<String, ComposerSelection>()
-    suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision): CoreActionResult {
+
+    // Keep the mirrored #6558 request state in sync until request.resolved arrives.
+    private suspend fun resolveThreadRequest(threadId: String, params: JSONObject): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
-        return resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId,
-            LiveRequestWire.approval(scoped.threadId, requestId, decision))
+        val result = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
+        if (result == CoreActionResult.Accepted) {
+            threadFlows[scoped.compositeId]?.update { current ->
+                current?.let {
+                    val updated = it.items.toMutableList()
+                    LiveGoatCoreClientFeedParser.applyRequestResolution(params, updated)
+                    it.copy(items = updated)
+                }
+            }
+        }
+        return result
     }
+
+    suspend fun respondToApproval(
+        threadId: String,
+        requestId: String,
+        decision: ProviderApprovalDecision,
+    ): CoreActionResult = resolveThreadRequest(
+        threadId, LiveRequestWire.approval(runtime.resolveScopedThreadId(threadId).threadId, requestId, decision),
+    )
 
     suspend fun submitUserInput(
         threadId: String, requestId: String, answers: Map<String, List<String>>,
         attachmentsByQuestionId: Map<String, List<ComposerAttachment>> = emptyMap(),
     ): CoreActionResult {
         if (LiveRequestWire.hasAttachments(attachmentsByQuestionId)) {
-            return CoreActionResult.Rejected("Files cannot be attached to an answer yet. Send the file as a normal message in this thread.")
+            // ResolveRequest in client_frame_thread_lifecycle.rs has no attachment metadata field.
+            return CoreActionResult.Rejected(
+                "Files cannot be attached to an answer yet. Send the file as a normal message in this thread.",
+            )
         }
-        val scoped = runtime.resolveScopedThreadId(threadId)
-        return resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId,
-            LiveRequestWire.answers(scoped.threadId, requestId, answers))
+        return resolveThreadRequest(
+            threadId, LiveRequestWire.answers(runtime.resolveScopedThreadId(threadId).threadId, requestId, answers),
+        )
     }
 
-    suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult {
-        val scoped = runtime.resolveScopedThreadId(threadId)
-        return resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId,
-            LiveRequestWire.dismiss(scoped.threadId, requestId))
-    }
+    suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult =
+        resolveThreadRequest(threadId, LiveRequestWire.dismiss(runtime.resolveScopedThreadId(threadId).threadId, requestId))
 
     suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
         val meta = runtime.inboxResolutionMeta(itemId)

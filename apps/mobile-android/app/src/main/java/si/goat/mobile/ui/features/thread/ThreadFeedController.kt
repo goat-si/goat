@@ -195,6 +195,7 @@ class ThreadFeedController(
         if (ui.approval?.requestId != requestId) return
         val snapshot = coreClient.observeThread(threadId).value ?: return
         val approval = snapshot.openApprovals().firstOrNull { it.requestId == requestId } ?: return
+        if (approval != ui.approval || resolveApprovalPresentation(approval).options.none { it.decision == decision }) return
         if (!canRespondToApproval(approval, snapshot.canOperateThread, local.value.respondingRequestId != null,
                 ui.approvalClosed, setOf(requestId))) return
         respond(requestId) { coreClient.respondToApproval(threadId, requestId, decision) }
@@ -206,6 +207,7 @@ class ThreadFeedController(
         val selectedId = ui.question?.requestId ?: return
         val snapshot = coreClient.observeThread(threadId).value ?: return
         val request = snapshot.openQuestions().firstOrNull { it.requestId == selectedId } ?: return
+        if (request != ui.question) return
         val answers = requests.answersOrNull(request) ?: return
         if (!canRespondToUserInput(request, snapshot.canOperateThread, local.value.respondingRequestId != null, false, setOf(selectedId))) return
         val attachments = requests.attachmentsFor(request)

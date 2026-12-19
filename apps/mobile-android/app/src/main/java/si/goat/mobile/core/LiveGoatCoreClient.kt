@@ -188,6 +188,9 @@ class LiveGoatCoreClient(
 
     // ---- Path 3: Thread Feed observation ----
 
+    override fun threadKey(environmentId: String, threadId: String): String =
+        HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId).threadId)
+
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> {
         val scoped = runtime.resolveScopedThreadId(threadId)
         val flow = threadFlows.getOrPut(scoped.compositeId) {

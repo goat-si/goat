@@ -34,6 +34,14 @@ interface GoatCoreClient :
 
     val preferences: StateFlow<AppPreferences>
 
+    override fun heldThreadRefs(): List<HeldThreadRef> = workspace.value.threads.mapNotNull { summary ->
+        val ref = HostScopedThreadId.parse(summary.id, summary.environmentId)
+        if (ref.environmentId.isBlank()) null else HeldThreadRef(ref.environmentId, ref.threadId)
+    }
+
+    /** Native live subscriptions use environment::thread. Preview stores keep their local ids. */
+    fun threadKey(environmentId: String, threadId: String): String = threadId
+
     fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?>
 
     /** Live streaming token stream for a single thread, observed inside leaf composables only. */

@@ -104,6 +104,11 @@ class Wave11FMountRobolectricTest {
         ui.settle()
         ui.click("M3-B Android 4-screen interactive MVP")
         ui.assertShows("Open Files")
+        // N16-101: hit the chevron itself, immediately before the independent Stop action.
+        driver.tapOffsetFrom("Stop", dxDp = -24f, dyDp = 16f)
+        ui.assertShows("Expand user input")
+        ui.click("Expand user input, 1 question")
+        ui.click("Dismiss without answering")
         ui.assertShows("Start dictation")
 
         // Thread actions menu (RN ThreadHeader.tsx:55-76,105-120).

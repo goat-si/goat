@@ -35,6 +35,8 @@ class PreviewGoatCoreClient private constructor(
 
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 
+    override fun heldThreadRefs() = super<GoatCoreClient>.heldThreadRefs()
+
     private val sequence = AtomicInteger(100)
 
     // Demo Settings and GoatBot services: one stable instance each, so state survives screen changes.

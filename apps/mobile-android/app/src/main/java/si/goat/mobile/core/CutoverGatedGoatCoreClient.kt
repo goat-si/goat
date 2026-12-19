@@ -260,6 +260,9 @@ class CutoverGatedGoatCoreClient(
         }
     }
 
+    override fun threadKey(environmentId: String, threadId: String): String =
+        HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId).threadId)
+
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         observedThreadFlows.computeIfAbsent(threadId) { id ->
             combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
