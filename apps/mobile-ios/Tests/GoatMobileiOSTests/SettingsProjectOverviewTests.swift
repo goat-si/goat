@@ -280,4 +280,19 @@ struct SettingsProjectOverviewTests {
         )
         #expect(knownPlan.confirmationMessage.hasPrefix("Remove project \"goat\" and delete its 3 threads?"))
     }
+
+    @Test func appDestinationsAndScopeMenuWireProjectOverviewOnlyWhenCapable() {
+        let previewWorkspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
+        GoatAppDestinations.register(into: previewWorkspace.navigator.registry, workspace: previewWorkspace)
+        #expect(previewWorkspace.navigator.canOpen(.settingsProjectOverview))
+
+        let unconfiguredWorkspace = WorkspaceViewModel(client: UnconfiguredGoatCoreClient(), identity: .dev)
+        GoatAppDestinations.register(into: unconfiguredWorkspace.navigator.registry, workspace: unconfiguredWorkspace)
+        #expect(!unconfiguredWorkspace.navigator.canOpen(.settingsProjectOverview))
+
+        let store = SettingsScopeStore()
+        let groups = [SettingsProjectGroup(key: "repo:goat", label: "goat-si/goat", archived: false)]
+        let source = SettingsPageScopeSource(store: store, machines: { [] }, projectGroups: { groups })
+        #expect(source.projectGroups == groups)
+    }
 }
