@@ -17,7 +17,8 @@ class PreviewGoatCoreClient(
 ) : GoatCoreClient,
     GitHostCalls by PreviewGitHostCalls(),
     NotesHostCalls by PreviewNotesHostCalls(),
-    MediaHostCalls by PreviewMediaHostCalls() {
+    MediaHostCalls by PreviewMediaHostCalls(),
+    ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
 
     private val sequence = AtomicInteger(100)
     private var loadedExtraPage = false

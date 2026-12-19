@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
  * behind this interface so Compose holds presentation state only and `M3-INT` plugs in live
  * UniFFI handles with zero screen rewrites.
  */
-interface GoatCoreClient : GitHostCalls, NotesHostCalls, MediaHostCalls {
+interface GoatCoreClient : GitHostCalls, NotesHostCalls, MediaHostCalls, ComposerAttachHostCalls {
     val penChannel: PenChannel
 
     val workspace: StateFlow<WorkspaceSnapshot>
