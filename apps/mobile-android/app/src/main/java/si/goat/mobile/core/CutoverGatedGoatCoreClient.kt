@@ -48,7 +48,7 @@ class CutoverGatedGoatCoreClient(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val preferencesStore: AppPreferencesStore? = null,
-) : GoatCoreClient {
+) : GoatCoreClient, GoatBotRosterClient {
 
     private val resolvedClientFlow = MutableStateFlow<GoatCoreClient?>(null)
     private val resolveMutex = Mutex()
@@ -313,6 +313,31 @@ class CutoverGatedGoatCoreClient(
             ?: return CoreValueResult.Failure(gateReason(), isUnavailable = true)
         return block(client)
     }
+
+    private val roster get() = if (isCutoverAllowed()) resolvedClientFlow.value as? GoatBotRosterClient else null
+    private fun rosterReason() = gateReason().ifBlank { "Bots unavailable." }
+    override val botRoster = combine(cutoverState, resolvedClientFlow) { state, client ->
+        if (isCutoverAllowed(state)) client as? GoatBotRosterClient else null
+    }.flatMapLatest { it?.botRoster ?: flowOf(BotRosterSnapshot()) }
+        .stateIn(scope, SharingStarted.Eagerly, BotRosterSnapshot())
+    override fun selectBotRosterMachine(id: String?) =
+        roster?.selectBotRosterMachine(id) ?: CoreActionResult.Unavailable(rosterReason())
+    override fun botCreationAvailability(id: String) =
+        roster?.botCreationAvailability(id) ?: BotCreationAvailability(false, rosterReason())
+    override fun botCreationCapabilities(environmentId: String) =
+        roster?.botCreationCapabilities(environmentId) ?: BotCreationCapabilities()
+    override fun botCreationModels(environmentId: String) = roster?.botCreationModels(environmentId).orEmpty()
+    override suspend fun retryBotRoster() = roster?.retryBotRoster() ?: CoreActionResult.Unavailable(rosterReason())
+    override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String) =
+        roster?.createBot(environmentId, name, purpose, avatar, requestId) ?: CoreValueResult.Failure(rosterReason(), true)
+    override suspend fun createBotWithProfile(environmentId: String, profile: BotCreationProfile, requestId: String) =
+        roster?.createBotWithProfile(environmentId, profile, requestId) ?: CoreValueResult.Failure(rosterReason(), true)
+    override suspend fun botAvatarImage(environmentId: String, url: String) =
+        checkNotNull(roster) { rosterReason() }.botAvatarImage(environmentId, url)
+    override suspend fun generateBotAvatar(environmentId: String, prompt: String) =
+        checkNotNull(roster) { rosterReason() }.generateBotAvatar(environmentId, prompt)
+    override suspend fun uploadBotAvatar(environmentId: String, bytes: ByteArray, mimeType: String) =
+        checkNotNull(roster) { rosterReason() }.uploadBotAvatar(environmentId, bytes, mimeType)
 
     override suspend fun refreshWorkspace() = gatedAction { it.refreshWorkspace() }
     override suspend fun submitPairingLink(rawLink: String) = gatedAction { it.submitPairingLink(rawLink) }

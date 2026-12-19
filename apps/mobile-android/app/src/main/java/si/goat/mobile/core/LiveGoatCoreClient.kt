@@ -34,7 +34,7 @@ class LiveGoatCoreClient(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val preferencesStore: AppPreferencesStore? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-) : GoatCoreClient, GoatLifecycleParticipant, GoatMemoryTrimParticipant {
+) : GoatCoreClient, GoatLifecycleParticipant, GoatMemoryTrimParticipant, GoatBotRosterClient {
 
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
     private val streamingDeltaFlows = ConcurrentHashMap<String, MutableStateFlow<String>>()
@@ -83,6 +83,26 @@ class LiveGoatCoreClient(
         ioDispatcher = ioDispatcher,
         clockMs = clockMs,
     )
+
+    private val penHttp = LivePenHttp(penChannel, { pairingController.getHost(it) },
+        { pairingController.phoneIdentityFor(it) }, { runtime.resolveAttachedSocket(it)?.socketId })
+    private val roster = LiveBotRoster(runtime, workspace, { pairingController.getHost(it) != null },
+        ::reconnectHostById, penHttp)
+
+    override val botRoster get() = roster.botRoster
+    override fun selectBotRosterMachine(id: String?) = roster.selectBotRosterMachine(id)
+    override fun botCreationAvailability(id: String) = roster.botCreationAvailability(id)
+    override fun botCreationCapabilities(environmentId: String) = roster.botCreationCapabilities(environmentId)
+    override fun botCreationModels(environmentId: String) = roster.botCreationModels(environmentId)
+    override suspend fun retryBotRoster() = roster.retryBotRoster()
+    override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String) =
+        roster.createBot(environmentId, name, purpose, avatar, requestId)
+    override suspend fun createBotWithProfile(environmentId: String, profile: BotCreationProfile, requestId: String) =
+        roster.createBotWithProfile(environmentId, profile, requestId)
+    override suspend fun botAvatarImage(environmentId: String, url: String) = roster.botAvatarImage(environmentId, url)
+    override suspend fun generateBotAvatar(environmentId: String, prompt: String) = roster.generateBotAvatar(environmentId, prompt)
+    override suspend fun uploadBotAvatar(environmentId: String, bytes: ByteArray, mimeType: String) =
+        roster.uploadBotAvatar(environmentId, bytes, mimeType)
 
     private val actions = LiveGoatCoreClientActions(
         runtime = runtime,
@@ -516,7 +536,6 @@ class LiveGoatCoreClient(
         const val TOPIC_SUBSCRIBE_THREAD: String = "subscribe_thread"
 
         const val METHOD_READ_PAGE: String = "read_page"
-        const val METHOD_LIST_BOTS: String = "list_bots"
         const val METHOD_START_THREAD: String = "start_thread"
         const val METHOD_CHANGE_THREAD: String = "change_thread"
         const val METHOD_QUERY_USAGE: String = "query_usage"

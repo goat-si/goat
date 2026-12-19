@@ -3,12 +3,10 @@ package si.goat.mobile.core
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Thread page loading, send-first Rust outbox dispatch, hot-shell cache painting, and bot-list
- * refresh extracted from [LiveGoatCoreClientRuntime] to keep every Kotlin file <= 600 lines.
+ * Thread page loading, send-first Rust outbox dispatch, and hot-shell cache painting extracted from [LiveGoatCoreClientRuntime] to keep every Kotlin file <= 600 lines.
  */
 internal class LiveGoatCoreClientOutboxSync(
     private val bridge: NativeClientBridge,
@@ -17,7 +15,6 @@ internal class LiveGoatCoreClientOutboxSync(
     private val streamingDeltaFlows: ConcurrentHashMap<String, MutableStateFlow<String>>,
     private val latestSeqByThread: ConcurrentHashMap<String, Long>,
     private val frames: LiveGoatCoreClientFrames,
-    private val hostLookup: (String) -> PersistedPairedHost?,
     private val isConnected: (String) -> Boolean,
     private val activeEnvironmentIdProvider: () -> String?,
     private val monotonicOutboxGeneration: (String, Long) -> Long,
@@ -167,15 +164,6 @@ internal class LiveGoatCoreClientOutboxSync(
             val parsed = HostScopedThreadId.parse(scopedId, activeEnv)
             val items = LiveGoatCoreClientProjections.projectOutboxItems(entries, parsed.environmentId, parsed.threadId)
             flow.update { current -> current?.copy(outbox = items) }
-        }
-    }
-
-    suspend fun refreshBotsForEnvironment(environmentId: String) {
-        val envName = hostLookup(environmentId)?.label ?: environmentId
-        val res = performCanonicalRpc(environmentId, LiveGoatCoreClient.METHOD_LIST_BOTS, JSONObject(), UUID.randomUUID().toString())
-        if (res is CoreValueResult.Success) {
-            val bots = LiveGoatCoreClientProjections.parseBotsList(res.value, envName)
-            workspaceFlow.update { it.copy(bots = bots) }
         }
     }
 

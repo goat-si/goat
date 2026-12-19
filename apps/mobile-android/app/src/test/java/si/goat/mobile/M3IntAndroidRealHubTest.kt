@@ -130,7 +130,6 @@ class M3IntAndroidRealHubTest {
             )
             bridge.rpcResponder = { req ->
                 when (req.method) {
-                    "list_bots" -> true to """{"bots":[{"id":"bot-1","name":"Architect","status":"online"}]}"""
                     "read_page" -> true to """{"lines":[{"v":1,"seq":7,"at":"2026-12-19T00:00:00Z","type":"input.accepted","text":"Hello MacBook Pro"}]}"""
                     else -> true to "{}"
                 }
@@ -164,6 +163,9 @@ class M3IntAndroidRealHubTest {
             assertTrue("subscribe_inbox" in topics)
             assertTrue("subscribe_fleet" in topics)
             assertTrue("subscribe_host_status" in topics)
+            assertTrue(bridge.sentRpcs.none { it.method == "list_bots" })
+            bridge.emitInboundFrame("env-mbp", "sock-1", """{"type":"bot_changed","subId":"cards","bot":{"botId":"bot-1","role":"main","sessionThreadId":"thr-100","name":"Architect","defaultModelSelection":{"instanceId":"codex","model":"test-model"}}}""")
+            bridge.emitInboundFrame("env-mbp", "sock-1", """{"type":"cards_caught_up","subId":"cards"}""")
             assertEquals(1, client.workspace.value.bots.size)
 
             // Path 3: observeThread sends subscribe_thread + read_page (with required `before`) & parses `lines`.
