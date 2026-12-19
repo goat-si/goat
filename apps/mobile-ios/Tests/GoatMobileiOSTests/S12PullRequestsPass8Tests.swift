@@ -326,11 +326,11 @@ final class S12PullRequestsPass8Tests: XCTestCase {
         let labels = try String(contentsOf: dir.appendingPathComponent("PullRequestLabelsView.swift"), encoding: .utf8)
         let vm = try String(contentsOf: dir.appendingPathComponent("PullRequestDetailViewModel.swift"), encoding: .utf8)
 
-        // P9O2-03: Live Reviewers & Labels sheets render "#number · repository" principal subtitle
+        // P9O2-03: Live Reviewers & Labels sheets render "#number · repository" principal subtitle (plain string, no locale comma)
         XCTAssertTrue(reviewers.contains("ToolbarItem(placement: .principal)"))
-        XCTAssertTrue(reviewers.contains("#\\(target.number)"))
+        XCTAssertTrue(reviewers.contains("PullRequestNumberFormatting.targetSubtitle(number: target.number, repository: target.repository)"))
         XCTAssertTrue(labels.contains("ToolbarItem(placement: .principal)"))
-        XCTAssertTrue(labels.contains("#\\(target.number)"))
+        XCTAssertTrue(labels.contains("PullRequestNumberFormatting.targetSubtitle(number: target.number, repository: target.repository)"))
 
         // P8B2-02 & P9O2-02: auto-merge pending copy + disabled primary button, offline guard before state branches, Retry stack lookup
         XCTAssertTrue(overview.contains("detail.autoMergeMethod == nil"))

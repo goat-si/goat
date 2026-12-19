@@ -169,29 +169,15 @@ public struct ProjectOverviewView: View {
     private func checkoutSection(_ group: ManagedProjectGroup) -> some View {
         Section("Checkouts") {
             ForEach(group.members) { member in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(member.environmentLabel ?? "Environment")
-                        .font(.body)
-                        .foregroundStyle(palette.foreground.color)
-                    if let displayURL = viewModel.environments.first(where: { $0.id == member.environmentId })?.displayURL, !displayURL.isEmpty {
-                        Text(displayURL)
-                            .font(.subheadline)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                    }
-                    Text(member.workspaceRoot)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .textSelection(.enabled)
-                    if group.members.count > 1 || group.hasOtherMembers {
-                        Button("Remove checkout", role: .destructive) {
-                            viewModel.requestCheckoutRemoval(groupID: group.id, member: member, threads: threads, unloadedThreadCount: unloadedThreadCount)
-                        }
-                        .disabled(!group.canOperate || viewModel.removalPending)
-                        .accessibilityLabel("Remove checkout \(member.workspaceRoot)")
-                    }
+                ProjectCheckoutRow(
+                    environmentLabel: member.environmentLabel ?? "Environment",
+                    displayURL: viewModel.environments.first(where: { $0.id == member.environmentId })?.displayURL,
+                    workspaceRoot: member.workspaceRoot,
+                    showsRemove: group.members.count > 1 || group.hasOtherMembers,
+                    removeDisabled: !group.canOperate || viewModel.removalPending
+                ) {
+                    viewModel.requestCheckoutRemoval(groupID: group.id, member: member, threads: threads, unloadedThreadCount: unloadedThreadCount)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             }
         }
     }
@@ -387,5 +373,42 @@ public struct ProjectDefaultWorkspaceSection: View {
         if let choice = choice as? ProjectThreadEnvChoice { return choice.detail }
         if let choice = choice as? ProjectSubmoduleChoice { return choice.detail }
         return ""
+    }
+}
+
+/// One checkout of a managed project (RN SettingsProjectOverviewRouteScreen.tsx:400-437).
+struct ProjectCheckoutRow: View {
+    @Environment(\.goatPalette) private var palette
+    let environmentLabel: String
+    let displayURL: String?
+    let workspaceRoot: String
+    let showsRemove: Bool
+    let removeDisabled: Bool
+    let remove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(environmentLabel)
+                .font(.body)
+                .foregroundStyle(palette.foreground.color)
+            if let displayURL, !displayURL.isEmpty {
+                Text(displayURL)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+            Text(workspaceRoot)
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .textSelection(.enabled)
+            if showsRemove {
+                Button("Remove checkout", role: .destructive, action: remove)
+                    .disabled(removeDisabled)
+                    .accessibilityLabel("Remove checkout \(workspaceRoot)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        // A tap on the checkout text must not remove it (pass-12 P12O1-03; RN runs only the pressed control).
+        .buttonStyle(.settingsRowAction)
     }
 }

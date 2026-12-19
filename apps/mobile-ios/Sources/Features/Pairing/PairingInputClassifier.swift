@@ -77,6 +77,21 @@ public enum PairingInputClassifier {
         channel == .dev ? "goat2-dev" : "goat2"
     }
 
+    /// A native build registers its own URL scheme (`goat2-native`, `goat2-native-dev`; `GOAT_URL_SCHEME` in
+    /// `Configs/*.xcconfig`), which is not a Pen scheme. A pair link on that scheme scanned, pasted or typed in the app
+    /// is the same invite the OS would deliver, so its `pen` value is rewritten onto the Pen channel scheme, as the OS
+    /// link is (`incomingPenPayload`, RN `penPairingLink.ts:18-34`). Only a whole link on this build's scheme is
+    /// rewritten (optionally quoted or line-broken, as a bare Pen link may be); text or another URL that contains one,
+    /// another build's scheme and Pen schemes pass through unchanged.
+    public static func rewritingAppScheme(_ raw: String, appScheme: String?, currentChannel: PenBuildChannel?) -> String {
+        guard let scheme = appScheme?.lowercased(), !scheme.isEmpty, !penSchemes.contains(scheme) else { return raw }
+        let whole = "^([\(quoteOpen)\\s]*)" + NSRegularExpression.escapedPattern(for: scheme)
+            + "(://pair\\?pen=[A-Za-z0-9_\\r\\n-]+[\(quoteClose)\\s]*)$"
+        return raw.replacingOccurrences(
+            of: whole, with: "$1" + canonicalScheme(for: currentChannel) + "$2", options: [.regularExpression, .caseInsensitive]
+        )
+    }
+
     public static func classify(_ raw: String, currentChannel: PenBuildChannel?) -> ClassifiedPairingInput {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return .empty }

@@ -121,7 +121,7 @@ public struct PRInlineReviewView: View {
                         .foregroundStyle(palette.foreground.color)
                         .fixedSize(horizontal: false, vertical: true)
                     // RN joins the number with a middle dot (PullRequestRouteScreen.tsx headerBaseLabel).
-                    Text("#\(context.number) \u{00B7} \(context.repository)")
+                    Text(PullRequestNumberFormatting.targetSubtitle(number: context.number, repository: context.repository))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
