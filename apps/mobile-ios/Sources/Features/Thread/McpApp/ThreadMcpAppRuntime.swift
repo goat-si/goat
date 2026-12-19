@@ -1,12 +1,43 @@
 #if canImport(WebKit)
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 protocol ThreadMcpAppConfirmationPresenter {
     func present(_ request: ThreadMcpAppConfirmation, completion: @escaping @MainActor (Bool) -> Void) -> Bool
     func dismiss()
 }
+
+#if canImport(UIKit)
+@MainActor
+final class ThreadMcpAppAlertPresenter: ThreadMcpAppConfirmationPresenter {
+    private weak var alert: UIAlertController?
+
+    func present(_ request: ThreadMcpAppConfirmation, completion: @escaping @MainActor (Bool) -> Void) -> Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let root = scenes.first(where: { $0.activationState == .foregroundActive })?.windows.first(where: \.isKeyWindow)?.rootViewController else { return false }
+        var presenter = root
+        while let next = presenter.presentedViewController { presenter = next }
+        let alert = UIAlertController(title: request.title, message: request.detail, preferredStyle: .alert)
+        func action(_ title: String, style: UIAlertAction.Style, accepted: Bool) -> UIAlertAction {
+            UIAlertAction(title: title, style: style) { [weak alert] _ in
+                guard let alert else { completion(false); return }
+                alert.dismiss(animated: true) { completion(accepted) }
+            }
+        }
+        alert.addAction(action("Cancel", style: .cancel, accepted: false))
+        alert.addAction(action(request.action, style: .default, accepted: true))
+        self.alert = alert
+        presenter.present(alert, animated: true)
+        return true
+    }
+
+    func dismiss() { alert?.dismiss(animated: true); alert = nil }
+}
+#endif
 
 @MainActor
 final class ThreadMcpAppRuntime: ObservableObject {
@@ -20,6 +51,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
     /// The button the person pressed; the app hears it once the sheet has finished going away.
     private var confirmChoice: Bool?
+    private var confirmationID: UUID?
     private var host: ThreadMcpAppHost?
     private(set) var generation = 0
     private var crashState = ThreadMcpAppViewState()
@@ -47,7 +79,11 @@ final class ThreadMcpAppRuntime: ObservableObject {
             return try await ThreadMediaSharePresenter.shareOutcome(file).downloadShared()
         }
         self.loadTimeout = loadTimeout
+        #if canImport(UIKit)
+        self.confirmationPresenter = confirmationPresenter ?? ThreadMcpAppAlertPresenter()
+        #else
         self.confirmationPresenter = confirmationPresenter
+        #endif
         self.height = LiveHtmlWebViewPoolCoordinator.shared.cachedHeight(for: slotID) ?? 420
     }
 
@@ -239,7 +275,15 @@ final class ThreadMcpAppRuntime: ObservableObject {
     func ask(_ request: ThreadMcpAppConfirmation) async -> Bool {
         guard confirmContinuation == nil else { return false }
         return await withCheckedContinuation { continuation in
-            confirmContinuation = continuation; confirmChoice = nil; confirmation = request
+            confirmContinuation = continuation; confirmChoice = nil
+            let id = UUID(); confirmationID = id
+            if let confirmationPresenter {
+                let presented = confirmationPresenter.present(request) { [weak self] answer in
+                    guard let self, self.confirmationID == id else { return }
+                    self.finishConfirmation(answer)
+                }
+                if !presented { finishConfirmation(false) }
+            } else { confirmation = request }
         }
     }
     /// A button in the sheet: records the choice and dismisses the sheet. The app hears the answer from `sheetDismissed()`,
@@ -252,10 +296,10 @@ final class ThreadMcpAppRuntime: ObservableObject {
     /// The sheet's `onDismiss`: it has gone, by a button or a swipe (a swipe declines).
     func sheetDismissed() { finishConfirmation(confirmChoice ?? false) }
     /// The document went away; nothing is on screen to wait for.
-    func decline() { finishConfirmation(false) }
+    func decline() { confirmationPresenter?.dismiss(); finishConfirmation(false) }
     private func finishConfirmation(_ accepted: Bool) {
         let continuation = confirmContinuation
-        confirmContinuation = nil; confirmChoice = nil; confirmation = nil
+        confirmContinuation = nil; confirmChoice = nil; confirmation = nil; confirmationID = nil
         continuation?.resume(returning: accepted)
     }
     func reload() async {

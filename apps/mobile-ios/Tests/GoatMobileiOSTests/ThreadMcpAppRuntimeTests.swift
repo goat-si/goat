@@ -24,9 +24,23 @@ final class ThreadMcpAppRuntimeTests: XCTestCase {
         let asking = Task { await runtime.ask(ThreadMcpAppConfirmation(title: "Title", detail: "Message", action: "Allow")) }
         for _ in 0..<100 where presenter.completion == nil { await Task.yield() }
         XCTAssertNotNil(presenter.completion)
+        let stale = presenter.completion
+        let second = await runtime.ask(ThreadMcpAppConfirmation(title: "Second", detail: "", action: "Allow"))
+        XCTAssertFalse(second)
         runtime.stop()
         let answer = await asking.value
         XCTAssertFalse(answer)
+
+        presenter.completion = nil
+        var result: Bool?
+        let next = Task { result = await runtime.ask(ThreadMcpAppConfirmation(title: "Next", detail: "", action: "Allow")) }
+        for _ in 0..<100 where presenter.completion == nil { await Task.yield() }
+        stale?(true)
+        await Task.yield()
+        XCTAssertNil(result, "a dismissed document cannot answer the new request")
+        presenter.completion?(true)
+        await next.value
+        XCTAssertEqual(result, true)
     }
     private func runtime() async throws -> ThreadMcpAppRuntime {
         let client = PreviewGoatCoreClient()
