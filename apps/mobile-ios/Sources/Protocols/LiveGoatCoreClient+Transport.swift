@@ -125,7 +125,7 @@ extension LiveGoatCoreClient {
     }
 
     func emitInitialHostSubscriptions(environmentID: String, socketID: String) {
-        for topic in ["subscribe_cards", "subscribe_projects", "subscribe_providers", "subscribe_inbox", "subscribe_fleet", "subscribe_host_status"] {
+        for topic in ["subscribe_cards", "subscribe_projects", "subscribe_providers", "subscribe_inbox", "subscribe_fleet", "subscribe_host_status", "subscribe_settings"] {
             try? bridge.subscribeTopic(
                 socketID: socketID,
                 environmentID: environmentID,
