@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { hasHostAnswerTimeout } from "./fleetHostHealthLinear.ts";
 
 import {
   formatHealthDuration,
@@ -27,6 +28,39 @@ const storage = (overrides: Partial<HostStorageHealth> = {}): HostStorageHealth 
 });
 
 describe("formatting", () => {
+  it("matches the original host-timeout sentence exactly", () => {
+    const original = /did not answer .* within \d+s\.?$/u;
+    const atoms = ["did not answer ", " within ", "0", "s", ".", "x", "\r", "\n", "\u2028", "🙂"];
+    const vectors = [
+      "",
+      "normal failure",
+      "did not answer request within 12s",
+      "prefix did not answer request within 12s.",
+      "did not answer \nrequest within 12s",
+      "did not answer request\r within 12s",
+    ];
+    let seed = 0x4107;
+    for (let index = 0; index < 500; index += 1) {
+      let value = "";
+      for (let part = 0; part < 70; part += 1) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        value += atoms[seed % atoms.length] ?? "";
+      }
+      vectors.push(value);
+    }
+    for (const value of vectors) {
+      expect(hasHostAnswerTimeout(value), JSON.stringify(value)).toBe(original.test(value));
+    }
+    for (const hostile of [
+      `did not answer ${"x".repeat(65_000)} within 1s`,
+      `${"x".repeat(65_000)} within 1s`,
+    ]) {
+      const meter = { steps: 0 };
+      hasHostAnswerTimeout(hostile, meter);
+      expect(meter.steps).toBeLessThanOrEqual(6 * hostile.length + 6);
+    }
+  });
+
   it("keeps durations and sizes short", () => {
     expect(formatHealthDuration(8_400)).toBe("8s");
     expect(formatHealthDuration(72_000)).toBe("1m 12s");

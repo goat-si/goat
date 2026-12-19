@@ -1,5 +1,6 @@
 import type { PhrasingContent, Root, RootContent } from "mdast";
 import type { Processor } from "unified";
+import { trimEndChars } from "@goat2/client/linear-text";
 
 /** Where an insight block's rewritten line came from, to map positions back to the source. */
 interface InsightLineOffset {
@@ -46,7 +47,7 @@ export function rewriteAssistantInsights(
   let original = 0;
   let rewritten = 0;
   const lines = source.split(/(?<=\n)|(?<=\r)(?!\n)/u).map((line, index) => {
-    const value = line.replace(/[\r\n]+$/u, "");
+    const value = trimEndChars(line, "\r\n");
     const blocked = protectedRanges.some(
       (range) =>
         original >= range.start && original < range.end && (indent === undefined || range.code),
