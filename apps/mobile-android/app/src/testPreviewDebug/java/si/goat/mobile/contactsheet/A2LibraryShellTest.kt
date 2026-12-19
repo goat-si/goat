@@ -41,6 +41,7 @@ class A2LibraryShellTest {
                             File("build/outputs/a2-library/$name-${theme.name.lowercase()}.png"))
                     }
                     shot("memory")
+                    ui.scrollVertically(2000f); ui.assertShows("Remember the project context."); shot("bot-notes"); ui.scrollVertically(-2000f)
                     ui.click("people")
                     ui.assertShows("All memory · people")
                     shot("folder")

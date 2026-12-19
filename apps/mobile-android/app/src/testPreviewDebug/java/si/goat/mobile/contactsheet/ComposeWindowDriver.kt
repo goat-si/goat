@@ -1,6 +1,5 @@
 package si.goat.mobile.contactsheet
 
-import androidx.compose.ui.text.AnnotatedString
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -79,6 +78,14 @@ internal class ComposeWindowDriver(private val frameClock: BroadcastFrameClock? 
             ?: throw AssertionError("Only ${matches.size} nodes labelled '$label', wanted #$occurrence")
         val clicked = node.config[SemanticsActions.OnClick].action!!.invoke()
         if (!clicked) throw AssertionError("Click on '$label' was not handled")
+        settle()
+    }
+
+    fun scrollVertically(distance: Float) {
+        val node = nodesByWindow().asReversed().asSequence().flatMap { it.asSequence() }
+            .firstOrNull { it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null && it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+            ?: throw AssertionError("No vertically scrollable node")
+        check(node.config[SemanticsActions.ScrollBy].action!!.invoke(0f, distance))
         settle()
     }
 

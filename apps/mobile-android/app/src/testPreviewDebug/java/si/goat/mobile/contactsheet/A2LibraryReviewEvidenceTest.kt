@@ -23,6 +23,7 @@ import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
 import si.goat.mobile.ui.features.library.*
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.workspace.GoatWorkspaceApp
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
@@ -33,19 +34,17 @@ class A2LibraryReviewEvidenceTest {
             val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             val preview = PreviewGoatCoreClient()
             val fleet = FleetSelectionStore(InMemoryFleetKeyValueStore()).apply { select("remote-preview") }
-            val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
-            val search = LibrarySearchState().apply { segment = LibrarySegment.FILES }
             val remote = DeterministicComposeHost(controller.get()) {
                 GoatNativeTheme(darkTheme = dark) {
                     Surface(Modifier.fillMaxSize(), color = GoatTheme.colors.screen, contentColor = GoatTheme.colors.foreground) {
-                        CompositionLocalProvider(LocalFleetSelectionStore provides fleet, LocalGoatNavigator provides navigator) {
-                            LibraryDestination(preview, search)
+                        CompositionLocalProvider(LocalFleetSelectionStore provides fleet) {
+                            GoatWorkspaceApp(preview)
                         }
                     }
                 }
             }
             try {
-                val ui = ComposeWindowDriver(remote.clock); ui.settle()
+                val ui = ComposeWindowDriver(remote.clock); ui.settle(); ui.click("Library"); ui.click("Files")
                 ui.assertShows("Remote preview"); ui.assertShows("Files are not available for this machine.")
                 shot(ui, "remote-selected", dark)
             } finally { remote.dispose(); controller.pause().stop().destroy() }
