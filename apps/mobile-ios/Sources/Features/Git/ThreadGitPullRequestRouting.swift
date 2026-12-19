@@ -50,8 +50,10 @@ public enum ThreadGitPullRequestRouting {
     }
 
     /// Parses a GitHub, GitLab, or Forgejo/Gitea pull/merge request URL through S12's canonical
-    /// `PullRequestLinkParser.route(fromURL:environmentId:projectId:threadId:)`.
+    /// `PullRequestLinkParser.route(fromURL:environmentId:projectId:threadId:)`, gated on the
+    /// fail-closed `http:`/`https:` allowlist (`allowedExternalWebURL`).
     public static func parseChangeRequestURL(_ rawURL: String) -> ParsedChangeRequest? {
+        guard allowedExternalWebURL(rawURL) != nil else { return nil }
         guard let route = PullRequestLinkParser.route(
             fromURL: rawURL,
             environmentId: "_",
@@ -64,8 +66,8 @@ public enum ThreadGitPullRequestRouting {
     }
 
     /// Resolves the in-app `.pullRequest` route through `PullRequestLinkParser.route(fromURL:)`
-    /// for the current branch's open PR or a linked PR URL. Returns `nil` when the URL does not parse
-    /// or `projectId` is missing.
+    /// for the current branch's open PR or a linked PR URL. Returns `nil` when the URL fails the
+    /// `http:`/`https:` allowlist, does not parse, or `projectId` is missing.
     public static func route(
         thread: GoatThreadRef,
         status: ThreadGitStatusSnapshot?,
@@ -76,7 +78,8 @@ public enum ThreadGitPullRequestRouting {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard let projectId, !projectId.isEmpty else { return nil }
 
-        guard let candidateURL = candidatePullRequestURL(status: status, urlOverride: urlOverride) else {
+        guard let candidateURL = candidatePullRequestURL(status: status, urlOverride: urlOverride),
+              allowedExternalWebURL(candidateURL) != nil else {
             return nil
         }
         return PullRequestLinkParser.route(

@@ -54,6 +54,9 @@ public enum ThreadGitChromeBridge {
         let openChangeRequest: ((String) -> Bool)?
         if hasInAppPRPath || openExternalURL != nil {
             openChangeRequest = { rawURL in
+                guard let externalURL = ThreadGitPullRequestRouting.allowedExternalWebURL(rawURL) else {
+                    return false
+                }
                 if let trimmedProjectId, !trimmedProjectId.isEmpty,
                    let route = PullRequestLinkParser.route(
                        fromURL: rawURL,
@@ -65,8 +68,7 @@ public enum ThreadGitChromeBridge {
                     navigator.navigate(route)
                     return true
                 }
-                if let openExternalURL,
-                   let externalURL = ThreadGitPullRequestRouting.allowedExternalWebURL(rawURL) {
+                if let openExternalURL {
                     openExternalURL(externalURL)
                     return true
                 }

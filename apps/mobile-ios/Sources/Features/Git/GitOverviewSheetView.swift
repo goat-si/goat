@@ -266,7 +266,7 @@ public struct GitOverviewSheetView: View {
             navigator.dismissPresentation()
             navigator.navigate(route)
         case .openExternalURL(let url):
-            openURL(url)
+            openExternalPullRequestURL(url)
         case .dismissAndRunAction(let request):
             let model = viewModel
             closeSheet()
@@ -287,9 +287,17 @@ public struct GitOverviewSheetView: View {
             navigator.dismissPresentation()
             navigator.navigate(route)
         case .externalBrowser(let url):
-            openURL(url)
+            openExternalPullRequestURL(url)
         case nil:
             viewModel.reportOpenPRFailed()
+        }
+    }
+
+    private func openExternalPullRequestURL(_ url: URL) {
+        openURL(url) { accepted in
+            if !accepted {
+                viewModel.reportOpenPRFailed()
+            }
         }
     }
 

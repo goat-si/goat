@@ -218,7 +218,8 @@ final class ThreadGitPass15Tests: XCTestCase {
         )
         XCTAssertNil(vm.resolveLinkedPullRequestDestination(unsafeLink, canOpenInApp: true))
 
-        // ThreadGitChromeBridge with openExternalURL falls back cleanly for unsupported forge / missing projectId.
+        // ThreadGitChromeBridge with openExternalURL falls back cleanly for unsupported forge / missing projectId,
+        // prefers in-app `.pullRequest` when registered & parseable, and rejects PR-shaped disallowed URLs.
         var openedExternally: [URL] = []
         let emptyNav = GoatNavigator(registry: GoatDestinationRegistry())
         let actions = ThreadGitChromeBridge.actions(
@@ -232,6 +233,64 @@ final class ThreadGitPass15Tests: XCTestCase {
         let openCR = try XCTUnwrap(actions.openChangeRequest)
         XCTAssertTrue(openCR("https://bitbucket.org/goat-si/goat/pull-requests/12"))
         XCTAssertFalse(openCR("javascript:alert(1)"))
+        XCTAssertEqual(openedExternally.map(\.absoluteString), ["https://bitbucket.org/goat-si/goat/pull-requests/12"])
+
+        // PR-shaped disallowed URLs must fail closed on BOTH in-app and external paths even when `.pullRequest` is registered.
+        let prRegistry = GoatDestinationRegistry()
+        prRegistry.register(.pullRequest) { _ in EmptyView() }
+        let prNav = GoatNavigator(registry: prRegistry)
+        openedExternally.removeAll()
+        let registeredActions = ThreadGitChromeBridge.actions(
+            for: thread,
+            projectId: "proj-goat",
+            navigator: prNav,
+            client: client,
+            feedbackStore: store,
+            openExternalURL: { openedExternally.append($0) }
+        )
+        let registeredOpenCR = try XCTUnwrap(registeredActions.openChangeRequest)
+        let prShapedDisallowed = [
+            "javascript://github.com/goat-si/goat/pull/42",
+            "file://github.com/goat-si/goat/pull/42",
+            "itms-services://github.com/goat-si/goat/pull/42",
+            "https://user:pass@github.com/goat-si/goat/pull/42",
+        ]
+        for unsafeURL in prShapedDisallowed {
+            XCTAssertNil(ThreadGitPullRequestRouting.parseChangeRequestURL(unsafeURL), "Must reject \(unsafeURL)")
+            XCTAssertNil(
+                ThreadGitPullRequestRouting.destination(
+                    thread: thread,
+                    status: ThreadGitStatusSnapshot(
+                        isRepo: true,
+                        refName: "feat/unsafe",
+                        pr: ThreadGitPullRequestInfo(number: 42, state: "open", url: unsafeURL),
+                        projectId: "proj-goat"
+                    ),
+                    canOpenInApp: true
+                ),
+                "Destination must reject \(unsafeURL)"
+            )
+            XCTAssertFalse(registeredOpenCR(unsafeURL), "Bridge must reject \(unsafeURL)")
+        }
+        XCTAssertTrue(openedExternally.isEmpty)
+        XCTAssertTrue(prNav.path.isEmpty)
+
+        // Registered `.pullRequest` wins for parseable GitHub URLs (no external open); Bitbucket falls back externally.
+        XCTAssertTrue(registeredOpenCR("https://github.com/goat-si/goat/pull/77"))
+        XCTAssertTrue(openedExternally.isEmpty)
+        XCTAssertEqual(
+            prNav.path.last,
+            .pullRequest(
+                environmentId: thread.environmentId,
+                projectId: "proj-goat",
+                repository: "goat-si/goat",
+                number: 77,
+                host: "github.com",
+                threadId: thread.threadId,
+                navigationUrl: "https://github.com/goat-si/goat/pull/77"
+            )
+        )
+        XCTAssertTrue(registeredOpenCR("https://bitbucket.org/goat-si/goat/pull-requests/12"))
         XCTAssertEqual(openedExternally.map(\.absoluteString), ["https://bitbucket.org/goat-si/goat/pull-requests/12"])
 
         // ThreadReviewViewModel falls back to external browser for unsupported forge and rejects disallowed schemes.
@@ -303,6 +362,11 @@ final class ThreadGitPass15Tests: XCTestCase {
 
         // Failed pull-to-refresh must NOT bump statusRevision.
         client.statusResult = .failure(GoatCoreError.rpcFailure(message: "Connection lost"))
+        await vm.refresh()
+        XCTAssertEqual(store.statusRevision(for: thread), 1)
+
+        // Cancelled pull-to-refresh must NOT bump statusRevision.
+        client.statusResult = .failure(CancellationError())
         await vm.refresh()
         XCTAssertEqual(store.statusRevision(for: thread), 1)
     }
