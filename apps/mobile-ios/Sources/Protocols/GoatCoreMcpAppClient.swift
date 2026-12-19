@@ -1,23 +1,22 @@
 import Foundation
 
+/// MCP app calls for one thread. `environmentID` names the paired machine whose own connection carries the frame (the live
+/// client's socket for that machine); it is never written into a frame. A paired phone reaches every machine itself, and the host
+/// refuses `machine` on `mcp_app_request` from a phone (`crates/goat2-host-ws/src/ws/phone_policy.rs:132-140`, LocalUiOnly).
+/// `GoatMcpAppWire` builds the exact parameters.
 public protocol GoatCoreMcpAppClient: Sendable {
     func mcpAppRequest(_ target: GoatMcpAppTarget, _ request: GoatMcpAppRequest) async throws -> Data
-    func mcpAppAssetURL(threadID: String, machine: GoatMcpAppMachine?, attachmentID: String) async throws -> GoatMcpAppAssetURL
-    func mcpAppToolCall(threadID: String, machine: GoatMcpAppMachine?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall
-}
-
-public struct GoatMcpAppMachine: Sendable, Equatable {
-    public let nodeID: String
-    public let name: String
-    public init(nodeID: String, name: String) { self.nodeID = nodeID; self.name = name }
+    func mcpAppAssetURL(threadID: String, environmentID: String?, attachmentID: String) async throws -> GoatMcpAppAssetURL
+    func mcpAppToolCall(threadID: String, environmentID: String?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall
 }
 
 public struct GoatMcpAppTarget: Sendable, Equatable {
     public let threadID: String
     public let itemID: String
-    public let machine: GoatMcpAppMachine?
-    public init(threadID: String, itemID: String, machine: GoatMcpAppMachine?) {
-        self.threadID = threadID; self.itemID = itemID; self.machine = machine
+    /// The connection to send on (see `GoatCoreMcpAppClient`); never serialized.
+    public let environmentID: String?
+    public init(threadID: String, itemID: String, environmentID: String?) {
+        self.threadID = threadID; self.itemID = itemID; self.environmentID = environmentID
     }
 }
 

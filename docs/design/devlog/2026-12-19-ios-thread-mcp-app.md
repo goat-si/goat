@@ -23,13 +23,13 @@ GOAT 2 sends the four app requests as one `mcp_app_request` frame and answers th
 
 ```swift
 public protocol GoatCoreMcpAppClient: Sendable {
-    /// mcp_app_request { threadId, itemId, machine?, request } -> command_result value.
+    /// mcp_app_request { threadId, itemId, request } -> command_result value.
     /// callTool -> mcpCallTool, toolInfo -> mcpToolInfo, readResource -> mcpReadResource, updateModelContext -> empty Data.
     /// A refusal throws GoatCoreError.mcpAppRefused(reason:) with McpAppRequestErrorReason's wire value
     /// (not-an-app, provider-unsupported, session-stopped, tool-not-callable, unsupported-content, request-failed);
     /// remote_outdated throws GoatCoreError.remoteOutdated.
     func mcpAppRequest(_ target: GoatMcpAppTarget, _ request: GoatMcpAppRequest) async throws -> Data
-    /// create_asset_url { threadId, machine?, attachmentId } -> absolute URL (host base + relativeUrl) and expiresAt.
+    /// create_asset_url { threadId, attachmentId } -> absolute URL (host base + relativeUrl) and expiresAt.
     func mcpAppAssetURL(threadID: String, machineID: String?, attachmentID: String) async throws -> GoatMcpAppAssetURL
     /// The producing item (type dynamic_tool): its input and output.result as JSON; nil fields while still running.
     func mcpAppToolCall(threadID: String, machineID: String?, itemID: String) async throws -> GoatMcpAppToolCall
@@ -128,8 +128,7 @@ geolocation are denied (`WKUIDelegate` media capture returns deny).
 claims the feature until the FFI owners bind it (and forward it through that wrapper).
 
 ```swift
-public struct GoatMcpAppMachine: Sendable, Equatable { let nodeID: String; let name: String }   // closed MachineRef {nodeId, name}
-public struct GoatMcpAppTarget: Sendable, Equatable { let threadID: String; let itemID: String; let machine: GoatMcpAppMachine? }
+public struct GoatMcpAppTarget: Sendable, Equatable { let threadID: String; let itemID: String; let environmentID: String? }   // the connection to send on, never serialized
 public enum GoatMcpAppRequest: Sendable, Equatable {
     case callTool(name: String, arguments: Data)    // JSON object
     case toolInfo(name: String)
@@ -137,17 +136,21 @@ public enum GoatMcpAppRequest: Sendable, Equatable {
     case updateModelContext(conversationThreadID: String, content: Data?, structuredContent: Data?) // nil = field absent
 }
 func mcpAppRequest(_ target: GoatMcpAppTarget, _ request: GoatMcpAppRequest) async throws -> Data
-func mcpAppAssetURL(threadID: String, machine: GoatMcpAppMachine?, attachmentID: String) async throws -> GoatMcpAppAssetURL
-func mcpAppToolCall(threadID: String, machine: GoatMcpAppMachine?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall
+func mcpAppAssetURL(threadID: String, environmentID: String?, attachmentID: String) async throws -> GoatMcpAppAssetURL
+func mcpAppToolCall(threadID: String, environmentID: String?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall
 ```
 
 Wire (client frames, `subscribe/client_frame_providers_bots.rs`):
-- `{"type":"mcp_app_request","reqId","clientRequestId","threadId","itemId","request":{"op":"call_tool","name","arguments"}, "machine"?}`;
+- No frame carries `machine` (independent review P1-3): a paired phone reaches each machine over that machine's own connection,
+  and the host refuses `machine` on `mcp_app_request` from a phone (`crates/goat2-host-ws/src/ws/phone_policy.rs:132-140`, LocalUiOnly).
+  `environmentID` picks the live client's socket for that machine. `GoatMcpAppWire` (`Sources/Protocols/GoatMcpAppWire.swift`)
+  builds the exact parameters for `performCanonicalRPC`; `GoatMcpAppWireTests` pins them.
+- `{"type":"mcp_app_request","reqId","clientRequestId","threadId","itemId","request":{"op":"call_tool","name","arguments"}}`;
   the other ops are `tool_info {name}`, `read_resource {uri}`, `update_model_context {conversationThreadId, content?, structuredContent?}`
   (`mcp_app.rs:17-45`, `deny_unknown_fields`). Answer `command_result`: `mcpCallTool`, `mcpToolInfo`, `mcpReadResource`, or ok;
   `error.reason` one of `McpAppRequestErrorReason` (`mcp_app.rs:86-96`) mapped to `GoatCoreError.mcpAppRefused(reason:)`; an older
   remote machine answers `remote_outdated`.
-- `{"type":"create_asset_url","reqId","clientRequestId","threadId","machine"?,"attachmentId"}` -> `assetUrl {relativeUrl, expiresAt}`
+- `{"type":"create_asset_url","reqId","clientRequestId","threadId","attachmentId"}` -> `assetUrl {relativeUrl, expiresAt}`
   (`:762-785`, `mcp_app.rs:108-125`); the client joins `relativeUrl` to the host it is connected to.
 - The producing call: the existing `get_turn_item {threadId, itemId, runId?}` (`:729`) returns the bounded item; the client reads its
   `input` and `output.result` (nil while it runs). Absent fields stay absent; the contract has no JSON null for them.
@@ -164,7 +167,7 @@ with a forged message from the demo page.
 
 - **Late results.** The feed's MCP app item carries a `GoatMcpAppReference` with `sourceThreadID` (RN `entry.sourceThreadId`),
   `itemID`, `runID?` and `itemRevision?` beside the RN reference fields. The inline view reads the producing call
-  (`get_turn_item {type, reqId, clientRequestId, threadId, machine?, itemId, runId?}`, `client_frame_providers_bots.rs:729-760`) when its
+  (`get_turn_item {type, reqId, clientRequestId, threadId, itemId, runId?}`, `client_frame_providers_bots.rs:729-760`) when its
   host is created and again whenever the item's `itemRevision` changes; with no revision it reads again on every feed update of
   that item until a result arrives. An absent, explicit-null, bounded or unavailable output gives no result; the app still runs.
 - **Destinations.** Inline, both threads come from the feed, as RN passes them (`renderFeedEntry.tsx:211-224`): app requests and the

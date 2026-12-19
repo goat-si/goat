@@ -39,7 +39,7 @@ struct ThreadFeedRetainedItemView: View {
         case .mcpApp(_, _, let reference):
             #if canImport(WebKit)
             if let reference, let context = mcpContext {
-                ThreadMcpAppView(client: context.client, viewModel: context.viewModel, machine: context.machine,
+                ThreadMcpAppView(client: context.client, viewModel: context.viewModel, environmentID: context.environmentID,
                                  reference: reference, itemID: item.id, openURL: { url in
                     await withCheckedContinuation { continuation in
                         openURL(url) { continuation.resume(returning: $0) }

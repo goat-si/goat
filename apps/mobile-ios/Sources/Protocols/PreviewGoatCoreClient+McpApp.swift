@@ -30,7 +30,7 @@ extension PreviewGoatCoreClient: GoatCoreMcpAppClient {
         }
     }
 
-    public func mcpAppAssetURL(threadID: String, machine: GoatMcpAppMachine?, attachmentID: String) async throws -> GoatMcpAppAssetURL {
+    public func mcpAppAssetURL(threadID: String, environmentID: String?, attachmentID: String) async throws -> GoatMcpAppAssetURL {
         guard threadID == "thr-ios-scaffold", attachmentID == "preview-mcp-html",
               let file = Bundle.module.url(forResource: "PreviewMcpApp", withExtension: "html") else {
             throw GoatCoreError.mcpAppRefused(reason: "not-an-app")
@@ -42,7 +42,7 @@ extension PreviewGoatCoreClient: GoatCoreMcpAppClient {
         return GoatMcpAppAssetURL(url: url, expiresAt: .distantFuture)
     }
 
-    public func mcpAppToolCall(threadID: String, machine: GoatMcpAppMachine?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall {
+    public func mcpAppToolCall(threadID: String, environmentID: String?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall {
         guard threadID == "thr-ios-scaffold", itemID == "preview-mcp-tool" else { throw GoatCoreError.mcpAppRefused(reason: "not-an-app") }
         return GoatMcpAppToolCall(arguments: Data("{}".utf8), result: nil)
     }

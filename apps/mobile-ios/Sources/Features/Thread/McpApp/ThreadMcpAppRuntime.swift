@@ -17,15 +17,15 @@ final class ThreadMcpAppRuntime: ObservableObject {
     private var toolCallGeneration = 0
     private let client: any GoatCoreMcpAppClient
     private let viewModel: ThreadDetailViewModel
-    private let machine: GoatMcpAppMachine?
+    private let environmentID: String?
     private let slotID: String
     private var reference: GoatMcpAppReference
     private let openURL: @MainActor (URL) async -> Bool
     private var context: [String: Any] = [:]
 
-    init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, machine: GoatMcpAppMachine?,
+    init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, environmentID: String?,
          reference: GoatMcpAppReference, slotID: String, openURL: @escaping @MainActor (URL) async -> Bool) {
-        self.client = client; self.viewModel = viewModel; self.machine = machine
+        self.client = client; self.viewModel = viewModel; self.environmentID = environmentID
         self.reference = reference; self.slotID = slotID; self.openURL = openURL
         self.height = LiveHtmlWebViewPoolCoordinator.shared.cachedHeight(for: slotID) ?? 320
     }
@@ -36,10 +36,10 @@ final class ThreadMcpAppRuntime: ObservableObject {
         host?.dispose(); host = nil; coordinator = nil; status = .loading; receivedResult = false
         decline()
         do {
-            let asset = try await client.mcpAppAssetURL(threadID: reference.sourceThreadID, machine: machine, attachmentID: reference.attachmentID)
+            let asset = try await client.mcpAppAssetURL(threadID: reference.sourceThreadID, environmentID: environmentID, attachmentID: reference.attachmentID)
             guard current == generation else { return }
             let secret = LiveHtmlSecurityPolicy.generateBridgeSecret()
-            let target = GoatMcpAppTarget(threadID: reference.sourceThreadID, itemID: reference.itemID, machine: machine)
+            let target = GoatMcpAppTarget(threadID: reference.sourceThreadID, itemID: reference.itemID, environmentID: environmentID)
             let bridge = ThreadMcpAppBridge(client: client, target: target, server: reference.server, conversationID: viewModel.threadID,
                 binding: { [weak self] in
                     guard let self, self.generation == current else { return nil }
@@ -106,7 +106,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
         toolCallGeneration += 1
         let requestGeneration = toolCallGeneration
         do {
-            let call = try await client.mcpAppToolCall(threadID: reference.sourceThreadID, machine: machine,
+            let call = try await client.mcpAppToolCall(threadID: reference.sourceThreadID, environmentID: environmentID,
                                                        itemID: reference.itemID, runID: reference.runID)
             guard current == generation, requestGeneration == toolCallGeneration else { return }
             let arguments = call.arguments.flatMap { try? JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed) }

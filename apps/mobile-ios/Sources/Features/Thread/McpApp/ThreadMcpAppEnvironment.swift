@@ -3,7 +3,8 @@ import SwiftUI
 struct ThreadMcpAppFeedContext {
     let client: any GoatCoreMcpAppClient
     let viewModel: ThreadDetailViewModel
-    let machine: GoatMcpAppMachine?
+    /// The paired machine whose connection carries the app's frames (never serialized).
+    let environmentID: String?
 }
 private struct ThreadMcpAppClientKey: EnvironmentKey {
     static let defaultValue: ThreadMcpAppFeedContext? = nil

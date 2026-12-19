@@ -11,12 +11,12 @@ struct ThreadMcpAppView: View {
     let reference: GoatMcpAppReference
     private let slotID: String
 
-    init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, machine: GoatMcpAppMachine?,
+    init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, environmentID: String?,
          reference: GoatMcpAppReference, itemID: String, openURL: @escaping @MainActor (URL) async -> Bool) {
         self.reference = reference
         let slot = "mcp:\(viewModel.loadTaskKey):\(itemID):\(reference.attachmentID)"
         self.slotID = slot
-        _runtime = StateObject(wrappedValue: ThreadMcpAppRuntime(client: client, viewModel: viewModel, machine: machine,
+        _runtime = StateObject(wrappedValue: ThreadMcpAppRuntime(client: client, viewModel: viewModel, environmentID: environmentID,
             reference: reference, slotID: slot, openURL: openURL))
     }
 

@@ -7,7 +7,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
     private final class BindingState { var value: String? = "old"; var opened = false }
     func testToolInfoMustBeCallable() async throws {
         let client = TestMcpClient()
-        let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", machine: nil),
+        let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", environmentID: nil),
                                         server: "server", conversationID: "conversation", binding: { "binding" },
                                         confirm: { _ in true }, send: { _ in }, open: { _ in true }, share: { _, _ in true })
         do { _ = try await bridge.callTool("tool", arguments: [:]); XCTFail("tool must be refused") }
@@ -18,7 +18,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
 
     func testNumericToolPermissionsAreRejected() async throws {
         let client = TestMcpClient(info: "{\"callable\":1,\"readOnly\":1}")
-        let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", machine: nil),
+        let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", environmentID: nil),
                                         server: "server", conversationID: "conversation", binding: { "binding" },
                                         confirm: { _ in true }, send: { _ in }, open: { _ in true }, share: { _, _ in true })
         do { _ = try await bridge.callTool("tool", arguments: [:]); XCTFail("numeric permission must be rejected") }
@@ -30,7 +30,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
     func testToolCannotRunAfterDocumentChangesDuringConfirmation() async throws {
         let client = TestMcpClient(info: "{\"callable\":true,\"readOnly\":false}")
         let state = BindingState()
-        let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", machine: nil),
+        let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", environmentID: nil),
             server: "server", conversationID: "conversation", binding: { state.value },
             confirm: { _ in state.value = "new"; return true }, send: { _ in }, open: { _ in true }, share: { _, _ in true })
         do { _ = try await bridge.callTool("tool", arguments: [:]); XCTFail("stale document must be refused") } catch { }
@@ -40,7 +40,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
 
     func testLinkCannotOpenAfterDocumentChangesDuringConfirmation() async {
         let state = BindingState()
-        let bridge = ThreadMcpAppBridge(client: TestMcpClient(), target: .init(threadID: "source", itemID: "item", machine: nil),
+        let bridge = ThreadMcpAppBridge(client: TestMcpClient(), target: .init(threadID: "source", itemID: "item", environmentID: nil),
             server: "server", conversationID: "conversation", binding: { state.value },
             confirm: { _ in state.value = "new"; return true }, send: { _ in },
             open: { _ in state.opened = true; return true }, share: { _, _ in true })
@@ -53,7 +53,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         let model = ThreadDetailViewModel(threadID: "conversation", client: PreviewGoatCoreClient())
         let reference = GoatMcpAppReference(attachmentID: "asset", server: "server", tool: "tool",
             resourceURI: "ui://example", sourceThreadID: "source", itemID: "item")
-        let runtime = ThreadMcpAppRuntime(client: client, viewModel: model, machine: nil, reference: reference,
+        let runtime = ThreadMcpAppRuntime(client: client, viewModel: model, environmentID: nil, reference: reference,
                                          slotID: "test", openURL: { _ in true })
         await runtime.start()
         await runtime.refresh(reference: reference)
@@ -84,10 +84,10 @@ private actor TestMcpClient: GoatCoreMcpAppClient {
         requests.append(request)
         return Data(info.utf8)
     }
-    func mcpAppAssetURL(threadID: String, machine: GoatMcpAppMachine?, attachmentID: String) async throws -> GoatMcpAppAssetURL {
+    func mcpAppAssetURL(threadID: String, environmentID: String?, attachmentID: String) async throws -> GoatMcpAppAssetURL {
         GoatMcpAppAssetURL(url: URL(string: "https://example.test/app")!, expiresAt: .distantFuture)
     }
-    func mcpAppToolCall(threadID: String, machine: GoatMcpAppMachine?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall {
+    func mcpAppToolCall(threadID: String, environmentID: String?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall {
         fetches += 1
         return GoatMcpAppToolCall(arguments: Data("{}".utf8), result: result)
     }

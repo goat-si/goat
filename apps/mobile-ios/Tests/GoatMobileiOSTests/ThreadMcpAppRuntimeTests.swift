@@ -15,7 +15,7 @@ final class ThreadMcpAppRuntimeTests: XCTestCase {
             guard case .item(let item) = entry, case .mcpApp(_, _, let reference) = item.content else { return nil }
             return reference
         }.first)
-        return ThreadMcpAppRuntime(client: client, viewModel: model, machine: nil, reference: reference,
+        return ThreadMcpAppRuntime(client: client, viewModel: model, environmentID: nil, reference: reference,
                                    slotID: "test-\(UUID().uuidString)", openURL: { _ in false })
     }
 

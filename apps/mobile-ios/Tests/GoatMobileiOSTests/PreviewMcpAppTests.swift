@@ -11,7 +11,7 @@ final class PreviewMcpAppTests: XCTestCase {
             return reference
         } ?? []
         let app = try XCTUnwrap(refs.first)
-        let target = GoatMcpAppTarget(threadID: app.sourceThreadID, itemID: app.itemID, machine: nil)
+        let target = GoatMcpAppTarget(threadID: app.sourceThreadID, itemID: app.itemID, environmentID: nil)
         let read = try await client.mcpAppRequest(target, .toolInfo(name: "read_status"))
         let write = try await client.mcpAppRequest(target, .toolInfo(name: "update_status"))
         let readInfo = try XCTUnwrap(JSONSerialization.jsonObject(with: read) as? [String: Any])
@@ -23,7 +23,7 @@ final class PreviewMcpAppTests: XCTestCase {
         let resultJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: result) as? [String: Any])
         let blocks = try XCTUnwrap(resultJSON["content"] as? [[String: Any]])
         XCTAssertEqual(blocks.first?["text"] as? String, "Checked")
-        let url = try await client.mcpAppAssetURL(threadID: app.sourceThreadID, machine: nil, attachmentID: app.attachmentID)
+        let url = try await client.mcpAppAssetURL(threadID: app.sourceThreadID, environmentID: nil, attachmentID: app.attachmentID)
         XCTAssertEqual(url.url.scheme, "data")
     }
 
