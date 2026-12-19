@@ -145,12 +145,17 @@ struct SettingsScheduledTaskEditorRouteHost: View {
             if model != nil { return }
             loadingDeepLink = true
             defer { loadingDeepLink = false }
-            model = await Self.resolveModel(
+            let resolved = await Self.resolveModel(
                 mode: mode,
                 store: store,
                 client: client,
                 machines: machines
             )
+            if let resolved {
+                resolved.syncInitialDisconnectIfNeeded(machines())
+                model = resolved
+                await resolved.syncConnectionStates(machines())
+            }
         }
     }
 
@@ -162,11 +167,13 @@ struct SettingsScheduledTaskEditorRouteHost: View {
         machines: @MainActor () -> [SettingsMachineRecord]
     ) async -> SettingsScheduledTaskEditorModel? {
         if let handoff = store.consume(matchingEdit: mode == .edit) {
-            return SettingsScheduledTaskEditorModel(
+            let resolved = SettingsScheduledTaskEditorModel(
                 session: handoff.session,
                 client: client,
                 onDidMutate: handoff.onDidMutate
             )
+            resolved.syncInitialDisconnectIfNeeded(machines())
+            return resolved
         }
         guard mode == .create else { return nil }
         let connected = machines().filter { $0.status == .online || $0.status == .degraded }
@@ -190,7 +197,7 @@ struct SettingsScheduledTaskEditorRouteHost: View {
             ))
         }
         guard let first = eligible.first else { return nil }
-        return SettingsScheduledTaskEditorModel(
+        let resolved = SettingsScheduledTaskEditorModel(
             session: SettingsScheduledTaskEditorSession(
                 environmentID: first.id,
                 environmentLabel: first.label,
@@ -204,5 +211,7 @@ struct SettingsScheduledTaskEditorRouteHost: View {
             client: client,
             onDidMutate: nil
         )
+        resolved.syncInitialDisconnectIfNeeded(machines())
+        return resolved
     }
 }

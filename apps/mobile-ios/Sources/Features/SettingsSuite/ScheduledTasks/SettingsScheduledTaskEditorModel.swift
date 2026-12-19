@@ -34,6 +34,7 @@ public final class SettingsScheduledTaskEditorModel {
     @ObservationIgnored private let copyText: @MainActor (String) -> Bool
     @ObservationIgnored private let onDidMutate: (@MainActor (String) async -> Void)?
     @ObservationIgnored private var accessGeneration = 0
+    @ObservationIgnored private var connectionGeneration = 0
     @ObservationIgnored private var syncedMachines: [String: SettingsMachineRecord] = [:]
     @ObservationIgnored private var isPageActive = true
     @ObservationIgnored private var rotationGeneration = 0
@@ -208,6 +209,7 @@ public final class SettingsScheduledTaskEditorModel {
     public func selectEnvironment(_ id: String) {
         guard !isEnvironmentLocked,
               let target = availableEnvironments.first(where: { $0.id == id }) else { return }
+        connectionGeneration += 1
         accessGeneration += 1
         isEnvironmentDisconnected = false
         draft.environmentID = target.id
@@ -217,20 +219,45 @@ public final class SettingsScheduledTaskEditorModel {
         draft.projectID = target.projects.first?.id
     }
 
+    /// Synchronously applies a disconnect that happened before or during editor initialization so an immediate
+    /// `.task` access refresh cannot mark an offline environment connected.
+    public func syncInitialDisconnectIfNeeded(_ machines: [SettingsMachineRecord]) {
+        let envID = draft.environmentID
+        guard let current = machines.first(where: { $0.id == envID }), current.isOnline else {
+            handleDisconnect(environmentID: envID)
+            return
+        }
+        syncedMachines[envID] = current
+    }
+
     /// Re-reads `host_status.mobileRoutineCrud` and `settings:write` for the active environment with a generation
-    /// guard so an older refresh never overwrites a newer one (RN `hostRoutineCrud.ts:65-70,87-105`).
+    /// guard so an older refresh never overwrites a newer one or a disconnect (RN `hostRoutineCrud.ts:65-70,87-105`).
     public func refreshAccess() async {
+        await refreshAccess(allowingReconnectFor: nil)
+    }
+
+    private func refreshAccess(allowingReconnectFor reconnectGeneration: Int?) async {
         guard loadTasks != nil || readRoutineCrud != nil else { return }
+        if reconnectGeneration == nil && isEnvironmentDisconnected {
+            return
+        }
         accessGeneration += 1
         let generation = accessGeneration
+        let expectedConnectionGeneration = reconnectGeneration ?? connectionGeneration
         let envID = draft.environmentID
+        func isCurrent() -> Bool {
+            accessGeneration == generation
+                && connectionGeneration == expectedConnectionGeneration
+                && draft.environmentID == envID
+                && (reconnectGeneration != nil || !isEnvironmentDisconnected)
+        }
         do {
             let loaded = try await loadTasks?(envID)
-            guard accessGeneration == generation, draft.environmentID == envID else { return }
+            guard isCurrent() else { return }
             let hostFlag: Bool?
             if let readRoutineCrud {
                 hostFlag = (try? await readRoutineCrud(envID)) ?? nil
-                guard accessGeneration == generation, draft.environmentID == envID else { return }
+                guard isCurrent() else { return }
             } else {
                 hostFlag = nil
             }
@@ -245,12 +272,14 @@ public final class SettingsScheduledTaskEditorModel {
                 }
                 timeZone = loaded.timeZone
             }
-            isEnvironmentDisconnected = false
+            if reconnectGeneration != nil {
+                isEnvironmentDisconnected = false
+            }
             if !canRotateSigningSecret {
                 showRotateSecretConfirmation = false
             }
         } catch {
-            guard accessGeneration == generation, draft.environmentID == envID else { return }
+            guard isCurrent() else { return }
             mobileRoutineCrud = nil
             canWrite = false
             showRotateSecretConfirmation = false
@@ -259,6 +288,7 @@ public final class SettingsScheduledTaskEditorModel {
 
     public func handleDisconnect(environmentID: String) {
         guard environmentID == draft.environmentID else { return }
+        connectionGeneration += 1
         accessGeneration += 1
         isEnvironmentDisconnected = true
         mobileRoutineCrud = nil
@@ -272,11 +302,13 @@ public final class SettingsScheduledTaskEditorModel {
             handleDisconnect(environmentID: environmentID)
             return
         }
+        connectionGeneration += 1
+        let reconnectGeneration = connectionGeneration
         accessGeneration += 1
         mobileRoutineCrud = nil
         canWrite = false
         showRotateSecretConfirmation = false
-        await refreshAccess()
+        await refreshAccess(allowingReconnectFor: reconnectGeneration)
     }
 
     /// Reconciles live machine updates and re-reads capability and write permission whenever the active
