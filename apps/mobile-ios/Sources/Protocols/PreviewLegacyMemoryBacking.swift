@@ -8,6 +8,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     }
     private let lock = NSLock()
     private var forgotten = false
+    private var projectionWatermark = 1
     private var revision = "00000000-0000-4000-8000-000000000004"
     private var revisionOperationId = "00000000-0000-4000-8000-000000000005"
     private var revisionParents: [String] = []
@@ -16,31 +17,47 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     private var completed: [String: Completed] = [:]
 
     func read(environmentID: String, input: GoatCoreLegacyMemoryReadInput) throws -> GoatCoreLegacyMemoryItem {
-        try lock.withLock {
-            guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
-                  input.memoryId == "00000000-0000-4000-8000-000000000002" else {
-                throw GoatCoreError.rpcFailure(message: "Unknown Preview memory")
-            }
-            if forgotten {
-                guard let deleteOperationId else { throw GoatCoreError.rpcFailure(message: "Preview tombstone is unavailable") }
-                let tombstone = GoatCoreLegacyMemoryTombstone(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
-                    deleteOperationId: deleteOperationId, deletingEnvironmentId: environmentID,
-                    deletedAtUtc: "2026-10-15T00:00:00.000Z", suppressedSourceKeys: [], suppressedContent: [], sourceExclusions: [])
-                let availability = GoatCoreLegacyMemoryAvailability(exposure: "forgotten", reasons: [], deferred: [], cleanupPending: false)
-                return GoatCoreLegacyMemoryItem(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
-                    pendingSync: true, localAvailability: availability, status: "forgotten", tombstone: tombstone)
-            }
-            guard let payload else { throw GoatCoreError.rpcFailure(message: "Preview memory body is unavailable") }
-            let availability = GoatCoreLegacyMemoryAvailability(exposure: "visible", reasons: [], deferred: [], cleanupPending: false)
-            let provenance = GoatCoreLegacyMemoryProvenance(environmentId: environmentID, unverified: nil, originThreadId: nil,
-                upsertRequestDigest: nil, providerInstanceId: nil, provider: nil, requestedModelSelection: nil, effectiveModel: nil,
-                sourceThread: nil, sourceWatermark: nil, importSource: nil)
-            let current = GoatCoreLegacyMemoryRevision(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
-                revisionId: revision, operationId: revisionOperationId, parents: revisionParents, scope: .user,
-                payloadRef: revision, assertionKind: "fact", provenance: provenance, createdAtUtc: "2026-10-15T00:00:00.000Z")
+        try lock.withLock { try readLocked(environmentID: environmentID, input: input) }
+    }
+
+    private func readLocked(environmentID: String, input: GoatCoreLegacyMemoryReadInput) throws -> GoatCoreLegacyMemoryItem {
+        guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
+              input.memoryId == "00000000-0000-4000-8000-000000000002" else {
+            throw GoatCoreError.rpcFailure(message: "Unknown Preview memory")
+        }
+        if forgotten {
+            guard let deleteOperationId else { throw GoatCoreError.rpcFailure(message: "Preview tombstone is unavailable") }
+            let tombstone = GoatCoreLegacyMemoryTombstone(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
+                deleteOperationId: deleteOperationId, deletingEnvironmentId: environmentID,
+                deletedAtUtc: "2026-10-15T00:00:00.000Z", suppressedSourceKeys: [], suppressedContent: [], sourceExclusions: [])
+            let availability = GoatCoreLegacyMemoryAvailability(exposure: "forgotten", reasons: [], deferred: [], cleanupPending: false)
             return GoatCoreLegacyMemoryItem(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
-                pendingSync: revisionParents.isEmpty == false, localAvailability: availability, status: "active", scope: .user,
-                revision: current, payload: payload)
+                pendingSync: true, localAvailability: availability, status: "forgotten", tombstone: tombstone)
+        }
+        guard let payload else { throw GoatCoreError.rpcFailure(message: "Preview memory body is unavailable") }
+        let availability = GoatCoreLegacyMemoryAvailability(exposure: "visible", reasons: [], deferred: [], cleanupPending: false)
+        let provenance = GoatCoreLegacyMemoryProvenance(environmentId: environmentID, unverified: nil, originThreadId: nil,
+            upsertRequestDigest: nil, providerInstanceId: nil, provider: nil, requestedModelSelection: nil, effectiveModel: nil,
+            sourceThread: nil, sourceWatermark: nil, importSource: nil)
+        let current = GoatCoreLegacyMemoryRevision(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
+            revisionId: revision, operationId: revisionOperationId, parents: revisionParents, scope: .user,
+            payloadRef: revision, assertionKind: "fact", provenance: provenance, createdAtUtc: "2026-10-15T00:00:00.000Z")
+        return GoatCoreLegacyMemoryItem(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
+            pendingSync: revisionParents.isEmpty == false, localAvailability: availability, status: "active", scope: .user,
+            revision: current, payload: payload)
+    }
+
+    func list(environmentID: String, input: GoatCoreLegacyMemoryListInput) throws -> GoatCoreLegacyMemoryPage {
+        try lock.withLock {
+            guard (1...100).contains(input.limit), input.cursor == nil, input.origin == nil else {
+                throw GoatCoreError.rpcFailure(message: "Unsupported Preview memory list request")
+            }
+            let request = GoatCoreLegacyMemoryReadInput(memorySpaceId: input.memorySpaceId,
+                memoryId: "00000000-0000-4000-8000-000000000002", includeMarks: input.includeMarks,
+                includeScopeVersion: input.includeScopeVersion)
+            let item = try readLocked(environmentID: environmentID, input: request)
+            let matches = input.scope == nil || input.scope == .user
+            return GoatCoreLegacyMemoryPage(items: matches ? [item] : [], projectionWatermark: projectionWatermark, nextCursor: nil)
         }
     }
 
@@ -58,6 +75,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                 throw GoatCoreError.rpcFailure(message: "Memory revision changed")
             }
             forgotten = true
+            projectionWatermark += 1
             deleteOperationId = input.operationId
             payload = nil
             completed = completed.filter { _, entry in
@@ -84,6 +102,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             }
             guard !forgotten, input.expectedHeads == [revision] else { throw GoatCoreError.rpcFailure(message: "Memory revision changed") }
             revisionParents = input.expectedHeads
+            projectionWatermark += 1
             revisionOperationId = input.operationId
             revision = UUID().uuidString.lowercased()
             payload = input.payload

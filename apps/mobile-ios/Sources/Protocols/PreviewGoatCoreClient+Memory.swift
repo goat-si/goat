@@ -21,6 +21,10 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    func listLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryListInput) async throws -> GoatCoreLegacyMemoryPage {
+        try checkForcedError()
+        return try legacyMemory.list(environmentID: environmentID, input: input)
+    }
     func readLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryReadInput) async throws -> GoatCoreLegacyMemoryItem {
         try checkForcedError()
         return try legacyMemory.read(environmentID: environmentID, input: input)
