@@ -338,7 +338,8 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     identity: identity,
                     machineStore: store,
                     localCatalogMetadataProvider: localCatalogMetadataProvider,
-                    cutoverState: lockedGateState
+                    cutoverState: lockedGateState,
+                    goatBotSelection: { GoatBotDeviceSelection.read(from: UserDefaultsPreferenceStorage()) }
                 )
                 _ = suspensionCoordinator.register(live.suspensionParticipant)
                 let status = "Active core client: LiveGoatCoreClient (penChannel=\(identity.penChannel.rawValue), bundle=\(identity.bundleIdentifier))"

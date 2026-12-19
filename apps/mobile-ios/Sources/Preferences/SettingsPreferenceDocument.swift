@@ -17,6 +17,10 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var showGoatBotThreads: Bool?
     public var workingShelfEnabled: Bool?
     public var goatBotLocalAlerts: Bool?
+    /// RN goatBotRef (mobile-preferences.ts:129): the GOAT Bot this device saved, on its computer.
+    public var goatBotRef: SettingsGoatBotRef?
+    /// RN goatBotEnvironmentId (mobile-preferences.ts:130-134): the computer picked by hand for GOAT Bot.
+    public var goatBotEnvironmentId: String?
     /// What local alerts show on the lock screen (mobile-preferences.ts:143-144); unset means safe_generic.
     public var goatBotLockScreenPreview: GoatBotLockScreenPreview?
     public var onboardingChecklistDismissed: Bool?
@@ -118,6 +122,8 @@ extension SettingsPreferenceDocument {
         showGoatBotThreads = object["showGoatBotThreads"] as? Bool
         workingShelfEnabled = object["workingShelfEnabled"] as? Bool
         goatBotLocalAlerts = object["goatBotLocalAlerts"] as? Bool
+        goatBotRef = SettingsGoatBotRef(jsonObject: object["goatBotRef"])
+        if let picked = object["goatBotEnvironmentId"] as? String, !picked.isEmpty { goatBotEnvironmentId = picked }
         goatBotLockScreenPreview = (object["goatBotLockScreenPreview"] as? String).flatMap(GoatBotLockScreenPreview.init(rawValue:))
         onboardingChecklistDismissed = object["onboardingChecklistDismissed"] as? Bool
         themeMode = (object["themeMode"] as? String).flatMap(SettingsThemeMode.init(rawValue:))
@@ -152,6 +158,8 @@ extension SettingsPreferenceDocument {
         put("showGoatBotThreads", showGoatBotThreads)
         put("workingShelfEnabled", workingShelfEnabled)
         put("goatBotLocalAlerts", goatBotLocalAlerts)
+        put("goatBotRef", goatBotRef?.jsonObject)
+        put("goatBotEnvironmentId", goatBotEnvironmentId)
         put("goatBotLockScreenPreview", goatBotLockScreenPreview?.rawValue)
         put("onboardingChecklistDismissed", onboardingChecklistDismissed)
         put("themeMode", themeMode?.rawValue)
