@@ -4,11 +4,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import si.goat.mobile.core.GoatRichContentHost
+import si.goat.mobile.features.richcontent.markdown.CodexArtifactTemplate
 
 /**
  * Where rich feed content reads from: the host, the machine and thread of the feed, and the RN
- * `onRequestVisualFix` callback (AssistantMarkdownBlocks.tsx:131). The thread screen (lane A3) provides
- * it once around its feed with [ProvideRichContent]; renderers that need the host read it from here.
+ * callbacks (`AssistantMarkdownBlocks.tsx:130-131`, `GoatBotMarkdown.tsx:61`). The thread screen
+ * (lane A3) provides it once around its feed with [ProvideRichContent]; renderers that need the
+ * host read it from here.
  */
 data class RichContentScope(
     val host: GoatRichContentHost,
@@ -18,6 +20,12 @@ data class RichContentScope(
     val machineLabel: String,
     /** RN sends the error back as a follow-up asking the agent to fix the visual; null hides Fix. */
     val onRequestVisualFix: ((String) -> Unit)? = null,
+    /** RN `onVisualFollowUp` (`GoatBotMarkdown.tsx:61`) -> `LiveVisualCard.onFollowUp`; null hides follow-up actions. */
+    val onVisualFollowUp: ((prompt: String, title: String?) -> Unit)? = null,
+    /** RN `onUseArtifactTemplate` (`AssistantMarkdownBlocks.tsx:130`); null hides the "Use template" button. */
+    val onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)? = null,
+    /** RN `mathRenderingEnabled` (`AppearancePreferencesProvider.tsx:362`); defaults to true unless turned off. */
+    val mathRenderingEnabled: Boolean = true,
 )
 
 /** Null outside a feed: renderers that need the host then show their offline form. */

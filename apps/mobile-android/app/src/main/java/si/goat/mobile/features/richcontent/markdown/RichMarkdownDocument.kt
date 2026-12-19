@@ -9,8 +9,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -33,9 +33,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.richcontent.math.NativeMathBlock
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
+import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.open
 import si.goat.mobile.ui.theme.GoatTheme
@@ -43,8 +48,10 @@ import si.goat.mobile.ui.theme.GoatTokens
 
 /**
  * A whole Markdown document drawn natively: the artifact viewer's markdown body (RN `GoatBotMarkdown`,
- * ArtifactsBrowser.tsx:682-688) and the attachment preview. Fenced blocks go through [RichFenceBlock], so
- * live-html, chart-json and mermaid render as RN's `AssistantMarkdownBlocks` does; images go through
+ * `ArtifactsBrowser.tsx:682-688`), assistant markdown (`AssistantMarkdownBlocks.tsx`), and attachment
+ * previews. Fenced blocks go through [RichFenceBlock] (live-html, chart-json, mermaid, math, code),
+ * `<details>` folds render via [MarkdownDetailsFold], `::artifact-template` cards render via
+ * [ArtifactTemplateCard], `$$...$$` display math renders via [NativeMathBlock], and images go through
  * [RichMarkdownImage]. [visualScopeId] prefixes live visual ids like RN `visualScopeId`.
  */
 @Composable
@@ -53,20 +60,46 @@ fun RichMarkdownDocument(
     modifier: Modifier = Modifier,
     streaming: Boolean = false,
     visualScopeId: String? = null,
+    mathRenderingEnabled: Boolean = LocalRichContentScope.current?.mathRenderingEnabled ?: true,
+    onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)? = LocalRichContentScope.current?.onUseArtifactTemplate,
 ) {
     val blocks = remember(markdown) { parseRichBlocks(markdown) }
-    val images = remember(blocks) {
-        blocks.filterIsInstance<RichBlock.Paragraph>().flatMap { block ->
-            findInlineImages(block.text).map { MarkdownImageRef(it.source, it.alt, it.title) }
+    val images = remember(blocks) { collectMarkdownImages(blocks) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        blocks.forEach { block ->
+            RichBlockView(
+                block = block,
+                streaming = streaming,
+                visualScopeId = visualScopeId,
+                gallery = images,
+                mathRenderingEnabled = mathRenderingEnabled,
+                onUseArtifactTemplate = onUseArtifactTemplate,
+            )
         }
     }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        blocks.forEach { block -> RichBlockView(block, streaming, visualScopeId, images) }
+}
+
+private fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageRef> = buildList {
+    for (block in blocks) {
+        when (block) {
+            is RichBlock.Paragraph -> findInlineImages(block.text).forEach {
+                add(MarkdownImageRef(it.source, it.alt, it.title))
+            }
+            is RichBlock.Details -> addAll(collectMarkdownImages(block.children))
+            else -> Unit
+        }
     }
 }
 
 @Composable
-private fun RichBlockView(block: RichBlock, streaming: Boolean, visualScopeId: String?, gallery: List<MarkdownImageRef>) {
+private fun RichBlockView(
+    block: RichBlock,
+    streaming: Boolean,
+    visualScopeId: String?,
+    gallery: List<MarkdownImageRef>,
+    mathRenderingEnabled: Boolean,
+    onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)?,
+) {
     val colors = GoatTheme.colors
     val body = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground)
     when (block) {
@@ -97,7 +130,38 @@ private fun RichBlockView(block: RichBlock, streaming: Boolean, visualScopeId: S
         }
         is RichBlock.Rule -> HorizontalDivider(color = colors.divider, thickness = GoatTokens.BorderWidth)
         is RichBlock.Table -> TableView(block, body)
-        is RichBlock.Fence -> RichFenceBlock(block, streaming = streaming, visualScopeId = visualScopeId)
+        is RichBlock.MathDisplay -> if (mathRenderingEnabled) {
+            NativeMathBlock(tex = block.tex, fallbackCode = block.tex)
+        } else {
+            MarkdownText(block.rawSource, body)
+        }
+        is RichBlock.Details -> MarkdownDetailsFold(
+            summary = block.summary,
+            initiallyOpen = block.open,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                block.children.forEach { child ->
+                    RichBlockView(
+                        block = child,
+                        streaming = streaming,
+                        visualScopeId = visualScopeId,
+                        gallery = gallery,
+                        mathRenderingEnabled = mathRenderingEnabled,
+                        onUseArtifactTemplate = onUseArtifactTemplate,
+                    )
+                }
+            }
+        }
+        is RichBlock.ArtifactTemplate -> ArtifactTemplateCard(
+            template = block.template,
+            onUse = onUseArtifactTemplate,
+        )
+        is RichBlock.Fence -> RichFenceBlock(
+            fence = block,
+            streaming = streaming,
+            visualScopeId = visualScopeId,
+            mathRenderingEnabled = mathRenderingEnabled,
+        )
     }
 }
 
@@ -149,18 +213,34 @@ private fun TableView(table: RichBlock.Table, style: TextStyle) {
     }
 }
 
-/** Inline Markdown with clickable links: web links open the browser, app links open their route. */
+/**
+ * Inline Markdown with clickable links: web links open the browser, app links open their route,
+ * and workspace file links open [si.goat.mobile.navigation.GoatRoute.ThreadFile] only when
+ * `navigator.canOpen(GoatRouteName.ThreadFile)` and the enclosing [RichContentScope] has a thread.
+ */
 @Composable
 internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val navigator = LocalGoatNavigator.current
-    val annotated = remember(text, colors) {
-        val parsed = inlineMarkdown(text, InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard))
-        withClickableLinks(parsed) { href -> openMarkdownLink(context, navigator, href) }
+    val scope = LocalRichContentScope.current
+    val allowFileLinks = canOpenMarkdownFileLinks(navigator, scope)
+    val annotated = remember(text, colors, allowFileLinks, navigator, scope) {
+        val parsed = inlineMarkdown(
+            text = text,
+            colors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard),
+            allowFileLinks = allowFileLinks,
+        )
+        withClickableLinks(parsed) { href -> openMarkdownLink(context, navigator, scope, href) }
     }
     SelectionContainer(modifier) { Text(annotated, style = style) }
 }
+
+internal fun canOpenMarkdownFileLinks(navigator: GoatNavigator, scope: RichContentScope?): Boolean =
+    navigator.canOpen(GoatRouteName.ThreadFile) &&
+        scope != null &&
+        scope.environmentId.isNotBlank() &&
+        !scope.threadId.isNullOrBlank()
 
 private fun withClickableLinks(text: AnnotatedString, onClick: (String) -> Unit): AnnotatedString {
     val links = text.getStringAnnotations(LINK_TAG, 0, text.length)
@@ -178,12 +258,30 @@ private fun withClickableLinks(text: AnnotatedString, onClick: (String) -> Unit)
     }.toAnnotatedString()
 }
 
-private fun openMarkdownLink(context: android.content.Context, navigator: GoatNavigator, href: String) {
+private fun openMarkdownLink(
+    context: android.content.Context,
+    navigator: GoatNavigator,
+    scope: RichContentScope?,
+    href: String,
+) {
     if (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) {
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(href)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
-    } else {
+        return
+    }
+    if (GoatDeepLink.parse(href) != null) {
         navigator.open(href)
+        return
+    }
+    if (canOpenMarkdownFileLinks(navigator, scope)) {
+        val route = resolveMarkdownFileLinkRoute(
+            href = href,
+            environmentId = scope?.environmentId,
+            threadId = scope?.threadId,
+        )
+        if (route != null) {
+            navigator.navigate(route)
+        }
     }
 }

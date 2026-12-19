@@ -2,10 +2,9 @@ package si.goat.mobile.features.richcontent.markdown
 
 /**
  * Block structure of assistant and artifact Markdown, the subset RN's native renderer draws
- * (`SelectableMarkdownText` / `EnrichedMarkdownText.tsx`): headings, paragraphs, bullet and ordered
- * lists, quotes, rules, GFM tables and fenced code. Fences keep their info string, whether they closed
- * and their source offset, which the rich fence renderers need (`splitLiveVisualBlocks`,
- * liveVisualBlocks.ts:58-180; `codeFenceRenderer`, codeBlockMarkdown.ts:80-91).
+ * (`SelectableMarkdownText` / `EnrichedMarkdownText.tsx` / `AssistantMarkdownBlocks.tsx`):
+ * headings, paragraphs, bullet and ordered lists, quotes, rules, GFM tables, fenced code,
+ * display math (`$$...$$`), collapsible `<details>` folds, and `::artifact-template` cards.
  */
 sealed interface RichBlock {
     val sourceOffset: Int
@@ -16,6 +15,22 @@ sealed interface RichBlock {
     data class Quote(val text: String, override val sourceOffset: Int) : RichBlock
     data class Rule(override val sourceOffset: Int) : RichBlock
     data class Table(val header: List<String>, val rows: List<List<String>>, override val sourceOffset: Int) : RichBlock
+    data class MathDisplay(
+        val tex: String,
+        val rawSource: String,
+        override val sourceOffset: Int,
+    ) : RichBlock
+    data class Details(
+        val summary: String,
+        val body: String,
+        val open: Boolean,
+        val children: List<RichBlock>,
+        override val sourceOffset: Int,
+    ) : RichBlock
+    data class ArtifactTemplate(
+        val template: CodexArtifactTemplate,
+        override val sourceOffset: Int,
+    ) : RichBlock
     data class Fence(
         val info: String,
         val code: String,
@@ -30,6 +45,8 @@ sealed interface RichBlock {
     }
 }
 
+private const val MAX_DETAILS_NESTING_DEPTH = 16
+
 private val FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
 private val HEADING = Regex("""^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$""")
 private val BULLET = Regex("""^ {0,3}([-*+])[ \t]+(.*)$""")
@@ -37,6 +54,8 @@ private val ORDERED = Regex("""^ {0,3}(\d{1,9})[.)][ \t]+(.*)$""")
 private val RULE = Regex("""^ {0,3}((?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$""")
 private val QUOTE = Regex("""^ {0,3}>[ ]?(.*)$""")
 private val TABLE_DIVIDER = Regex("""^ {0,3}\|?[ \t]*:?-{1,}:?[ \t]*(\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$""")
+private val DISPLAY_MATH_START = Regex("""^ {0,3}\$\$(.*)$""")
+private val BLANK_LINE_BETWEEN = Regex("""\n[ \t]*\n""")
 
 /** CommonMark closing fence: 0-3 spaces, at least [minLength] of [fenceChar], then only spaces or tabs. */
 internal fun isClosingFence(line: String, fenceChar: Char, minLength: Int): Boolean {
@@ -52,15 +71,63 @@ internal fun isClosingFence(line: String, fenceChar: Char, minLength: Int): Bool
 }
 
 /** Splits [markdown] into blocks. An unclosed fence runs to the end, as RN draws a streaming fence. */
-fun parseRichBlocks(markdown: String): List<RichBlock> {
+fun parseRichBlocks(markdown: String): List<RichBlock> = parseRichBlocksInternal(markdown, baseOffset = 0, detailsDepth = 0)
+
+private fun parseRichBlocksInternal(markdown: String, baseOffset: Int, detailsDepth: Int): List<RichBlock> {
     if (markdown.isEmpty()) return emptyList()
+    val detailSegments = if (detailsDepth < MAX_DETAILS_NESTING_DEPTH) {
+        splitMarkdownDetails(markdown)
+    } else {
+        listOf(MarkdownDetailsSegment.Markdown(markdown, 0))
+    }
+
+    val blocks = mutableListOf<RichBlock>()
+    for (segment in detailSegments) {
+        when (segment) {
+            is MarkdownDetailsSegment.Details -> {
+                val children = parseRichBlocksInternal(
+                    markdown = segment.body,
+                    baseOffset = baseOffset + segment.sourceOffset,
+                    detailsDepth = detailsDepth + 1,
+                )
+                blocks += RichBlock.Details(
+                    summary = segment.summary,
+                    body = segment.body,
+                    open = segment.open,
+                    children = children,
+                    sourceOffset = baseOffset + segment.sourceOffset,
+                )
+            }
+            is MarkdownDetailsSegment.Markdown -> {
+                val templateSegments = splitCodexArtifactTemplateMarkdown(segment.markdown)
+                for (tplSegment in templateSegments) {
+                    val segOffset = baseOffset + segment.sourceOffset + tplSegment.sourceOffset
+                    when (tplSegment) {
+                        is CodexArtifactTemplateSegment.ArtifactTemplate -> {
+                            blocks += RichBlock.ArtifactTemplate(
+                                template = tplSegment.template,
+                                sourceOffset = segOffset,
+                            )
+                        }
+                        is CodexArtifactTemplateSegment.Markdown -> {
+                            parseLeafBlocks(tplSegment.markdown, segOffset, blocks)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return blocks
+}
+
+private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableList<RichBlock>) {
+    if (markdown.isEmpty()) return
     val lines = mutableListOf<Pair<String, Int>>()
     var offset = 0
     for (raw in markdown.split('\n')) {
-        lines += raw.removeSuffix("\r") to offset
+        lines += raw.removeSuffix("\r") to (baseOffset + offset)
         offset += raw.length + 1
     }
-    val blocks = mutableListOf<RichBlock>()
     var i = 0
     while (i < lines.size) {
         val (line, start) = lines[i]
@@ -81,6 +148,12 @@ fun parseRichBlocks(markdown: String): List<RichBlock> {
                 i++
             }
             blocks += RichBlock.Fence(fence.groupValues[2].trim(), body.joinToString("\n"), closed, start)
+            continue
+        }
+        val mathMatch = matchDisplayMathBlock(lines, i)
+        if (mathMatch != null) {
+            blocks += mathMatch.block
+            i = mathMatch.nextIndex
             continue
         }
         if (line.isBlank()) {
@@ -142,7 +215,8 @@ fun parseRichBlocks(markdown: String): List<RichBlock> {
         while (i < lines.size) {
             val next = lines[i].first
             if (next.isBlank() || FENCE_OPEN.matches(next) || HEADING.matches(next) || RULE.matches(next) ||
-                QUOTE.matches(next) || BULLET.matches(next) || ORDERED.matches(next)
+                QUOTE.matches(next) || BULLET.matches(next) || ORDERED.matches(next) ||
+                matchDisplayMathBlock(lines, i) != null
             ) {
                 break
             }
@@ -151,7 +225,72 @@ fun parseRichBlocks(markdown: String): List<RichBlock> {
         }
         blocks += RichBlock.Paragraph(paragraph.joinToString("\n"), start)
     }
-    return blocks
+}
+
+private data class DisplayMathMatch(
+    val block: RichBlock.MathDisplay,
+    val nextIndex: Int,
+)
+
+private fun matchDisplayMathBlock(lines: List<Pair<String, Int>>, startIndex: Int): DisplayMathMatch? {
+    val (firstLine, startOffset) = lines[startIndex]
+    val open = DISPLAY_MATH_START.matchEntire(firstLine) ?: return null
+    val afterOpen = open.groupValues[1]
+
+    // Single-line `$$ expr $$`
+    val trimmedAfterOpen = afterOpen.trimEnd()
+    if (trimmedAfterOpen.endsWith("$$") && !isEscapedClosingDollars(trimmedAfterOpen)) {
+        val inner = trimmedAfterOpen.dropLast(2).trim()
+        if (inner.isNotEmpty()) {
+            return DisplayMathMatch(
+                block = RichBlock.MathDisplay(tex = inner, rawSource = firstLine, sourceOffset = startOffset),
+                nextIndex = startIndex + 1,
+            )
+        }
+    }
+
+    // Multi-line `$$ ... $$` — must find a closing `$$` line, otherwise stays plain paragraph.
+    val bodyLines = mutableListOf<String>()
+    if (afterOpen.isNotBlank()) {
+        bodyLines += afterOpen
+    }
+    val rawLines = mutableListOf(firstLine)
+    var j = startIndex + 1
+    while (j < lines.size) {
+        val candidate = lines[j].first
+        rawLines += candidate
+        val trimmed = candidate.trimEnd()
+        if (trimmed.endsWith("$$") && !isEscapedClosingDollars(trimmed)) {
+            val beforeClose = trimmed.dropLast(2)
+            if (beforeClose.isNotBlank()) {
+                bodyLines += beforeClose
+            }
+            val normalizedTex = bodyLines.joinToString("\n").replace(BLANK_LINE_BETWEEN, "\n").trim()
+            if (normalizedTex.isEmpty()) return null
+            return DisplayMathMatch(
+                block = RichBlock.MathDisplay(
+                    tex = normalizedTex,
+                    rawSource = rawLines.joinToString("\n"),
+                    sourceOffset = startOffset,
+                ),
+                nextIndex = j + 1,
+            )
+        }
+        bodyLines += candidate
+        j++
+    }
+    return null
+}
+
+private fun isEscapedClosingDollars(trimmedEnd: String): Boolean {
+    val dollarStart = trimmedEnd.length - 2
+    var backslashes = 0
+    var idx = dollarStart - 1
+    while (idx >= 0 && trimmedEnd[idx] == '\\') {
+        backslashes++
+        idx--
+    }
+    return backslashes % 2 == 1
 }
 
 internal fun tableCells(line: String): List<String> {
