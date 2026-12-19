@@ -738,6 +738,19 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     case richTemplatePromptSpreadsheet = "rich_template_prompt_spreadsheet"
     case richTemplateUse = "rich_template_use"
     case richTemplateUseA11y = "rich_template_use_a11y"
+    case notificationsLockScreenHideTitle = "notifications_lock_screen_hide_title"
+    case notificationsLockScreenHideDetail = "notifications_lock_screen_hide_detail"
+    case notificationsAgentAlertsTitle = "notifications_agent_alerts_title"
+    case notificationsAgentScopeAll = "notifications_agent_scope_all"
+    case notificationsAgentScopeAllDetail = "notifications_agent_scope_all_detail"
+    case notificationsAgentScopeOwned = "notifications_agent_scope_owned"
+    case notificationsAgentScopeOwnedDetail = "notifications_agent_scope_owned_detail"
+    case notificationsAgentScopeUpdateHost = "notifications_agent_scope_update_host"
+    case notificationsGenericBotReply = "notifications_generic_bot_reply"
+    case notificationsGenericNeedsAttention = "notifications_generic_needs_attention"
+    case notificationsGenericTurnFinished = "notifications_generic_turn_finished"
+    case notificationsGenericTurnFailed = "notifications_generic_turn_failed"
+    case settingsHostSettingNotSaved = "settings_host_setting_not_saved"
 
     /// Canonical English fallback value used if the key is absent from the active bundle table.
     public var defaultValue: String {
@@ -1368,6 +1381,19 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
         case .richTemplatePromptSpreadsheet: return "Create a spreadsheet using this %1$@ about…"
         case .richTemplateUse: return "Use template"
         case .richTemplateUseA11y: return "Use %1$@ template"
+        case .notificationsLockScreenHideTitle: return "Hide message content on lock screen"
+        case .notificationsLockScreenHideDetail: return "Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews."
+        case .notificationsAgentAlertsTitle: return "Alerts from agents"
+        case .notificationsAgentScopeAll: return "All agents"
+        case .notificationsAgentScopeAllDetail: return "Your threads, your bots and agents others share with you."
+        case .notificationsAgentScopeOwned: return "Only my agents"
+        case .notificationsAgentScopeOwnedDetail: return "Only your own threads and your own bots."
+        case .notificationsAgentScopeUpdateHost: return "Update this computer to choose which agents alert you."
+        case .notificationsGenericBotReply: return "New bot reply"
+        case .notificationsGenericNeedsAttention: return "Needs your attention"
+        case .notificationsGenericTurnFinished: return "Turn finished"
+        case .notificationsGenericTurnFailed: return "Turn failed"
+        case .settingsHostSettingNotSaved: return "The computer did not save the setting."
         }
     }
 }
