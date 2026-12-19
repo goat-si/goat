@@ -6,10 +6,13 @@ import { analyzeRegexLinearity, analyzeRegexLinearityAll } from "./regex-linear-
 import { parseRegex, RegexParseError } from "./regex-linear-parse.ts";
 import {
   baselineFrom,
+  compareBaselineToTrustedBase,
   evaluateRegexLinear,
   isRegexLinearSource,
   lowerBaseline,
+  regexLiteralParts,
   scanRegexLinearSource,
+  type RegexLinearBaseline,
   type RegexLinearViolation,
 } from "./regex-linear-scan.ts";
 
@@ -171,7 +174,7 @@ function violation(file: string, source: string, line = 1): RegexLinearViolation
   return { file, line, source, flags: "", kind: "literal", statementLine: line, finding: { family: "trailing-run-trim", growth: "polynomial", prefix: "", pump: " ", detail: "" } };
 }
 
-test("the baseline is keyed by file and pattern and only goes down", () => {
+test("the baseline is keyed by file and pattern and must match exactly", () => {
   const open = [violation("a.ts", "\\s+$"), violation("a.ts", "\\s+$", 9), violation("b.ts", "-+$")];
   const baseline = baselineFrom(open, "abc");
   assert.deepEqual(baseline.findings.map((e) => [e.file, e.pattern, e.count]), [["a.ts", "/\\s+$/", 2], ["b.ts", "/-+$/", 1]]);
@@ -182,10 +185,114 @@ test("the baseline is keyed by file and pattern and only goes down", () => {
   assert.deepEqual(hidden.added.map((v) => [v.file, v.line]), [["a.ts", 20]]);
   // A third copy of a pattern with two entries fails.
   assert.equal(evaluateRegexLinear([...open, violation("a.ts", "\\s+$", 30)], baseline).status, "fail");
+  // A lower count (a.ts 2 -> 1) and a stale entry (b.ts 1 -> 0) fail too, until the baseline is lowered.
   const firstOnly = open.slice(0, 1);
   const fixed = evaluateRegexLinear(firstOnly, baseline);
-  assert.equal(fixed.status, "improved");
-  assert.deepEqual(fixed.lowered.map((e) => [e.file, e.count, e.current]), [["a.ts", 2, 1], ["b.ts", 1, 0]]);
-  assert.deepEqual(lowerBaseline(firstOnly, baseline).findings.map((e) => [e.file, e.count]), [["a.ts", 1]]);
+  assert.equal(fixed.status, "fail");
+  assert.deepEqual(fixed.added, []);
+  assert.deepEqual(fixed.stale.map((e) => [e.file, e.count, e.current]), [["a.ts", 2, 1], ["b.ts", 1, 0]]);
+  const lowered = lowerBaseline(firstOnly, baseline);
+  assert.deepEqual(lowered.findings.map((e) => [e.file, e.count]), [["a.ts", 1]]);
+  assert.equal(evaluateRegexLinear(firstOnly, lowered).status, "pass");
+  // Lowering never adds an entry or raises a count.
   assert.throws(() => lowerBaseline([...open, violation("c.ts", "x+y")], baseline), /only goes down/u);
+  assert.throws(() => lowerBaseline([...open, violation("a.ts", "\\s+$", 30)], baseline), /only goes down/u);
+});
+
+function baselineOf(entries: ReadonlyArray<[string, string, number]>): RegexLinearBaseline {
+  return { baselineCommit: "x", description: "", findings: entries.map(([file, pattern, count]) => ({ file, pattern, count, family: "trailing-run-trim" })) };
+}
+
+test("against the base branch the baseline may only lose entries or lower counts", () => {
+  const base = baselineOf([["a.ts", "/\\s+$/", 2], ["b.ts", "/-+$/", 1]]);
+  assert.equal(compareBaselineToTrustedBase(base, base).status, "pass");
+  // Lowered and removed entries pass.
+  assert.equal(compareBaselineToTrustedBase(base, baselineOf([["a.ts", "/\\s+$/", 1]])).status, "pass");
+  assert.equal(compareBaselineToTrustedBase(base, baselineOf([])).status, "pass");
+  // A new key fails, even when the file already has entries.
+  const added = compareBaselineToTrustedBase(base, baselineOf([["a.ts", "/\\s+$/", 2], ["a.ts", "/\\.+$/", 1]]));
+  assert.equal(added.status, "fail");
+  assert.deepEqual(added.addedKeys.map((e) => [e.file, e.pattern]), [["a.ts", "/\\.+$/"]]);
+  // A raised count fails.
+  const raised = compareBaselineToTrustedBase(base, baselineOf([["a.ts", "/\\s+$/", 3], ["b.ts", "/-+$/", 1]]));
+  assert.equal(raised.status, "fail");
+  assert.deepEqual(raised.raised.map((e) => [e.file, e.baseCount, e.count]), [["a.ts", 2, 3]]);
+  // No base baseline (the adoption commit) is handled by the caller; an empty base rejects every entry.
+  assert.equal(compareBaselineToTrustedBase(baselineOf([]), base).addedKeys.length, 2);
+});
+
+test("const bindings resolve only in their own lexical scope", () => {
+  const text = [
+    'const P = "\\\\s+";',
+    "function inner() {",
+    '  const P = "x";',
+    '  return new RegExp(P + "$");',
+    "}",
+    "function param(P: string) {",
+    '  return new RegExp(P + "$");',
+    "}",
+    "{",
+    '  const Q = "a+";',
+    "}",
+    'export const outer = new RegExp(P + "$");',
+    'export const sibling = new RegExp(Q + "b");',
+    "for (const P of list) new RegExp(P);",
+    "try {} catch (P) { new RegExp(P); }",
+    "export const arrow = (P = 1) => new RegExp(String(P));",
+    "if (ok) { let P = read(); new RegExp(P); }",
+  ].join("\n");
+  const report = scanRegexLinearSource("packages/shared/src/markdownFixture.ts", text);
+  assert.deepEqual(report.sites.filter((s) => s.kind === "constructor").map((s) => [s.line, s.source]), [[4, "x$"], [12, "\\s+$"]]);
+  assert.deepEqual(report.dynamic.map((d) => d.line), [7, 13, 14, 15, 16, 17]);
+  assert.deepEqual(report.violations.map((v) => [v.line, v.finding.family]), [[12, "trailing-run-trim"]]);
+});
+
+test("RegExp(...) of a regex literal is checked with its effective flags", () => {
+  const text = [
+    "const LIT = /x+y/;",
+    "const SAFE = /^\\d+$/;",
+    'export const a = new RegExp(/\\s+$/, "g");',
+    'export const b = new RegExp(LIT, "m");',
+    "export const c = new RegExp(LIT);",
+    'export const d = RegExp(SAFE, "gx");',
+    "export const e = new RegExp(SAFE, flags);",
+    'export const f = new RegExp(/a/, "gg");',
+  ].join("\n");
+  const report = scanRegexLinearSource("packages/shared/src/markdownFixture.ts", text);
+  const constructed = report.sites.filter((s) => s.kind === "constructor").map((s) => [s.line, s.source, s.flags, s.problem ?? ""]);
+  assert.deepEqual(constructed, [
+    [3, "\\s+$", "g", ""],
+    [4, "x+y", "m", ""],
+    [6, "^\\d+$", "gx", ""],
+    [7, "^\\d+$", "im", "flags not resolvable; checked as the literal's flags plus i and m"],
+    [8, "a", "gg", ""],
+  ]);
+  assert.deepEqual(report.dynamic, []);
+  // Invalid flags (gx, gg) are findings. A literal and its copy with other flags both count (lines 1 and 4; on
+  // line 3 the constructor and the inline literal it wraps).
+  assert.deepEqual(report.violations.map((v) => [v.line, v.kind, v.finding.family]), [
+    [1, "literal", "unanchored-run"], [3, "constructor", "trailing-run-trim"], [3, "literal", "trailing-run-trim"],
+    [4, "constructor", "unanchored-run"], [6, "constructor", "unparsed"], [8, "constructor", "unparsed"],
+  ]);
+});
+
+test("a malformed regex literal is a finding", () => {
+  assert.equal(regexLiteralParts("/abc"), null);
+  assert.equal(regexLiteralParts("/"), null);
+  assert.deepEqual(regexLiteralParts("/a/gi"), { source: "a", flags: "gi" });
+  const report = scanRegexLinearSource("packages/shared/src/markdownFixture.ts", "export const a = /abc\nexport const b = /[/;\nexport const c = new RegExp(/abc\n);");
+  assert.deepEqual(report.violations.map((v) => [v.line, v.kind, v.finding.family]), [
+    [1, "literal", "unparsed"], [2, "literal", "unparsed"], [3, "constructor", "unparsed"], [3, "literal", "unparsed"],
+  ]);
+});
+
+test("one allow comment exempts one finding", () => {
+  const text = [
+    "// regex-linear-ok: both inputs are one path segment of at most 255 characters",
+    "export const pair = [/[/\\\\]+$/, /\\s+$/];",
+  ].join("\n");
+  const report = scanRegexLinearSource("packages/shared/src/markdownFixture.ts", text);
+  assert.deepEqual(report.allowed.map((a) => a.source), ["[/\\\\]+$"]);
+  assert.deepEqual(report.violations.map((v) => v.source), ["\\s+$"]);
+  assert.deepEqual(report.badAllowComments, []);
 });
