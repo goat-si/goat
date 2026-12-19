@@ -75,8 +75,21 @@ extension LiveGoatCoreClient {
         let rows = try await routineRows(environmentID)
         let grant = frames.botSettings.snapshot(for: environmentID)
         let allowed = grant.scopes?.contains("orchestration:operate") == true
+        let projects = frames.catalog.liveProjects(environmentID: environmentID).map {
+            GoatScheduledTaskProject(id: $0.id, title: $0.title)
+        }
         return GoatScheduledTasksResult(tasks: try rows.map(Self.decodeScheduledTask),
-            timeZone: grant.timeZone, canToggle: allowed, canRunNow: allowed)
+            projects: projects,
+            timeZone: grant.timeZone,
+            canToggle: allowed,
+            canRunNow: allowed,
+            mobileRoutineCrud: grant.mobileRoutineCrud,
+            canWrite: grant.canManageAccount)
+    }
+
+    public func readHostRoutineCrud(environmentID: String) async throws -> Bool? {
+        _ = try requireConnectedBotSettingsEnvironment(environmentID)
+        return frames.botSettings.snapshot(for: environmentID).mobileRoutineCrud
     }
 
     func changeEnabled(_ env: String, id: String, enabled: Bool) async throws -> [String: Any] {
@@ -113,6 +126,48 @@ extension LiveGoatCoreClient {
         return try Self.decodeScheduledTask(row)
     }
 
+    private func mobileRoutineEdit(environmentID: String, taskID: String) async throws -> MobileRoutineEdit {
+        guard let row = try await routineRows(environmentID).first(where: { $0["scheduledTaskId"] as? String == taskID }) else {
+            throw Self.unconfirmed
+        }
+        let task = try Self.decodeScheduledTask(row)
+        return MobileRoutineEdit(
+            id: task.id,
+            project: task.projectID,
+            thread: task.threadID,
+            title: task.title,
+            prompt: task.prompt,
+            schedule: task.schedule,
+            enabled: task.enabled,
+            notification: task.notificationPolicy
+        )
+    }
+
+    public func createScheduledTask(environmentID: String, input: GoatScheduledTaskCreateInput) async throws -> GoatScheduledTask {
+        let edit = MobileRoutineEdit(
+            id: nil,
+            project: input.projectID,
+            thread: input.boundThreadID,
+            title: input.title,
+            prompt: input.prompt,
+            schedule: input.schedule,
+            enabled: input.enabled,
+            notification: input.notificationPolicy
+        )
+        return try await saveRoutine(environmentID: environmentID, input: edit, baseline: nil)
+    }
+
+    public func updateScheduledTask(environmentID: String, input: GoatScheduledTaskUpdateInput) async throws -> GoatScheduledTask {
+        let baseline = try await mobileRoutineEdit(environmentID: environmentID, taskID: input.id)
+        var edit = baseline
+        if let title = input.title { edit.title = title }
+        if let prompt = input.prompt { edit.prompt = prompt }
+        if let schedule = input.schedule { edit.schedule = schedule }
+        if let enabled = input.enabled { edit.enabled = enabled }
+        if let notificationPolicy = input.notificationPolicy { edit.notification = notificationPolicy }
+        return try await saveRoutine(environmentID: environmentID, input: edit, baseline: baseline)
+    }
+
     func deleteRoutine(environmentID: String, id: String) async throws {
         let result = try await taskCommand(environmentID, "delete_scheduled_task", ["scheduledTaskId": id])
         guard result["scheduledTaskDeleted"] as? Bool == true else { throw Self.unconfirmed }
@@ -126,6 +181,28 @@ extension LiveGoatCoreClient {
         if rotation["secretAlreadyRevealed"] as? Bool == true { return nil }
         guard let value = rotation["webhookSecretOnce"] as? String, !value.isEmpty else { throw Self.unconfirmed }
         return value
+    }
+
+    public func rotateScheduledTaskWebhookSecret(environmentID: String, taskID: String) async throws -> GoatScheduledTaskWebhookRotationResult {
+        let result = try await taskCommand(environmentID, "rotate_scheduled_task_webhook_token", ["scheduledTaskId": taskID])
+        guard let rotation = result["scheduledTaskWebhookRotation"] as? [String: Any],
+              let task = rotation["task"] as? [String: Any],
+              task["scheduledTaskId"] as? String == taskID else {
+            throw Self.unconfirmed
+        }
+        let decoded = try Self.decodeScheduledTask(task)
+        let alreadyRevealed = rotation["secretAlreadyRevealed"] as? Bool ?? false
+        let secret = alreadyRevealed ? nil : rotation["webhookSecretOnce"] as? String
+        guard alreadyRevealed || (secret?.isEmpty == false) else { throw Self.unconfirmed }
+        return GoatScheduledTaskWebhookRotationResult(
+            task: decoded,
+            webhookSecretOnce: secret,
+            secretAlreadyRevealed: alreadyRevealed
+        )
+    }
+
+    public func deleteScheduledTask(environmentID: String, taskID: String) async throws {
+        try await deleteRoutine(environmentID: environmentID, id: taskID)
     }
 }
 

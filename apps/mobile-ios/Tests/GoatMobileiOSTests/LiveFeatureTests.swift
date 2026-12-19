@@ -108,11 +108,11 @@ final class LiveFeatureTests: XCTestCase {
         bridge.rpcResponder = { method, _ in
             switch method {
             case "create_scheduled_task":
-                return (true, #"{"scheduledTask":{"scheduledTaskId":"t","title":"Job","projectId":"p","enabled":true,"schedule":{"type":"fixed_time","timeOfDay":"10:00"}}}"#, nil)
+                return (true, #"{"scheduledTask":{"scheduledTaskId":"t","title":"Job","prompt":"Check","projectId":"p","enabled":true,"boundThreadId":"bot","schedule":{"type":"fixed_time","timeOfDay":"10:00"}}}"#, nil)
             case "delete_scheduled_task":
                 return (true, #"{"scheduledTaskDeleted":true}"#, nil)
             case "rotate_scheduled_task_webhook_token":
-                return (true, #"{"scheduledTaskWebhookRotation":{"task":{"scheduledTaskId":"t"},"secretAlreadyRevealed":true}}"#, nil)
+                return (true, #"{"scheduledTaskWebhookRotation":{"task":{"scheduledTaskId":"t","title":"Job","prompt":"Check","projectId":"p","enabled":true,"boundThreadId":"bot","schedule":{"type":"fixed_time","timeOfDay":"10:00"}},"secretAlreadyRevealed":true}}"#, nil)
             default: return (false, nil, "unexpected method")
             }
         }
@@ -121,7 +121,7 @@ final class LiveFeatureTests: XCTestCase {
         let created = try await client.upsertScheduledTask(environmentID: "B", input: input, baseline: nil)
         XCTAssertEqual(created.id, "t")
         let shown = try await client.rotateScheduledTaskWebhookSecret(environmentID: "B", taskID: created.id)
-        XCTAssertNil(shown)
+        XCTAssertTrue(shown.secretAlreadyRevealed)
         try await client.deleteScheduledTask(environmentID: "B", taskID: created.id)
         let sent = bridge.recordedRPCs.filter { $0.method.contains("scheduled_task") }
         XCTAssertEqual(sent.map(\.method), ["create_scheduled_task", "rotate_scheduled_task_webhook_token", "delete_scheduled_task"])
@@ -130,5 +130,82 @@ final class LiveFeatureTests: XCTestCase {
         XCTAssertEqual(fields["boundThreadId"] as? String, "bot")
         XCTAssertNil(fields["gateScript"])
         XCTAssertNil(fields["freshSession"])
+    }
+
+    func testLiveScheduledTasksProjectsCapabilityAndTypedEditorCalls() async throws {
+        let (live, bridge) = try await client()
+        live.frames.catalog.updateProjects(from: [
+            "projects": [["id": "p", "title": "Project"]]
+        ], environmentID: "B")
+        bridge.rpcResponder = { method, _ in
+            switch method {
+            case "list_scheduled_tasks":
+                return (true, #"{"scheduledTasks":[{"scheduledTaskId":"created","title":"Job","prompt":"Check","projectId":"p","enabled":true,"boundThreadId":null,"schedule":{"type":"interval","everyMs":60000}}]}"#, nil)
+            case "create_scheduled_task":
+                return (true, #"{"scheduledTask":{"scheduledTaskId":"created","title":"Job","prompt":"Check","projectId":"p","enabled":true,"boundThreadId":null,"schedule":{"type":"interval","everyMs":60000}}}"#, nil)
+            case "update_scheduled_task":
+                return (true, #"{"scheduledTask":{"scheduledTaskId":"created","title":"Updated","prompt":"Check","projectId":"p","enabled":true,"boundThreadId":null,"schedule":{"type":"interval","everyMs":60000}}}"#, nil)
+            case "rotate_scheduled_task_webhook_token":
+                return (true, #"{"scheduledTaskWebhookRotation":{"task":{"scheduledTaskId":"created","title":"Updated","prompt":"Check","projectId":"p","enabled":true,"boundThreadId":null,"schedule":{"type":"interval","everyMs":60000}},"secretAlreadyRevealed":true}}"#, nil)
+            default:
+                return (false, nil, "unexpected method")
+            }
+        }
+
+        let result = try await live.loadScheduledTasks(environmentID: "B")
+        XCTAssertEqual(result.projects, [GoatScheduledTaskProject(id: "p", title: "Project")])
+        XCTAssertEqual(result.mobileRoutineCrud, true)
+        XCTAssertEqual(result.canWrite, true)
+
+        let created = try await live.createScheduledTask(environmentID: "B", input: GoatScheduledTaskCreateInput(
+            projectID: "p", title: "Job", prompt: "Check",
+            schedule: .interval(everyMilliseconds: 60000), enabled: true
+        ))
+        XCTAssertEqual(created.id, "created")
+        let updated = try await live.updateScheduledTask(environmentID: "B", input: GoatScheduledTaskUpdateInput(
+            id: created.id, title: "Updated"
+        ))
+        XCTAssertEqual(updated.title, "Updated")
+        let rotation = try await live.rotateScheduledTaskWebhookSecret(environmentID: "B", taskID: created.id)
+        XCTAssertEqual(rotation.task.id, "created")
+        XCTAssertTrue(rotation.secretAlreadyRevealed)
+    }
+
+    func testLiveScheduledTaskEditorMapsHostErrorsAndRejectsSocketReplacement() async throws {
+        let (live, bridge) = try await client()
+        bridge.rpcResponder = { method, _ in
+            switch method {
+            case "list_scheduled_tasks":
+                return (true, #"{"scheduledTasks":[{"scheduledTaskId":"created","title":"Job","prompt":"Check","projectId":"p","enabled":true,"boundThreadId":null,"schedule":{"type":"interval","everyMs":60000}}]}"#, nil)
+            case "update_scheduled_task", "rotate_scheduled_task_webhook_token":
+                return (false, nil, "host refused routine mutation")
+            default:
+                return (false, nil, "unexpected method")
+            }
+        }
+
+        do {
+            _ = try await live.updateScheduledTask(environmentID: "B", input: GoatScheduledTaskUpdateInput(id: "created", title: "Changed"))
+            XCTFail("A host mutation refusal must be surfaced")
+        } catch let error as GoatCoreError {
+            guard case .rpcFailure(let message) = error else { return XCTFail("Unexpected error: \(error)") }
+            XCTAssertEqual(message, "host refused routine mutation")
+        }
+
+        do {
+            _ = try await live.rotateScheduledTaskWebhookSecret(environmentID: "B", taskID: "created")
+            XCTFail("A host rotation refusal must be surfaced")
+        } catch let error as GoatCoreError {
+            guard case .rpcFailure(let message) = error else { return XCTFail("Unexpected error: \(error)") }
+            XCTAssertEqual(message, "host refused routine mutation")
+        }
+
+        live.frames.botSettings.cancelHostStatusWaiters(for: "B")
+        do {
+            _ = try await live.createScheduledTask(environmentID: "B", input: GoatScheduledTaskCreateInput(
+                projectID: "p", title: "Later", prompt: "Check", schedule: .interval(everyMilliseconds: 60000), enabled: true
+            ))
+            XCTFail("A replaced socket must fail closed")
+        } catch { XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "create_scheduled_task" }) }
     }
 }

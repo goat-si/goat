@@ -48,11 +48,4 @@ extension GoatCoreClientProtocol {
         try await mobileLiveClient(self).saveRoutine(environmentID: environmentID, input: input, baseline: baseline)
     }
 
-    func deleteScheduledTask(environmentID: String, taskID: String) async throws {
-        try await mobileLiveClient(self).deleteRoutine(environmentID: environmentID, id: taskID)
-    }
-
-    func rotateScheduledTaskWebhookSecret(environmentID: String, taskID: String) async throws -> String? {
-        try await mobileLiveClient(self).rotateWebhookSecret(environmentID: environmentID, id: taskID)
-    }
 }
