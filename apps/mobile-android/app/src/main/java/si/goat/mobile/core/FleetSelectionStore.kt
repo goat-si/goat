@@ -1,0 +1,78 @@
+package si.goat.mobile.core
+
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+
+interface FleetKeyValueStore {
+    fun get(key: String): String?
+    fun put(key: String, value: String)
+}
+
+class InMemoryFleetKeyValueStore : FleetKeyValueStore {
+    private val values = mutableMapOf<String, String>()
+    override fun get(key: String): String? = values[key]
+    override fun put(key: String, value: String) { values[key] = value }
+}
+
+class FleetPreferences(private val preferences: SharedPreferences) : FleetKeyValueStore {
+    override fun get(key: String): String? = preferences.getString(key, null)
+    override fun put(key: String, value: String) { preferences.edit().putString(key, value).apply() }
+}
+
+data class FleetSelectionState(
+    val selectedMachineId: String? = null,
+    val pinnedIds: List<String> = emptyList(),
+    val recentIds: List<String> = emptyList(),
+    val selectionRevision: Long = 0,
+)
+
+/** Machine selection and preferences: RN features/fleet/fleetModel.ts:523-812. */
+class FleetSelectionStore(private val storage: FleetKeyValueStore) {
+    var state: FleetSelectionState = read()
+        private set
+
+    /** RN features/fleet/fleetModel.ts:739-769. */
+    fun select(id: String?) {
+        val recent = if (id == null) state.recentIds else (listOf(id) + state.recentIds.filterNot { it == id }).take(5)
+        state = state.copy(selectedMachineId = id, recentIds = recent,
+            selectionRevision = state.selectionRevision + if (id != state.selectedMachineId) 1 else 0)
+        save()
+    }
+
+    /** RN features/fleet/fleetModel.ts:792-803. */
+    fun recordRecent(id: String) {
+        state = state.copy(recentIds = (listOf(id) + state.recentIds.filterNot { it == id }).take(5))
+        save()
+    }
+
+    /** RN features/fleet/fleetModel.ts:771-790. */
+    fun togglePin(id: String) {
+        val pins = if (id in state.pinnedIds) state.pinnedIds - id else (listOf(id) + state.pinnedIds).take(5)
+        state = state.copy(pinnedIds = pins)
+        save()
+    }
+
+    private fun read(): FleetSelectionState {
+        val raw = storage.get(KEY) ?: return FleetSelectionState()
+        return try {
+            val json = JSONObject(raw)
+            fun ids(name: String): List<String> {
+                val array = json.optJSONArray(name) ?: return emptyList()
+                return (0 until array.length()).mapNotNull { array.opt(it) as? String }
+                    .filter { it.isNotEmpty() }.distinct().take(5)
+            }
+            FleetSelectionState((json.opt("selectedEnvironmentId") as? String)?.takeIf { it.isNotEmpty() },
+                ids("pinnedIds"), ids("recentIds"), json.optLong("selectionRevision", 0))
+        } catch (_: org.json.JSONException) { FleetSelectionState() }
+    }
+
+    private fun save() {
+        val json = JSONObject().put("selectedEnvironmentId", state.selectedMachineId ?: JSONObject.NULL)
+            .put("pinnedIds", JSONArray(state.pinnedIds)).put("recentIds", JSONArray(state.recentIds))
+            .put("selectionRevision", state.selectionRevision)
+        storage.put(KEY, json.toString())
+    }
+
+    companion object { const val KEY = "goat.fleet.ui.v1" }
+}

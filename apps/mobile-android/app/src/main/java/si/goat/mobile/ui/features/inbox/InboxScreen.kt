@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.features.inbox
 
+import si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,7 +36,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 @Composable
 fun InboxScreen(
     coreClient: GoatCoreClient,
-    onOpenPairing: () -> Unit,
+    onOpenPairing: (() -> Unit)?,
     onOpenThread: (String) -> Unit,
     viewModel: InboxViewModel? = null,
     modifier: Modifier = Modifier,
@@ -61,7 +62,8 @@ fun InboxScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.screen),
-        contentPadding = PaddingValues(16.dp),
+        // RN's list clearance above the floating dock (BotsTabScreen.tsx:784); 16 outside the phone shell.
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = maxOf(16.dp, LocalWorkspaceDockClearance.current)),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "inbox-buckets", contentType = "bucket-bar") {
@@ -154,7 +156,7 @@ private fun InboxEmptyState(
     isLoading: Boolean,
     feedbackMessage: String?,
     onDismissFeedback: () -> Unit,
-    onOpenPairing: () -> Unit,
+    onOpenPairing: (() -> Unit)?,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -164,14 +166,16 @@ private fun InboxEmptyState(
         isLoading = isLoading,
     )
     val pairLabel = stringResource(R.string.action_pair_machine)
+    // Pairing shows only while its route is registered (the shell passes null until then).
+    val showPairing = presentation.showPairing && onOpenPairing != null
     val (primaryLabel, onPrimaryClick, secondaryLabel, onSecondaryClick) = when {
-        presentation.showRetry && presentation.showPairing && presentation.retryIsPrimary ->
+        presentation.showRetry && showPairing && presentation.retryIsPrimary ->
             Quad("Retry", onRetry, pairLabel, onOpenPairing)
-        presentation.showRetry && presentation.showPairing ->
+        presentation.showRetry && showPairing ->
             Quad(pairLabel, onOpenPairing, "Retry", onRetry)
         presentation.showRetry ->
             Quad("Retry", onRetry, null, null)
-        presentation.showPairing ->
+        showPairing ->
             Quad(pairLabel, onOpenPairing, null, null)
         else -> Quad(null, null, null, null)
     }

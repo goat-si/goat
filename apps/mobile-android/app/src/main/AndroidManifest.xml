@@ -48,6 +48,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="${appScheme}" />
+                <!-- RN's scheme for this channel (packages/goat2-client/src/shared/mobileAppIdentity.ts:19-49). -->
+                <data android:scheme="${rnAppScheme}" />
             </intent-filter>
         </activity>
 

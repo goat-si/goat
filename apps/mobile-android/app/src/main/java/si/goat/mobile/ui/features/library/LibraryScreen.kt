@@ -1,7 +1,9 @@
 package si.goat.mobile.ui.features.library
 
+import si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,6 +23,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +36,7 @@ import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
+import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -41,7 +46,8 @@ fun LibraryScreen(
     coreClient: GoatCoreClient,
     cutoverStateFlow: StateFlow<CutoverMigrationState>,
     onRetryCutover: () -> Unit,
-    onOpenPairing: () -> Unit,
+    // RN `openSettings(navigation, "SettingsEnvironmentNew", { intent })`; null while that page is unregistered.
+    onOpenPairing: ((intent: ConnectHubIntent?) -> Unit)?,
     isPreviewDemoActive: Boolean = false,
     onTogglePreviewDemo: (() -> Unit)? = null,
     selectedSectionOverride: LibrarySectionId? = null,
@@ -71,7 +77,8 @@ fun LibraryScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.screen),
-        contentPadding = PaddingValues(16.dp),
+        // RN's list clearance above the floating dock (BotsTabScreen.tsx:784); 16 outside the phone shell.
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = maxOf(16.dp, LocalWorkspaceDockClearance.current)),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (state.feedbackMessage != null) {
@@ -85,12 +92,16 @@ fun LibraryScreen(
 
         if (state.connectionState is CoreConnectionState.Unbound) {
             item(key = "library-unbound-notice", contentType = "notice") {
+                // Opens pairing only while its route is registered; otherwise a plain notice.
+                val shape = RoundedCornerShape(GoatTokens.CardRadius)
                 Surface(
-                    onClick = onOpenPairing,
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
+                    shape = shape,
                     color = colors.groupedCard,
                     border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .then(if (onOpenPairing != null) Modifier.clickable(role = Role.Button) { onOpenPairing(null) } else Modifier),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),

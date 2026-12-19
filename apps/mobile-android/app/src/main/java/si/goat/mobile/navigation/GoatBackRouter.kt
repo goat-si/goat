@@ -84,7 +84,9 @@ internal class GoatBackRouter(
         val top = navigator.stack.lastOrNull()
         if (top != null && top.route.presentation is GoatRoutePresentation.FormSheet) {
             sheetDismissRequests += 1
-        } else if (top != null) {
+        } else if (top != null && !navigator.removalBlocked(top.key)) {
+            // RN beforeRemove runs for every pop (usePairingLifecycleGuards.ts:309-321): a screen that keeps itself
+            // (Cancel pairing?) stays, on cards and full-screen routes as on sheets (pass-13 N14-307).
             poppedByGesture = popProgress > 0f
             navigator.goBack()
         }
