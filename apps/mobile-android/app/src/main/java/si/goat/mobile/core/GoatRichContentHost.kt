@@ -78,11 +78,13 @@ interface GoatRichContentHost {
 
     /**
      * The bytes of an image a reply's Markdown names (`![alt](src)`). RN resolves the source to a workspace
-     * file or asset URL (`renderMarkdownMediaImage`, useThreadFeedMarkdown.tsx:403-430).
+     * file or asset URL (`renderMarkdownMediaImage`, useThreadFeedMarkdown.tsx:403-430). [threadId] is null for
+     * Markdown outside a thread, such as an artifact (RN `useMarkdownImageSource` with `threadId: null`,
+     * useMarkdownImageSource.ts:26-60): the host then resolves the source against the machine alone.
      */
     suspend fun loadThreadImage(
         environmentId: String,
-        threadId: String,
+        threadId: String?,
         source: String,
     ): HostCallResult<HostMediaPayload> = notAttached()
 
@@ -118,9 +120,24 @@ interface GoatRichContentHost {
         bridge: McpAppBridge,
     ): HostCallResult<McpAppSession> = notAttached()
 
+    /**
+     * The thread whose requests close a full-screen MCP app: [requested] when it is [threadId] or a fork
+     * descending from it, else [threadId] (RN `useConversationThreadId`, McpAppFullscreenScreen.tsx:26-59).
+     * Without thread lineage the host cannot confirm descent, so the default is [threadId].
+     */
+    fun conversationThreadFor(environmentId: String, threadId: String, requested: String?): String = threadId
+
+    /**
+     * Whether the conversation thread waits for the person (a pending approval or user input). RN closes a
+     * full-screen MCP app and refuses fullscreen while it does (McpAppFullscreenScreen.tsx:156-162,
+     * McpAppWebView.tsx:568-575). A host with no thread state reports false.
+     */
+    fun observeAwaitingUser(environmentId: String, threadId: String): StateFlow<Boolean> = NOT_AWAITING
+
     companion object {
         private val DISCONNECTED_LINK: StateFlow<EnvironmentLinkPhase> =
             MutableStateFlow(EnvironmentLinkPhase.DISCONNECTED).asStateFlow()
+        private val NOT_AWAITING: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
 
         fun <T> notAttached(): HostCallResult<T> = HostCallResult.Failure(HostCallError.notAttached)
     }

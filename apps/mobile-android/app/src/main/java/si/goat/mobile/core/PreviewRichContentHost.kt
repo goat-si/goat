@@ -120,7 +120,7 @@ class PreviewRichContentHost(
             },
         )
 
-    override suspend fun loadThreadImage(environmentId: String, threadId: String, source: String): HostCallResult<HostMediaPayload> =
+    override suspend fun loadThreadImage(environmentId: String, threadId: String?, source: String): HostCallResult<HostMediaPayload> =
         HostCallResult.Success(HostMediaPayload(source.substringAfterLast('/').ifBlank { "image.png" }, "image/png", demoPng()))
 
     override suspend fun loadThreadAttachment(environmentId: String, threadId: String?, attachmentId: String): HostCallResult<HostMediaPayload> =
