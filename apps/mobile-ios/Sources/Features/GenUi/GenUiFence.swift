@@ -19,74 +19,137 @@ enum GenUiFenceSegment: Equatable {
 
 /// The GenUI half of RN `apps/mobile/src/features/threads/liveVisualBlocks.ts`. Every other fence (live-html, chart-json and
 /// plain code) is skipped whole, so a card example inside it stays text, as RN's splitter does.
+/// Every scan here reads each UTF-16 unit of a line a bounded number of times. RN uses regular expressions
+/// (liveVisualBlocks.ts:90-117, liveVisualFence.ts:17); ICU backtracks quadratically on the fence-opening one
+/// (`^ {0,3}(\`{3,}|~{3,})([^\r\n]*)$` took 18.6 s for 20,000 backticks followed by \r and a character, parity pass 18).
 enum GenUiFence {
-    private static let quickCheck = try! NSRegularExpression(pattern: "genui|interactive-card", options: [.caseInsensitive])
-    private static let fenceOpen = try! NSRegularExpression(pattern: #"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$"#)
-    private static let titleMeta = try! NSRegularExpression(pattern: #"(?:^|\s)title=(?:"([^"]*)"|'([^']*)'|(\S+))"#,
-                                                            options: [.caseInsensitive])
+    private static let backtick: UInt16 = 0x60, tilde: UInt16 = 0x7E, space: UInt16 = 0x20, tab: UInt16 = 0x09
+    private static let carriageReturn: UInt16 = 0x0D, lineFeed: UInt16 = 0x0A
 
-    private static func isClosingFence(_ line: String, char: Character, minLength: Int) -> Bool {
-        var index = line.startIndex
-        var spaces = 0
-        while index < line.endIndex, spaces < 3, line[index] == " " { index = line.index(after: index); spaces += 1 }
-        var count = 0
-        while index < line.endIndex, line[index] == char { index = line.index(after: index); count += 1 }
-        guard count >= minLength else { return false }
-        return line[index...].allSatisfy { $0 == " " || $0 == "\t" }
+    struct OpeningFence: Equatable {
+        let char: UInt16
+        let length: Int
+        /// Everything after the fence run, untrimmed (RN's `openMatch[2]`).
+        let info: String
     }
 
-    /// RN `parseLiveVisualFenceMeta(meta).title`: a quoted or bare `title=`, trimmed; blank is none.
+    /// RN `/^ {0,3}(\`{3,}|~{3,})([^\r\n]*)$/` on one line: up to three spaces, a run of at least three backticks or
+    /// tildes, then anything without \r or \n.
+    static func openingFence(_ line: String, counter: inout ScanCounter) -> OpeningFence? {
+        let units = Array(line.utf16)
+        var index = 0
+        while index < units.count, index < 3, units[index] == space { index += 1 }
+        guard index < units.count, units[index] == backtick || units[index] == tilde else { return nil }
+        let char = units[index], start = index
+        while index < units.count, units[index] == char { index += 1 }
+        guard index - start >= 3 else { return nil }
+        for unit in units[index...] where unit == carriageReturn || unit == lineFeed {
+            counter.steps += units.count
+            return nil
+        }
+        counter.steps += units.count
+        return OpeningFence(char: char, length: index - start, info: String(decoding: units[index...], as: UTF16.self))
+    }
+
+    /// RN `isClosingFenceLine`: up to three spaces, at least `minLength` of the fence character, then only spaces or tabs.
+    static func isClosingFence(_ line: String, char: UInt16, minLength: Int, counter: inout ScanCounter) -> Bool {
+        let units = Array(line.utf16)
+        counter.steps += units.count
+        var index = 0
+        while index < units.count, index < 3, units[index] == space { index += 1 }
+        let start = index
+        while index < units.count, units[index] == char { index += 1 }
+        guard index - start >= minLength else { return false }
+        return units[index...].allSatisfy { $0 == space || $0 == tab }
+    }
+
+    /// RN `parseLiveVisualFenceMeta(meta).title` (liveVisualFence.ts:17-23): the first `title=` (ASCII case-insensitive) at
+    /// the start or after JavaScript whitespace, then a double-quoted value, a single-quoted value or the run of
+    /// non-whitespace (an unclosed quote falls through to that run, as the regex's alternation does); trimmed, blank is none.
     static func title(fromMeta meta: String) -> String? {
-        let trimmed = GenUiValidator.jsTrimmed(meta)
-        let source = trimmed as NSString
-        guard let match = titleMeta.firstMatch(in: trimmed, range: NSRange(location: 0, length: source.length)) else { return nil }
-        for group in 1...3 where match.range(at: group).location != NSNotFound {
-            let title = GenUiValidator.jsTrimmed(source.substring(with: match.range(at: group)))
+        let scalars = Array(GenUiValidator.jsTrimmed(meta).unicodeScalars)
+        let key = Array("title=".unicodeScalars)
+        var index = 0
+        while index + key.count <= scalars.count {
+            defer { index += 1 }
+            guard index == 0 || GenUiValidator.isJavaScriptWhitespace(scalars[index - 1]) else { continue }
+            let candidate = scalars[index..<(index + key.count)]
+            guard zip(candidate, key).allSatisfy({ pair in
+                pair.0 == pair.1 || (pair.0.isASCII && Character(pair.0).lowercased() == String(pair.1))
+            }) else { continue }
+            let valueStart = index + key.count
+            guard valueStart < scalars.count, !GenUiValidator.isJavaScriptWhitespace(scalars[valueStart]) else { continue }
+            var value: ArraySlice<Unicode.Scalar>
+            let quote = scalars[valueStart]
+            if (quote == "\"" || quote == "'"),
+               let close = scalars[(valueStart + 1)...].firstIndex(of: quote) {
+                value = scalars[(valueStart + 1)..<close]
+            } else {
+                let end = scalars[valueStart...].firstIndex(where: GenUiValidator.isJavaScriptWhitespace) ?? scalars.count
+                value = scalars[valueStart..<end]
+            }
+            var view = String.UnicodeScalarView()
+            view.append(contentsOf: value)
+            let title = GenUiValidator.jsTrimmed(String(view))
             return title.isEmpty ? nil : title
         }
         return nil
     }
 
+    /// RN's quick check, on ASCII-lowercased bytes.
+    private static func mentionsCard(_ markdown: String) -> Bool {
+        let lower = GenUiValidator.asciiLowercasedBytes(markdown)
+        return GenUiValidator.bytes(lower, contain: "genui") || GenUiValidator.bytes(lower, contain: "interactive-card")
+    }
+
     /// RN `splitLiveVisualBlocks` for GenUI: cards within `budget`, in document order; a card over budget stays Markdown.
     static func split(_ markdown: String, streaming: Bool = false, budget: GenUiBudget = .message) -> [GenUiFenceSegment] {
+        var counter = ScanCounter()
+        return split(markdown, streaming: streaming, budget: budget, counter: &counter)
+    }
+
+    struct ScanCounter { var steps = 0 }
+
+    static func split(_ markdown: String, streaming: Bool = false, budget: GenUiBudget = .message,
+                      counter: inout ScanCounter) -> [GenUiFenceSegment] {
         let text = markdown as NSString
-        guard quickCheck.firstMatch(in: markdown, range: NSRange(location: 0, length: text.length)) != nil else {
+        counter.steps += text.length
+        guard mentionsCard(markdown) else {
             return [.markdown(markdown, sourceOffset: 0)]
         }
         func line(at start: Int) -> (line: String, next: Int) {
             let newline = text.range(of: "\n", range: NSRange(location: start, length: text.length - start)).location
             let end = newline == NSNotFound ? text.length : newline
-            var line = text.substring(with: NSRange(location: start, length: end - start))
-            if line.hasSuffix("\r") { line.removeLast() }
+            // RN strips one trailing \r (liveVisualBlocks.ts:146), by UTF-16 unit.
+            let length = end > start && text.character(at: end - 1) == carriageReturn ? end - start - 1 : end - start
+            let line = text.substring(with: NSRange(location: start, length: length))
             return (line, newline == NSNotFound ? text.length : newline + 1)
         }
         var segments: [GenUiFenceSegment] = []
         var cursor = 0, markdownStart = 0, cards = 0, bytes = 0
-        var outer: (char: Character, length: Int)?
+        var outer: (char: UInt16, length: Int)?
         while cursor < text.length {
             let lineStart = cursor
             let (current, next) = line(at: cursor)
             if let fence = outer {
-                if isClosingFence(current, char: fence.char, minLength: fence.length) { outer = nil }
+                if isClosingFence(current, char: fence.char, minLength: fence.length, counter: &counter) { outer = nil }
                 cursor = next
                 continue
             }
-            let currentNS = current as NSString
-            guard let open = fenceOpen.firstMatch(in: current, range: NSRange(location: 0, length: currentNS.length)) else {
+            guard let open = openingFence(current, counter: &counter) else {
                 cursor = next
                 continue
             }
-            let fence = currentNS.substring(with: open.range(at: 1))
-            guard let fenceChar = fence.first else { cursor = next; continue }
+            let fenceChar = open.char
             // JavaScript trim and `\s`, as RN (liveVisualBlocks.ts:166-174).
-            let info = GenUiValidator.jsTrimmed(currentNS.substring(with: open.range(at: 2)))
+            let info = GenUiValidator.jsTrimmed(open.info)
             // By scalar: a backtick followed by a combining mark is one Character, but RN still sees the backtick.
-            if fenceChar == "`", info.unicodeScalars.contains("`") { cursor = next; continue }
+            if fenceChar == backtick, info.unicodeScalars.contains("`") { cursor = next; continue }
             let scalars = info.unicodeScalars
             let firstSpace = scalars.firstIndex(where: GenUiValidator.isJavaScriptWhitespace)
             let language = GenUiValidator.asciiLowercased(String(firstSpace.map { scalars[..<$0] } ?? scalars[...]))
             guard language == "genui" || language == "interactive-card" else {
-                outer = (fenceChar, fence.count)
+                outer = (fenceChar, open.length)
                 cursor = next
                 continue
             }
@@ -95,7 +158,7 @@ enum GenUiFence {
             var bodyEnd = text.length, scan = bodyStart, closed = false
             while scan < text.length {
                 let (scanLine, scanNext) = line(at: scan)
-                if isClosingFence(scanLine, char: fenceChar, minLength: fence.count) {
+                if isClosingFence(scanLine, char: fenceChar, minLength: open.length, counter: &counter) {
                     bodyEnd = scan
                     closed = true
                     scan = scanNext

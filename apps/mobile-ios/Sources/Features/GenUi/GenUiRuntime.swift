@@ -90,19 +90,41 @@ enum GenUiRuntime {
         String(String.UnicodeScalarView(text.unicodeScalars.filter { !($0.value < 0x80 && isStrippedControl(UInt16($0.value))) }))
     }
 
-    private static let templateKey = try! NSRegularExpression(pattern: #"\{\{\s*([A-Za-z0-9_.-]{1,64})\s*\}\}"#)
+    private static func isKeyUnit(_ unit: UInt16) -> Bool {
+        (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 95 || unit == 46 || unit == 45
+    }
 
-    /// RN `interpolateGenUiTemplate`: `{{key}}` plain-text interpolation, no evaluation, at most 8,192 UTF-16 units.
+    /// JavaScript's `\s` for one UTF-16 unit; every JavaScript whitespace character is in the BMP.
+    private static func isJavaScriptWhitespace(_ unit: UInt16) -> Bool {
+        Unicode.Scalar(unit).map(GenUiValidator.isJavaScriptWhitespace) ?? false
+    }
+
+    /// RN `interpolateGenUiTemplate` (runtime.ts:64-74): `{{key}}` plain-text interpolation, no evaluation, at most 8,192 UTF-16
+    /// units. RN's pattern `/\{\{\s*([A-Za-z0-9_.-]{1,64})\s*\}\}/gu` is scanned by hand on UTF-16 units with JavaScript's
+    /// whitespace: from each `{{`, whitespace, a key of 1 to 64 characters (a longer run cannot match), whitespace, `}}`;
+    /// after a match the scan continues past it, after a miss at the next unit.
     static func interpolate(_ template: String, _ values: [String: GenUiStateValue]) -> String {
-        let source = template as NSString
+        let units = Array(template.utf16)
+        let open: UInt16 = 0x7B, close: UInt16 = 0x7D
         var rendered = ""
-        var cursor = 0
-        for match in templateKey.matches(in: template, range: NSRange(location: 0, length: source.length)) {
-            rendered += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
-            rendered += scalarText(own(values, source.substring(with: match.range(at: 1))))
-            cursor = match.range.location + match.range.length
+        var cursor = 0, index = 0
+        while index + 1 < units.count {
+            guard units[index] == open, units[index + 1] == open else { index += 1; continue }
+            var scan = index + 2
+            while scan < units.count, isJavaScriptWhitespace(units[scan]) { scan += 1 }
+            let keyStart = scan
+            while scan < units.count, isKeyUnit(units[scan]), scan - keyStart <= 64 { scan += 1 }
+            let keyLength = scan - keyStart
+            guard (1...64).contains(keyLength) else { index += 1; continue }
+            let keyEnd = scan
+            while scan < units.count, isJavaScriptWhitespace(units[scan]) { scan += 1 }
+            guard scan + 1 < units.count, units[scan] == close, units[scan + 1] == close else { index += 1; continue }
+            rendered += String(decoding: units[cursor..<index], as: UTF16.self)
+            rendered += scalarText(own(values, String(decoding: units[keyStart..<keyEnd], as: UTF16.self)))
+            cursor = scan + 2
+            index = cursor
         }
-        rendered += source.substring(from: cursor)
+        rendered += String(decoding: units[cursor...], as: UTF16.self)
         return prefix(stripControls(rendered), utf16Units: maxInterpolatedChars)
     }
 
