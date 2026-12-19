@@ -210,4 +210,58 @@ struct SettingsScheduledTaskWebhookRotationTests {
         #expect(!model.secretAlreadyRevealed)
         #expect(!model.isRotatingSecret)
     }
+
+    @Test func rotateFailureSanitizesRawErrorsAndTechnicalDumpsWhileKeepingCleanHostMessage() async {
+        struct RawUnlocalizedError: Error {}
+        struct DumpError: LocalizedError {
+            let text: String
+            var errorDescription: String? { text }
+        }
+        let fallback = GoatL10n.string(.scheduledTasksRotateSigningSecretFailed)
+
+        // Non-LocalizedError raw Swift error must never leak NSError/Swift domain text.
+        let rawModel = makeModel(signed: true) { _, _ in throw RawUnlocalizedError() }
+        await rawModel.confirmRotateSigningSecret()
+        #expect(rawModel.alertError?.title == fallback)
+        #expect(rawModel.alertError?.message == fallback)
+
+        // NSError domain dump must fall back to the localized copy.
+        let nsModel = makeModel(signed: true) { _, _ in
+            throw NSError(
+                domain: "NSURLErrorDomain",
+                code: -1009,
+                userInfo: [NSLocalizedDescriptionKey: "The operation couldn’t be completed. (NSURLErrorDomain error -1009.)"]
+            )
+        }
+        await nsModel.confirmRotateSigningSecret()
+        #expect(nsModel.alertError?.title == fallback)
+        #expect(nsModel.alertError?.message == fallback)
+
+        // Internal bridge error must never leak UniFFI/GoatMobileKit jargon.
+        let bridgeModel = makeModel(signed: true) { _, _ in
+            throw GoatCoreError.coreBindingNotAttached(operation: "rotateScheduledTaskWebhookSecret")
+        }
+        await bridgeModel.confirmRotateSigningSecret()
+        #expect(bridgeModel.alertError?.title == fallback)
+        #expect(bridgeModel.alertError?.message == fallback)
+
+        // Technical stack/network dumps and secret-bearing text must fall back cleanly.
+        for bad in [
+            "TypeError: Failed to fetch\n  at rotate (client.js:10:2)",
+            "Failed rotating whsec_never_leak_this_value",
+        ] {
+            let dumpModel = makeModel(signed: true) { _, _ in throw DumpError(text: bad) }
+            await dumpModel.confirmRotateSigningSecret()
+            #expect(dumpModel.alertError?.title == fallback)
+            #expect(dumpModel.alertError?.message == fallback)
+        }
+
+        // Clean actionable host refusal sentence is preserved.
+        let hostModel = makeModel(signed: true) { _, _ in
+            throw GoatCoreError.rpcFailure(message: "Webhook signing is not enabled for this routine.")
+        }
+        await hostModel.confirmRotateSigningSecret()
+        #expect(hostModel.alertError?.title == fallback)
+        #expect(hostModel.alertError?.message == "Webhook signing is not enabled for this routine.")
+    }
 }
