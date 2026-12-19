@@ -147,5 +147,51 @@ one assertion in lane A3's `OptionAModelPickerTest` (it looked up `private fun P
 - Open for review: in Dark the Thread settings sheet's header band is darker than its body (header uses the screen
   colour, the sheet body the card colour).
 
+## Review round 2 takeover (from `08aa249c21`: 8 P1, 7 P2) and trunk merges
+
+Took over PR #6562 from `08aa249c21e816808983350d5a1fc2cb39a5145d`. Audited every finding against the Android code and
+shipping RN source (`origin/goat2:apps/mobile/src`); all 8 P1s and all 7 P2s confirmed valid (zero rebuttals).
+
+| Row | Status | Red test commit | Fix commit | Notes |
+|---|---|---|---|---|
+| P1-1 (N9-201) `NewTaskModelPicker` status-bar padding | Closed | visual (Light/Dark renders) | `88cfc231aaa` | Added `.statusBarsPadding()` to root `Column` in `NewTaskThreadSettingsScreen.kt:95` |
+| P1-2 (N9-202) Clone prompt-link notice before push | Closed | `02ce0d53ded` (red: `'Prompt from a link' is not on screen`) | `cefe2b08c73` | Shows notice dialog first in `NewTaskProjectScreen.kt:302-319`, pushes `AddProjectDestination` on OK/dismiss |
+| P1-3 (N9-203) Remove header/back arrow from `NewTaskThreadSettings` sheet | Closed | visual (Light/Dark renders) | `8c891724d25` | Removed `NewTaskScreenHeader` in `NewTaskThreadSettingsScreen.kt:71`; also resolves Dark header band mismatch |
+| P1-4 Abandoned fleet-machine open hijacking picker | Closed | `c34c3261253` (red: `NewTaskFleetOpenTest`, `NewTaskAbandonedFleetOpenRobolectricTest`) | `094388260f0` | Synchronized per-draft request token + cancel on dispose (`NewTaskFlowStore`, `NewTaskDraftController`, `NewTaskEnvironmentPicker`) |
+| P1-5 Stale branches & model flags on project switch | Closed | `ca2e19f3740` (red: `NewTaskProjectSwitchResetTest`) | `f1b4712ffb3` | Cleared branches/search/models/flags in `resetWorkspace`, cleared stale model flags on `loadModels` project change, guarded `effectiveBranch` on `project.isGitRepo` |
+| P1-6 Pending drafts invisible in `ThreadsScreen` when `allThreads` is empty | Closed | `d7482718521` (red: `NewTaskPendingDraftsEmptyThreadsRobolectricTest`) | `bfed3d2b880` | `ThreadsScreen.kt:49` checks `allThreads.isEmpty() && pendingDrafts.isEmpty()`; shows `ThreadsEmptyCard` below pending drafts |
+| P1-7 Refused start dropped from `pendingDrafts()` | Closed | `d39479a99ad` (red: `NewTaskPendingDraftTest`) | `bb33dbbefe5` | Filtered `startResult !is NewTaskStartOutcome.Started` in `NewTaskFlowStore.kt` |
+| P1-8 Send races (a: Started re-send, b: non-immediate double tap, c: throw leaves submitting stuck) | Closed | `e8136517dcf` (red: `NewTaskSendRaceTest` 3/3) | `4339951a49e` | Rejected `Started` in `newTaskSendGate`/`start()`/`send()`, added atomic `tryTrack` + `claimSubmit`, cleared `submitting` in `finally` |
+| P2-1 `newTaskSendGate` `turnedOffModelIds` + dropped selection fallback | Closed | `44774356306` (red: `NewTaskSendGateTest`) | `b3407707de4` | Shared `resolveEffectiveSelection()` and included `turnedOffModelIds` |
+| P2-2 Disable text input & attachment removal while submitting | Closed | `20c501d0106` (red: `NewTaskSubmittingLockRobolectricTest`) | `5225bbbe555` | Disabled `OutlinedTextField` and `AttachmentChip` remove button while `state.isSending` (`ThreadComposerComponents.kt`) + `NewTaskDraftScreen.kt` guards |
+| P2-3 Stale `BranchCheckout.Done` closes picker on reopen | Closed | `3aff4c76699` (red: `NewTaskStaleCheckoutRobolectricTest`) | `50bd7105b2f` | Attached `rememberSaveable` `sessionToken` to `BranchCheckout` |
+| P2-4 Unsynchronized reads of `NewTaskFlowStore.order` | Closed | — | `5923ae8155f` | Synchronized `order` reads in `update()` and `pendingDrafts()` |
+| P2-5 `PreviewNewTaskStore.startOnFleet` sends first message | Closed | `090ffac6214` (red: `NewTaskFleetStartTest`) | `73d361a462e` | Wired `sendFirstMessage` in `PreviewNewTaskStore.startOnFleet` |
+| P2-6 `PickerModelStage` full-height list in `NewTaskModelPickerScreen` | Closed | visual (Light/Dark renders) | `30e5c76848f` | Added `modifier` + `listModifier` (default `height(360.dp)`) in `ThreadComposerSheets.kt`, passed `weight(1f)` from `NewTaskModelPickerScreen` |
+| P2-7 Strengthen weak tests + changed-screen renders | Closed | — | `d3969107043`, `9fcb52a4173`, `72093b522f1` | Real clicks/typing via `ComposeWindowDriver`, `clickableEnabledStates`, `editableText()`, UI Runtime menu pick, held send + double-tap in `NewTaskOperationLifetimeTest`, distinct drafts in `NewTaskFleetBranchTest` |
+
+Merged `origin/goat2_native_android_trunk` at `a29569620ca` (`27ebe8fca55`, containing `b4a620eb70b`) and again at
+`3c84d376a02` (`f6a61c08b6d`, containing `#6585` A12), keeping both sides in `WorkspaceDestinations.kt`,
+`WorkspaceDestinationsUniqueRegistrationTest.kt`, `WorkspaceShell.kt`, and `ThreadComposerComponents.kt`, and moving
+Usage's `onNewThread` (`navigator.startNewTask(coreClient.newTaskCatalog.value)`) inside
+`resolveUsageFleetNavigationActions` per coordinator ruling (`1eab9166f36`), with the single assertion update in
+`UsageFleetNavigationTest.kt:49` (`assertNotNull(actions.onNewThread)`).
+
+### Independent review and final gate
+
+- Independent read-only fix-check review (`antigravity`, `gemini-4-neon`, `thought_level: xhigh`, round 1 on
+  `72093b522f1`): **PASS** (`P0: 0, P1: 0, P2: 1 follow-up, P3: 2 polish notes`; all 8 P1s and 7 P2s verified closed).
+- Final gate on `1eab9166f36c7a1f23fe438c353f6b63fcceed0c` (`CI=true ./gradlew --no-daemon -Pkotlin.daemon.jvmargs=-Xmx6g :app:testDebugUnitTest :app:assemblePreviewDebug`, which runs `:app:contactSheetPreviewDebug`):
+  - `:app:testDevDebugUnitTest`: 254 classes, 1551 tests, 0 failures, 0 errors, 6 skipped
+  - `:app:testPreviewDebugUnitTest`: 254 classes, 1551 tests, 0 failures, 0 errors, 6 skipped
+  - `:app:testProductionDebugUnitTest`: 254 classes, 1551 tests, 0 failures, 0 errors, 6 skipped
+  - `:app:contactSheetPreviewDebug`: 40 classes, 40 tests, 0 failures, 0 errors, 0 skipped
+  - `:app:assemblePreviewDebug`: PASSED
+- `node --experimental-strip-types scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`: 0 findings.
+- Headless Light & Dark renders generated and inspected for model picker card, thread settings sheet, Threads with only
+  pending drafts, and draft screen while sending.
+- NOT RUN: emulator or device run (none required for this headless gate), live host (M3-INT not linked).
+
+
 
 
