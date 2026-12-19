@@ -229,6 +229,8 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
     ) async throws -> MediaDownloadedFile
     // Provider accounts (Settings lane): apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:225-243.
     func loadProviderAccounts(environmentID: String) async throws -> SettingsProviderEnvironment
+    /// Current provider/configuration/permission snapshot followed by updates; cancellation ends the subscription.
+    func subscribeProviderAccounts(environmentID: String) async throws -> AsyncThrowingStream<SettingsProviderEnvironment, any Error>
     func subscribeProviderAuth(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error>
     func startProviderAuth(environmentID: String, instanceID: String, methodID: String?) async throws -> SettingsProviderAuthState
     func respondProviderAuth(environmentID: String, instanceID: String, flowID: String, interactionID: String, response: SettingsProviderAuthResponse) async throws -> SettingsProviderAuthState

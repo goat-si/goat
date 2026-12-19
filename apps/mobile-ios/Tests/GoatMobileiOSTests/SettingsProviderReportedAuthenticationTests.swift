@@ -18,7 +18,7 @@ private final class ProviderStatusSpy: SettingsProviderAuthServing {
 @Suite("Provider reported authentication")
 struct SettingsProviderReportedAuthenticationTests {
     @Test func succeededFlowDoesNotOverrideKnownUnauthenticatedStatus() async {
-        let state = SettingsProviderAuthState(phase: "succeeded", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
+        let state = SettingsProviderAuthState(instanceID: "p", phase: "succeeded", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
         let model = SettingsProviderAccountViewModel(environmentID: "e", instanceID: "p", auth: ProviderStatusSpy(state), canManage: { true })
         await model.watch()
         #expect(!model.signedIn(status: "unauthenticated"))

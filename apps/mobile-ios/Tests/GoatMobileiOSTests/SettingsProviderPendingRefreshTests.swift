@@ -4,13 +4,13 @@ import Testing
 
 @MainActor
 private final class ProviderPendingRefreshSource: SettingsProviderAuthServing {
-    let idle = SettingsProviderAuthState(phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
+    let idle = SettingsProviderAuthState(instanceID: "p", phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
     func watch(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error> {
         let idle = idle
         return AsyncThrowingStream { $0.yield(idle); $0.finish() }
     }
     func start(environmentID: String, instanceID: String, methodID: String?) async throws -> SettingsProviderAuthState {
-        .init(phase: "succeeded", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
+        .init(instanceID: instanceID, phase: "succeeded", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
     }
     func logout(environmentID: String, instanceID: String) async throws {}
 }
@@ -29,7 +29,7 @@ private final class ProviderRefreshDoor {
 
 @MainActor
 private final class ProviderTwoCommandSource: SettingsProviderAuthServing {
-    let first = SettingsProviderAuthState(phase: "succeeded", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
+    let first = SettingsProviderAuthState(instanceID: "p", phase: "succeeded", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
     let secondDoor: ProviderRefreshDoor
     var count = 0
     init(secondDoor: ProviderRefreshDoor) { self.secondDoor = secondDoor }

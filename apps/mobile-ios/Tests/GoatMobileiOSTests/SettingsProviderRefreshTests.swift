@@ -4,13 +4,13 @@ import Testing
 
 @MainActor
 private final class ProviderRefreshSpy: SettingsProviderAuthServing {
-    let initial = SettingsProviderAuthState(phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
+    let initial = SettingsProviderAuthState(instanceID: "p", phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
     func watch(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error> {
         let state = initial
         return AsyncThrowingStream { $0.yield(state); $0.finish() }
     }
     func start(environmentID: String, instanceID: String, methodID: String?) async throws -> SettingsProviderAuthState {
-        .init(phase: "waiting", flowID: "f", authorizationURL: nil, message: "Waiting", methods: [], interaction: nil)
+        .init(instanceID: instanceID, phase: "waiting", flowID: "f", authorizationURL: nil, message: "Waiting", methods: [], interaction: nil)
     }
     func logout(environmentID: String, instanceID: String) async throws {}
 }

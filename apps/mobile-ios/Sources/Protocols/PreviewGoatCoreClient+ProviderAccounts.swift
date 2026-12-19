@@ -20,7 +20,7 @@ final class PreviewProviderAccountsBacking: @unchecked Sendable {
         }
     }
     func state(_ instanceID: String) -> SettingsProviderAuthState {
-        states[instanceID] ?? .init(phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
+        states[instanceID] ?? .init(instanceID: instanceID, phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
     }
 }
 
@@ -38,7 +38,7 @@ extension PreviewGoatCoreClient {
         try checkForcedError()
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
-            let state = SettingsProviderAuthState(phase: "waiting", flowID: "preview", authorizationURL: nil,
+            let state = SettingsProviderAuthState(instanceID: instanceID, phase: "waiting", flowID: "preview", authorizationURL: nil,
                 message: "Preview sign-in", methods: [], interaction: .credentials(id: "preview", fields: []))
             providerAccounts.states[instanceID] = state
             return state
@@ -64,7 +64,7 @@ extension PreviewGoatCoreClient {
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
             guard providerAccounts.state(instanceID).flowID == flowID else { throw GoatCoreError.rpcFailure(message: "Preview sign-in expired") }
-            let state = SettingsProviderAuthState(phase: "succeeded", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
+            let state = SettingsProviderAuthState(instanceID: instanceID, phase: "succeeded", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
             providerAccounts.states[instanceID] = state
             if let index = providerAccounts.environment.providers.firstIndex(where: { $0.instanceID == instanceID }) {
                 providerAccounts.environment.providers[index].authStatus = "authenticated"
@@ -77,7 +77,7 @@ extension PreviewGoatCoreClient {
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
             guard providerAccounts.state(instanceID).flowID == flowID else { throw GoatCoreError.rpcFailure(message: "Preview sign-in expired") }
-            let state = SettingsProviderAuthState(phase: "cancelled", flowID: nil, authorizationURL: nil, message: "Sign-in cancelled.", methods: [], interaction: nil)
+            let state = SettingsProviderAuthState(instanceID: instanceID, phase: "cancelled", flowID: nil, authorizationURL: nil, message: "Sign-in cancelled.", methods: [], interaction: nil)
             providerAccounts.states[instanceID] = state
             return state
         }
@@ -86,7 +86,7 @@ extension PreviewGoatCoreClient {
         try checkForcedError()
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID, instanceID)
-            let state = SettingsProviderAuthState(phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
+            let state = SettingsProviderAuthState(instanceID: instanceID, phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
             providerAccounts.states[instanceID] = state
             if let index = providerAccounts.environment.providers.firstIndex(where: { $0.instanceID == instanceID }) {
                 providerAccounts.environment.providers[index].authStatus = "unauthenticated"
@@ -138,5 +138,10 @@ extension PreviewGoatCoreClient {
             providerAccounts.lastRefresh = (fresh: fresh, refreshModels: refreshModels)
             return providerAccounts.environment
         }
+    }
+    public func subscribeProviderAccounts(environmentID: String) async throws -> AsyncThrowingStream<SettingsProviderEnvironment, any Error> {
+        try checkForcedError()
+        let environment = try providerAccounts.lock.withLock { try providerAccounts.check(environmentID); return providerAccounts.environment }
+        return AsyncThrowingStream { $0.yield(environment); $0.finish() }
     }
 }

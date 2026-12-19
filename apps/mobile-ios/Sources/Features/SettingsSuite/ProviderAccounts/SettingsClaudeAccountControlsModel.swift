@@ -48,6 +48,7 @@ final class SettingsClaudeAccountControlsModel {
         defer { pending = false }
         do {
             let latest = try await source.load(environmentID: environment.id)
+            guard latest.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             guard latest.canManageProviders, latest.canMutateProviderInstance else { return }
             guard let current = latest.providerInstances[instanceID], current == snapshot else {
                 errorMessage = "This account changed. Reopen it and try again."; opened = nil; return
@@ -66,7 +67,8 @@ final class SettingsClaudeAccountControlsModel {
                 if label.isEmpty { fields.removeValue(forKey: "displayName") } else { fields["displayName"] = .string(label) }
                 mutation = .upsert(instanceID: instanceID, instance: .object(fields), expectedInstance: latest.supportsProviderInstancePreconditions ? current : nil)
             }
-            _ = try await source.mutate(environmentID: environment.id, mutation: mutation)
+            let saved = try await source.mutate(environmentID: environment.id, mutation: mutation)
+            guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             opened = nil; await onChange()
         } catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not update the Claude account.") }
     }
@@ -95,6 +97,7 @@ final class SettingsAddClaudeAccountModel {
         defer { pending = false }
         do {
             let latest = try await source.load(environmentID: environment.id)
+            guard latest.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             guard latest.canManageProviders, latest.canMutateProviderInstance else { return }
             switch SettingsClaudeAccountPlan.create(name: name, directory: directory, existingIDs: Set(latest.providerInstances.keys)) {
             case .failure(.nameRequired): errorMessage = "Enter a name for this account."
@@ -102,7 +105,8 @@ final class SettingsAddClaudeAccountModel {
             case let .success(id, name, directory):
                 let instance: SettingsProviderJSONValue = .object(["driver": .string("claudeAgent"), "enabled": .bool(true),
                     "displayName": .string(name), "config": .object(["homePath": .string(directory)])])
-                _ = try await source.mutate(environmentID: environment.id, mutation: .create(instanceID: id, instance: instance))
+                let saved = try await source.mutate(environmentID: environment.id, mutation: .create(instanceID: id, instance: instance))
+                guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
                 adding = false; self.name = ""; self.directory = ""; await onChange()
             }
         } catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not add the Claude account.") }

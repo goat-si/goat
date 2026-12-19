@@ -25,7 +25,7 @@ private final class ProviderMethodSpy: SettingsProviderAuthServing {
 @Suite("Provider sign-in method permissions")
 struct SettingsProviderMethodTests {
     @Test func removalRequiresPermissionAndARemovableMethod() async {
-        let state = SettingsProviderAuthState(phase: "idle", flowID: nil, authorizationURL: nil, message: nil,
+        let state = SettingsProviderAuthState(instanceID: "p", phase: "idle", flowID: nil, authorizationURL: nil, message: nil,
             methods: [.init(id: "ok", name: "Incomplete", canRemove: true), .init(id: "kept", name: "Kept", canRemove: false)], interaction: nil)
         let client = ProviderMethodSpy(state)
         let denied = SettingsProviderAccountViewModel(environmentID: "e", instanceID: "p", auth: client, canManage: { true }, canRemoveMethod: { false })
@@ -36,14 +36,14 @@ struct SettingsProviderMethodTests {
         #expect(client.removed == ["ok"])
     }
     @Test func cancelUsesCurrentFlow() async {
-        let state = SettingsProviderAuthState(phase: "waiting", flowID: "flow", authorizationURL: nil, message: nil, methods: [], interaction: nil)
+        let state = SettingsProviderAuthState(instanceID: "p", phase: "waiting", flowID: "flow", authorizationURL: nil, message: nil, methods: [], interaction: nil)
         let client = ProviderMethodSpy(state)
         let model = SettingsProviderAccountViewModel(environmentID: "e", instanceID: "p", auth: client, canManage: { true })
         await model.watch(); await model.cancelSignIn()
         #expect(client.cancelled == ["flow"])
     }
     @Test func permissionGrantTakesEffectWithoutRecreatingThePage() async {
-        let state = SettingsProviderAuthState(phase: "idle", flowID: nil, authorizationURL: nil, message: nil,
+        let state = SettingsProviderAuthState(instanceID: "p", phase: "idle", flowID: nil, authorizationURL: nil, message: nil,
             methods: [.init(id: "ok", name: "Incomplete", canRemove: true)], interaction: nil)
         let client = ProviderMethodSpy(state)
         let model = SettingsProviderAccountViewModel(environmentID: "e", instanceID: "p", auth: client,

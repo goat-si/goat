@@ -28,6 +28,7 @@ final class SettingsProviderHomeControlsModel {
         defer { pending = false }
         do {
             let latest = try await source.load(environmentID: environment.id)
+            guard latest.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             guard latest.canManageProviders, latest.canMutateProviderInstance else { return }
             let latestInstance = latest.providerInstances[instanceID]
             switch SettingsProviderHomeRoutePlan.canConfirm(opened: Self.config(opened), latest: Self.config(latestInstance), supportsPreconditions: latest.supportsProviderInstancePreconditions) {
@@ -40,21 +41,27 @@ final class SettingsProviderHomeControlsModel {
             let proposed: SettingsProviderJSONValue = .object(fields)
             let saved = try await source.mutate(environmentID: environment.id,
                 mutation: .upsert(instanceID: instanceID, instance: proposed, expectedInstance: latestInstance))
+            guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             if SettingsProviderHomeRoutePlan.referenceCleared(before: proposed, after: saved.providerInstances[instanceID]) {
                 let provider = environment.providers.first { $0.instanceID == instanceID }
                 let name = provider.map { SettingsProviderAccountsSelection.displayName(driver: $0.driver, instanceID: $0.instanceID, displayName: $0.displayName, modelRoute: $0.modelRoute) } ?? instanceID
                 notice = "The saved key for \(name) was cleared because its address changed. Re-enter it in Settings on desktop or web."
             }
-            _ = try await source.refresh(environmentID: environment.id, instanceID: instanceID)
+            let refreshed = try await source.refresh(environmentID: environment.id, instanceID: instanceID)
+            guard refreshed.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             await onChange()
-        } catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not update OpenCodex Home settings.") }
+        } catch { errorMessage = SettingsProviderErrorText.homeMessage(error, fallback: "Could not update OpenCodex Home settings.") }
     }
     func refresh() async {
         guard !pending, environment.canRefreshProviders else { return }
         pending = true; errorMessage = nil; notice = nil
         defer { pending = false }
-        do { _ = try await source.refresh(environmentID: environment.id, instanceID: instanceID); await onChange() }
-        catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not check OpenCodex Home status.") }
+        do {
+            let refreshed = try await source.refresh(environmentID: environment.id, instanceID: instanceID)
+            guard refreshed.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
+            await onChange()
+        }
+        catch { errorMessage = SettingsProviderErrorText.homeMessage(error, fallback: "Could not check OpenCodex Home status.") }
     }
     private static func config(_ instance: SettingsProviderJSONValue?) -> [String: SettingsProviderJSONValue]? {
         guard case let .object(fields)? = instance else { return nil }

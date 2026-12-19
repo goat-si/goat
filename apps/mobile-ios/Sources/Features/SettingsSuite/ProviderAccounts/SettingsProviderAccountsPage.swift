@@ -9,6 +9,11 @@ public struct SettingsProviderAccountsScope {
     }
 }
 
+private struct ProviderWatchToken: Equatable {
+    let environmentID: String
+    let retry: Int
+}
+
 private struct ProviderTargetState: Equatable {
     let available: [String]
     let selected: [String]
@@ -19,6 +24,7 @@ struct SettingsProviderAccountsPage: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var model: SettingsProviderAccountsPageModel
     @State private var scrolledToken: String?
+    @State private var retryGeneration = 0
     let driver: String?
     let instanceID: String?
     let client: any GoatCoreClientProtocol
@@ -49,9 +55,9 @@ struct SettingsProviderAccountsPage: View {
                 if model.orderedIDs.isEmpty {
                     Section { state("No connected environment", "Select a connected environment.") }
                 }
-                if model.loading && model.environments.isEmpty { Section { ProgressView() } }
+                if model.loading && !model.orderedIDs.contains(where: { id in model.environments.contains(where: { $0.id == id }) }) { Section { ProgressView() } }
                 if let error = model.errorMessage {
-                    Section { Text(error).foregroundStyle(palette.danger.color); Button("Try again") { Task { await model.load() } } }
+                    Section { Text(error).foregroundStyle(palette.danger.color); Button("Try again") { retryGeneration += 1; Task { await model.load() } } }
                 }
                 ForEach(model.orderedIDs.compactMap { id in model.environments.first { $0.id == id } }) { environment in
                     Section(environment.label) {
@@ -64,7 +70,10 @@ struct SettingsProviderAccountsPage: View {
                         } else {
                             environmentContent(environment)
                         }
-                    }.listRowBackground(palette.groupedCard.color).id(environment.id)
+                    }
+                    .listRowBackground(palette.groupedCard.color)
+                    .task(id: ProviderWatchToken(environmentID: environment.id, retry: retryGeneration)) { await model.watch(environmentID: environment.id) }
+                    .id(environment.id)
                 }
             }
             #if os(iOS)
@@ -73,8 +82,8 @@ struct SettingsProviderAccountsPage: View {
             #endif
             .scrollContentBackground(.hidden)
             .background(palette.screen.color)
+            .foregroundStyle(palette.foreground.color)
             .navigationTitle(SettingsRouteName.settingsProviderAccounts.title)
-            .refreshable { await model.load() }
             .toolbar {
                 if let scope { ToolbarItem(placement: .primaryAction) { scope.menu() } }
             }
@@ -88,6 +97,13 @@ struct SettingsProviderAccountsPage: View {
                         proxy.scrollTo(requested, anchor: .top); scrolledToken = [requested, driver ?? "", instanceID ?? ""].joined(separator: ":")
                     }
                 }
+            }
+            .onChange(of: model.environments) { _, environments in
+                guard let requested = model.requested,
+                      scrolledToken != [requested, driver ?? "", instanceID ?? ""].joined(separator: ":"),
+                      environments.contains(where: { $0.id == requested }) else { return }
+                proxy.scrollTo(requested, anchor: .top)
+                scrolledToken = [requested, driver ?? "", instanceID ?? ""].joined(separator: ":")
             }
             .task {
                 let targets = targetState

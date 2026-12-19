@@ -26,7 +26,7 @@ private final class ProviderInteractionSpy: SettingsProviderAuthServing {
 @Suite("Provider sign-in interaction")
 struct SettingsProviderInteractionTests {
     @Test func multipleMethodsRequireAChoice() async {
-        let state = SettingsProviderAuthState(phase: "idle", flowID: nil, authorizationURL: nil, message: nil,
+        let state = SettingsProviderAuthState(instanceID: "p", phase: "idle", flowID: nil, authorizationURL: nil, message: nil,
             methods: [.init(id: "one", name: "First", canRemove: false), .init(id: "two", name: "Second", canRemove: false)], interaction: nil)
         let client = ProviderInteractionSpy(state)
         let model = SettingsProviderAccountViewModel(environmentID: "e", instanceID: "p", auth: client, canManage: { true })
@@ -39,7 +39,7 @@ struct SettingsProviderInteractionTests {
         #expect(client.starts.first! == "two")
     }
     @Test func responsesCarryTheCurrentFlowAndInteraction() async {
-        let state = SettingsProviderAuthState(phase: "waiting", flowID: "flow", authorizationURL: nil, message: nil,
+        let state = SettingsProviderAuthState(instanceID: "p", phase: "waiting", flowID: "flow", authorizationURL: nil, message: nil,
             methods: [], interaction: .terminal(id: "interaction", output: "Enter code"))
         let client = ProviderInteractionSpy(state)
         let model = SettingsProviderAccountViewModel(environmentID: "e", instanceID: "p", auth: client, canManage: { true })
@@ -66,7 +66,7 @@ struct SettingsProviderInteractionTests {
 
     @Test func signInStatePreservesTheOriginalURLForValidation() {
         let raw = "https://example.test/\npath"
-        let state = SettingsProviderAuthState(phase: "waiting", flowID: "flow", authorizationURL: raw,
+        let state = SettingsProviderAuthState(instanceID: "p", phase: "waiting", flowID: "flow", authorizationURL: raw,
                                               message: nil, methods: [], interaction: nil)
         #expect(state.authorizationURL == raw)
         #expect(state.authorizationURL.flatMap(SettingsProviderSignInURL.parse) == nil)

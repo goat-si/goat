@@ -62,15 +62,16 @@ public enum SettingsProviderAuthInteraction: Equatable, Sendable {
     }
 }
 public struct SettingsProviderAuthState: Equatable, Sendable {
+    public let instanceID: String
     public let phase: String
     public let flowID: String?
     public let authorizationURL: String?
     public let message: String?
     public let methods: [SettingsProviderAuthMethod]?
     public let interaction: SettingsProviderAuthInteraction?
-    public init(phase: String, flowID: String?, authorizationURL: String?, message: String?,
+    public init(instanceID: String, phase: String, flowID: String?, authorizationURL: String?, message: String?,
                 methods: [SettingsProviderAuthMethod]?, interaction: SettingsProviderAuthInteraction?) {
-        self.phase = phase; self.flowID = flowID; self.authorizationURL = authorizationURL
+        self.instanceID = instanceID; self.phase = phase; self.flowID = flowID; self.authorizationURL = authorizationURL
         self.message = message; self.methods = methods; self.interaction = interaction
     }
 }
@@ -108,4 +109,12 @@ public enum SettingsProviderInstanceMutation: Sendable {
     case create(instanceID: String, instance: SettingsProviderJSONValue)
     case upsert(instanceID: String, instance: SettingsProviderJSONValue, expectedInstance: SettingsProviderJSONValue?)
     case remove(instanceID: String)
+}
+
+/// Host provider-instance refusal codes used by providerInstanceDisplay.ts:197-207.
+public struct SettingsProviderRouteError: LocalizedError, Sendable {
+    public let code: String
+    public let message: String
+    public init(code: String, message: String) { self.code = code; self.message = message }
+    public var errorDescription: String? { message }
 }

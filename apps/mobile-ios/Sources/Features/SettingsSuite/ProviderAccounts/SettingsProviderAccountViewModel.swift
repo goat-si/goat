@@ -33,6 +33,8 @@ final class SettingsProviderAccountViewModel {
     private(set) var errorMessage: String?
     private(set) var authError: String?
     private(set) var pending = false
+    private var operationGeneration: UInt = 0
+    private var streamRevision: UInt = 0
     private(set) var state: SettingsProviderAuthState?
     private var permissionOverride: Bool?
     private var removePermissionOverride: Bool?
@@ -57,26 +59,45 @@ final class SettingsProviderAccountViewModel {
             let stream = try await auth.watch(environmentID: environmentID, instanceID: instanceID)
             for try await next in stream {
                 let becameSignedIn = next.phase == "succeeded" && state?.phase != "succeeded"
-                update(next)
-                if becameSignedIn { await onChange() }
+                try update(next)
+                streamRevision &+= 1
+                if becameSignedIn {
+                    let refresh = onChange
+                    Task { await refresh() }
+                }
             }
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             authError = SettingsProviderErrorText.message(error, fallback: "Could not check provider sign-in.")
         }
     }
-    private func update(_ next: SettingsProviderAuthState) {
+    private func update(_ next: SettingsProviderAuthState) throws {
+        guard next.instanceID == instanceID else {
+            streamRevision &+= 1; state = nil; values = [:]
+            throw GoatCoreError.rpcFailure(message: "Provider sign-in response did not match this account.")
+        }
         if state?.flowID != next.flowID || state?.interaction?.id != next.interaction?.id { values = [:] }
         authError = nil
         state = next
     }
     private func run(_ operation: () async throws -> SettingsProviderAuthState) async -> Bool {
         guard !pending, permitted else { return false }
+        operationGeneration &+= 1
+        let generation = operationGeneration
         pending = true; errorMessage = nil
-        defer { pending = false }
+        defer { if operationGeneration == generation { pending = false } }
         do {
-            let next = try await operation(); update(next)
-            if next.phase == "succeeded" { await onChange() }
+            let revision = streamRevision
+            let next = try await operation()
+            guard next.instanceID == instanceID else {
+                state = nil; values = [:]
+                throw GoatCoreError.rpcFailure(message: "Provider sign-in response did not match this account.")
+            }
+            if revision == streamRevision { try update(next) }
+            if revision == streamRevision && next.phase == "succeeded" {
+                if operationGeneration == generation { pending = false }
+                await onChange()
+            }
             return true
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return false }
@@ -121,9 +142,19 @@ final class SettingsProviderAccountViewModel {
     func cancelSignOut() { signOutConfirmationPresented = false }
     func confirmSignOut() async {
         guard signOutConfirmationPresented, !pending, permitted else { return }
-        signOutConfirmationPresented = false; pending = true; errorMessage = nil
-        defer { pending = false }
-        do { try await auth.logout(environmentID: environmentID, instanceID: instanceID); await onChange() }
-        catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not update provider sign-in.") }
+        signOutConfirmationPresented = false
+        operationGeneration &+= 1
+        let generation = operationGeneration
+        pending = true; errorMessage = nil
+        defer { if operationGeneration == generation { pending = false } }
+        do {
+            try await auth.logout(environmentID: environmentID, instanceID: instanceID)
+            if operationGeneration == generation { pending = false }
+            await onChange()
+        }
+        catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not update provider sign-in.")
+        }
     }
 }

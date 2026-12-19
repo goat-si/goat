@@ -19,7 +19,8 @@ struct SettingsProviderAuthClient: SettingsProviderAuthServing {
         try await client.cancelProviderAuth(environmentID: environmentID, instanceID: instanceID, flowID: flowID)
     }
     func logout(environmentID: String, instanceID: String) async throws {
-        _ = try await client.logoutProviderAuth(environmentID: environmentID, instanceID: instanceID)
+        let state = try await client.logoutProviderAuth(environmentID: environmentID, instanceID: instanceID)
+        guard state.instanceID == instanceID else { throw GoatCoreError.rpcFailure(message: "Provider sign-in response did not match this account.") }
     }
     func removeMethod(environmentID: String, instanceID: String, methodID: String) async throws -> SettingsProviderAuthState {
         try await client.removeProviderAuthMethod(environmentID: environmentID, instanceID: instanceID, methodID: methodID)

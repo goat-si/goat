@@ -13,6 +13,10 @@ private struct SnapshotProviderSource: SettingsProviderEnvironmentServing {
         guard let environment else { throw GoatCoreError.rpcFailure(message: "Preview connection unavailable") }
         return environment
     }
+    func watch(environmentID: String) async throws -> AsyncThrowingStream<SettingsProviderEnvironment, any Error> {
+        let environment = try await load(environmentID: environmentID)
+        return AsyncThrowingStream { $0.yield(environment); $0.finish() }
+    }
 }
 
 /// Opt-in screenshots of provider account states in both palettes; follows SettingsHostSnapshotTests.
@@ -39,19 +43,20 @@ final class SettingsProviderAccountsSnapshotTests: XCTestCase {
         _ = try await signedInClient.respondProviderAuth(environmentID: "studio", instanceID: "codex",
             flowID: try XCTUnwrap(flow.flowID), interactionID: "preview", response: .credentials([:]))
         let signedIn = try await signedInClient.loadProviderAccounts(environmentID: "studio")
-        let fixtures: [(String, PreviewGoatCoreClient, SettingsProviderEnvironment?, [String])] = [
-            ("populated", client, full, ["studio"]), ("limited", client, limited, ["studio"]),
-            ("empty", client, nil, []), ("error", client, nil, ["studio"]),
-            ("sign-in", waitingClient, waiting, ["studio"]), ("signed-in", signedInClient, signedIn, ["studio"]),
+        let fixtures: [(String, PreviewGoatCoreClient, SettingsProviderEnvironment?, [String], String?)] = [
+            ("populated", client, full, ["studio"], nil), ("limited", client, limited, ["studio"], nil),
+            ("empty", client, nil, [], nil), ("error", client, nil, ["studio"], nil),
+            ("sign-in", waitingClient, waiting, ["studio"], nil), ("signed-in", signedInClient, signedIn, ["studio"], nil),
+            ("requested", client, full, ["studio"], "studio"),
         ]
-        for (name, fixtureClient, environment, ids) in fixtures {
-            let model = SettingsProviderAccountsPageModel(available: ids, selected: ids, requested: nil,
+        for (name, fixtureClient, environment, ids, requested) in fixtures {
+            let model = SettingsProviderAccountsPageModel(available: ids, selected: ids, requested: requested,
                                                            source: SnapshotProviderSource(environment: environment))
             await model.load()
             for scheme in [ColorScheme.light, .dark] {
                 let palette = GoatColorPalette.resolved(for: scheme)
                 let view = NavigationStack {
-                    SettingsProviderAccountsPage(model: model, driver: nil, instanceID: nil, client: fixtureClient,
+                    SettingsProviderAccountsPage(model: model, driver: requested == nil ? nil : "codex", instanceID: nil, client: fixtureClient,
                                                  canOpen: { _ in false }, onOpen: { _ in })
                 }.environment(\.goatPalette, palette).tint(palette.focus.color)
                 let suffix = scheme == .dark ? "dark" : "light"

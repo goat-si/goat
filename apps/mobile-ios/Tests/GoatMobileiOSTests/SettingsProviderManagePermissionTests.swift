@@ -5,7 +5,7 @@ import Testing
 @MainActor
 private final class ProviderManageSpy: SettingsProviderAuthServing {
     var starts = 0
-    let state = SettingsProviderAuthState(phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
+    let state = SettingsProviderAuthState(instanceID: "p", phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil)
     func watch(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error> {
         let state = state
         return AsyncThrowingStream { $0.yield(state); $0.finish() }
