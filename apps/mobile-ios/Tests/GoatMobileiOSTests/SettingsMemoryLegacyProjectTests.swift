@@ -28,8 +28,12 @@ struct SettingsMemoryLegacyProjectTests {
         let result = try await client.updateLegacyMemoryProjectBinding(environmentID: environment, input: change)
         #expect(result.binding.version == 3)
         #expect(result.binding.projectKey == .explicit(sharedProjectId: "synthetic-shared"))
+        let replay = try await client.updateLegacyMemoryProjectBinding(environmentID: environment, input: change)
+        #expect(replay == result)
+        let stale = GoatCoreLegacyMemoryProjectBindingUpdateInput(memorySpaceId: get.memorySpaceId, project: project,
+            requestId: "00000000-0000-4000-8000-000000000006", expectedVersion: original.version, action: .useRepository)
         do {
-            _ = try await client.updateLegacyMemoryProjectBinding(environmentID: environment, input: change)
+            _ = try await client.updateLegacyMemoryProjectBinding(environmentID: environment, input: stale)
             Issue.record("A stale binding version must fail")
         } catch { }
         let current = try await client.loadLegacyMemoryProjectBinding(environmentID: environment, input: get)
