@@ -330,9 +330,12 @@ private fun WorkspaceAccountMenu(
         pickingMachine = false
         onClose()
     }
-    // RN closes the popover when its screen loses focus (AccountMenuPopover.tsx:120-127).
-    val covered = navigator.stack.isNotEmpty()
-    LaunchedEffect(covered) { if (covered && open) close() }
+    // A push while the menu is open (a detail already open included) moves focus away: close, as RN does on blur
+    // (AccountMenuPopover.tsx:120-127; pass-13 N14-305). Opening the menu over an open page keeps it.
+    val topKey = navigator.stack.lastOrNull()?.key
+    var openedOver by remember { mutableStateOf(topKey) }
+    LaunchedEffect(open) { if (open) openedOver = topKey }
+    LaunchedEffect(topKey) { if (open && topKey != openedOver) close() }
     if (!open) return
     // Composed after the navigation host, so Back reaches the menu first; it closes the whole menu (:222).
     BackHandler { close() }
