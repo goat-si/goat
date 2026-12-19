@@ -33,7 +33,12 @@ public struct WorkspaceShellView: View {
                 }
             }
             .animation(.easeOut(duration: 0.16), value: viewModel.isAccountMenuPresented)
+            // In columns a tab reopens the page it last showed (`workspace-tab-navigation.ts:186-210`).
+            .onAppear { viewModel.navigator.usesColumns = useSplitView }
+            .onChange(of: useSplitView) { _, next in viewModel.navigator.usesColumns = next }
         }
+        .goatPresentations(viewModel.navigator)
+        .environment(viewModel.navigator)
         .sheet(
             item: Binding(
                 get: { viewModel.activePairingViewModel },
@@ -82,12 +87,6 @@ public struct WorkspaceShellView: View {
         ) { destination in
             Group {
                 switch destination {
-                case .settings:
-                    SettingsTabRootView(
-                        client: viewModel.client,
-                        preferences: SettingsPreferences(storage: UserDefaultsPreferenceStorage()),
-                        onExternalRoute: { _ in }
-                    )
                 case .pullRequests:
                     WorkspacePullRequestsSheet(client: viewModel.client) { detail in
                         destinationAfterDismiss = viewModel.resolvePullRequestDiff(detail)
@@ -132,10 +131,11 @@ public struct WorkspaceShellView: View {
     // MARK: - iPhone Compact Shell (< 720pt)
 
     private var iPhoneCompactShell: some View {
-        NavigationStack {
+        @Bindable var navigator = viewModel.navigator
+        return NavigationStack(path: $navigator.path) {
             VStack(spacing: 0) {
                 statusBanners
-                tabContent
+                retainedSlots
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.screen.color.ignoresSafeArea())
@@ -146,17 +146,17 @@ public struct WorkspaceShellView: View {
                     .padding(.top, 6)
                     .padding(.bottom, 6)
             }
-            .navigationDestination(item: $viewModel.selectedThreadID) { threadID in
-                ThreadDetailView(viewModel: viewModel.detailViewModel(for: threadID))
-            }
+            .goatRouteDestinations()
         }
     }
 
     /// Exact 1:1 RN `WorkspaceMuseDock` (`WorkspaceMuseDock.tsx:188-310`) on floating glass
     /// (native Liquid Glass on iOS 26, frosted fallback elsewhere; see `WorkspaceGlassChrome`).
     private var workspaceMuseDock: some View {
-        let showComposer = viewModel.selectedTab.showsMuseComposer
-        let cornerRadius = viewModel.selectedTab.museDockCornerRadius
+        let settingsOpen = viewModel.navigator.isSettingsOpen
+        // RN hides the composer row while Settings is open (`WorkspaceMuseDock.tsx:146`).
+        let showComposer = !settingsOpen && viewModel.selectedTab.showsMuseComposer
+        let cornerRadius: CGFloat = showComposer ? 28 : 30
         let isDark = RNWorkspaceSurfaces.isDark(palette)
 
         return WorkspaceGlassGroup(spacing: 6) {
@@ -193,10 +193,11 @@ public struct WorkspaceShellView: View {
 
             HStack(spacing: 0) {
                 ForEach(WorkspaceTab.allCases) { tab in
-                    let isSelected = viewModel.selectedTab == tab
+                    // With Settings open no dock tab is selected (`WorkspaceMuseDock.tsx:89`).
+                    let isSelected = !settingsOpen && viewModel.selectedTab == tab
                     Button {
                         withAnimation(.snappy(duration: 0.22)) {
-                            viewModel.selectedTab = tab
+                            viewModel.navigator.dockSelect(tab)
                         }
                     } label: {
                         VStack(spacing: 2) {
@@ -254,10 +255,11 @@ public struct WorkspaceShellView: View {
     // MARK: - iPad Adaptive Split Shell (>= 720pt)
 
     private var iPadSplitShell: some View {
-        NavigationSplitView {
+        @Bindable var navigator = viewModel.navigator
+        return NavigationSplitView {
             List(WorkspaceTab.allCases, selection: Binding(
                 get: { viewModel.selectedTab },
-                set: { if let next = $0 { viewModel.selectedTab = next } }
+                set: { if let next = $0 { viewModel.navigator.selectTab(next) } }
             )) { tab in
                 HStack(spacing: 12) {
                     tabGlyph(for: tab, isSelected: viewModel.selectedTab == tab)
@@ -307,13 +309,11 @@ public struct WorkspaceShellView: View {
         } content: {
             VStack(spacing: 0) {
                 statusBanners
-                tabContent
+                retainedSlots
             }
             .background(palette.screen.color)
         } detail: {
-            if let threadID = viewModel.selectedThreadID {
-                ThreadDetailView(viewModel: viewModel.detailViewModel(for: threadID))
-            } else {
+            NavigationStack(path: $navigator.path) {
                 GoatEmptyStateView(
                     symbolName: "text.alignleft",
                     title: "Select a thread",
@@ -328,6 +328,7 @@ public struct WorkspaceShellView: View {
                     }
                 )
                 .background(palette.screen.color)
+                .goatRouteDestinations()
             }
         }
     }
@@ -385,9 +386,28 @@ public struct WorkspaceShellView: View {
         }
     }
 
+    /// Every visited slot stays mounted so its scroll position, search and view models survive a tab switch
+    /// (RN `RetainedWorkspaceTab`, `WorkspaceNativeTabs.ios.tsx:76-79,141-143`). Only the active slot is
+    /// visible, hit-testable and in the accessibility tree.
+    private var retainedSlots: some View {
+        let navigator = viewModel.navigator
+        return ZStack {
+            ForEach(WorkspaceTab.allCases) { tab in
+                if navigator.isMounted(.tab(tab)) {
+                    tabBody(tab)
+                        .workspaceSlotVisibility(active: navigator.activeSlot == .tab(tab))
+                }
+            }
+            if navigator.isMounted(.settings) {
+                GoatRouteView(route: .settings)
+                    .workspaceSlotVisibility(active: navigator.activeSlot == .settings)
+            }
+        }
+    }
+
     @ViewBuilder
-    private var tabContent: some View {
-        switch viewModel.selectedTab {
+    private func tabBody(_ tab: WorkspaceTab) -> some View {
+        switch tab {
         case .bots:
             BotsTabView(workspace: viewModel)
         case .threads:
@@ -458,5 +478,15 @@ public struct WorkspaceShellView: View {
             return "\(tab.title), \(viewModel.needsYouCount) waiting"
         }
         return tab.title
+    }
+}
+
+extension View {
+    /// Shows a retained workspace slot only while it is the active one.
+    func workspaceSlotVisibility(active: Bool) -> some View {
+        opacity(active ? 1 : 0)
+            .allowsHitTesting(active)
+            .accessibilityHidden(!active)
+            .zIndex(active ? 1 : 0)
     }
 }

@@ -8,14 +8,17 @@ import SwiftUI
 public struct SettingsTabRootView: View {
     @State private var model: SettingsHubViewModel
     @State private var router: SettingsRouter
+    private let isOpen: Bool
 
     public init(
         client: any GoatCoreClientProtocol,
         preferences: SettingsPreferences,
         capabilities: SettingsHostCapabilities = .notExposed,
         destinations: SettingsPageDestinations = SettingsPageDestinations(),
+        isOpen: Bool = true,
         onExternalRoute: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
+        self.isOpen = isOpen
         let router = SettingsRouter(destinations: destinations, onExternalRoute: onExternalRoute)
         _router = State(initialValue: router)
         _model = State(initialValue: SettingsHubViewModel(
@@ -35,6 +38,10 @@ public struct SettingsTabRootView: View {
                         page
                     }
                 }
+        }
+        // The workspace keeps this tab mounted while hidden, so closing is a change of isOpen, not a disappear.
+        .onChange(of: isOpen) { _, open in
+            if !open { settingsClosed() }
         }
     }
 

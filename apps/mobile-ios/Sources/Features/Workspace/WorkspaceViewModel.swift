@@ -50,15 +50,13 @@ public enum AccountMenuItem: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Sheets opened from the account menu (Settings, Pull requests, and the Pull request to Diff jump).
+/// Sheets opened from the account menu (Pull requests, and the Pull request to Diff jump).
 public enum AccountMenuDestination: Identifiable, Sendable, Equatable {
-    case settings
     case pullRequests
     case diff(threadID: String, initialFilePath: String?)
 
     public var id: String {
         switch self {
-        case .settings: return "settings"
         case .pullRequests: return "pull-requests"
         case .diff(let threadID, let path): return "diff:\(threadID):\(path ?? "")"
         }
@@ -81,14 +79,33 @@ public final class WorkspaceViewModel {
     public let protectedDataGate: ProtectedDataGate?
     public let cutoverGate: BootstrapCutoverGate?
     public let biometricAuthorizer: any BiometricApprovalAuthorizer
+    /// The app's navigator: selected tab, hidden Settings tab, pushed routes and presented layers.
+    public let navigator: GoatNavigator
 
     public var migrator: LegacyExpoSecureStoreMigrator? {
         cutoverGate?.migrator
     }
 
-    public var selectedTab: WorkspaceTab = .threads
-    public var selectedThreadID: String?
-    public var selectedThreadMachineID: String?
+    /// The selected workspace tab (RN default Bots). Setting it selects the tab through the navigator.
+    public var selectedTab: WorkspaceTab {
+        get { navigator.selectedTab }
+        set { navigator.selectTab(newValue) }
+    }
+
+    /// The thread on top of the workspace stack (phone) or in the detail column (iPad), if any.
+    public var selectedThreadRef: GoatThreadRef? {
+        navigator.path.last(where: { $0.name == .thread })?.threadRef
+    }
+
+    public var selectedThreadID: String? {
+        get { selectedThreadRef?.threadId }
+        set { if newValue == nil { closeSelectedThread() } }
+    }
+
+    public var selectedThreadMachineID: String? {
+        get { selectedThreadRef.flatMap { $0.environmentId.isEmpty ? nil : $0.environmentId } }
+        set { if newValue == nil { closeSelectedThread() } }
+    }
     public var pendingThreadsFilterScope: ThreadsFilterScope?
     public var pendingBotsComposeNonce: UInt64 = 0
     public var pendingThreadsComposeNonce: UInt64 = 0
@@ -130,7 +147,8 @@ public final class WorkspaceViewModel {
         protectedDataGate: ProtectedDataGate? = nil,
         cutoverGate: BootstrapCutoverGate? = nil,
         migrator: LegacyExpoSecureStoreMigrator? = nil,
-        biometricAuthorizer: (any BiometricApprovalAuthorizer)? = nil
+        biometricAuthorizer: (any BiometricApprovalAuthorizer)? = nil,
+        navigator: GoatNavigator? = nil
     ) {
         let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         self.cutoverGate = resolvedGate
@@ -141,12 +159,14 @@ public final class WorkspaceViewModel {
         }
         self.identity = identity
         self.protectedDataGate = protectedDataGate
+        self.navigator = navigator ?? GoatNavigator(registry: GoatDestinationRegistry())
         self.deviceSettings = LibraryViewModel()
         #if canImport(LocalAuthentication)
         self.biometricAuthorizer = biometricAuthorizer ?? LocalAuthenticationBiometricAuthorizer()
         #else
         self.biometricAuthorizer = biometricAuthorizer ?? FailClosedBiometricAuthorizer()
         #endif
+        registerWorkspaceRoutes()
     }
 
     /// True only when a configured startup Keychain cutover gate cannot finish (U1-16).
@@ -174,7 +194,8 @@ public final class WorkspaceViewModel {
     // MARK: - Account menu (RN AccountMenuPopover)
 
     public var accountMenuItems: [AccountMenuItem] {
-        AccountMenuItem.allCases
+        // Settings selects the Settings tab, so it shows only once a screen draws RN's `Settings` route.
+        AccountMenuItem.allCases.filter { $0 != .settings || navigator.canOpen(.settings) }
     }
 
     /// RN shows `gt("GOAT")` as the live account name until GOAT 2 accounts land.
@@ -204,6 +225,8 @@ public final class WorkspaceViewModel {
     }
 
     public func presentAccountMenu() {
+        // RN suppresses the popover while Settings is open (`WorkspaceRootScreen.tsx:563-567`).
+        guard !navigator.isSettingsOpen else { return }
         isAccountMenuPresented = true
     }
 
@@ -220,7 +243,8 @@ public final class WorkspaceViewModel {
         case .pullRequests:
             accountMenuDestination = .pullRequests
         case .settings:
-            accountMenuDestination = .settings
+            // iOS selects the Settings tab in place and keeps the dock (`AccountMenuPopover.tsx:206-212`).
+            navigator.selectSettingsTab()
         case .pairMachine:
             presentPairing()
         }
@@ -479,25 +503,36 @@ public final class WorkspaceViewModel {
     }
 
     public func openThread(id: String, machineID: String? = nil) {
+        let machine: String?
         if let explicit = machineID, !explicit.isEmpty {
             if let snapshot, !snapshot.machines.contains(where: { $0.id == explicit }) {
                 if let threadMachineID = snapshot.threads.first(where: { $0.id == id })?.machineID,
                    snapshot.machines.contains(where: { $0.id == threadMachineID }) {
-                    selectedThreadMachineID = threadMachineID
+                    machine = threadMachineID
                 } else if let byName = snapshot.machines.first(where: { $0.name == explicit }) {
-                    selectedThreadMachineID = byName.id
+                    machine = byName.id
                 } else {
-                    selectedThreadMachineID = explicit
+                    machine = explicit
                 }
             } else {
-                selectedThreadMachineID = explicit
+                machine = explicit
             }
         } else {
             let inferred = snapshot?.threads.first(where: { $0.id == id })?.machineID
                 ?? snapshot?.activeMachine?.id
-            selectedThreadMachineID = inferred.map(canonicalMachineID(for:))
+            machine = inferred.map(canonicalMachineID(for:))
         }
-        selectedThreadID = id
+        // RN's Bots, Threads and Inbox rows open a thread with `selectWorkspaceDetail`: it becomes the workspace
+        // page (phone push, iPad detail column) and Threads is selected underneath (`AdaptiveWorkspaceLayout.tsx:478-499`).
+        let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: machine ?? "", threadId: id)))
+        navigator.selectDetail(route)
+    }
+
+    /// Removes the selected thread (and anything pushed above it) from the workspace stack.
+    public func closeSelectedThread() {
+        if let index = navigator.path.firstIndex(where: { $0.name == .thread }) {
+            navigator.path.removeSubrange(index...)
+        }
     }
 
     public func openArchivedThreads() {

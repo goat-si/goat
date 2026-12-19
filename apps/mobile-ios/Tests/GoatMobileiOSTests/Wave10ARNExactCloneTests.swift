@@ -156,7 +156,9 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertTrue(workspace.isAccountMenuPresented)
         XCTAssertFalse(workspace.isMachinePickerPresented, "Avatar tap must not jump straight to the machine switcher")
 
-        // RN AccountMenuPopover order, limited to rows whose features exist in the native app.
+        // Settings selects the Settings tab, so it shows only once a screen draws RN's `Settings` route.
+        XCTAssertEqual(workspace.accountMenuItems.map(\.title), ["Paired hosts", "Pull requests", "Pair a machine"])
+        workspace.navigator.registry.register(.settings) { _ in Text("Settings list") }
         XCTAssertEqual(
             workspace.accountMenuItems.map(\.title),
             ["Paired hosts", "Pull requests", "Settings", "Pair a machine"]
@@ -180,8 +182,11 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
         workspace.selectAccountMenuItem(.settings)
         XCTAssertFalse(workspace.isAccountMenuPresented, "Choosing a row closes the popover first")
-        XCTAssertEqual(workspace.accountMenuDestination, .settings)
-        workspace.accountMenuDestination = nil
+        XCTAssertTrue(workspace.navigator.isSettingsOpen, "Settings selects the Settings tab in place")
+        XCTAssertNil(workspace.accountMenuDestination)
+        workspace.presentAccountMenu()
+        XCTAssertFalse(workspace.isAccountMenuPresented, "RN suppresses the popover while Settings is open")
+        workspace.selectedTab = .bots
 
         workspace.presentAccountMenu()
         workspace.selectAccountMenuItem(.pullRequests)
@@ -229,11 +234,13 @@ final class Wave10ARNExactCloneTests: XCTestCase {
             XCTAssertFalse(librarySource.contains(misplaced), "LibraryTabView must not contain \(misplaced); it is not part of RN LibraryTabScreen")
         }
 
-        // The account menu's Settings opens the RN Settings list (SettingsTabRootView); the invented
-        // "Device" sheet (Appearance, Notification privacy, Storage & cache, Diagnostics & build) is gone (P3A-05).
+        // The account menu's Settings row selects RN's Settings tab in place (GoatNavigator.selectSettingsTab), which
+        // draws the RN Settings list (SettingsTabRootView); the invented "Device" sheet is gone (P3A-05).
         let shellSource = try readSource("Features/Workspace/WorkspaceShellView.swift")
-        XCTAssertTrue(shellSource.contains("SettingsTabRootView("), "Shell opens the RN Settings list from the account menu")
-        XCTAssertFalse(shellSource.contains("WorkspaceSettingsView("), "The invented Device settings sheet must not come back")
+        XCTAssertFalse(shellSource.contains("WorkspaceSettingsView("), "Settings is RN's Settings tab, not a sheet")
+        let destinationsSource = try readSource("App/Navigation/GoatAppDestinations.swift")
+        XCTAssertTrue(destinationsSource.contains("register(.settings)"), "The Settings route is registered so the account menu shows Settings")
+        XCTAssertTrue(destinationsSource.contains("SettingsTabRootView("), "The Settings tab draws the RN Settings list")
         XCTAssertTrue(shellSource.contains("WorkspacePullRequestsSheet("), "Shell presents Pull requests from the account menu")
         let pullRequestSheets = try readSource("Features/Workspace/WorkspacePullRequestSheets.swift")
         XCTAssertTrue(pullRequestSheets.contains("PullRequestsView("), "Account menu Pull requests sheet hosts the existing PullRequestsView")
