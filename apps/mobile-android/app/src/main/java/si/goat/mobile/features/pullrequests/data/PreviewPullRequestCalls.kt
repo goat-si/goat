@@ -14,7 +14,7 @@ class PreviewPullRequestCalls(private val hosts: PreviewPullRequestHosts = Previ
     private val requestedReviewers = mutableMapOf<String, List<PullRequestActor>>()
     private val activity = mutableMapOf<String, PullRequestActivity>()
     private val viewed = mutableMapOf<String, Map<String, PullRequestFileViewedState>>()
-    private val threadLinks = mutableMapOf<String, List<ThreadPullRequestLink>>()
+    private val threadLinks = mutableMapOf<Pair<String, String>, List<ThreadPullRequestLink>>()
     private var sequence = 1
 
     private fun key(repository: String, number: Int) = "$repository#$number"
@@ -35,8 +35,8 @@ class PreviewPullRequestCalls(private val hosts: PreviewPullRequestHosts = Previ
     private inline fun <T> withEntry(ref: PullRequestRef, block: (PullRequestListEntry) -> CoreValueResult<T>): CoreValueResult<T> =
         synchronized(lock) {
             offline(ref.environmentId)?.let { return it }
-            // The demo pull requests live on the Mac Studio; other machines have none.
-            val entry = entries[key(ref)]?.takeIf { ref.environmentId == Fx.OFFICE }
+            // Each demo pull request lives on one machine (Fx.homeOf); other machines do not have it.
+            val entry = entries[key(ref)]?.takeIf { ref.environmentId == Fx.homeOf(it) }
                 ?: return CoreValueResult.Failure("Pull request #${ref.number} was not found.")
             block(entry)
         }
@@ -54,8 +54,9 @@ class PreviewPullRequestCalls(private val hosts: PreviewPullRequestHosts = Previ
             offline(environmentId)?.let { return it }
             val query = input.query?.trim()?.lowercase()
             val filters = input.filters ?: PullRequestListFilters()
-            val rows = if (environmentId != Fx.OFFICE) emptyList() else entries.values.filter { entry ->
-                matchesState(entry, input.state) &&
+            val rows = entries.values.filter { entry ->
+                Fx.homeOf(entry) == environmentId &&
+                    matchesState(entry, input.state) &&
                     when (input.involvement ?: PullRequestInvolvement.ALL) {
                         PullRequestInvolvement.ALL -> true
                         PullRequestInvolvement.REVIEWING -> entry.viewerReviewRequested
@@ -111,7 +112,9 @@ class PreviewPullRequestCalls(private val hosts: PreviewPullRequestHosts = Previ
         synchronized(lock) {
             ok(
                 refs.mapNotNull { ref ->
-                    entries[key(ref)]?.let { PullRequestDiffStat(it.projectId, it.repository, it.number, it.additions, it.deletions) }
+                    entries[key(ref)]?.takeIf { Fx.homeOf(it) == environmentId }?.let {
+                        PullRequestDiffStat(it.projectId, it.repository, it.number, it.additions, it.deletions)
+                    }
                 },
             )
         }
@@ -382,19 +385,20 @@ class PreviewPullRequestCalls(private val hosts: PreviewPullRequestHosts = Previ
         }
 
     private fun linksOf(environmentId: String, threadId: String): List<ThreadPullRequestLink> =
-        threadLinks.getOrPut(threadId) {
-            if (environmentId == Fx.OFFICE) PreviewPullRequestActivity.threadLinks(entries.values.toList()) else emptyList()
+        threadLinks.getOrPut(environmentId to threadId) {
+            Fx.initialLinks(environmentId, threadId, entries.values)
         }
 
     override suspend fun linkThreadPullRequest(environmentId: String, threadId: String, input: String): CoreValueResult<Unit> =
         synchronized(lock) {
             offline(environmentId)?.let { return it }
             val number = input.trim().substringAfterLast('/').trimStart('#').toIntOrNull()
-            val entry = entries.values.firstOrNull { it.number == number || it.url == input.trim() }
-                ?: return CoreValueResult.Failure("Use a pull request URL, 123, or #123.")
+            val entry = entries.values.firstOrNull {
+                Fx.homeOf(it) == environmentId && (it.number == number || it.url == input.trim())
+            } ?: return CoreValueResult.Failure("Use a pull request URL, 123, or #123.")
             val links = linksOf(environmentId, threadId)
             if (links.none { it.url == entry.url }) {
-                threadLinks[threadId] = links + PreviewPullRequestActivity.link(entry, ThreadPullRequestLinkSource.MANUAL)
+                threadLinks[environmentId to threadId] = links + PreviewPullRequestActivity.link(entry, ThreadPullRequestLinkSource.MANUAL)
             }
             ok(Unit)
         }
@@ -402,7 +406,7 @@ class PreviewPullRequestCalls(private val hosts: PreviewPullRequestHosts = Previ
     override suspend fun unlinkThreadPullRequest(environmentId: String, threadId: String, url: String): CoreValueResult<Unit> =
         synchronized(lock) {
             offline(environmentId)?.let { return it }
-            threadLinks[threadId] = linksOf(environmentId, threadId).filter { it.url != url }
+            threadLinks[environmentId to threadId] = linksOf(environmentId, threadId).filter { it.url != url }
             ok(Unit)
         }
 
@@ -413,7 +417,9 @@ class PreviewPullRequestCalls(private val hosts: PreviewPullRequestHosts = Previ
         watching: Boolean,
     ): CoreValueResult<Unit> = synchronized(lock) {
         offline(environmentId)?.let { return it }
-        threadLinks[threadId] = linksOf(environmentId, threadId).map { if (it.url == url) it.copy(watching = watching) else it }
+        threadLinks[environmentId to threadId] = linksOf(environmentId, threadId).map {
+            if (it.url == url) it.copy(watching = watching) else it
+        }
         ok(Unit)
     }
 }

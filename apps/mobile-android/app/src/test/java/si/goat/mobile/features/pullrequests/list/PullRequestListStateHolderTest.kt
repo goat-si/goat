@@ -55,7 +55,7 @@ class PullRequestListStateHolderTest {
         val initial = holder.uiState.value
         assertFalse(initial.isPending)
         assertNull(initial.emptyState)
-        assertEquals(listOf(6537, 6550, 6541, 812), initial.entries.map { it.entry.number })
+        assertEquals(listOf(6537, 6423, 6550, 6541, 812), initial.entries.map { it.entry.number })
 
         // U5-18: row quick actions never expose a watch toggle.
         val rowActions = holder.quickActionsFor(initial.entries.first(), canOpenDetail = true, canOpenReviewers = true)
@@ -72,10 +72,10 @@ class PullRequestListStateHolderTest {
         val savedView = holder.uiState.value.savedViews.single()
         assertEquals("Needs my review", savedView.name)
 
-        // Reset filters -> back to all 4 open PRs.
+        // Reset filters -> back to all 5 open PRs.
         holder.resetFilters(includeEnvironment = true)
         runCurrent()
-        assertEquals(4, holder.uiState.value.entries.size)
+        assertEquals(5, holder.uiState.value.entries.size)
 
         // Restore saved view -> back to involvement = reviewing (#6537).
         assertTrue(holder.applySavedView(savedView))
@@ -281,7 +281,7 @@ class PullRequestListStateHolderTest {
         runCurrent()
         assertNull(holder.uiState.value.loadMoreError)
         assertFalse(holder.uiState.value.hasMore)
-        assertEquals(4, holder.uiState.value.entries.size)
+        assertEquals(5, holder.uiState.value.entries.size)
     }
 
     @Test
