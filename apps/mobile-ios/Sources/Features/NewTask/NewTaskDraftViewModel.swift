@@ -120,9 +120,37 @@ public final class NewTaskDraftViewModel {
     /// Optional explicit override when a host reports a project-disabled or Antigravity-unavailable model.
     public var unavailableModelOverride: NewTaskUnavailableModelReason?
 
-    public internal(set) var isSubmitting = false
+    public internal(set) var isSubmitting = false {
+        didSet {
+            if isSubmitting != oldValue {
+                Self.postLiveStateDidChange(draftId: draftId)
+            }
+        }
+    }
     public var alert: NewTaskDraftAlert?
-    public internal(set) var attachmentUploadStates: [String: NewTaskAttachmentUploadState] = [:]
+    public internal(set) var attachmentUploadStates: [String: NewTaskAttachmentUploadState] = [:] {
+        didSet {
+            if Self.failedUploadSignature(attachmentUploadStates) != Self.failedUploadSignature(oldValue) {
+                Self.postLiveStateDidChange(draftId: draftId)
+            }
+        }
+    }
+
+    private static func failedUploadSignature(_ states: [String: NewTaskAttachmentUploadState]) -> [String: String] {
+        var failed: [String: String] = [:]
+        for (id, state) in states {
+            if case .failed(let message) = state { failed[id] = message }
+        }
+        return failed
+    }
+
+    private static func postLiveStateDidChange(draftId: String) {
+        NotificationCenter.default.post(
+            name: liveStateDidChangeNotification,
+            object: nil,
+            userInfo: ["draftId": draftId]
+        )
+    }
 
     var storeRevision = 0
     @ObservationIgnored let uploadTaskBag = DraftUploadTaskBag()

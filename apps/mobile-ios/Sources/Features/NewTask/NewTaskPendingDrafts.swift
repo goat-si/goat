@@ -223,30 +223,98 @@ public enum NewTaskPendingDrafts {
         environmentConnected: Bool,
         canOperate: Bool
     ) -> NewTaskPendingDraftState? {
-        _ = (creation, environmentConnected, canOperate)
-        return nil
+        if creation.waitReason == .uploadRetryExhausted {
+            let message: String? = if case .failed(let detail) = creation.status { detail } else { nil }
+            return .uploadFailed(threadRef: creation.threadRef, outboxEntryID: creation.outboxEntryID, message: message)
+        }
+        if case .failed(let detail) = creation.status {
+            return .uploadFailed(threadRef: creation.threadRef, outboxEntryID: creation.outboxEntryID, message: detail)
+        }
+        if creation.status == .sending {
+            return nil
+        }
+        if environmentConnected && canOperate && creation.waitReason == nil {
+            return nil
+        }
+        return .queuedForReconnect(threadRef: creation.threadRef, outboxEntryID: creation.outboxEntryID)
     }
 
     /// Drafts and pending creations with a project and something typed or attached.
-    /// RN lists drafts before pending creations, newest first within each group (`pending-new-tasks-model.ts:157-162`),
-    /// and hides creations currently sending (`pending-new-tasks-model.ts:120-124`).
+    /// RN builds pending-creation rows directly from outbox entries independently of draft records,
+    /// keeps drafts as their own rows, lists drafts before pending creations newest-first
+    /// (`pending-new-tasks-model.ts:117-166`), and hides creations currently sending (`:95-127`).
     public static func rows(
         from records: [NewTaskDraftRecord],
         pendingCreations: [NewTaskPendingCreation] = [],
         environmentGate: (_ environmentId: String) -> (connected: Bool, canOperate: Bool) = { _ in (false, false) },
         submissionStates: [String: NewTaskPendingSubmissionState] = [:]
     ) -> [NewTaskPendingDraft] {
-        _ = (pendingCreations, environmentGate)
-        return records.compactMap { record -> NewTaskPendingDraft? in
+        let outboxMessageIDs = Set(pendingCreations.map(\.messageId))
+
+        let pendingRows: [NewTaskPendingDraft] = pendingCreations.compactMap { creation in
+            guard !creation.environmentId.isEmpty,
+                  !creation.projectId.isEmpty,
+                  !creation.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || creation.attachmentCount > 0
+            else { return nil }
+            let gate = environmentGate(creation.environmentId)
+            guard let state = resolveState(
+                for: creation,
+                environmentConnected: gate.connected,
+                canOperate: gate.canOperate
+            ) else { return nil }
+            return NewTaskPendingDraft(
+                draftId: "",
+                environmentId: creation.environmentId,
+                projectId: creation.projectId,
+                projectTitle: creation.projectTitle,
+                cwd: creation.cwd,
+                messageId: creation.messageId,
+                title: PreviewGoatCoreClient.unsentThreadTitle(
+                    text: creation.text,
+                    attachmentCount: creation.attachmentCount
+                ),
+                branch: creation.branch,
+                updatedAt: creation.createdAt,
+                workspaceMode: .local,
+                state: state
+            )
+        }
+
+        let draftRows: [NewTaskPendingDraft] = records.compactMap { record in
             guard let environmentId = record.environmentId, !environmentId.isEmpty,
                   let projectId = record.projectId, !projectId.isEmpty,
-                  hasUserContent(record),
-                  let state = resolveState(for: record, submissionState: submissionStates[record.draftId])
+                  hasUserContent(record)
             else { return nil }
+            if let pending = record.pendingSubmission, outboxMessageIDs.contains(pending.messageId) {
+                // Outbox entry already owns the queued creation; skip unchanged draft to prevent duplicates.
+                // If the user edited the draft after submitting, keep the edited draft as its own row.
+                guard !pending.isUnchanged(in: record) else { return nil }
+                let editedState: NewTaskPendingDraftState?
+                switch submissionStates[record.draftId] {
+                case .sendingNow: editedState = nil
+                case .uploadFailed(_, nil, let message): editedState = .uploadFailed(threadRef: nil, outboxEntryID: nil, message: message)
+                default: editedState = .draft
+                }
+                guard let state = editedState else { return nil }
+                return NewTaskPendingDraft(
+                    draftId: record.draftId,
+                    environmentId: environmentId,
+                    projectId: projectId,
+                    title: PreviewGoatCoreClient.unsentThreadTitle(text: record.text, attachmentCount: record.attachments.count),
+                    branch: record.workspace.branch?.name,
+                    updatedAt: record.updatedAt,
+                    workspaceMode: record.workspace.mode,
+                    state: state
+                )
+            }
+            guard let state = resolveState(for: record, submissionState: submissionStates[record.draftId]) else {
+                return nil
+            }
             return NewTaskPendingDraft(
                 draftId: record.draftId,
                 environmentId: environmentId,
                 projectId: projectId,
+                messageId: record.pendingSubmission?.messageId,
                 title: PreviewGoatCoreClient.unsentThreadTitle(text: record.text, attachmentCount: record.attachments.count),
                 branch: record.workspace.branch?.name,
                 updatedAt: record.updatedAt,
@@ -254,7 +322,8 @@ public enum NewTaskPendingDrafts {
                 state: state
             )
         }
-        .sorted { left, right in
+
+        return (draftRows + pendingRows).sorted { left, right in
             let leftIsDraft = left.canDiscard
             let rightIsDraft = right.canDiscard
             if leftIsDraft != rightIsDraft { return leftIsDraft }
