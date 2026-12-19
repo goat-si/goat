@@ -9,7 +9,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.BotRosterEntry
-import si.goat.mobile.ui.features.bots.BotsRefreshNotice
+import si.goat.mobile.ui.features.bots.BotsRefreshNoticeText
 import si.goat.mobile.ui.features.bots.BotsPairCard
 import si.goat.mobile.ui.features.bots.localizedBotStatus
 import si.goat.mobile.ui.theme.GoatNativeTheme
@@ -19,7 +19,7 @@ import si.goat.mobile.ui.theme.GoatNativeTheme
 class BotsLocalizationTest {
     @Test fun refreshNoticeUsesKoreanSyncCopy() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        controller.get().setContent { GoatNativeTheme { BotsRefreshNotice(null, null) } }
+        controller.get().setContent { GoatNativeTheme { BotsRefreshNoticeText(null) } }
         val ui = ComposeWindowDriver()
         ui.settle()
         ui.assertShows("봇과 최근 활동을 동기화하는 중입니다.")

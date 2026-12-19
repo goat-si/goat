@@ -55,9 +55,16 @@ internal fun BotsRefreshNotice(failure: String?, onRetry: (() -> Unit)?) {
     var visible by remember(failure) { mutableStateOf(failure != null) }
     LaunchedEffect(failure) { if (failure == null) { delay(200); visible = true } }
     if (visible) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-        Text(failure ?: stringResource(R.string.bot_roster_sync), Modifier.weight(1f).padding(vertical = 8.dp), color = GoatTheme.colors.foregroundMuted)
+        BotsRefreshNoticeText(failure, Modifier.weight(1f))
         if (onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.bot_roster_retry)) }
     }
+}
+
+/** RN features/workspace/BotsRosterPending.tsx:79. */
+@Composable
+internal fun BotsRefreshNoticeText(failure: String?, modifier: Modifier = Modifier) {
+    Text(failure ?: stringResource(R.string.bot_roster_sync), modifier.padding(vertical = 8.dp),
+        color = GoatTheme.colors.foregroundMuted)
 }
 
 /** RN features/workspace/BotsTabScreen.tsx:874-917. */

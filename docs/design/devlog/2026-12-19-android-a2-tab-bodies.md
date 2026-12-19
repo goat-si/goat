@@ -228,3 +228,24 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   and passed after it (standalone JUnit, 1 test). The localized-refresh source check failed on
   the hardcoded English notice and now passes for all existing locale resource files. The real
   Korean Compose regression remains queued. NOT RUN: Android Gradle gate and final captures.
+- 2026-12-19: the failed-roster Robolectric Compose regression failed at the UI gate with
+  `No clickable node labelled 'Open Helper. Member bot'`; after the fix the standalone
+  Robolectric run passed (1 test). Rows are interactive outside display-only refresh, while
+  members whose missing session has a roster error can alert without a GoatBot destination.
+  NOT RUN: wrapper-driven Gradle gate, final headless capture and final discipline check.
+- 2026-12-19: Korean localization also passed a standalone Robolectric Compose run (2 tests).
+  Its focused content test renders the notice text directly; the delayed container remains
+  covered by the final headless walk. NOT RUN: wrapper-driven full gate and final-head captures.
+- 2026-12-19: standalone native-graphics Robolectric contact-sheet walk passed (1 test), and all
+  18 Light/Dark Bots images were inspected: populated, expanded, fleet sheet, creation alert and
+  sheet, offline, single bot, pairing and pending. The failed-roster UI test also verifies that
+  an unrelated GoatBot tap remains unavailable while the member error alert is reachable.
+  NOT RUN: wrapper-driven full gate and device/live-host tests.
+- 2026-12-19: verification at `39b4b342e9`: the locked Gradle gate
+  `:app:testPreviewDebugUnitTest :app:testPreviewReleaseUnitTest :app:assemblePreviewDebug`
+  exited 0; Debug and Release each reported 698 tests, 0 failures, 0 errors and 1 existing opt-in
+  Wave12G render skip. Focused fleet ran 7 tests; selected contact-sheet tests ran 4, all green.
+  The 18 fresh `app/build/outputs/a2-bots/` Light/Dark renders were inspected. All files changed by
+  the repair are below 600 lines; `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`
+  exited 0 with 0 findings. The Gradle daemon was stopped. NOT RUN: the opt-in Wave12G render,
+  emulator/device UI (worker brief forbids it), live host, and independent review (lead owns it).
