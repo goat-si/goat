@@ -178,7 +178,8 @@ fun GoatNavigator.open(link: GoatDeepLink): Boolean {
             state.setStack(listOf(list))
             true
         }
-        is GoatDeepLink.SettingsPage -> openSettings(link.page)
+        // Over the Settings list; on its own until the list registers (pass-6 N7-501).
+        is GoatDeepLink.SettingsPage -> if (canDraw(GoatRoute.Settings)) openSettings(link.page) else navigate(link.page)
         is GoatDeepLink.Detail -> selectDetail(link.route)
         is GoatDeepLink.Draft -> {
             val then = link.then
@@ -193,7 +194,7 @@ fun GoatNavigator.open(link: GoatDeepLink): Boolean {
 private fun linkRoutes(link: GoatDeepLink): List<GoatRoute> = when (link) {
     is GoatDeepLink.Tab -> emptyList()
     GoatDeepLink.SettingsTab -> listOf(GoatRoute.Settings)
-    is GoatDeepLink.SettingsPage -> listOf(GoatRoute.Settings, link.page)
+    is GoatDeepLink.SettingsPage -> listOf(link.page)
     is GoatDeepLink.Detail -> listOf(link.route)
     is GoatDeepLink.Draft -> listOfNotNull(GoatRoute.Thread(GoatThreadTarget.Draft(link.draft)), link.then)
     is GoatDeepLink.Route -> listOf(link.route)

@@ -64,9 +64,11 @@ class WorkspaceShellRulesTest {
         val trunkToday = accountMenuRows({ it == GoatRouteName.PullRequests || it == GoatRouteName.Thread }, machineCount = 3)
         assertEquals(listOf(AccountMenuRow.PULL_REQUESTS), trunkToday.primary)
         assertEquals(emptyList<AccountMenuRow>(), trunkToday.secondary)
-        // A Settings page opens over the Settings list, so it needs both screens.
+        // A Settings page row needs only its page; without the Settings list the Settings row stays hidden
+        // (pass-6 N7-501).
         val pageOnly = accountMenuRows({ it == GoatRouteName.SettingsUsage }, machineCount = 0)
-        assertEquals(emptyList<AccountMenuRow>(), pageOnly.primary)
+        assertEquals(listOf(AccountMenuRow.USAGE), pageOnly.primary)
+        assertEquals(emptyList<AccountMenuRow>(), pageOnly.secondary)
     }
 
     @Test

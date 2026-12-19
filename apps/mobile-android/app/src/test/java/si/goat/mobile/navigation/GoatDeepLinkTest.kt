@@ -110,6 +110,21 @@ class GoatDeepLinkTest {
         assertTrue(nav.stack.isEmpty())
     }
 
+    /**
+     * Until lane 12F2 registers the Settings list (pass-6 N7-501), a link to a registered Settings page opens the
+     * page on its own, as the account menu and lane A5's Add Environment do; the usage widget's link needs this
+     * (pass-5 N6-103).
+     */
+    @Test
+    fun aSettingsPageLinkOpensThePageAloneWhileTheListIsUnregistered() {
+        val nav = navigator(GoatRouteName.Settings)
+        assertTrue(nav.open("goat2://settings/usage?tab=limits"))
+        assertEquals(
+            listOf<GoatRoute>(checkNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsUsage, GoatRouteParams(mapOf("tab" to "limits"))))),
+            nav.stack.map { it.route },
+        )
+    }
+
     @Test
     fun settingsLinksResetToTheListAndPage() {
         assertEquals(GoatDeepLink.SettingsTab, GoatDeepLink.parse("goat2://settings"))

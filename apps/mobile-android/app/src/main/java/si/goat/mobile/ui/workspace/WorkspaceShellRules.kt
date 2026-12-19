@@ -74,10 +74,11 @@ data class AccountMenuRows(val primary: List<AccountMenuRow>, val secondary: Lis
 
 /**
  * The rows the menu shows: RN's rows (Media Studio only with a machine, :314) minus those whose screen is not
- * registered. Settings pages open over the Settings list (`openSettings`), so they also need `Settings`.
+ * registered. A Settings page row needs only its page: it opens over the Settings list while lane 12F's list is
+ * registered and on its own until then ([openSettingsPage]), as lane A5's Add Environment does.
  */
 fun accountMenuRows(canOpen: (GoatRouteName) -> Boolean, machineCount: Int): AccountMenuRows {
-    fun settingsPage(name: GoatRouteName) = canOpen(GoatRouteName.Settings) && canOpen(name)
+    fun settingsPage(name: GoatRouteName) = canOpen(name)
     val primary = buildList {
         if (settingsPage(GoatRouteName.SettingsAccount)) add(AccountMenuRow.ACCOUNT)
         if (settingsPage(GoatRouteName.SettingsEnvironments)) add(AccountMenuRow.PAIRED_HOSTS)
@@ -90,6 +91,15 @@ fun accountMenuRows(canOpen: (GoatRouteName) -> Boolean, machineCount: Int): Acc
         if (settingsPage(GoatRouteName.SettingsEnvironmentNew)) add(AccountMenuRow.PAIR_MACHINE)
     }
     return AccountMenuRows(primary, secondary)
+}
+
+/**
+ * RN `openSettings(navigation, page)`: the page over the Settings list. Until lane 12F registers the list
+ * (pass-6 N7-501) the registered page opens on its own, so Back returns to where it was opened.
+ */
+fun openSettingsPage(navigator: GoatNavigator, name: GoatRouteName): Boolean {
+    val page = GoatRoute.settingsPageRoute(name) ?: return false
+    return if (navigator.canOpen(GoatRouteName.Settings)) navigator.openSettings(page) else navigator.navigate(page)
 }
 
 /** The account menu's status line (AccountMenuPopover.tsx:165-176): no hosts, or online of paired. */

@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -173,6 +174,9 @@ fun GoatWorkspaceApp(
                         WorkspacePhoneHome(navigator, snapshot, hooks, header, tabBody)
                     }
                 },
+                // The open account menu is modal: TalkBack reaches only the menu (AccountMenuPopover.tsx:226
+                // accessibilityViewIsModal; pass-6 N7-504).
+                modifier = if (menuOpen) Modifier.clearAndSetSemantics { } else Modifier,
             )
             WorkspaceFleetSheet(fleetSheetOpen, { fleetSheetOpen = false }, snapshot, fleet, navigator)
             WorkspaceAccountMenu(menuOpen, { menuOpen = false }, navigator, snapshot, hooks)
@@ -338,7 +342,7 @@ private fun WorkspaceAccountMenu(
 
 /** RN account menu row actions (AccountMenuPopover.tsx:206-212, 294-346). */
 private fun openAccountMenuRow(navigator: GoatNavigator, row: AccountMenuRow, mediaTarget: String?) {
-    fun page(name: GoatRouteName) = navigator.openSettings(checkNotNull(GoatRoute.settingsPageRoute(name)))
+    fun page(name: GoatRouteName) = openSettingsPage(navigator, name)
     when (row) {
         AccountMenuRow.ACCOUNT -> page(GoatRouteName.SettingsAccount)
         AccountMenuRow.PAIRED_HOSTS -> page(GoatRouteName.SettingsEnvironments)
