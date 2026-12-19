@@ -29,6 +29,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.richcontent.genui.card.budgetedGenUiFenceOffsets
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -64,6 +65,17 @@ class RichMarkdownGenUiBudgetRobolectricTest {
 
     private fun makeNavigator(): GoatNavigator =
         GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+
+    @Test
+    fun foldedCardOffsetsMatchTheOriginalMessageAndFeedPlan() {
+        val prefix = "Intro\n\n<details>\n<summary>More</summary>\n\n" +
+            "<details open>\n<summary>Nested</summary>\n\n"
+        val markdown = prefix + cardFence("nested") + "</details>\n</details>"
+        val fence = allFences(parseRichBlocks(markdown)).single()
+        assertTrue(fence.budgetedGenUi)
+        assertEquals(setOf(prefix.length), budgetedGenUiFenceOffsets(markdown))
+        assertEquals(prefix.length, fence.sourceOffset)
+    }
 
     @Test
     fun parseRichBlocksEnforcesEightCardBudgetAcrossDetailsFolds() {
