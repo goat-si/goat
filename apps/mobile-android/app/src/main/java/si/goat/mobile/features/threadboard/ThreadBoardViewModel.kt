@@ -168,8 +168,13 @@ data class ThreadBoardUiState(
      * RN MobileBoardHost.tsx:149-151: Manage live work mounts when the board is ready and the viewer can operate
      * the thread (`canWrite`, independent of `plan.isReadOnly`), and on Android only when a rescue client is supplied.
      */
-    fun showsRescueSection(hasExternalRescueClient: Boolean = false): Boolean =
-        isReady && canWrite && (hasRescueClient || hasExternalRescueClient)
+    /**
+     * RN MobileBoardHost.tsx:149-151. [canOpenThread] is whether the host screen can open a member's thread (RN
+     * MobileBoardRescue.tsx:54-63 always can); without it "Open thread" would only close the sheet, so the section
+     * stays hidden (pass 7 N8-401).
+     */
+    fun showsRescueSection(hasExternalRescueClient: Boolean = false, canOpenThread: Boolean = true): Boolean =
+        isReady && canWrite && canOpenThread && (hasRescueClient || hasExternalRescueClient)
 
     val showsRescueSection: Boolean
         get() = showsRescueSection(hasExternalRescueClient = false)

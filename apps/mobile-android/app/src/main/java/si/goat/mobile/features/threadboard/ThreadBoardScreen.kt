@@ -77,7 +77,7 @@ fun ThreadBoardSheet(
     onOpenEvent: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
     rescueClient: BoardRescueClient? = null,
-    onOpenThread: (String) -> Unit = {},
+    onOpenThread: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -140,7 +140,7 @@ internal fun ThreadBoardBody(
     modifier: Modifier = Modifier,
     onDismiss: () -> Unit = {},
     rescueClient: BoardRescueClient? = null,
-    onOpenThread: (String) -> Unit = {},
+    onOpenThread: ((String) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     if (state.isLoading) {
@@ -205,7 +205,7 @@ internal fun ThreadBoardBody(
             }
         }
         QuickSteer(state, viewModel)
-        if (state.showsRescueSection(hasExternalRescueClient = rescueClient != null)) {
+        if (onOpenThread != null && state.showsRescueSection(hasExternalRescueClient = rescueClient != null, canOpenThread = true)) {
             ThreadBoardRescueSection(
                 state = state,
                 onOpenThread = { memberThreadId ->
