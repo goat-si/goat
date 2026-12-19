@@ -23,11 +23,13 @@ final class FenceOpenerParityTests: XCTestCase {
             let expected = vector["opener"] as? [String: Any]
             XCTAssertEqual(actual?.fence, expected.map { expand($0["fence"]!) }, String(line.prefix(40)))
             XCTAssertEqual(actual?.info, expected?["info"] as? String, String(line.prefix(40)))
-            if !line.hasSuffix("\r") {
-                XCTAssertEqual(ThreadRichFenceRoute.endsInsideOpenFence(line + "\nbody"), expected != nil, String(line.prefix(40)))
-                let nested = line + "\n```chart-json\n{}\n```"
-                XCTAssertEqual(RichBlockDetector.detectBlocks(in: nested).isEmpty, vector["opens"] as? Bool == true, String(line.prefix(40)))
-            }
+            let opens = try XCTUnwrap(vector["opens"] as? Bool)
+            let suffix = String(line.prefix(40))
+            XCTAssertEqual(ThreadRichFenceRoute.endsInsideOpenFence(line + "\nbody"), expected != nil, suffix)
+            // Rich blocks strip the CR of a CRLF pair. Feed permits CR in the info string.
+            let nested = line + "\n```chart-json\n{}\n```"
+            XCTAssertEqual(RichBlockDetector.detectBlocks(in: nested).isEmpty, opens || line.hasSuffix("\r"), suffix)
+            XCTAssertEqual(MarkdownBlockParser.parseOpeningFence(line) != nil, opens || line.contains("\r"), suffix)
         }
     }
 
@@ -44,6 +46,10 @@ final class FenceOpenerParityTests: XCTestCase {
     @MainActor
     func testStreamingStoreTracksMixedWidthClosers() {
         let store = ThreadStreamingTailStore()
+        store.reset(messageID: "test", initialText: "```x\rhidden\nbody")
+        XCTAssertFalse(store.isInsideOpenFence)
+        store.reset(messageID: "test", initialText: "```x\u{2028}hidden\nbody")
+        XCTAssertFalse(store.isInsideOpenFence)
         store.reset(messageID: "test", initialText: "````swift\nbody")
         _ = store.renderedBlocks
         XCTAssertTrue(store.isInsideOpenFence)
