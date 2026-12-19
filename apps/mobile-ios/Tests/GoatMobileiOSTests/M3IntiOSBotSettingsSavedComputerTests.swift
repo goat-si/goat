@@ -7,6 +7,19 @@ import XCTest
 /// as RN pickMobileGoatBotEnvironment (goatBotHomeMode.ts:117-137) and useMobileGoatBotHomeSettings.ts:81-101.
 final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
 
+    @MainActor
+    func testOfflineSwitchOffersOnlyConnectedBotComputers() {
+        let targets = [
+            SettingsBotHomeTarget(id: "a", label: "A", connected: false, supportsHome: false, supportsBot: true, writable: true),
+            SettingsBotHomeTarget(id: "b", label: "B", connected: true, supportsHome: false, supportsBot: true, writable: true),
+            SettingsBotHomeTarget(id: "c", label: "C", connected: true, supportsHome: false, supportsBot: false, writable: true),
+        ]
+        let snapshot = SettingsBotHomeSnapshot(supported: false, homeID: "a", targets: targets, resolutionKnown: true)
+        XCTAssertEqual(SettingsBotHomeModel.offlineSwitchTargets(snapshot).map(\.id), ["b"])
+        let supported = SettingsBotHomeSnapshot(supported: true, homeID: "a", targets: targets, resolutionKnown: true)
+        XCTAssertTrue(SettingsBotHomeModel.offlineSwitchTargets(supported).isEmpty)
+    }
+
     private func record(_ envID: String, _ label: String) -> PersistedPairedMachineRecord {
         PersistedPairedMachineRecord(
             environmentID: envID,
@@ -31,6 +44,12 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
         poolBrain: [String: Any]? = nil
     ) async throws -> (LiveGoatCoreClient, FakeNativeClientBridge, [String: String]) {
         try await makeClient(selectionProvider: { selection }, connectZeta: connectZeta, poolBrain: poolBrain)
+    }
+
+    func testLiveBotIdentityRequiresExplicitHost() async throws {
+        let (client, _, _) = try await makeClient(selection: .none, connectZeta: true)
+        XCTAssertEqual(try client.liveBotEnvironmentID(botID: "env-zeta::bot"), "env-zeta")
+        XCTAssertThrowsError(try client.liveBotEnvironmentID(botID: "bot"))
     }
 
     private func makeClient(
@@ -151,13 +170,26 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveSelectionRetainsTheFullSavedReferenceOnlyOnItsComputer() {
+        let storage = MemoryPreferenceStorage()
+        let preferences = SettingsPreferences(storage: storage)
+        let ref = SettingsGoatBotRef(environmentId: "env-a", projectId: "project-a", threadId: "thread-a")
+        preferences.saveGoatBot(ref)
+        XCTAssertEqual(GoatBotDeviceSelection.read(from: storage).botRef, ref)
+        preferences.switchGoatBotComputer(to: "env-b", homeSupported: false)
+        XCTAssertNil(GoatBotDeviceSelection.read(from: storage).botRef)
+        preferences.switchGoatBotComputer(to: "env-a", homeSupported: false)
+        XCTAssertEqual(GoatBotDeviceSelection.read(from: storage).botRef, ref)
+    }
+
+    @MainActor
     func testRNWritersSaveTheBotAndSwitchOnlyWithoutHomeClaims() throws {
         let storage = MemoryPreferenceStorage()
         let preferences = SettingsPreferences(storage: storage)
         preferences.switchGoatBotComputer(to: "env-b", homeSupported: true)
         XCTAssertEqual(GoatBotDeviceSelection.read(from: storage), .none, "Claims move with changeBotSettingsHome")
         preferences.saveGoatBot(SettingsGoatBotRef(environmentId: "env-a", projectId: "p", threadId: "t"))
-        XCTAssertEqual(GoatBotDeviceSelection.read(from: storage), GoatBotDeviceSelection(botEnvironmentID: "env-a", pickedEnvironmentID: nil))
+        XCTAssertEqual(GoatBotDeviceSelection.read(from: storage), GoatBotDeviceSelection(botEnvironmentID: "env-a", pickedEnvironmentID: nil, botRef: SettingsGoatBotRef(environmentId: "env-a", projectId: "p", threadId: "t")))
         preferences.switchGoatBotComputer(to: "env-b", homeSupported: false)
         XCTAssertEqual(GoatBotDeviceSelection.read(from: storage), GoatBotDeviceSelection(botEnvironmentID: nil, pickedEnvironmentID: "env-b"))
         XCTAssertEqual(SettingsPreferences(storage: storage).document.goatBotRef?.environmentId, "env-a", "The saved bot stays on its computer")
@@ -176,11 +208,31 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
         preferences.update { $0.goatBotEnvironmentId = "env-a" }
         XCTAssertEqual(
             GoatBotDeviceSelection.read(from: storage),
-            GoatBotDeviceSelection(botEnvironmentID: "env-a", pickedEnvironmentID: nil),
+            GoatBotDeviceSelection(botEnvironmentID: "env-a", pickedEnvironmentID: nil, botRef: SettingsGoatBotRef(environmentId: "env-a", projectId: "p", threadId: "t")),
             "A pick on the saved bot's own computer keeps the saved bot"
         )
         let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
         XCTAssertEqual((object["goatBotRef"] as? [String: Any])?["projectId"] as? String, "p")
         XCTAssertEqual(object["other"] as? Int, 1)
+    }
+
+    func testOwnerlessRoutineWritesAreRefusedBeforeRPC() async throws {
+        let (client, bridge, _) = try await makeClient(selection: .none, connectZeta: true)
+        do {
+            try await client.setScheduledTaskEnabled(environmentID: "env-alpha", taskID: "task", enabled: true)
+        } catch {}
+        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "update_scheduled_task" })
+    }
+
+    func testLiveBotSelectionUsesSavedMachineAndConfirmedProjectThread() async throws {
+        let selection = GoatBotDeviceSelection(botEnvironmentID: "env-zeta", pickedEnvironmentID: nil,
+            botRef: .init(environmentId: "env-zeta", projectId: "p", threadId: "t"))
+        let (client, _, _) = try await makeClient(selection: selection, connectZeta: true)
+        client.frames.botSettings.upsertBotProfileObject(environmentID: "env-zeta",
+            botObject: ["botId": "main", "name": "Zeta", "role": "main", "sessionThreadId": "t"])
+        let calls = try XCTUnwrap((client as any GoatCoreClientProtocol) as? any GoatBotClientCalls)
+        let bots = try await calls.goatBotList()
+        XCTAssertEqual(bots.first?.id, "env-zeta::main")
+        XCTAssertEqual(bots.first?.chats.first?.id, "t")
     }
 }
