@@ -143,16 +143,16 @@ function replaceMatches(
 ): string {
   let cursor = 0;
   let from = 0;
-  let output = "";
+  const output: string[] = [];
   while (from < text.length) {
     const match = findFrom(from);
     if (!match) break;
-    output += text.slice(cursor, match.index) + replacer(match);
+    output.push(text.slice(cursor, match.index) + replacer(match));
     const end = match.index + match.full.length;
     cursor = end;
     from = end;
   }
-  return cursor === 0 ? text : output + text.slice(cursor);
+  return cursor === 0 ? text : output.join("") + text.slice(cursor);
 }
 
 function isTableCell(text: string, from: number, to: number, meter?: LinearScanMeter): boolean {
@@ -227,7 +227,7 @@ export function replaceSpeechCodeSpans(
   }
 
   let cursor = 0;
-  let output = "";
+  const output: string[] = [];
   let runIndex = 0;
   let openingFrom = runs[0]?.start ?? 0;
   while (runIndex + 1 < runs.length) {
@@ -244,7 +244,7 @@ export function replaceSpeechCodeSpans(
     const inner = text.slice(opening.end, closing.start);
     const matchEnd = closing.start + markerLength;
     const match = foundMatch(text, start, matchEnd, [marker, inner]);
-    output += text.slice(cursor, start) + replacer(match);
+    output.push(text.slice(cursor, start) + replacer(match));
     cursor = matchEnd;
     if (matchEnd < closing.end) {
       runIndex += 1;
@@ -254,7 +254,7 @@ export function replaceSpeechCodeSpans(
       openingFrom = runs[runIndex]?.start ?? 0;
     }
   }
-  return cursor === 0 ? text : output + text.slice(cursor);
+  return cursor === 0 ? text : output.join("") + text.slice(cursor);
 }
 
 /** Both searches move forward, so a missing delimiter never causes a suffix to be searched repeatedly. */

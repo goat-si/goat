@@ -106,7 +106,7 @@ export function replaceMemoryImages(
   const newline = new NextCharIndex(text, meter);
   let cursor = 0;
   let from = 0;
-  let output = "";
+  const output: string[] = [];
   while (from < text.length) {
     let start = opening.next("!", from);
     let matchEnd = -1;
@@ -133,10 +133,10 @@ export function replaceMemoryImages(
       break;
     }
     if (start === -1 || matchEnd === -1) break;
-    output += text.slice(cursor, start);
-    output += replacer({ full: text.slice(start, matchEnd), captures: [], index: start });
+    output.push(text.slice(cursor, start));
+    output.push(replacer({ full: text.slice(start, matchEnd), captures: [], index: start }));
     cursor = matchEnd;
     from = matchEnd;
   }
-  return cursor === 0 ? text : output + text.slice(cursor);
+  return cursor === 0 ? text : output.join("") + text.slice(cursor);
 }
