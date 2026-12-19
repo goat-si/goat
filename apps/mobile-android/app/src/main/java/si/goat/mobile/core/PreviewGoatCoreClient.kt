@@ -22,20 +22,15 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
 ) : GoatCoreClient, PullRequestCoreCalls by PreviewPullRequestCalls(), FleetHubClient, GoatRemoteMachinesSource, GoatLibraryClient by PreviewLibraryStore(), GoatMemoryClient by PreviewLibraryStore(), GoatBotLibraryClient by PreviewBotLibraryStore() {
-
     override val remoteMachines: StateFlow<Map<String, String>> = MutableStateFlow(mapOf("remote-preview" to "Remote preview"))
-
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
     override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
-
     override suspend fun setFleetHub(id: String): CoreActionResult {
         if (_workspace.value.hosts.none { it.id == id }) return CoreActionResult.Rejected("Host not found.")
         _fleetHubId.value = id
         return CoreActionResult.Accepted
     }
-
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
-
     private val sequence = AtomicInteger(100)
 
     // Demo Settings and GoatBot services: one stable instance each, so state survives screen changes.
@@ -51,10 +46,8 @@ class PreviewGoatCoreClient(
             }
         }
     private var loadedExtraPage = false
-
     private val _preferences = MutableStateFlow(AppPreferences())
     override val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
-
     private val _pairingState = MutableStateFlow<PairingState>(
         PairingState.Paired(
             environmentName = "Mac Studio (Office)",
@@ -62,7 +55,6 @@ class PreviewGoatCoreClient(
         ),
     )
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
-
     private val _workspace = MutableStateFlow(buildInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
 
