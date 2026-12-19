@@ -62,7 +62,7 @@ import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialogHost.tsx
 import { TooltipProvider } from "../components/ui/tooltip.tsx";
 import { useClientSettings } from "../hooks/useSettings.ts";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
-import { loadThreadMenu, logThreadMenuLoadError, pinnedReorderAllowed, withThreadMenu } from "./sidebarRowHelpers.ts";
+import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, stopDelegatedChildThread } from "./threadMenu.ts";
 import { useRemoteThreadCommandsFlag } from "../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
@@ -489,7 +489,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const key = scopedThreadKey(threadRef);
     stoppingDelegatedChildKeyRef.current = key;
     setStoppingDelegatedChildKey(key);
-    void loadThreadMenu().then((menu) => menu.stopDelegatedChildThread({ client: hostClient, threadId: childId })).catch(logThreadMenuLoadError).finally(() => {
+    void stopDelegatedChildThread({ client: hostClient, threadId: childId }).finally(() => {
       stoppingDelegatedChildKeyRef.current = null;
       setStoppingDelegatedChildKey(null);
     });
@@ -499,12 +499,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const childShell = childCard ? cardShell(childCard, cards, localNodeId) : null;
     if (!childShell || !childCard) return;
     const childOpenKey = threadKey(childCard.id, childCard.machine);
-    withThreadMenu(({ delegatedChildMenuItems }) => void showContextMenuFallback(delegatedChildMenuItems(childShell, { isStopping: stoppingDelegatedChildKeyRef.current !== null, canStop: canStopTaskChild(childCard) }), position).then((picked) => {
+    const items = delegatedChildMenuItems(childShell, { isStopping: stoppingDelegatedChildKeyRef.current !== null, canStop: canStopTaskChild(childCard) });
+    void showContextMenuFallback(items, position).then((picked) => {
       if (picked === "open") props.onOpenThread(childOpenKey);
       else if (picked === "stop") stopDelegatedChild(threadRef);
       else if (picked === "archive") props.onArchive(childOpenKey);
       else if (picked === "delete") props.onDelete(childOpenKey);
-    }));
+    });
   };
   const delegatedHandlersRef = useLatestRef({ stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu });
   const [delegatedHandlers] = useState(() => ({
@@ -521,7 +522,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const openMenu = (key: string, position: { x: number; y: number }, from: boolean | "section" = false) => {
     const card = cardByKey.get(key);
     if (!card) return;
-    withThreadMenu(({ openSidebarThreadMenu }) => openSidebarThreadMenu({
+    openSidebarThreadMenu({
       card, position, fromSearch: from === true, isActiveThread: key === selectedKey, projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
       threadParent: threadParent.menu(key, card),
@@ -536,7 +537,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       onDelete: props.onDelete, onArchive: props.onArchive,
       onError: props.onError,
       onOpenProjectSettings: openProjectSettings,
-    }));
+    });
   };
 
   // Committed values for the stable row callbacks (handlers read them, never render).

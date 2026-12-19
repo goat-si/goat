@@ -1,15 +1,16 @@
 // The surfaces the entry headroom slice moved out of the first frame (devlog 2026-12-19-bot-sprint-web-entry-bundle-headroom)
-// render translated text from their first painted frame, in English and Korean, also when their chunk is slow: the model
-// chip's picker panel (providers/deferredModelPicker.ts), the sidebar row menu (sidebar/loadThreadMenu.ts), and on the
-// desktop app the native menu strings (desktop/useDesktopStrings.ts) and the tray menu feed (desktop/trayMenuFeed.ts).
+// render translated text from their first painted frame, in English and Korean, also when their chunk is late: the model
+// chip's picker panel (providers/deferredModelPicker.ts) and, on the desktop app, the native menu strings
+// (desktop/useDesktopStrings.ts) and the tray menu feed (desktop/trayMenuFeed.ts). Each of their chunks is held until
+// the test lets it through, after the gesture or the first frame that would need it, so the cold path always runs.
 // Every animation frame and every DOM change is scanned for text, aria-label, placeholder or title equal to an English
-// catalog key (what t() shows for a key with no English text), and console errors for a missing English string fail too.
+// catalog key (what t() shows for a key with no English text); console errors for a missing English string fail too.
 import { expect, test, type Page } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-test.skip(process.env.GOAT2_ENTRY_HEADROOM_AUDIT !== "1", "Run with playwright.entry-headroom.config.ts against a production build");
+test.skip(process.env.GOAT2_ENTRY_HEADROOM_AUDIT !== "1", "Run with playwright.entry-headroom.config.ts against a production build"); // discipline-allow: test-unreasoned-skip needs the production build its config serves
 
 const translations = resolve(dirname(fileURLToPath(import.meta.url)), "../src/i18n/translations");
 const catalog = (locale: "en" | "ko"): Record<string, string> =>
@@ -17,22 +18,36 @@ const catalog = (locale: "en" | "ko"): Record<string, string> =>
     .map((name) => JSON.parse(readFileSync(join(translations, locale, name), "utf8")) as Record<string, string>));
 const CATALOGS = { en: catalog("en"), ko: catalog("ko") } as const;
 const KEYS = Object.keys(CATALOGS.en);
-// Slow chunks: the first open happens while the chunk is still on its way, so the empty-then-filled path is the one tested.
-const SLOW_CHUNK = /\/assets\/(ModelPickerPanel|threadMenu|desktopText|trayMenuFeed)-[\w-]+\.js$/;
-const SLOW_MS = 1_500;
+const HELD_CHUNKS = ["ModelPickerPanel", "desktopText", "trayMenuFeed"] as const;
+type HeldChunk = (typeof HELD_CHUNKS)[number];
+const HELD = new RegExp(`/assets/(${HELD_CHUNKS.join("|")})-[\\w-]+\\.js$`);
 
-interface Watch { readonly delayed: string[]; readonly errors: string[] }
+interface Hold { readonly requested: Promise<void>; release(): void }
+interface Watch { readonly holds: Record<HeldChunk, Hold>; readonly errors: string[] }
+
+function hold(): Hold & { arrive(): void; released: Promise<void> } {
+  let arrive!: () => void;
+  let release!: () => void;
+  const requested = new Promise<void>((done) => { arrive = done; });
+  const released = new Promise<void>((done) => { release = done; });
+  return { requested, released, arrive, release };
+}
+
+let openHolds: Hold[] = [];
+test.afterEach(() => { for (const held of openHolds) held.release(); openHolds = []; });
 
 async function watch(page: Page, desktop: boolean): Promise<Watch> {
-  const delayed: string[] = [];
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
     if (message.type() === "error" && /no English text|did not load|dynamically imported module/i.test(message.text())) errors.push(message.text());
   });
-  await page.route(SLOW_CHUNK, async (route) => {
-    delayed.push(new URL(route.request().url()).pathname.split("/").pop()!.replace(/-[\w-]+\.js$/, ""));
-    await new Promise((done) => setTimeout(done, SLOW_MS));
+  const holds = Object.fromEntries(HELD_CHUNKS.map((name) => [name, hold()])) as Record<HeldChunk, ReturnType<typeof hold>>;
+  openHolds = Object.values(holds);
+  await page.route(HELD, async (route) => {
+    const name = HELD.exec(new URL(route.request().url()).pathname)![1] as HeldChunk;
+    holds[name].arrive();
+    await holds[name].released;
     await route.continue();
   });
   await page.addInitScript(({ keys, desktop }) => {
@@ -73,7 +88,7 @@ async function watch(page: Page, desktop: boolean): Promise<Watch> {
       });
     }
   }, { keys: KEYS, desktop });
-  return { delayed, errors };
+  return { holds, errors };
 }
 
 const rawKeys = (page: Page) => page.evaluate(() => (window as unknown as { __rawKeys: string[] }).__rawKeys);
@@ -83,42 +98,55 @@ for (const [browserLocale, locale] of [["en-US", "en"], ["ko-KR", "ko"]] as cons
     test.use({ locale: browserLocale });
     const text = (key: string) => CATALOGS[locale][key] ?? CATALOGS.en[key]!;
 
-    test("the model picker and the sidebar row menu show translated text from their first frame", async ({ page }, info) => {
+    test("the model picker opened before its chunk arrives shows translated text from its first frame", async ({ page }, info) => {
       const seen = await watch(page, false);
       await page.goto("/?fake=1NEM-1");
-      const composer = page.locator("[data-goat2-composer]");
-      await expect(composer.locator("[data-model-chip-label]")).toBeVisible();
-      // Model picker: opened while its chunk is still delayed, then filled in.
-      await composer.locator("[data-model-chip-label]").click();
+      const chip = page.locator("[data-goat2-composer] [data-model-chip-label]");
+      await expect(chip).toBeVisible();
+      // The scene's thread has a turn running; the composer's buttons (Stop among them) are read before and after.
+      const composerButtons = () => page.locator("[data-goat2-composer]").getByRole("button")
+        .evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent ?? ""));
+      const buttonsBefore = await composerButtons();
+      await chip.click();
+      // The panel's chunk is held: the open popup is there and draws nothing of the panel yet.
+      await seen.holds.ModelPickerPanel.requested;
       const popup = page.locator("[data-model-chip-popup]");
+      await expect(popup).toHaveCount(1);
+      await expect(popup).toHaveText("");
+      // Escape while the panel is still on its way closes the popup (the chip owns it) and never reaches the turn's stop.
+      await page.keyboard.press("Escape");
+      await expect(popup).toHaveCount(0);
+      expect(await composerButtons()).toEqual(buttonsBefore);
+      await chip.click();
+      await expect(popup).toHaveText("");
+      seen.holds.ModelPickerPanel.release();
       await expect(popup.getByPlaceholder(text("providers.modelChip.searchModels"))).toBeVisible({ timeout: 10_000 });
       await expect(popup).toContainText(text("modelChip.effort.standard"));
       await page.screenshot({ path: info.outputPath(`model-picker-${locale}.png`) });
       await page.keyboard.press("Escape");
       await expect(popup).toHaveCount(0);
-      // Sidebar row menu: a right-click on a thread row.
-      const row = page.locator("[data-testid=sidebar-row-card]").first();
-      await row.click({ button: "right" });
-      const menu = page.locator("[data-context-menu]");
-      await expect(menu.getByText(text("sidebar.menu.more"), { exact: true })).toBeVisible({ timeout: 10_000 });
-      await page.screenshot({ path: info.outputPath(`thread-menu-${locale}.png`) });
-      await page.keyboard.press("Escape");
-      expect(seen.delayed).toEqual(expect.arrayContaining(["ModelPickerPanel", "threadMenu"]));
       expect(await rawKeys(page)).toEqual([]);
       expect(seen.errors).toEqual([]);
     });
 
-    test("the desktop app gets its native menu strings and tray menu in this language", async ({ page }) => {
+    test("the desktop app gets its native menu strings and tray menu in this language once their chunks arrive", async ({ page }) => {
       const seen = await watch(page, true);
       await page.goto("/?fake=1NEM-1");
       await expect(page.locator("[data-goat2-composer]")).toBeVisible();
-      const strings = () => page.evaluate(() => (window as unknown as { __uiStrings: Array<{ locale: string; strings: Record<string, string> }> }).__uiStrings.at(-1) ?? null);
-      await expect.poll(async () => (await strings())?.locale, { timeout: 15_000 }).toBe(locale);
-      const sent = (await strings())!;
+      await Promise.all([seen.holds.desktopText.requested, seen.holds.trayMenuFeed.requested]);
+      const bridge = () => page.evaluate(() => {
+        const sent = window as unknown as { __uiStrings: Array<{ locale: string; strings: Record<string, string> }>; __trayMenus: unknown[] };
+        return { strings: sent.__uiStrings.at(-1) ?? null, trayMenus: sent.__trayMenus.length };
+      });
+      // Held: the first frame drew without them and nothing was sent yet.
+      expect(await bridge()).toEqual({ strings: null, trayMenus: 0 });
+      seen.holds.desktopText.release();
+      seen.holds.trayMenuFeed.release();
+      await expect.poll(async () => (await bridge()).strings?.locale, { timeout: 15_000 }).toBe(locale);
+      const sent = (await bridge()).strings!;
       expect(sent.strings.actualSize).toBe(text("desktop.actualSize"));
       expect(Object.values(sent.strings).filter((value) => value.startsWith("desktop."))).toEqual([]);
-      await expect.poll(() => page.evaluate(() => (window as unknown as { __trayMenus: unknown[] }).__trayMenus.length), { timeout: 15_000 }).toBeGreaterThan(0);
-      expect(seen.delayed).toEqual(expect.arrayContaining(["desktopText", "trayMenuFeed"]));
+      await expect.poll(async () => (await bridge()).trayMenus, { timeout: 15_000 }).toBeGreaterThan(0);
       expect(await rawKeys(page)).toEqual([]);
       expect(seen.errors).toEqual([]);
     });

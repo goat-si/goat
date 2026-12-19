@@ -5,7 +5,6 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadThreadMenu } from "./sidebarRowHelpers.ts";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
@@ -220,7 +219,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-beforeAll(() => loadThreadMenu()); // The row menu is its own chunk: loaded first, as the idle preload does.
 describe("pinned sidebar rows drag out of the list as thread context", () => {
   it("splits a Mux pane with a pinned thread dropped on a pane edge, and never reorders the pins", () => {
     const row = rowOf("Pinned one");

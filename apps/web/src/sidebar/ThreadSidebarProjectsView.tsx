@@ -36,7 +36,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import { remoteCardGroupOf, sortSettledSidebarThreads } from "./sidebarProjects.ts";
 import { setThreadSidebarScopeKeys } from "./ThreadSidebarHeader.tsx";
-import { copySidebarText } from "./sidebarRowHelpers.ts";
+import { copySidebarText } from "./threadMenu.ts";
 import { SidebarProjectArtifacts, type SidebarArtifactEntry } from "./SidebarProjectArtifacts.tsx";
 import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 import type { ThreadGroup } from "@goat2/contracts-rs";

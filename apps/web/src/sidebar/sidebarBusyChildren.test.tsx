@@ -6,8 +6,7 @@
 // (SidebarThreadRow.tsx:610-611,1319), not the spinner a running turn shows.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadThreadMenu } from "./sidebarRowHelpers.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
@@ -176,7 +175,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-beforeAll(() => loadThreadMenu()); // The row menu is its own chunk: loaded first, as the idle preload does.
 describe("sidebar row of a thread whose turn ended while its children run (GOAT 1 Waiting)", () => {
   it.each([[true, true], [true, false], [false, true], [false, false]])("routes delegated child menu actions to the row's machine (remote=%s, running=%s)", async (remote, running) => {
     const owner = makeCard("owner", "Owner", 0, remote ? { machine: REMOTE } : {});

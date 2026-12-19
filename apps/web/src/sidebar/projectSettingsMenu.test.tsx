@@ -2,7 +2,6 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadThreadMenu } from "./sidebarRowHelpers.ts";
 import { preloadWorkspaceRoutes } from "../app/workspaceRoutes.tsx";
 import type { ClientFrame, HostFrame, Project as WireProject, ThreadCard } from "@goat2/contracts-rs";
 import { App } from "../App.tsx";
@@ -186,7 +185,6 @@ async function openContextMenuOnRow(container: HTMLElement, threadId: string): P
   return menuBtn!;
 }
 
-beforeAll(() => loadThreadMenu()); // The row menu is its own chunk: loaded first, as the idle preload does.
 describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings › Projects", () => {
   it("opens Settings › Projects in App with the thread's projectId focused when picking 'Project settings'", async () => {
     const projects = [
