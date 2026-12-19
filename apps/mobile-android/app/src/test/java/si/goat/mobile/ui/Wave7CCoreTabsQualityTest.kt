@@ -32,8 +32,6 @@ import si.goat.mobile.ui.features.inbox.requiresBiometricProtection
 import si.goat.mobile.ui.features.inbox.resolveInboxConnectionBanner
 import si.goat.mobile.ui.features.inbox.resolveInboxEmptyPresentation
 import si.goat.mobile.ui.features.library.LibraryViewModel
-import si.goat.mobile.ui.features.threads.ThreadGroupingMode
-import si.goat.mobile.ui.features.threads.ThreadStatusFilter
 import si.goat.mobile.ui.features.threads.ThreadsViewModel
 import si.goat.mobile.ui.features.threads.resolveThreadsConnectionBanner
 import si.goat.mobile.ui.features.threads.resolveThreadsEmptyPresentation
@@ -60,7 +58,7 @@ class Wave7CCoreTabsQualityTest {
             resolveWorkspaceHeaderActionKind(WorkspaceTab.BOTS, hasUnreadInboxDone = false),
         )
         assertEquals(
-            WorkspaceHeaderActionKind.TOGGLE_THREAD_GROUPING,
+            WorkspaceHeaderActionKind.SEARCH_THREADS,
             resolveWorkspaceHeaderActionKind(WorkspaceTab.THREADS, hasUnreadInboxDone = false),
         )
         assertEquals(
@@ -433,25 +431,24 @@ class Wave7CCoreTabsQualityTest {
             assertFalse(isLibrarySectionNavigable(LibrarySectionId.MEDIA_STUDIO))
             assertFalse(isLibrarySectionNavigable(LibrarySectionId.USAGE))
 
-            // Hoisted ViewModels mutate state in place cleanly.
+            // Hoisted ViewModels mutate state in place cleanly (RN search + filter parity).
             val client = PreviewGoatCoreClient()
             val threadsVm = ThreadsViewModel(coreClient = client, scope = backgroundScope)
-            assertEquals(ThreadGroupingMode.BY_PROJECT, threadsVm.uiState.value.groupingMode)
-            threadsVm.toggleGroupingMode()
-            assertEquals(ThreadGroupingMode.FLAT, threadsVm.uiState.value.groupingMode)
-            threadsVm.toggleGroupingMode()
-            assertEquals(ThreadGroupingMode.BY_PROJECT, threadsVm.uiState.value.groupingMode)
-
-            // C-Gate P2: openArchivedView clears conflicting search/machine/owned filters.
-            threadsVm.updateSearchQuery("nonexistent")
-            threadsVm.selectMachine("cc-03 (Linux Builder)")
-            threadsVm.toggleOwnedAgentsOnly()
-            threadsVm.openArchivedView()
-            assertEquals(ThreadStatusFilter.ARCHIVED, threadsVm.uiState.value.statusFilter)
-            assertEquals("", threadsVm.uiState.value.searchQuery)
-            assertNull(threadsVm.uiState.value.selectedMachine)
-            assertFalse(threadsVm.uiState.value.ownedAgentsOnly)
+            assertFalse(threadsVm.uiState.value.isSearchOpen)
+            threadsVm.openSearch()
+            assertTrue(threadsVm.uiState.value.isSearchOpen)
+            threadsVm.updateSearchQuery("backoff")
             assertEquals(1, threadsVm.uiState.value.flatThreads.size)
+            threadsVm.cancelSearch()
+            assertFalse(threadsVm.uiState.value.isSearchOpen)
+            assertEquals("", threadsVm.uiState.value.searchQuery)
+
+            threadsVm.selectMachine("host-cc03-ts")
+            assertEquals("host-cc03-ts", threadsVm.uiState.value.selectedMachineId)
+            assertEquals(1, threadsVm.uiState.value.flatThreads.size)
+            threadsVm.resetThreadFilters()
+            assertNull(threadsVm.uiState.value.selectedMachineId)
+            assertEquals(3, threadsVm.uiState.value.flatThreads.size)
 
             val cutoverFlow = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData)
             val libraryVm = LibraryViewModel(
@@ -494,7 +491,10 @@ class Wave7CCoreTabsQualityTest {
             "ui/features/bots/BotsScreen.kt",
             "ui/features/bots/BotsComponents.kt",
             "ui/features/threads/ThreadsScreen.kt",
+            "ui/features/threads/ThreadsTabHeader.kt",
+            "ui/features/threads/ThreadsFilterRow.kt",
             "ui/features/threads/ThreadsComponents.kt",
+            "ui/components/GoatWorkspaceControls.kt",
             "ui/features/inbox/InboxScreen.kt",
             "ui/features/inbox/InboxComponents.kt",
             "ui/features/library/LibraryScreen.kt",
