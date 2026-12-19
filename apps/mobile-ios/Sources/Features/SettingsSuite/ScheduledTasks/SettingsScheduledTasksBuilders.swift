@@ -172,9 +172,14 @@ struct SettingsScheduledTaskEditorRouteHost: View {
         let connected = machines().filter { $0.status == .online || $0.status == .degraded }
         var eligible: [SettingsScheduledTaskEditorEnvironment] = []
         for machine in connected {
-            guard let result = try? await client.loadScheduledTasks(environmentID: machine.id),
-                  let hostFlag = (try? await client.readHostRoutineCrud(environmentID: machine.id)) ?? result.mobileRoutineCrud,
-                  hostFlag, result.mobileRoutineCrud != false, result.canWrite else {
+            guard let result = try? await client.loadScheduledTasks(environmentID: machine.id) else {
+                continue
+            }
+            let hostFlag = (try? await client.readHostRoutineCrud(environmentID: machine.id)) ?? nil
+            guard ScheduledTaskCapability.resolveMobileRoutineCrud(
+                hostFlag: hostFlag,
+                loadedFlag: result.mobileRoutineCrud
+            ) == true, result.canWrite else {
                 continue
             }
             eligible.append(SettingsScheduledTaskEditorEnvironment(

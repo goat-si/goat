@@ -251,4 +251,16 @@ struct SettingsScheduledTaskAccessAndValidationTests {
         #expect(model.mobileRoutineCrud == nil)
         #expect(!model.canManage)
     }
+
+    @Test func sharedCapabilityResolverTruthTableMatchesDeepLinkRule() {
+        #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: true, loadedFlag: false) == false)
+        #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: false, loadedFlag: true) == false)
+        #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: false, loadedFlag: false) == false)
+        #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: false, loadedFlag: nil) == false)
+        #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: nil, loadedFlag: false) == false)
+        #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: true, loadedFlag: true) == true)
+        #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: true, loadedFlag: nil) == true)
+        #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: nil, loadedFlag: true) == true)
+        #expect(ScheduledTaskCapability.resolveMobileRoutineCrud(hostFlag: nil, loadedFlag: nil) == nil)
+    }
 }

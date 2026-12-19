@@ -232,17 +232,18 @@ public final class SettingsScheduledTaskEditorModel {
                 hostFlag = (try? await readRoutineCrud(envID)) ?? nil
                 guard accessGeneration == generation, draft.environmentID == envID else { return }
             } else {
-                hostFlag = loaded?.mobileRoutineCrud
+                hostFlag = nil
             }
+            mobileRoutineCrud = ScheduledTaskCapability.resolveMobileRoutineCrud(
+                hostFlag: hostFlag,
+                loadedFlag: loaded?.mobileRoutineCrud
+            )
             if let loaded {
-                mobileRoutineCrud = (hostFlag == true && loaded.mobileRoutineCrud != false) ? true : hostFlag
                 canWrite = loaded.canWrite
                 if !loaded.projects.isEmpty {
                     projects = loaded.projects
                 }
                 timeZone = loaded.timeZone
-            } else {
-                mobileRoutineCrud = hostFlag
             }
             isEnvironmentDisconnected = false
             if !canRotateSigningSecret {

@@ -34,6 +34,20 @@ public struct SettingsScheduledTaskAlertError: Equatable {
     public let message: String
 }
 
+/// Shared capability resolver for `host_status.mobileRoutineCrud` across list, editor, and deep-link routes
+/// (RN `SettingsScheduledTasksRouteScreen.tsx:228`). An explicit `false` from either source always wins.
+enum ScheduledTaskCapability {
+    static func resolveMobileRoutineCrud(hostFlag: Bool?, loadedFlag: Bool?) -> Bool? {
+        if hostFlag == false || loadedFlag == false {
+            return false
+        }
+        if hostFlag == true || loadedFlag == true {
+            return true
+        }
+        return nil
+    }
+}
+
 @MainActor @Observable
 public final class SettingsScheduledTasksModel {
     public private(set) var states: [String: SettingsScheduledTasksState] = [:]
@@ -178,10 +192,13 @@ public final class SettingsScheduledTasksModel {
             var result = try await load(target.id)
             guard refreshGenerations[target.id] == generation else { return }
             if let readRoutineCrud {
-                // Re-read host_status.mobileRoutineCrud on every refresh; any error or nil fails closed.
+                // Re-read host_status.mobileRoutineCrud on every refresh; explicit false always wins.
                 let hostFlag = (try? await readRoutineCrud(target.id)) ?? nil
                 guard refreshGenerations[target.id] == generation else { return }
-                result.mobileRoutineCrud = (hostFlag == true && result.mobileRoutineCrud != false) ? true : hostFlag
+                result.mobileRoutineCrud = ScheduledTaskCapability.resolveMobileRoutineCrud(
+                    hostFlag: hostFlag,
+                    loadedFlag: result.mobileRoutineCrud
+                )
             }
             states[target.id] = .loaded(result)
             if let pending = pendingDelete, pending.target.id == target.id, !canDeleteRow(pending.target) {
