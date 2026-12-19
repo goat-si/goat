@@ -141,7 +141,7 @@ fun GoatWorkspaceApp(
     biometricAuthorizer: InboxBiometricAuthorizer = remember { FailClosedInboxBiometricAuthorizer() },
     navigation: GoatNavigationState = remember { GoatNavigationState() },
     modifier: Modifier = Modifier,
-) {
+) = WorkspaceFleetSelection { fleetStorage ->
     val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
     val cutoverState by cutoverStateFlow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -213,7 +213,6 @@ fun GoatWorkspaceApp(
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
     // Hook for Wave 11F (N5-201): app-root dictation owner with the edge pill (RN App.tsx:447-482).
-    WorkspaceFleetSelection { fleetStorage ->
     GlobalVoiceInputControl {
     // RN draws the artifact notice over the whole stack (Stack.tsx:587).
     Box(modifier) {
@@ -348,7 +347,6 @@ fun GoatWorkspaceApp(
     ArtifactNoticeOverlay(Modifier.align(Alignment.BottomCenter))
     }
     } // Hook for Wave 11F (N5-201): end GlobalVoiceInputControl
-    }
 }
 
 /** RN thread routes name the machine; the native list rows pass only the thread id. */
