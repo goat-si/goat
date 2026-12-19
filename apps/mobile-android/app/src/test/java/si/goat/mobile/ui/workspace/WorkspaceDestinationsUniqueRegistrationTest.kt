@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.domainkit.registerGitNotesMediaDestinations
 import si.goat.mobile.features.goatbotfull.registerGoatBot
 import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
 import si.goat.mobile.features.settingssuite.registerSettingsSuite
@@ -33,6 +34,7 @@ class WorkspaceDestinationsUniqueRegistrationTest {
             "pull requests" to names { registerPullRequestDestinations(coreClient, ThreadDraftStore()) },
             "settings" to names { registerSettingsSuite(coreClient) },
             "goat bot" to names { registerGoatBot(coreClient) },
+            "git, notes and media" to names { registerGitNotesMediaDestinations(coreClient) },
         )
         lanes.forEach { (lane, routes) -> assertTrue("$lane registers no route", routes.isNotEmpty()) }
         val owners = mutableMapOf<GoatRouteName, MutableList<String>>()
@@ -64,6 +66,7 @@ class WorkspaceDestinationsUniqueRegistrationTest {
             addAll(names { registerPullRequestDestinations(coreClient, ThreadDraftStore()) })
             addAll(names { registerSettingsSuite(coreClient) })
             addAll(names { registerGoatBot(coreClient) })
+            addAll(names { registerGitNotesMediaDestinations(coreClient) })
         }
         assertEquals(expected, all)
         assertTrue(GoatRouteName.Settings in all)
