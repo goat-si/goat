@@ -23,7 +23,7 @@ import {
 } from "./mobile-paired-e2e.ts";
 import { mockScreenshotPng, replayScript, SEED_BOT_PROMPT, SEED_THREADS, LIVE_TURN_PROMPT } from "./lib/mobile-e2e/fixtures.ts";
 import { pickTurn, runAgent } from "./lib/mobile-e2e/replay-acp-agent.ts";
-import { controlStatus, penImplProblem } from "./lib/mobile-e2e/pen-impl.ts";
+import { controlStatus, firstLineCollector, penImplProblem } from "./lib/mobile-e2e/pen-impl.ts";
 import * as net from "node:net";
 
 /** A fake home with a scratch root and live data folders, removed after the test. */
@@ -487,6 +487,21 @@ describe("Pen implementation check (C-1)", () => {
     assert.deepEqual(await controlStatus(socket), { impl: "rust", version: "dev" });
     assert.deepEqual(requests, ['{"op":"status"}\n']);
     await assert.rejects(controlStatus(path.join(dir, "missing.sock")), /ENOENT/);
+  });
+  it("joins a status line that arrives in pieces, and refuses one that never ends", async (t) => {
+    const collect = firstLineCollector(16);
+    assert.equal(collect('{"impl":"ru'), undefined);
+    assert.equal(collect('st"}\n{"next":1}\n'), '{"impl":"rust"}');
+    const endlessLine = firstLineCollector(16);
+    assert.equal(endlessLine("x".repeat(10)), undefined);
+    assert.throws(() => endlessLine("x".repeat(10)), /longer than 16 characters/);
+    const dir = fs.realpathSync(fs.mkdtempSync("/tmp/mpe-sock-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const endless = path.join(dir, "endless.sock");
+    const flood = net.createServer((c) => c.once("data", () => c.write("x".repeat(70 * 1024))));
+    await new Promise<void>((resolve) => flood.listen(endless, resolve));
+    t.after(() => flood.close());
+    await assert.rejects(controlStatus(endless), /longer than 65536 characters/);
   });
   it("parses --pen and --pen-bin", () => {
     const o = parseArgs(["--platform", "none", "--pen", "rust", "--pen-bin", "/x/goat2-dev-pen-rust"], "/Users/e2e");
