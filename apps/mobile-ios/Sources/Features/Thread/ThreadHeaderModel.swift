@@ -386,7 +386,8 @@ public enum ThreadHeaderLogic {
     /// RN title: "Side chat" for a side chat, else the thread title (`useSideChatHeader.ts:97-100`).
     public static func title(snapshot: ThreadChromeSnapshot, threadTitle: String) -> String {
         if case .sideChat = snapshot.sideChat { return "Side chat" }
-        return threadTitle
+        // RN `selectedThread?.title ?? "Thread"` (ThreadRouteScreen.tsx:279, 1196): a thread the host has not titled yet.
+        return threadTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Thread" : threadTitle
     }
 
     /// RN subtitle (iOS 26 glass header only): sync label, remote notice, side-chat line, then project · machine
