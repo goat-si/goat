@@ -218,6 +218,7 @@ internal fun ThreadComposerBar(
                 state.attachments.forEach { attachment ->
                     AttachmentChip(
                         attachment = attachment,
+                        enabled = !state.isSending,
                         onRemove = { onRemoveAttachment(attachment.id) },
                     )
                 }
@@ -269,7 +270,7 @@ internal fun ThreadComposerBar(
             OutlinedTextField(
                 value = state.draftText,
                 onValueChange = onDraftChange,
-                enabled = state.hasSnapshot,
+                enabled = state.hasSnapshot && !state.isSending,
                 placeholder = {
                     Text(
                         placeholder ?: when {
@@ -336,6 +337,7 @@ internal fun ThreadComposerBar(
 private fun AttachmentChip(
     attachment: ComposerAttachment,
     onRemove: () -> Unit,
+    enabled: Boolean = true,
 ) {
     val colors = GoatTheme.colors
     Surface(
@@ -357,12 +359,13 @@ private fun AttachmentChip(
             )
             IconButton(
                 onClick = onRemove,
+                enabled = enabled,
                 modifier = Modifier.size(GoatTokens.MinTouchTarget),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = "Remove attachment",
-                    tint = colors.foregroundMuted,
+                    tint = if (enabled) colors.foregroundMuted else colors.foregroundTertiary,
                     modifier = Modifier.size(16.dp),
                 )
             }

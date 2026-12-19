@@ -210,7 +210,7 @@ fun NewTaskDraftScreen(
                 // live); Send waits for a model through the send gate.
                 hasSnapshot = true,
             ),
-            onDraftChange = { controller.setText(requestId, it) },
+            onDraftChange = { if (!state.submitting) controller.setText(requestId, it) },
             onSend = { controller.send(requestId, project) },
             onStop = {},
             // RN: the model pill opens the registered NewTaskThreadSettings sheet (NewTaskDraftScreen.tsx:1323-1324).
@@ -218,7 +218,7 @@ fun NewTaskDraftScreen(
             // RN's draft attaches photos and files (NewTaskDraftScreen.tsx:1193, 1295); the native imports belong to
             // lanes A8 (photos) and A6 (files), so the control stays hidden until they exist.
             onOpenAttachPicker = null,
-            onRemoveAttachment = { controller.removeAttachment(requestId, it) },
+            onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
             sendAllowed = sendGate.allowed,
             sendBlockedReason = sendGate.reason,
             placeholder = "Ask anything",
