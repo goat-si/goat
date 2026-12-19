@@ -198,12 +198,14 @@ public enum NewTaskDraftPresentation: Sendable {
         public let statusText: String?
         public let isUploading: Bool
         public let isFailed: Bool
+        public let openAccessibilityLabel: String
         public let retryAccessibilityLabel: String?
         public let retryAccessibilityHint: String?
         public let removeAccessibilityLabel: String
     }
 
     public static func attachmentChip(_ attachment: NewTaskDraftAttachment) -> AttachmentChipPresentation {
+        let openLabel = "Open \(attachment.item.fileName)"
         let removeLabel = "Remove \(attachment.item.fileName)"
         switch attachment.uploadState {
         case .idle, .uploaded:
@@ -211,6 +213,7 @@ public enum NewTaskDraftPresentation: Sendable {
                 statusText: nil,
                 isUploading: false,
                 isFailed: false,
+                openAccessibilityLabel: openLabel,
                 retryAccessibilityLabel: nil,
                 retryAccessibilityHint: nil,
                 removeAccessibilityLabel: removeLabel
@@ -222,6 +225,7 @@ public enum NewTaskDraftPresentation: Sendable {
                 statusText: "\(percent)%",
                 isUploading: true,
                 isFailed: false,
+                openAccessibilityLabel: openLabel,
                 retryAccessibilityLabel: nil,
                 retryAccessibilityHint: nil,
                 removeAccessibilityLabel: removeLabel
@@ -231,6 +235,7 @@ public enum NewTaskDraftPresentation: Sendable {
                 statusText: "Retry",
                 isUploading: false,
                 isFailed: true,
+                openAccessibilityLabel: openLabel,
                 retryAccessibilityLabel: "Retry upload",
                 retryAccessibilityHint: reason,
                 removeAccessibilityLabel: removeLabel

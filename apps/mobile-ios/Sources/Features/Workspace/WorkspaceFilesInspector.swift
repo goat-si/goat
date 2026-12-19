@@ -216,7 +216,13 @@ extension WorkspaceViewModel {
     /// The thread chrome's destinations (the client for the Git bridge and View PR routing), with the files inspector
     /// when the shell has the column.
     func threadChromeDestinations(for ref: GoatThreadRef) -> ThreadChromeDestinations {
-        .routed(through: navigator, thread: ref, client: client, openFilesInspector: filesInspectorAction(for: ref))
+        .routed(
+            through: navigator,
+            thread: ref,
+            client: client,
+            openFilesInspector: filesInspectorAction(for: ref),
+            startNewTask: .some(canStartNewTask ? { [weak self] in _ = self?.startNewTask() } : nil)
+        )
     }
 }
 

@@ -82,7 +82,7 @@ extension NewTaskDraftViewModel {
                 }
                 record = latest
                 if let committed {
-                    let unchanged = record.revision == previous.revision
+                    let unchanged = previous.isUnchanged(in: record)
                     guard flow.store.completeSubmission(draftId, messageId: previous.messageId) else {
                         // The finished message could not be cleared; sending again would reuse its id.
                         isSubmitting = false
@@ -161,9 +161,11 @@ extension NewTaskDraftViewModel {
             let ref = try await flow.client.enqueueNewThread(request)
             isSubmitting = false
             flow.store.completeSubmission(draftId, messageId: pending.messageId)
-            flow.store.setLastThreadProject(
-                NewTaskProjectRef(environmentId: project.environmentId, projectId: project.id)
-            )
+            if !project.isScratch, project.id != newTaskNoProjectStartLocationID {
+                let projectRef = NewTaskProjectRef(environmentId: project.environmentId, projectId: project.id)
+                flow.store.setLastThreadProject(projectRef)
+                flow.onRememberLastProject?(projectRef)
+            }
             flow.store.setStickyConfiguration(NewTaskStoredConfiguration(config))
             syncFromStore()
             onOpenThread(ref)

@@ -353,6 +353,9 @@ final class S8cNewTaskPickerBranchListTests: XCTestCase {
             )
         )
 
+        flow.store.update(draftId) { $0.workspace.worktreePath = " /workspace/branch " }
+        XCTAssertEqual(NewTaskFilesRouteSupport.filesContext(for: flow)?.cwd, "/workspace/branch")
+
         flow.store.update(draftId) { $0.projectId = nil }
         XCTAssertNil(NewTaskFilesRouteSupport.filesContext(for: flow), "draft without a project yields nil context")
 

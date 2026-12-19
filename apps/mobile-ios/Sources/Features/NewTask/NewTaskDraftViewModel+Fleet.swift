@@ -1,9 +1,10 @@
 import Foundation
 
 extension NewTaskDraftViewModel {
-    /// Retries a failed (or pending) attachment upload on a fleet draft.
+    /// Retries a failed (or pending) attachment upload on a fleet draft (RN `composer-attachment-uploads.ts:72-76`).
     public func retry(attachmentId: String) {
-        guard let target = fleetTarget,
+        guard canOperate,
+              let target = fleetTarget,
               let fleetClient,
               let item = attachments.first(where: { $0.id == attachmentId })
         else { return }
@@ -139,9 +140,11 @@ extension NewTaskDraftViewModel {
             attachmentUploadStates.removeAll()
             flow.store.remove(draftId)
             flow.store.flush()
-            flow.store.setLastThreadProject(
-                NewTaskProjectRef(environmentId: project.environmentId, projectId: project.id)
-            )
+            if !project.isScratch, project.id != newTaskNoProjectStartLocationID {
+                let projectRef = NewTaskProjectRef(environmentId: project.environmentId, projectId: project.id)
+                flow.store.setLastThreadProject(projectRef)
+                flow.onRememberLastProject?(projectRef)
+            }
             flow.store.setStickyConfiguration(NewTaskStoredConfiguration(config))
             syncFromStore()
             onOpenThread(ref)
