@@ -1,6 +1,9 @@
 package si.goat.mobile.core
 
 import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,7 +32,7 @@ data class FleetSelectionState(
 
 /** Machine selection and preferences: RN features/fleet/fleetModel.ts:523-812. */
 class FleetSelectionStore(private val storage: FleetKeyValueStore) {
-    var state: FleetSelectionState = read()
+    var state: FleetSelectionState by mutableStateOf(read())
         private set
 
     /** RN features/fleet/fleetModel.ts:739-769. */

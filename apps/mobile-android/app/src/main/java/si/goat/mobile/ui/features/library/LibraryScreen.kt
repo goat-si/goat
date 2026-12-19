@@ -26,6 +26,8 @@ import si.goat.mobile.ui.components.GoatLibraryCard
 import si.goat.mobile.ui.components.GoatLibraryRow
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatLibraryChip
+import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
+import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
 
 /** RN features/workspace/LibraryTabScreen.tsx:325-334. */
 @Composable
@@ -43,9 +45,8 @@ fun LibraryScreen(
     coreClient: GoatCoreClient,
     search: LibrarySearchState,
     onOpenPairing: (() -> Unit)?,
-    fleetSelection: FleetSelectionSource? = null,
+    fleetSelection: FleetSelectionStore? = LocalFleetSelectionStore.current,
     remoteMachines: Map<String, String> = emptyMap(),
-    onOpenMachinePicker: (((String) -> Unit) -> Unit)? = null,
     onOpenProjectFiles: ((LibraryProject) -> Unit)? = null,
     onOpenArtifact: ((String, String, ArtifactRecord, Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -60,10 +61,11 @@ fun LibraryScreen(
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("library", android.content.Context.MODE_PRIVATE) }
     val selection = remember { LibraryMachineSelection(preferences.getString("goat.library.machine.v1", null)) }
-    val fallbackId = remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }
-    val fallbackRevision = remember { kotlinx.coroutines.flow.MutableStateFlow(0L) }
-    val sharedId by (fleetSelection?.selectedMachineId ?: fallbackId).collectAsStateWithLifecycle()
-    val revision by (fleetSelection?.selectionRevision ?: fallbackRevision).collectAsStateWithLifecycle()
+    val localFleet = remember(context) { FleetSelectionStore(FleetPreferences(context.getSharedPreferences("fleet", android.content.Context.MODE_PRIVATE))) }
+    val fleet = fleetSelection ?: localFleet
+    val sharedId = fleet.state.selectedMachineId
+    val revision = fleet.state.selectionRevision
+    var pickerOpen by remember { mutableStateOf(false) }
     var selectionVersion by remember { mutableIntStateOf(0) }
     val activeId = remember(hosts, sharedId, revision, selectionVersion, remoteMachines) {
         selection.resolve(sharedId ?: hosts.firstOrNull { it.isActive }?.id, revision, hosts.map { it.id }, remoteMachines.keys)
@@ -72,6 +74,24 @@ fun LibraryScreen(
     val remoteName = activeId?.let { remoteMachines[it] }
     val machineProjects = projects.filter { it.environmentId == activeId }
     val filtered = filterLibraryProjects(machineProjects, current.query)
+    if (pickerOpen) {
+        val activity = workspace.threads.groupBy { it.environmentId }.mapValues { (_, threads) -> threads.maxOf { it.updatedEpochMs } }
+        val machines = (workspace.fleetMachines() + remoteMachines.map { (id, name) -> FleetMachine(id, name, FleetStatus.OFFLINE) })
+            .sortedWith(compareByDescending<FleetMachine> { it.status == FleetStatus.ONLINE }
+                .thenBy { if (it.waitingCount > 0) 0 else if (it.status == FleetStatus.ONLINE) 1 else 2 }
+                .thenByDescending { activity[it.id] ?: 0L }.thenBy { it.label.lowercase() }.thenBy { it.id })
+        FleetSwitcherSheet(machines = machines, onClose = { pickerOpen = false }, onSelect = { id ->
+            if (id != null) {
+                val browsable = hosts.any { it.id == id }
+                selection.choose(id, revision, browsable)
+                fleet.recordRecent(id)
+                if (browsable) preferences.edit().putString("goat.library.machine.v1", id).apply()
+                selectionVersion++
+            }
+        }, onPair = onOpenPairing, selectedId = activeId, pinnedIds = fleet.state.pinnedIds,
+            recentIds = fleet.state.recentIds, allowAllOption = false, preserveOrder = true,
+            onTogglePin = fleet::togglePin)
+    }
     val keyboard = LocalSoftwareKeyboardController.current
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     BackHandler(enabled = current.searchOpen) {
@@ -111,12 +131,7 @@ fun LibraryScreen(
             }
             if (host == null && remoteName == null && onOpenPairing != null) GoatFilterPill(label = libraryText("Pair machine"), selected = false, onClick = onOpenPairing)
             else if (host == null && remoteName == null) Unit
-            else if (hosts.size + remoteMachines.size > 1 && onOpenMachinePicker != null) GoatLibraryChip(label = label, onClick = { onOpenMachinePicker { id ->
-                val browsable = hosts.any { it.id == id }
-                selection.choose(id, revision, browsable)
-                if (browsable) preferences.edit().putString("goat.library.machine.v1", id).apply()
-                selectionVersion++
-            } }, modifier = Modifier.semantics { contentDescription = machineAccessibility })
+            else if (hosts.size + remoteMachines.size > 1) GoatLibraryChip(label = label, onClick = { pickerOpen = true }, modifier = Modifier.semantics { contentDescription = machineAccessibility })
             else GoatLibraryChip(label)
         }
         when (current.segment) {
