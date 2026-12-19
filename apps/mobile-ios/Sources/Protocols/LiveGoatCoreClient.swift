@@ -33,6 +33,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
     var maxSeqByScopedThread: [String: UInt64] = [:]
     var cachedBotsRawJSONByEnv: [String: String] = [:]
+    var botsCacheGenerationByEnv: [String: UInt64] = [:]
     var composerConfigByScopedThread: [String: ComposerConfiguration] = [:]
     var outboxScopeByEntryID: [String: (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)] = [:]
     var newThreadEnqueuedByMessageID: [String: GoatThreadRef] = [:]
@@ -146,6 +147,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let cachedRaw = lock.withLock { cachedBotsRawJSONByEnv[activeID] }
             let hasCachedBots = cachedRaw.map { !LiveGoatCoreClientProjections.projectBots(json: $0, environmentID: activeID).isEmpty } ?? false
             if !hasCachedBots {
+                let gen = lock.withLock { () -> UInt64 in
+                    let next = (botsCacheGenerationByEnv[activeID] ?? 0) &+ 1
+                    botsCacheGenerationByEnv[activeID] = next
+                    return next
+                }
                 if let raw = try? await performCanonicalRPC(
                     environmentID: activeID,
                     method: "list_bots",
@@ -153,7 +159,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     clientRequestID: UUID().uuidString,
                     timeoutMs: 3_000
                 ) {
-                    lock.withLock { cachedBotsRawJSONByEnv[activeID] = raw }
+                    lock.withLock {
+                        if botsCacheGenerationByEnv[activeID] == gen {
+                            cachedBotsRawJSONByEnv[activeID] = raw
+                        }
+                    }
                 }
             }
         }
@@ -204,6 +214,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             connectionStatusByEnv.removeValue(forKey: id)
             subscribedThreadsByEnv.removeValue(forKey: id)
             cachedBotsRawJSONByEnv.removeValue(forKey: id)
+            botsCacheGenerationByEnv[id] = (botsCacheGenerationByEnv[id] ?? 0) &+ 1
             reconnectWorkItemByEnv.removeValue(forKey: id)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: id)
             reconnectAttemptByEnv.removeValue(forKey: id)
