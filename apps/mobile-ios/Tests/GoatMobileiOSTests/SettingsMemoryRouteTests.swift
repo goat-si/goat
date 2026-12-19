@@ -24,6 +24,13 @@ struct SettingsMemoryRouteTests {
         #expect(model.state == .invalidLink)
     }
 
+    @Test func connectedRouteRetainsDeepLinkParameters() {
+        let params = ["environmentId": "one", "memorySpaceId": "00000000-0000-4000-8000-000000000001",
+                      "memoryId": "00000000-0000-4000-8000-000000000002", "projectKey": "p", "projectEnvironmentId": "one"]
+        let model = SettingsMemoryRouteViewModel(params: params, machines: [online], client: PreviewGoatCoreClient())
+        #expect(model.params == params)
+    }
+
     @Test func offlineTargetShowsConnectionHelp() async {
         let model = SettingsMemoryRouteViewModel(params: ["environmentId": "two"], machines: [offline], client: PreviewGoatCoreClient())
         await model.load()
