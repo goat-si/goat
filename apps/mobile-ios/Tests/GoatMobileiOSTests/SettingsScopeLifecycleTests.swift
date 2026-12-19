@@ -20,6 +20,7 @@ final class SettingsScopeLifecycleTests: XCTestCase {
         return condition()
     }
 
+    @MainActor
     private final class Host {
         #if canImport(UIKit)
         let controller: UIHostingController<AnyView>
