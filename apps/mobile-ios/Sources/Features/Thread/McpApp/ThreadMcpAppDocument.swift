@@ -2,6 +2,7 @@ import Foundation
 
 /// The outer document owns the only frame and the isolated relay accepts messages from that frame alone.
 enum ThreadMcpAppDocument {
+    static func allowAttribute(_ permissions: GoatMcpAppPermissions?) -> String { "" }
     static func frameURL(_ asset: URL, dark: Bool) -> URL {
         guard let scheme = asset.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return asset }
         let pieces = asset.absoluteString.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)

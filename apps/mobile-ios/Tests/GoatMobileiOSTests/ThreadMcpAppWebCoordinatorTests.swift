@@ -7,6 +7,14 @@ import XCTest
 /// simulator (the same WebKit types on macOS).
 @MainActor
 final class ThreadMcpAppWebCoordinatorTests: XCTestCase {
+    func testDeclaredPermissionsAreScoped() {
+        let camera = GoatMcpAppPermissions(camera: true, geolocation: true, clipboardWrite: true)
+        XCTAssertEqual(ThreadMcpAppDocument.allowAttribute(camera), "camera; clipboard-write")
+        XCTAssertEqual(ThreadMcpAppWebCoordinator.mediaDecision(.camera, permissions: camera), .prompt)
+        XCTAssertEqual(ThreadMcpAppWebCoordinator.mediaDecision(.microphone, permissions: camera), .deny)
+        XCTAssertEqual(ThreadMcpAppWebCoordinator.mediaDecision(.cameraAndMicrophone, permissions: camera), .deny)
+        XCTAssertEqual(ThreadMcpAppDocument.allowAttribute(nil), "")
+    }
     private let asset = URL(string: "https://host.test/assets/app.html?token=one")!
 
     private final class Events {

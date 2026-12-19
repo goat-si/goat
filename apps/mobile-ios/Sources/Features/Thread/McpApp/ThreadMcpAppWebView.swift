@@ -7,6 +7,7 @@ import WebKit
 /// coordinator for every document, so a restart always gets a fresh view (`ThreadMcpAppWebContainer`).
 @MainActor
 final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    static func mediaDecision(_ type: WKMediaCaptureType, permissions: GoatMcpAppPermissions?) -> WKPermissionDecision { .deny }
     let asset: URL
     let secret: String
     let generation: Int
