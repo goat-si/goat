@@ -224,10 +224,9 @@ public struct ThreadDetailView: View {
         let entries = resolvedDestinations.floating
         var input = ThreadFloatingControlInput()
         input.isDraft = chrome.snapshot.isDraft
-        // RN `contentPresentationKind === "ready"`: the thread loaded and shows its feed, not the empty placeholder.
-        if case .loaded(let detail) = viewModel.loadState {
-            input.isReady = ThreadFeedPlaceholderView.loadedContent(for: detail) == nil
-        }
+        // RN `contentPresentationKind === "ready"` means the thread detail loaded, with or without messages
+        // (threadContentPresentation.ts:22-25); the background status uses the same rule.
+        input.isReady = ThreadFloatingControlLogic.isBackgroundReady(viewModel.loadState)
         input.followsEnd = viewModel.scrollState.isPinnedToBottom
         input.devicePreviewCount = floating.devicePreviewCount
         input.browserTabCount = floating.browserTabCount
