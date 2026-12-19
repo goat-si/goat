@@ -69,6 +69,89 @@ final class ThreadMessageAttachmentsTests: XCTestCase {
         XCTAssertEqual(decoded[2].kind.rawType, "audio")
     }
 
+    @MainActor
+    func testFeedSourceResolverMergePreservesAttachmentsWhenDatesMissing() throws {
+        let attachments = [
+            ThreadMessageAttachment(
+                id: "att-merge-img",
+                kind: .image,
+                name: "sim-failure.png",
+                mimeType: "image/png",
+                sizeBytes: 248_320
+            ),
+            ThreadMessageAttachment(
+                id: "att-merge-file",
+                kind: .file,
+                name: "build-report.pdf",
+                mimeType: "application/pdf",
+                sizeBytes: 1_572_864
+            ),
+        ]
+        let feedCreated = Date(timeIntervalSince1970: 1_700_000_000)
+        let feedUpdated = Date(timeIntervalSince1970: 1_700_000_060)
+
+        let missingCreated = ThreadMessageItem(
+            id: "msg-missing-created",
+            role: .user,
+            authorLabel: "You",
+            body: "No createdAt yet.",
+            timestampLabel: "",
+            isStreaming: false,
+            createdAt: nil,
+            updatedAt: feedUpdated,
+            attachments: attachments
+        )
+        let missingUpdated = ThreadMessageItem(
+            id: "msg-missing-updated",
+            role: .user,
+            authorLabel: "You",
+            body: "No updatedAt yet.",
+            timestampLabel: "",
+            isStreaming: false,
+            createdAt: feedCreated,
+            updatedAt: nil,
+            attachments: attachments
+        )
+        let feed = ThreadFeedSource(
+            entries: [
+                .message(ThreadFeedMessage(
+                    item: missingCreated,
+                    runID: "run-1",
+                    createdAt: feedCreated,
+                    updatedAt: feedUpdated
+                )),
+                .message(ThreadFeedMessage(
+                    item: missingUpdated,
+                    runID: "run-2",
+                    createdAt: feedCreated,
+                    updatedAt: feedUpdated
+                )),
+            ],
+            latestRun: nil
+        )
+
+        let resolved = ThreadFeedSourceResolver.resolve(
+            feed: feed,
+            messages: [missingCreated, missingUpdated],
+            isStreamingActive: false
+        )
+        let rows = ThreadFeedState().rows(for: resolved)
+        let messageRows: [ThreadFeedMessage] = rows.compactMap { row in
+            guard case .message(let msgRow) = row else { return nil }
+            return msgRow.message
+        }
+
+        let resolvedMissingCreated = try XCTUnwrap(messageRows.first(where: { $0.id == missingCreated.id }))
+        XCTAssertEqual(resolvedMissingCreated.item.createdAt, feedCreated)
+        XCTAssertEqual(resolvedMissingCreated.item.updatedAt, feedUpdated)
+        XCTAssertEqual(resolvedMissingCreated.item.attachments, attachments)
+
+        let resolvedMissingUpdated = try XCTUnwrap(messageRows.first(where: { $0.id == missingUpdated.id }))
+        XCTAssertEqual(resolvedMissingUpdated.item.createdAt, feedCreated)
+        XCTAssertEqual(resolvedMissingUpdated.item.updatedAt, feedUpdated)
+        XCTAssertEqual(resolvedMissingUpdated.item.attachments, attachments)
+    }
+
     func testPreviewFixturesDemoMessageHasImageAndFileAttachments() async throws {
         // Question threads stay untouched so existing message-count tests never move.
         XCTAssertEqual(PreviewGoatCoreFixtures.sampleMessagesByThreadID["thr-ios-scaffold"]?.count, 3)
