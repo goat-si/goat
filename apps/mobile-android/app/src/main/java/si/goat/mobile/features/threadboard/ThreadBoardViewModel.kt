@@ -8,10 +8,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.features.wave11f.Wave11FText
 
 data class ThreadBoardUiState(
     val boardId: String,
     val canWrite: Boolean = true,
+    val threadId: String? = null,
+    val loadState: ThreadBoardLoadState = ThreadBoardLoadState.Ready,
     val events: List<BoardEvent> = emptyList(),
     val receipts: Map<String, BoardReceiptState> = emptyMap(),
     val memberships: List<BoardMembership> = emptyList(),
@@ -21,7 +24,7 @@ data class ThreadBoardUiState(
     val steer: BoardSteerState = BoardSteerState(),
     /** Thread titles keyed by thread key, for member labels (MobileBoardSteer.tsx:60-65 `titles[threadKey]`). */
     val threadTitles: Map<String, String> = emptyMap(),
-    val errorMessage: String? = null,
+    val errorMessage: Wave11FText? = null,
     val channelRecords: List<BoardChannel> = emptyList(),
     val plan: BoardPlanView = BoardPlanView(),
     val outcomesExpanded: Boolean = false,
@@ -44,7 +47,7 @@ data class ThreadBoardUiState(
     val canAddOutcome: Boolean
         get() = showsAddOutcome && !planSaving && outcomeDraft.isNotBlank()
 
-    val planConflictMessage: String?
+    val planConflictMessage: Wave11FText?
         get() = if (planConflict) BOARD_PLAN_CONFLICT_MESSAGE else null
 
     val showsPlanTryAgain: Boolean
@@ -73,11 +76,15 @@ data class ThreadBoardUiState(
     val canSend: Boolean
         get() = writable && !steer.held && !sending && selectedMemberId != null && draft.isNotBlank()
 
+    /** RN MobileBoardSteer.tsx:157-163 / N5-210: Hold/Resume is disabled when the board is not writable. */
+    val canToggleHold: Boolean
+        get() = writable
+
     /** RN shows Try again for the selected member's failed attempt while nothing is in flight (MobileBoardSteer.tsx:176-183). */
     val showsTryAgain: Boolean
         get() = selectedMemberId?.let { steer.failed.containsKey(it) } == true && !sending
 
-    val departedNotice: String?
+    val departedNotice: Wave11FText?
         get() = (recipient as? BoardSteerRecipient.Departed)?.let { boardSteerDepartedNotice(memberName(it.memberId)) }
 
     /** Writes need the viewer's permission and a board that is not read-only (RN MobileBoardHost.tsx:124,140). */
@@ -105,8 +112,37 @@ data class ThreadBoardUiState(
     val channels: List<String>
         get() = boardChannels(channelRecords)
 
-    val menuSubtitle: String?
+    val menuSubtitle: List<Wave11FText>
         get() = boardMenuSubtitle(needsYou, activeCount)
+
+    /** RN MobileBoardHost.tsx:47: remote machine node id decoded from a goat2-remote thread id. */
+    val remoteNodeId: String?
+        get() = threadId?.let(::decodeRemoteMachineThreadId)?.nodeId
+
+    val isLoading: Boolean
+        get() = loadState is ThreadBoardLoadState.Loading
+
+    val isLoadError: Boolean
+        get() = loadState is ThreadBoardLoadState.Error
+
+    val isReady: Boolean
+        get() = loadState is ThreadBoardLoadState.Ready
+
+    /** RN MobileBoardHost.tsx:48-51: remote_outdated and not_available copy for remote boards. */
+    val remoteFailureMessage: Wave11FText?
+        get() = (loadState as? ThreadBoardLoadState.Error)?.let { boardRemoteFailureMessage(remoteNodeId, it.code) }
+
+    /** RN MobileBoardHost.tsx:52: available while ready, or after an error for a known/remote-failed board. */
+    val isBoardAvailable: Boolean
+        get() = when (val load = loadState) {
+            ThreadBoardLoadState.Ready -> true
+            is ThreadBoardLoadState.Error -> load.boardKnown || remoteFailureMessage != null
+            ThreadBoardLoadState.Loading -> false
+        }
+
+    /** RN MobileBoardHost.tsx:103-113: sheet shows Try again when not loading and no snapshot is ready. */
+    val showsLoadRetry: Boolean
+        get() = loadState is ThreadBoardLoadState.Error
 }
 
 class ThreadBoardViewModel(
@@ -114,9 +150,40 @@ class ThreadBoardViewModel(
     boardId: String,
     canWrite: Boolean = true,
     private val newRequestId: () -> String = { java.util.UUID.randomUUID().toString() },
+    threadId: String? = null,
+    initialLoadState: ThreadBoardLoadState = ThreadBoardLoadState.Ready,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(ThreadBoardUiState(boardId = boardId, canWrite = canWrite))
+    private val _uiState = MutableStateFlow(
+        ThreadBoardUiState(
+            boardId = boardId,
+            canWrite = canWrite,
+            threadId = threadId,
+            loadState = initialLoadState,
+        ),
+    )
     val uiState: StateFlow<ThreadBoardUiState> = _uiState.asStateFlow()
+
+    /** RN MobileBoardHost.tsx:99-102: loading state keeps an open sheet showing a spinner. */
+    fun applyLoading() {
+        _uiState.update { it.copy(loadState = ThreadBoardLoadState.Loading) }
+    }
+
+    /** RN MobileBoardHost.tsx:48-52,103-113: records board load/remote failure with error code. */
+    fun applyError(
+        message: String = "",
+        code: String? = null,
+        boardKnown: Boolean = false,
+    ) {
+        _uiState.update {
+            it.copy(loadState = ThreadBoardLoadState.Error(message = message, code = code, boardKnown = boardKnown))
+        }
+    }
+
+    /** RN MobileBoardHost.tsx:108 & useMobileBoard.ts:283: Try again transitions to loading and reloads the board. */
+    fun retryLoad() {
+        _uiState.update { it.copy(loadState = ThreadBoardLoadState.Loading) }
+        client.reload(_uiState.value.boardId)
+    }
 
     fun applySnapshot(
         events: List<BoardEvent>,
@@ -129,6 +196,7 @@ class ThreadBoardViewModel(
     ) {
         _uiState.update {
             it.copy(
+                loadState = ThreadBoardLoadState.Ready,
                 events = events,
                 receipts = receipts,
                 memberships = memberships,
@@ -171,7 +239,10 @@ class ThreadBoardViewModel(
     }
 
     fun toggleHold() {
-        _uiState.update { it.copy(steer = it.steer.copy(held = !it.steer.held)) }
+        _uiState.update { state ->
+            if (!state.canToggleHold) return@update state
+            state.copy(steer = state.steer.copy(held = !state.steer.held))
+        }
     }
 
     fun resolve(rootEventId: String) {

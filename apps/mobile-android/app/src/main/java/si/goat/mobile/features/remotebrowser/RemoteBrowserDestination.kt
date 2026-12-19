@@ -24,12 +24,22 @@ interface RemoteBrowserSource {
 fun RemoteBrowserDestination(
     threadId: String,
     source: RemoteBrowserSource,
+    tabId: String? = null,
+    surface: RemoteBrowserSurface = RemoteBrowserSurface.BROWSER,
     onBack: () -> Unit,
 ) {
-    val viewModel: RemoteBrowserViewModel = viewModel(key = "remote-browser:$threadId") {
+    // RN BrowserPreviewRouteScreen.tsx:180-185: desktop live view carries no browser tab target.
+    val initialTabId = if (surface == RemoteBrowserSurface.BROWSER) tabId?.ifEmpty { null } else null
+    val viewModel: RemoteBrowserViewModel = viewModel(
+        key = "remote-browser:$threadId:${surface.name}:${initialTabId.orEmpty()}",
+    ) {
         RemoteBrowserViewModel(
             client = source.client,
-            initialControl = RemoteBrowserControlState(threadId = threadId, surface = RemoteBrowserSurface.BROWSER),
+            initialControl = RemoteBrowserControlState(
+                threadId = threadId,
+                surface = surface,
+                tabId = initialTabId,
+            ),
         )
     }
     DisposableEffect(source, threadId, viewModel) {

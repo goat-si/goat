@@ -1,0 +1,14 @@
+# RN copy in remotebrowser/devicepreview that RN does not wrap in gt() (verified verbatim by w11f_strings.py --english-only).
+# Format: <resource_name>\t<RN English exactly>\t<RN file path under apps/mobile/src>
+
+w11f_device_default_iphone	iPhone	features/devices/threadDevicePreviews.ts:67
+w11f_device_default_ios_simulator	iOS Simulator	features/devices/threadDevicePreviews.ts:69
+w11f_device_default_android_physical	Android Device	features/devices/threadDevicePreviews.ts:71
+w11f_device_default_android_emulator	Android Emulator	features/devices/threadDevicePreviews.ts:73
+w11f_device_screen_iphone	iPhone screen	features/devices/device-stream.browser.ts:55
+w11f_device_screen_ios_simulator	iOS Simulator screen	features/devices/device-stream.browser.ts:56
+w11f_device_screen_android_physical	Android device screen	features/devices/device-stream.browser.ts:58
+w11f_device_screen_android_emulator	Android Emulator screen	features/devices/device-stream.browser.ts:59
+w11f_device_reconnecting_controls	Reconnecting device controls...	features/devices/device-stream.browser.ts:77
+w11f_remote_could_not_release_control	Could not release control.	features/browser/useGoat2LiveView.ts:294
+w11f_remote_could_not_take_control	Could not take control.	features/browser/useGoat2LiveView.ts:491
