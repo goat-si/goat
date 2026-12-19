@@ -286,9 +286,6 @@ internal class WorkspaceShellScenarios(
         // Library is the demo tab whose list is taller than the window.
         ui.click("Library")
         fun descendants(node: SemanticsNode): List<SemanticsNode> = node.children.flatMap { listOf(it) + descendants(it) }
-        ui.assertShows("Workspace library")
-        println("A1DEBUG clickables=" + ui.describeClickables().take(600))
-        println("A1DEBUG scrollers=" + scrollables().joinToString(" || ") { l -> descendants(l).flatMap { ui.labelsOf(it) }.take(4).joinToString("/") + "@" + l.boundsInRoot })
         fun libraryList() = scrollables().single { list -> descendants(list).any { node -> ui.labelsOf(node).any { it == "Workspace library" } } }
         libraryList().config[SemanticsActions.ScrollBy].action!!.invoke(0f, 100_000f)
         ui.settle()
