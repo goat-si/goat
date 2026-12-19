@@ -72,7 +72,7 @@ public struct SettingsScheduledTaskEditorDraft: Equatable {
             weekdays = (days?.isEmpty == false) ? Array(Set(days ?? [])).sorted() : [0, 1, 2, 3, 4, 5, 6]
         case let .interval(ms):
             mode = .interval
-            let minutes = max(1.0, Double(ms) / 60_000.0)
+            let minutes = Double(ms) / 60_000.0
             intervalMinutes = minutes.rounded() == minutes ? String(Int(minutes)) : String(minutes)
         case .webhook:
             mode = .webhook
@@ -95,6 +95,15 @@ public struct SettingsScheduledTaskEditorDraft: Equatable {
         var copy = self
         copy.weekdays = Array(Set(weekdays)).sorted()
         return copy
+    }
+
+    public func scheduleMatches(_ other: Self) -> Bool {
+        let lhs = normalizedForDiff()
+        let rhs = other.normalizedForDiff()
+        return lhs.scheduleMode == rhs.scheduleMode
+            && lhs.timeOfDay == rhs.timeOfDay
+            && lhs.weekdays == rhs.weekdays
+            && lhs.intervalMinutes == rhs.intervalMinutes
     }
 
     public static func parseIntervalMinutes(_ value: String) -> Double {

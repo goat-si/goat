@@ -167,8 +167,19 @@ public final class SettingsScheduledTaskEditorModel {
         return projects.isEmpty ? "No projects available" : "Choose project"
     }
 
+    public var hasScheduleChanges: Bool {
+        !draft.scheduleMatches(initialDraft)
+    }
+
+    private var isPreservingLegacySubMinuteInterval: Bool {
+        guard !hasScheduleChanges,
+              draft.scheduleMode == .interval,
+              case let .interval(ms)? = baselineTask?.schedule else { return false }
+        return ms < 60_000
+    }
+
     public var isIntervalInvalid: Bool {
-        guard draft.scheduleMode == .interval else { return false }
+        guard draft.scheduleMode == .interval, !isPreservingLegacySubMinuteInterval else { return false }
         let minutes = SettingsScheduledTaskEditorDraft.parseIntervalMinutes(draft.intervalMinutes)
         return !(minutes.isFinite && minutes >= 1)
     }
@@ -374,9 +385,14 @@ public final class SettingsScheduledTaskEditorModel {
         guard canSubmit else { return }
         let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPrompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSchedule: GoatScheduledTaskSchedule? = if let baseline = baselineTask, !hasScheduleChanges {
+            baseline.schedule
+        } else {
+            draft.buildSchedule()
+        }
         guard !trimmedTitle.isEmpty,
               !trimmedPrompt.isEmpty,
-              let schedule = draft.buildSchedule(),
+              let schedule = resolvedSchedule,
               isGoatBotRoutine || (draft.projectID?.isEmpty == false) else {
             alertError = SettingsScheduledTaskAlertError(
                 title: "Incomplete task",
