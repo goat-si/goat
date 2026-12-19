@@ -70,8 +70,17 @@ rejection or a fallback. The remaining force unwraps on input paths were removed
 The marker and path cases predate round 3: they were in the first port. Also fixed by scalar: a backtick with a combining mark in
 a fence info string (RN refuses the fence) and in the fallback fence's backtick run.
 
-## Tests (47)
-- `GenUiValidatorTests` (20): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5), the boolean trap, the
+## Review round 4 (head `5beccca4e36`, PASS: no P0 or P1, 2 P2 fixed in this head)
+
+| Finding | Red result before the fix | Fix |
+|---|---|---|
+| P2 Swift String dictionary keys compare canonically: a `state` + U+212A + `ey` key was read as `stateKey`, and `{"\u{212A}":1,"K":2}` merged into one valid key | `testJSONKeysMatchExactlyAndCollidingKeysDoNotTrap`: 2 failures (colliding keys did not trap) | `GenUiValidator.exactKeys` rebuilds every object with its keys as sent; a non-ASCII key becomes a placeholder no lookup finds and identifier validation refuses; values deeper than 64 levels become null so the walk cannot exhaust the stack |
+| P2 Foundation's whitespace set (U+0085 in, U+FEFF out) in the fence info string | `testFenceTagsFoldASCIICaseOnly`: 2 failures | JavaScript `trim` and `\s` (`GenUiValidator.jsTrimmed`, `isJavaScriptWhitespace`) in the fence tag, title meta, the card payload, truthiness and `Number()` |
+
+The truthiness and `Number()` assertions were added with the fix commit, so they were not seen failing.
+
+## Tests (48)
+- `GenUiValidatorTests` (21): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5), the boolean trap, the
   full path refusal list, the node and depth limits, and the four RN-versus-contract cases above.
 - `GenUiRuntimeTests` (9): `genui.test.ts` "evaluates all 5 bindings and resolves all 8 typed intents deterministically", the reducer,
   interpolation and the computed operations, plus the five review cases below.
