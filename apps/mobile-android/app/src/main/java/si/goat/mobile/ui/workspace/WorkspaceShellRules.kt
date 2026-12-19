@@ -43,6 +43,13 @@ fun workspaceDockClearance(dockCovers: Dp, imeVisible: Boolean): Dp =
     if (imeVisible) 16.dp else dockCovers + 12.dp
 
 /**
+ * The dictation pill's floor above the phone dock: RN's Android pill offset assumes a 56dp FAB
+ * (EdgeDictationPill.tsx:68-71) and would sit over the dock's composer row, so while the dock shows the pill
+ * keeps 12dp above what the dock covers (coordinator, pass 12). Zero when no dock shows.
+ */
+fun dictationPillFloor(dockCovers: Dp, dockShowing: Boolean): Dp = if (dockShowing && dockCovers > 0.dp) dockCovers + 12.dp else 0.dp
+
+/**
  * RN `androidFallbackBackTab` (workspace-tabs-state.ts:201-208): Back on another tab returns to Bots; on Bots
  * there is nothing to return to and the system may leave the app. All four tabs are always enabled.
  */

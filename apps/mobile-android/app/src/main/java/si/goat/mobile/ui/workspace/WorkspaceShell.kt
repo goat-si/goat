@@ -142,6 +142,8 @@ fun GoatWorkspaceApp(
     val fleet = rememberWorkspaceFleet()
     val hooks = rememberWorkspaceComposerHooks(navigator, coreClient, fleet.selection.selectedMachineId)
     var menuOpen by rememberSaveable { mutableStateOf(false) }
+    // What the phone dock covers at the bottom, for the dictation pill's floor (0 without a dock).
+    var dockCovers by remember { mutableStateOf(0.dp) }
     var fleetSheetOpen by rememberSaveable { mutableStateOf(false) }
     val openThread: (String) -> Unit = { threadId ->
         if (threadId.isNotBlank()) {
@@ -175,7 +177,7 @@ fun GoatWorkspaceApp(
         CompositionLocalProvider(LocalWorkspaceFleet provides fleet) {
             // RN's app-root dictation control (App.tsx:479, GlobalVoiceInputControl.tsx:33-72, lane 11F): the edge
             // dictation pill shows while an unfocused composer's dictation is active, over phone and split layouts.
-            GlobalVoiceInputControl {
+            GlobalVoiceInputControl(minBottomOffset = dictationPillFloor(dockCovers, dockShowing = navigator.stack.isEmpty())) {
                 AdaptiveWorkspaceRoot(
                     navigator = navigator,
                     coreClient = coreClient,
@@ -185,7 +187,7 @@ fun GoatWorkspaceApp(
                     homeContent = { tab -> if (tab != WorkspaceTab.THREADS) withHeader(tab) },
                     compactContent = {
                         GoatNavigationHost(navigator = navigator) {
-                            WorkspacePhoneHome(navigator, snapshot, hooks, header, tabBody)
+                            WorkspacePhoneHome(navigator, snapshot, hooks, header, tabBody) { dockCovers = it }
                         }
                     },
                     // The open account menu is modal: TalkBack reaches only the menu (AccountMenuPopover.tsx:226
@@ -249,8 +251,10 @@ private fun WorkspacePhoneHome(
     hooks: WorkspaceComposerHooks,
     header: @Composable (WorkspaceTab) -> Unit,
     tabBody: @Composable (WorkspaceTab) -> Unit,
+    onDockCovers: (Dp) -> Unit,
 ) {
     val selectedTab = navigator.selectedTab
+    DisposableEffect(Unit) { onDispose { onDockCovers(0.dp) } }
     val router = remember { WorkspaceHomeBackRouter() }
     val homeBack = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -295,6 +299,8 @@ private fun WorkspacePhoneHome(
             )
         },
     ) { dockPadding ->
+        val covers = if (imeVisible) 0.dp else dockPadding.calculateBottomPadding()
+        SideEffect { onDockCovers(covers) }
         // Each tab draws its header inside its retained pane, as RN's tab screens do (BotsTabScreen.tsx:757,
         // ThreadsTabHeader.tsx:40): a header's own Back handler (Threads search, ThreadsTabHeader.tsx:68-78) then
         // goes through that tab's dispatcher, ahead of the return to Bots, and its state is kept per tab.

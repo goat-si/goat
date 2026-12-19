@@ -102,6 +102,13 @@ class WorkspaceShellRulesTest {
     }
 
     @Test
+    fun theDictationPillClearsTheDockOnlyWhileItShows() {
+        assertEquals(180.dp + 12.dp, dictationPillFloor(180.dp, dockShowing = true))
+        assertEquals(0.dp, dictationPillFloor(180.dp, dockShowing = false))
+        assertEquals(0.dp, dictationPillFloor(0.dp, dockShowing = true))
+    }
+
+    @Test
     fun deliveredLinksAreHandedOverOnceInOrder() {
         val state = GoatNavigationState()
         state.deliverLink("goat2://inbox")
