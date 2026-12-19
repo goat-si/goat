@@ -99,6 +99,12 @@ interface GoatCoreClient : PullRequestCoreCalls, GitHostCalls, NotesHostCalls, M
         answer: String,
     ): CoreActionResult
 
+    suspend fun dismissInlineAsk(
+        threadId: String,
+        askId: String,
+    ): CoreActionResult =
+        CoreActionResult.Unavailable("Dismissing inline questions is not attached to this runtime yet.")
+
     suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult
 
     suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult

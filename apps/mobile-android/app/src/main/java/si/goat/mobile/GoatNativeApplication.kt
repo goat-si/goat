@@ -1,6 +1,8 @@
 package si.goat.mobile
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -122,7 +124,21 @@ class GoatNativeApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         lifecycleDriver.attach(this)
+        registerNetworkRetryCallback()
         scheduleLegacySecureStoreMigration()
+    }
+
+    private fun registerNetworkRetryCallback() {
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            cm.registerDefaultNetworkCallback(
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        liveCoreClient?.onNetworkAvailable()
+                    }
+                },
+            )
+        }
     }
 
     /** Exposes live lock-free Rust `FfiBoundaryMetrics` for Diagnostics (`M4-C`). */

@@ -11,8 +11,7 @@ import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.pairing.PenPairingOutcome
 import si.goat.mobile.core.pairing.PenPairingView
 import si.goat.mobile.cutover.SecureSecretStore
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -51,9 +50,9 @@ internal class LiveGoatCoreClientPairing(
     private val lock = Any()
     private val hostsByEnvId = LinkedHashMap<String, PersistedPairedHost>()
     private val pairedInviteByNode = LinkedHashMap<String, String>()
-    private val pairingInFlight = AtomicBoolean(false)
-    private val activePairingId = AtomicReference<String?>(null)
-    private val activePairingCancelled = AtomicBoolean(false)
+    private val activePairingGeneration = AtomicLong(0L)
+    private var activePairingIdLocked: String? = null
+    private var activePairingIdGenerationLocked: Long = 0L
 
     @Volatile
     var lastPairedEnvironmentId: String? = null
@@ -174,8 +173,41 @@ internal class LiveGoatCoreClientPairing(
     }
 
     fun cancelActivePenPairing() {
-        activePairingCancelled.set(true)
-        activePairingId.getAndSet(null)?.let { id -> runCatching { bridge.pairClose(id) } }
+        val idToClose = synchronized(lock) {
+            activePairingGeneration.incrementAndGet()
+            val prev = activePairingIdLocked
+            activePairingIdLocked = null
+            activePairingIdGenerationLocked = 0L
+            prev
+        }
+        idToClose?.let { id -> runCatching { bridge.pairClose(id) } }
+    }
+
+    private fun isAttemptCurrent(generation: Long): Boolean =
+        activePairingGeneration.get() == generation
+
+    private fun startNewPairingGeneration(): Pair<Long, String?> = synchronized(lock) {
+        val nextGen = activePairingGeneration.incrementAndGet()
+        val prevId = activePairingIdLocked
+        activePairingIdLocked = null
+        activePairingIdGenerationLocked = 0L
+        nextGen to prevId
+    }
+
+    private fun registerOpenedPairingId(generation: Long, pairingId: String): Boolean = synchronized(lock) {
+        if (!isAttemptCurrent(generation)) return false
+        activePairingIdLocked = pairingId
+        activePairingIdGenerationLocked = generation
+        return true
+    }
+
+    private fun clearOpenedPairingId(generation: Long, pairingId: String) {
+        synchronized(lock) {
+            if (activePairingIdLocked == pairingId && activePairingIdGenerationLocked == generation) {
+                activePairingIdLocked = null
+                activePairingIdGenerationLocked = 0L
+            }
+        }
     }
 
     fun inspectPenInviteAddress(rawPayload: String): String? {
@@ -236,29 +268,27 @@ internal class LiveGoatCoreClientPairing(
                 onView?.invoke(pairedView)
                 return@withContext PenPairingOutcome.Finished(pairedView)
             }
-            if (!pairingInFlight.compareAndSet(false, true)) {
-                GoatCoreLog.w("Pairing attempt ignored while another Pen pairing is already in flight")
-                return@withContext PenPairingOutcome.Failed("Pairing is already in progress.")
+            val (generation, supersededPairingId) = startNewPairingGeneration()
+            if (supersededPairingId != null) {
+                GoatCoreLog.i("Closing superseded Pen pairing handle before starting new attempt")
+                runCatching { bridge.pairClose(supersededPairingId) }
             }
-            activePairingCancelled.set(false)
-            try {
-                executePenQrPairing(qr, onView)
-            } finally {
-                activePairingId.set(null)
-                pairingInFlight.set(false)
-            }
+            executePenQrPairing(qr, generation, onView)
         }
 
     private suspend fun executePenQrPairing(
         qr: DecodedPenPairQr,
+        generation: Long,
         onView: ((PenPairingView) -> Unit)?,
     ): PenPairingOutcome {
+        if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
         val replacing = synchronized(lock) { hostsByEnvId.values.any { it.nodeId == qr.nodeId } }
         onView?.invoke(PenPairingView.Dialling(replacing = replacing))
         onPairingState(PairingState.Submitting("Dialling host via Pen..."))
         val identity = try {
             getOrCreatePhoneIdentity()
         } catch (error: Throwable) {
+            if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
             GoatCoreLog.e("Unable to load phone Pen identity", error)
             val msg = "Unable to load phone Pen identity (${error::class.simpleName})."
             onPairingState(PairingState.Failed(msg))
@@ -282,16 +312,20 @@ internal class LiveGoatCoreClientPairing(
         val opened = try {
             bridge.pairOpen(dial, qr.inviteSecretB64)
         } catch (error: Throwable) {
+            if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
             GoatCoreLog.w("Pen pairOpen failed nodeId=${qr.nodeId}", error)
             val msg = sanitizePairingError(error, "Could not reach Mac host over Pen.")
             onPairingState(PairingState.Failed(msg))
             return PenPairingOutcome.Failed(msg)
         }
-        activePairingId.set(opened.pairingId)
+        if (!registerOpenedPairingId(generation, opened.pairingId)) {
+            runCatching { bridge.pairClose(opened.pairingId) }
+            return PenPairingOutcome.Finished(null)
+        }
 
         return try {
-            if (activePairingCancelled.get()) return PenPairingOutcome.Finished(null)
-            GoatCoreLog.i("Pen pairing opened nodeId=${qr.nodeId} code=${opened.code} awaiting host confirmation")
+            if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
+            GoatCoreLog.i("Pen pairing opened nodeId=${qr.nodeId} awaiting host confirmation")
             onView?.invoke(PenPairingView.Requesting)
             onPairingState(PairingState.Submitting("Confirm code ${opened.code} on your Mac"))
             val requestBody = JSONObject().apply {
@@ -307,6 +341,7 @@ internal class LiveGoatCoreClientPairing(
                 body = requestBody,
                 timeoutMs = PAIR_REQUEST_TIMEOUT_MS,
             )
+            if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
             if (response.status == 202 || response.status == 204) {
                 onView?.invoke(PenPairingView.Code(opened.code))
             }
@@ -314,14 +349,14 @@ internal class LiveGoatCoreClientPairing(
             var polls = 0
             while ((response.status == 202 || response.status == 204) &&
                 polls < MAX_PAIR_POLLS &&
-                !activePairingCancelled.get() &&
+                isAttemptCurrent(generation) &&
                 coroutineContext.isActive
             ) {
                 polls += 1
                 if (response.status == 204) {
                     delay(250L)
                 }
-                if (activePairingCancelled.get()) return PenPairingOutcome.Finished(null)
+                if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
                 response = bridge.pairRequest(
                     pairingId = opened.pairingId,
                     method = "GET",
@@ -330,7 +365,7 @@ internal class LiveGoatCoreClientPairing(
                     timeoutMs = PAIR_POLL_TIMEOUT_MS,
                 )
             }
-            if (activePairingCancelled.get()) return PenPairingOutcome.Finished(null)
+            if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
 
             when (response.status) {
                 200 -> {
@@ -339,6 +374,7 @@ internal class LiveGoatCoreClientPairing(
                     val environmentId = bodyJson?.optString("environmentId", "").orEmpty().trim()
                     val label = bodyJson?.optString("label", "").orEmpty().trim()
                     if (deviceId.isEmpty() || environmentId.isEmpty() || label.isEmpty()) {
+                        if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
                         val msg = "Host returned an incomplete pairing response."
                         onPairingState(PairingState.Failed(msg))
                         return PenPairingOutcome.Failed(msg)
@@ -359,12 +395,19 @@ internal class LiveGoatCoreClientPairing(
                         direct = qr.direct,
                         routeKind = routeKind,
                     )
-                    synchronized(lock) {
-                        hostsByEnvId[environmentId] = host
-                        pairedInviteByNode[qr.nodeId] = qr.inviteSecretB64
+                    // Atomic security gate: never persist or connect a superseded/cancelled pairing.
+                    val committed = synchronized(lock) {
+                        if (!isAttemptCurrent(generation)) {
+                            false
+                        } else {
+                            hostsByEnvId[environmentId] = host
+                            pairedInviteByNode[qr.nodeId] = qr.inviteSecretB64
+                            lastPairedEnvironmentId = environmentId
+                            persistHostsLocked()
+                            true
+                        }
                     }
-                    lastPairedEnvironmentId = environmentId
-                    persistHostsLocked()
+                    if (!committed) return PenPairingOutcome.Finished(null)
                     GoatCoreLog.i("Pen pairing accepted env=$environmentId label=$label deviceId=$deviceId route=$routeKind")
                     onPairingState(PairingState.Paired(label, routeKind))
                     onHostPaired(host)
@@ -375,6 +418,7 @@ internal class LiveGoatCoreClientPairing(
                 }
 
                 409 -> {
+                    if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
                     val reason = runCatching {
                         JSONObject(response.body).optString("reason", "Pairing was declined on the host.")
                     }.getOrDefault("Pairing was declined on the host.")
@@ -386,6 +430,7 @@ internal class LiveGoatCoreClientPairing(
                 }
 
                 else -> {
+                    if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
                     GoatCoreLog.w("Pen pairing timed out nodeId=${qr.nodeId} status=${response.status}")
                     val msg = "Pairing timed out waiting for confirmation on your Mac (HTTP ${response.status})."
                     onPairingState(PairingState.Failed(msg))
@@ -394,14 +439,14 @@ internal class LiveGoatCoreClientPairing(
                 }
             }
         } catch (error: Throwable) {
-            if (activePairingCancelled.get()) return PenPairingOutcome.Finished(null)
+            if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
             GoatCoreLog.w("Pen pairing handshake failed nodeId=${qr.nodeId}", error)
             val msg = sanitizePairingError(error, "Pairing handshake failed.")
             onPairingState(PairingState.Failed(msg))
             PenPairingOutcome.Failed(msg)
         } finally {
-            activePairingId.compareAndSet(opened.pairingId, null)
-            bridge.pairClose(opened.pairingId)
+            clearOpenedPairingId(generation, opened.pairingId)
+            runCatching { bridge.pairClose(opened.pairingId) }
         }
     }
 

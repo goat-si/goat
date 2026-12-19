@@ -57,6 +57,9 @@ data class InlineAskPayload(
     val question: String,
     val options: List<String>,
     val selectedAnswer: String? = null,
+    val questionId: String = askId,
+    val allowCustomAnswer: Boolean = true,
+    val dismissible: Boolean = false,
 )
 
 enum class AttachmentKind(val label: String) {
@@ -121,6 +124,12 @@ data class OutboxMessageItem(
     val createdRelativeLabel: String = "now",
 )
 
+data class ThreadRunBoundary(
+    val runId: String,
+    val startedAtEpochMs: Long? = null,
+    val finishedAtEpochMs: Long? = null,
+)
+
 data class ThreadFeedItem(
     val id: String,
     val kind: ThreadMessageKind,
@@ -133,6 +142,9 @@ data class ThreadFeedItem(
     val approval: InlineApprovalPayload? = null,
     val ask: InlineAskPayload? = null,
     val attachments: List<ComposerAttachment> = emptyList(),
+    val runId: String? = null,
+    val createdAtEpochMs: Long? = null,
+    val isReasoning: Boolean = false,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"
@@ -151,4 +163,6 @@ data class ThreadDetailSnapshot(
     val outbox: List<OutboxMessageItem> = emptyList(),
     val suggestions: List<ComposerSuggestion> = emptyList(),
     val isOffline: Boolean = false,
+    val projectName: String = "",
+    val runBoundaries: List<ThreadRunBoundary> = emptyList(),
 )

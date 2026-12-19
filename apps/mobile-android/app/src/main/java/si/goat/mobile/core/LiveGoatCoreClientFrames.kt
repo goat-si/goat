@@ -22,10 +22,11 @@ internal data class InboxResolutionMeta(
 )
 
 /**
- * Decodes real `goat2-contracts` `HostFrame` subscription frames (`phone_hello`, `cards_reset`,
- * `card_changed`, `cards_changed`, `card_removed`, `cards_caught_up`, `inbox`, `thread_reset`,
- * `thread_event`, `thread_event_batch`, `thread_caught_up`, `error`) arriving over the live Pen
- * WebSocket and projects them into [WorkspaceSnapshot] and [ThreadDetailSnapshot].
+ * Decodes real `goat2-contracts` `HostFrame` subscription frames (`phone_hello`, `projects`,
+ * `cards_reset`, `card_changed`, `cards_changed`, `card_removed`, `cards_caught_up`, `inbox`,
+ * `fleet`, `fleet_summary`, `fleet_delta`, `host_status`, `thread_reset`, `thread_event`,
+ * `thread_event_batch`, `thread_caught_up`, `error`) arriving over the live Pen WebSocket and
+ * projects them into [WorkspaceSnapshot] and [ThreadDetailSnapshot].
  */
 internal class LiveGoatCoreClientFrames(
     private val workspaceFlow: MutableStateFlow<WorkspaceSnapshot>,
@@ -34,6 +35,7 @@ internal class LiveGoatCoreClientFrames(
     private val defaultThreadSnapshot: (String) -> ThreadDetailSnapshot,
     private val isConnected: (String) -> Boolean,
     private val onPhoneHelloConnected: (String, String) -> Unit = { _, _ -> },
+    private val onFleetUpdated: () -> Unit = {},
     private val clockMs: () -> Long,
 ) {
     private val cardsLock = Any()
@@ -45,7 +47,10 @@ internal class LiveGoatCoreClientFrames(
     private val inboxByEnv = LinkedHashMap<String, List<InboxItem>>()
     private val inboxMetaById = ConcurrentHashMap<String, InboxResolutionMeta>()
     private val threadRequestTargets = ConcurrentHashMap<String, Pair<String, String>>()
+    private val askQuestionIds = ConcurrentHashMap<String, String>()
     private val pendingInboxParts = LinkedHashMap<String, PendingInboxParts>()
+
+    val fleetState = LiveGoatCoreClientFleetState(clockMs)
 
     private data class PendingInboxParts(
         val snapshotId: String,
@@ -65,6 +70,14 @@ internal class LiveGoatCoreClientFrames(
 
     fun threadRequestTarget(requestId: String): Pair<String, String>? = threadRequestTargets[requestId]
 
+    fun recordAskQuestionId(askId: String, questionId: String) {
+        if (askId.isNotBlank() && questionId.isNotBlank()) {
+            askQuestionIds[askId] = questionId
+        }
+    }
+
+    fun askQuestionId(askId: String): String? = askQuestionIds[askId]
+
     fun clearEnvironment(environmentId: String) {
         synchronized(cardsLock) {
             cardsByEnv.remove(environmentId)?.keys?.forEach(cardProjectIdByScopedId::remove)
@@ -75,8 +88,10 @@ internal class LiveGoatCoreClientFrames(
             pendingInboxParts.remove(environmentId)
         }
         threadRequestTargets.entries.removeAll { it.value.first == environmentId }
+        fleetState.clearEnvironment(environmentId)
         publishCards()
         publishInbox()
+        onFleetUpdated()
     }
 
     fun handleInboundFrame(environmentId: String, socketId: String, rawJson: String) {
@@ -84,6 +99,10 @@ internal class LiveGoatCoreClientFrames(
         when (root.optString("type", "")) {
             "phone_hello" -> handlePhoneHello(environmentId, socketId, root)
             "projects" -> handleProjectsFrame(environmentId, root)
+            "fleet" -> if (fleetState.handleFleetFrame(environmentId, root)) onFleetUpdated()
+            "fleet_summary" -> if (fleetState.handleFleetSummaryFrame(environmentId, root)) onFleetUpdated()
+            "fleet_delta" -> if (fleetState.handleFleetDeltaFrame(environmentId, root)) onFleetUpdated()
+            "host_status" -> if (fleetState.handleHostStatusFrame(environmentId, root)) onFleetUpdated()
             "cards_reset" -> handleCardsReset(environmentId, root)
             "card_changed" -> root.optJSONObject("card")?.let { card ->
                 upsertCards(environmentId, listOf(card))
@@ -154,13 +173,14 @@ internal class LiveGoatCoreClientFrames(
         val map = LinkedHashMap<String, String>(arr.length())
         for (i in 0 until arr.length()) {
             val proj = arr.optJSONObject(i) ?: continue
-            val id = proj.optString("id", "").trim()
+            val id = proj.optNonNullString("id").trim()
             if (id.isEmpty()) continue
-            val title = proj.optString("title", "").trim()
-                .ifEmpty { proj.optString("name", "").trim() }
-                .ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(proj.optString("workspaceRoot", "")).orEmpty() }
+            val title = proj.optNonNullString("title").trim()
+                .ifEmpty { proj.optNonNullString("name").trim() }
+                .ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(proj.optNonNullString("workspaceRoot")).orEmpty() }
             if (title.isNotEmpty()) map[id] = title
         }
+        val updatedProjectsByScopedId = LinkedHashMap<String, String>()
         synchronized(cardsLock) {
             projectNamesByEnv[environmentId] = map
             val envCards = cardsByEnv[environmentId] ?: return
@@ -169,14 +189,18 @@ internal class LiveGoatCoreClientFrames(
                 val resolvedTitle = map[pid] ?: continue
                 if (summary.projectName != resolvedTitle) {
                     envCards[scopedId] = summary.copy(projectName = resolvedTitle)
+                    updatedProjectsByScopedId[scopedId] = resolvedTitle
                 }
             }
+        }
+        for ((scopedId, resolvedTitle) in updatedProjectsByScopedId) {
+            threadFlows[scopedId]?.update { current -> current?.copy(projectName = resolvedTitle) }
         }
         publishCards()
     }
 
     private fun handleCardsReset(environmentId: String, root: JSONObject) {
-        val remoteNodeId = root.optJSONObject("machine")?.optString("nodeId", "").orEmpty().trim()
+        val remoteNodeId = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
         synchronized(cardsLock) {
             if (remoteNodeId.isEmpty()) {
                 cardsByEnv.remove(environmentId)
@@ -312,7 +336,7 @@ internal class LiveGoatCoreClientFrames(
         if (rawThreadId.isEmpty()) return
         val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
         threadFlows[scopedId]?.update { current ->
-            (current ?: defaultThreadSnapshot(scopedId)).copy(items = emptyList())
+            (current ?: defaultThreadSnapshot(scopedId)).copy(items = emptyList(), runBoundaries = emptyList())
         }
     }
 
@@ -326,59 +350,91 @@ internal class LiveGoatCoreClientFrames(
         val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
         var maxSeq = latestSeqByThread[scopedId] ?: 0L
         val hostRequestIdByItemId = LinkedHashMap<String, String>()
+        val runStartMsById = LinkedHashMap<String, Long>()
+        val runFinishMsById = LinkedHashMap<String, Long>()
         for (line in lines) {
-            if (line.optString("type", "").lowercase() == "request.opened") {
-                val reqId = line.optString("requestId", "").trim()
-                val itemId = line.optString("itemId", "").trim()
-                if (reqId.isNotEmpty() && itemId.isNotEmpty()) hostRequestIdByItemId[itemId] = reqId
+            val tag = line.optNonNullString("type").lowercase()
+            val tsMs = LiveGoatCoreClientFeedParser.extractTimestampMs(line)
+            when (tag) {
+                "request.opened" -> {
+                    val reqId = line.optNonNullString("requestId").trim()
+                    val itemId = line.optNonNullString("itemId").trim()
+                    if (reqId.isNotEmpty() && itemId.isNotEmpty()) hostRequestIdByItemId[itemId] = reqId
+                }
+                "run.started" -> {
+                    val rid = line.optNonNullString("runId").trim()
+                    if (rid.isNotEmpty() && tsMs != null && !runStartMsById.containsKey(rid)) runStartMsById[rid] = tsMs
+                }
+                "run.finished" -> {
+                    val rid = line.optNonNullString("runId").trim()
+                    if (rid.isNotEmpty() && tsMs != null) runFinishMsById[rid] = tsMs
+                }
             }
         }
         val parsedItems = ArrayList<ThreadFeedItem>()
-        val resolutions = ArrayList<Pair<String, String>>()
+        val resolutionObjects = ArrayList<JSONObject>()
         for ((index, line) in lines.withIndex()) {
             val seq = line.optLong("seq", 0L)
             if (seq > maxSeq) maxSeq = seq
-            if (line.optString("type", "") == "request.resolved") {
-                val reqId = line.optString("requestId", "").trim()
-                val outcome = line.optString("outcome", "").lowercase()
-                if (reqId.isNotEmpty()) resolutions.add(reqId to outcome)
+            if (line.optNonNullString("type").equals("request.resolved", ignoreCase = true)) {
+                resolutionObjects.add(line)
                 continue
             }
-            LiveGoatCoreClientProjections.parseLogLine(line, index, hostRequestIdByItemId)?.let { item ->
+            LiveGoatCoreClientProjections.parseLogLine(line, index, hostRequestIdByItemId, runStartMsById)?.let { item ->
                 item.approval?.approvalId?.let { recordThreadRequestTarget(it, environmentId, rawThreadId) }
-                item.ask?.askId?.let { recordThreadRequestTarget(it, environmentId, rawThreadId) }
-                LiveGoatCoreClientProjections.appendOrDeduplicateDecisionItem(item, parsedItems)
+                item.ask?.let { ask ->
+                    recordThreadRequestTarget(ask.askId, environmentId, rawThreadId)
+                    recordAskQuestionId(ask.askId, ask.questionId)
+                }
+                LiveGoatCoreClientProjections.insertOrDeduplicateDecisionItem(item, parsedItems, prepend = false)
             }
         }
         if (maxSeq > 0L) latestSeqByThread[scopedId] = maxSeq
-        if (parsedItems.isEmpty() && resolutions.isEmpty() && !replace) return
+        val hasRunBoundaryUpdates = runStartMsById.isNotEmpty() || runFinishMsById.isNotEmpty()
+        if (parsedItems.isEmpty() && resolutionObjects.isEmpty() && !hasRunBoundaryUpdates && !replace) return
 
         flow.update { current ->
             val base = current ?: defaultThreadSnapshot(scopedId)
-            val merged = if (replace) parsedItems.toMutableList() else base.items.toMutableList()
+            // Maintain newest-first order (`items[0]` at bottom of Compose LazyColumn(reverseLayout = true)).
+            val merged = if (replace) parsedItems.asReversed().toMutableList() else base.items.toMutableList()
             if (!replace) {
                 for (item in parsedItems) {
-                    LiveGoatCoreClientProjections.appendOrDeduplicateDecisionItem(item, merged)
+                    LiveGoatCoreClientProjections.insertOrDeduplicateDecisionItem(item, merged, prepend = true)
                 }
             }
-            for ((reqId, outcome) in resolutions) {
-                for (i in merged.indices) {
-                    val item = merged[i]
-                    if (item.approval?.approvalId == reqId) {
-                        val decision = when (outcome) {
-                            "accept", "acceptforsession", "acceptalways", "approved" -> InlineDecisionState.APPROVED
-                            "decline", "denied", "expired", "cancelled", "cancel" -> InlineDecisionState.DENIED
-                            else -> item.approval.decisionState
-                        }
-                        merged[i] = item.copy(approval = item.approval.copy(decisionState = decision))
-                    }
-                }
+            for (resObj in resolutionObjects) {
+                LiveGoatCoreClientProjections.applyRequestResolution(resObj, merged)
             }
+            val nextBoundaries = mergeRunBoundaries(
+                existing = if (replace) emptyList() else base.runBoundaries,
+                starts = runStartMsById,
+                finishes = runFinishMsById,
+            )
             base.copy(
                 items = merged,
+                runBoundaries = nextBoundaries,
                 isOffline = !isConnected(environmentId),
             )
         }
+    }
+
+    private fun mergeRunBoundaries(
+        existing: List<ThreadRunBoundary>,
+        starts: Map<String, Long>,
+        finishes: Map<String, Long>,
+    ): List<ThreadRunBoundary> {
+        if (starts.isEmpty() && finishes.isEmpty()) return existing
+        val byId = LinkedHashMap<String, ThreadRunBoundary>(existing.size + starts.size + finishes.size)
+        for (b in existing) byId[b.runId] = b
+        for ((rid, startMs) in starts) {
+            val prev = byId[rid]
+            byId[rid] = ThreadRunBoundary(rid, prev?.startedAtEpochMs ?: startMs, prev?.finishedAtEpochMs)
+        }
+        for ((rid, finishMs) in finishes) {
+            val prev = byId[rid]
+            byId[rid] = ThreadRunBoundary(rid, prev?.startedAtEpochMs, finishMs)
+        }
+        return byId.values.toList()
     }
 
     private fun parseThreadCard(
@@ -427,7 +483,7 @@ internal class LiveGoatCoreClientFrames(
             isPinned = obj.optNonNullString("pinnedAt").isNotBlank(),
             isArchived = obj.optNonNullString("archivedAt").isNotBlank(),
             isOwnedByMe = obj.optNonNullString("kind").ifBlank { "user" }.lowercase() != "worker",
-            lastMessagePreview = obj.optNonNullString("latestAnswerExcerpt"),
+            lastMessagePreview = LiveGoatCoreClientProjections.plainLine(obj.optNonNullString("latestAnswerExcerpt")),
             updatedEpochMs = updatedMs,
         ) to rawProjectId
     }

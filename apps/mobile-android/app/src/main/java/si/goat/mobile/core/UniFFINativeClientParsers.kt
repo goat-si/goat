@@ -217,6 +217,7 @@ internal object UniFFINativeClientParsers {
 
     fun extractMarkdownText(snapshot: Any?): String? {
         if (snapshot == null) return null
+        if (readBoolean(snapshot, "finished", false)) return null
         val blocks = buildList {
             (readProperty(snapshot, "committedBlocks") as? List<*>)?.filterNotNull()?.let(::addAll)
             (readProperty(snapshot, "tailBlocks") as? List<*>)?.filterNotNull()?.let(::addAll)
