@@ -190,7 +190,28 @@ class UsageFleetNavigationTest {
         assertEquals("host-mac-lan", noProjectDraft!!.environmentId)
         assertEquals(NO_PROJECT_START_LOCATION_ID, noProjectDraft.projectId)
 
-        // Outcome 3: when no project/environment is available, startNewTask routes to NewTaskProject(defaultMachine = true).
+        // Outcome 3: attached catalog with no projects or machines routes to NewTaskProject(defaultMachine = true).
+        val emptyCatalogClient = object : GoatCoreClient by previewClient {
+            override val newTaskCatalog: StateFlow<NewTaskCatalog> = MutableStateFlow(
+                NewTaskCatalog(attached = true, environments = emptyList(), projects = emptyList()),
+            )
+        }
+        val emptyCatalogRegistry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(
+                coreClient = emptyCatalogClient,
+                draftStore = ThreadDraftStore(),
+                isPreviewDemoActive = true,
+                lastOpenedThreadId = { null },
+            )
+        }
+        val emptyCatalogNav = GoatNavigator(GoatNavigationState(), emptyCatalogRegistry)
+        val emptyCatalogActions = resolveUsageFleetNavigationActions(emptyCatalogNav, emptyCatalogClient)
+        assertNotNull(emptyCatalogActions.onNewThread)
+        emptyCatalogActions.onNewThread!!.invoke()
+        assertEquals(GoatRoute.NewTaskProject(defaultMachine = true), emptyCatalogNav.topRoute)
+
+        // N18-201: a client whose newTaskCatalog is not attached (UnboundGoatCoreClient or LiveGoatCoreClient today)
+        // must NOT push NewTaskProject ("Connect your hub") and hides Usage's New thread just like trunk.
         val unboundClient = UnboundGoatCoreClient()
         val unboundRegistry = GoatDestinationRegistry().apply {
             registerWorkspaceDestinations(
@@ -202,8 +223,9 @@ class UsageFleetNavigationTest {
         }
         val unboundNav = GoatNavigator(GoatNavigationState(), unboundRegistry)
         val unboundActions = resolveUsageFleetNavigationActions(unboundNav, unboundClient)
-        assertNotNull(unboundActions.onNewThread)
-        unboundActions.onNewThread!!.invoke()
-        assertEquals(GoatRoute.NewTaskProject(defaultMachine = true), unboundNav.topRoute)
+        assertNull(
+            "Client without newTaskCatalog support must hide Usage New thread instead of pushing NewTaskProject",
+            unboundActions.onNewThread,
+        )
     }
 }
