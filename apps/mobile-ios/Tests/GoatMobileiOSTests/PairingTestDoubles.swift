@@ -48,6 +48,8 @@ final class SpyPenPairingService: PenPairingService {
     private(set) var pairCalls: [String] = []
     private(set) var resumeCalls: [String] = []
     private(set) var cancelCalls: [Bool] = []
+    /// For each held attempt, whether its task was cancelled when the hold ended.
+    private(set) var cancelledWhenReleased: [Bool] = []
     /// Every `cancelActivePairing` and `discardPending` call, in order.
     private(set) var cancelLog: [String] = []
     private var holdContinuation: CheckedContinuation<Void, Never>?
@@ -83,6 +85,7 @@ final class SpyPenPairingService: PenPairingService {
                 holdingWaiters.forEach { $0.resume() }
                 holdingWaiters.removeAll()
             }
+            cancelledWhenReleased.append(Task.isCancelled)
         }
         if let error { throw error }
         return final

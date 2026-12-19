@@ -200,7 +200,7 @@ public final class SettingsNotificationsViewModel {
             } else if let refusal, !refusal.isEmpty {
                 agentError = refusal
             } else {
-                agentError = "The computer did not save the setting."
+                agentError = GoatL10n.string(.settingsHostSettingNotSaved)
             }
         }
     }
@@ -342,7 +342,7 @@ public final class SettingsNotificationsViewModel {
         guard let current = await hostSettings.read() else {
             hostSaving = false
             hostSnapshot = previous
-            hostError = "The computer did not save the setting."
+            hostError = GoatL10n.string(.settingsHostSettingNotSaved)
             return
         }
         var outgoing = snapshot.settings
@@ -355,7 +355,7 @@ public final class SettingsNotificationsViewModel {
             hostError = nil
         case .failed(let message):
             hostSnapshot = previous
-            hostError = (message?.isEmpty == false) ? message : "The computer did not save the setting."
+            hostError = (message?.isEmpty == false) ? message : GoatL10n.string(.settingsHostSettingNotSaved)
         }
     }
 }

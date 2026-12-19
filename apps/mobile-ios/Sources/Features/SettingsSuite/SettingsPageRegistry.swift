@@ -76,7 +76,11 @@ extension SettingsPageDestinations {
             .settingsKeyboard: { _, open in AnyView(SettingsStatefulPage(SettingsKeyboardPageModel(preferences: preferences, onOpen: open)) {
                 SettingsKeyboardPage(model: $0, onOpen: open)
             }) },
-            .settingsThreads: { _, open in AnyView(SettingsStatefulPage(SettingsThreadBehaviorPageModel(preferences: preferences, onOpen: open)) {
+            .settingsThreads: { _, open in AnyView(SettingsStatefulPage(SettingsThreadBehaviorPageModel(
+                preferences: preferences,
+                hostSettings: ClientThreadHostSettings(client: context.client, machines: context.machines, scope: { context.scope.selection }),
+                onOpen: open
+            )) {
                 SettingsThreadBehaviorPage(model: $0, onOpen: open)
             }) },
             .settingsFollowUp: { _, open in AnyView(SettingsStatefulPage(SettingsFollowUpsPageModel(preferences: preferences, onOpen: open)) {
@@ -127,6 +131,7 @@ extension SettingsPageDestinations {
             }
         }
         for (name, builder) in scheduledTasksBuilders(context) { builders[name] = builder }
+        for (name, builder) in providerAccountsBuilders(context) { builders[name] = builder }
         builders[.settingsEnvironments] = machinesBuilder(context)
         builders[.settingsEnvironmentDetail] = machineDetailBuilder(context)
         builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {
@@ -140,6 +145,7 @@ extension SettingsPageDestinations {
         )) { SettingsMicrophonePage(model: $0, onOpen: open) }) }
         builders[.settingsNotifications] = { _, _ in AnyView(SettingsStatefulPage(SettingsNotificationsViewModel(
             preferences: preferences, notifications: SystemLocalNotificationCenter(),
+            hostSettings: ClientHostNotificationSettings(client: context.client, machines: context.machines),
             onOpenSystemSettings: { SystemNotificationSettingsOpener.open() }
         )) { SettingsNotificationsPage(model: $0) }) }
         #endif
