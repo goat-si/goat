@@ -60,7 +60,15 @@ final class SettingsBotChannelsModel {
          callbackScheme: String = "goat2",
          run: @escaping @MainActor (SettingsBotChannelOperation) async throws -> SettingsBotChannelOperationResult = { _ in
              throw GoatCoreError.coreBindingNotAttached(operation: "performBotChannelOperation")
-         }) { self.load = load; self.perform = run; self.callbackScheme = callbackScheme }
+         },
+         acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true }) {
+        self.load = load; self.perform = run; self.callbackScheme = callbackScheme; self.acceptsScheme = acceptsScheme
+    }
+    /// Whether this build registers a URL scheme (P12U-02: the one check for every return URL). The Settings builders
+    /// pass GoatDeepLink.acceptsScheme; tests pass the set they need. The channels bridge accepts goat2-native and
+    /// goat2-native-dev returns since its redeploy from goat2 d5287d171323 (issue #6662), so Slack and Discord follow
+    /// this check alone.
+    @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
     var canRetry: Bool { error != nil }
     var showsPlatforms: Bool { if case .available = snapshot { return true }; return false }
     var platforms: [SettingsBotChannelPlatform] { SettingsBotChannelPlatform.allCases }
@@ -83,7 +91,7 @@ final class SettingsBotChannelsModel {
         self.authorize = authorize; self.openTelegram = openTelegram
     }
     func canConnect(_ platform: SettingsBotChannelPlatform) -> Bool {
-        platform == .telegram || ["goat2", "goat2-dev", "goat2-preview"].contains(callbackScheme)
+        platform == .telegram || acceptsScheme(callbackScheme)
     }
     func connect(_ platform: SettingsBotChannelPlatform) async {
         let key = "connect:" + platform.rawValue
@@ -96,7 +104,12 @@ final class SettingsBotChannelsModel {
         refreshAfterConnect.remove(platform)
         errorsByAction.removeValue(forKey: key); feedbackByAction.removeValue(forKey: key)
         do {
-            let start = try await perform(.startOAuth(platform: platform, callbackOrigin: platform == .telegram ? nil : "\(callbackScheme)://oauth/callback"))
+            let start: SettingsBotChannelOperationResult
+            do {
+                start = try await perform(.startOAuth(platform: platform, callbackOrigin: platform == .telegram ? nil : "\(callbackScheme)://oauth/callback"))
+            } catch {
+                throw SettingsChannelConnectFailure(message: Self.hostMessage(error))
+            }
             guard actionRevision == revision else { return }
             let url: URL, state: String, botHandle: String?, stateRef: String?
             switch start {
@@ -104,14 +117,16 @@ final class SettingsBotChannelsModel {
                 (url, state, botHandle, stateRef) = (value, token, handle, nil)
             case let .oauthStartWithReference(value, token, reference, handle):
                 (url, state, botHandle, stateRef) = (value, token, handle, reference)
-            default: throw GoatCoreError.rpcFailure(message: "Missing onboarding URL")
+            default: throw SettingsChannelConnectFailure(message: "The computer did not return an onboarding URL.")
             }
             if platform == .telegram {
                 guard let scheme = url.scheme?.lowercased(), scheme == "tg" ||
                         (scheme == "https" && ["t.me", "telegram.me"].contains(url.host?.lowercased() ?? "")) else {
-                    throw GoatCoreError.rpcFailure(message: "Invalid Telegram URL")
+                    throw SettingsChannelConnectFailure(message: "Telegram deep-link URL was rejected.")
                 }
-                try await openTelegram(url)
+                do { try await openTelegram(url) } catch {
+                    throw SettingsChannelConnectFailure(message: "Couldn't open Telegram on this device.")
+                }
                 guard actionRevision == revision else { return }
                 refreshAfterConnect.insert(platform)
                 let handle = botHandle?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -120,14 +135,36 @@ final class SettingsBotChannelsModel {
                 feedbackByAction[key] = actionFeedback
             } else {
                 guard url.scheme?.lowercased() == "https", url.host != nil, url.user == nil else {
-                    throw GoatCoreError.rpcFailure(message: "Invalid authorization URL")
+                    throw SettingsChannelConnectFailure(message: Self.browserFallback)
                 }
-                let callback = try await authorize(url)
+                let callback: URL
+                do { callback = try await authorize(url) } catch SettingsChannelAuthorizationError.cancelled {
+                    throw SettingsChannelAuthorizationError.cancelled
+                } catch {
+                    throw SettingsChannelConnectFailure(message: Self.message(error, fallback: Self.browserFallback))
+                }
                 guard actionRevision == revision else { return }
-                let parsed = try SettingsChannelOAuthCallback.parse(callback, expectedScheme: callbackScheme, expectedState: state, expectedStateRef: stateRef)
-                let result = try await perform(.completeOAuth(platform: platform, state: parsed.state, handoffCode: parsed.handoff))
+                let parsed: (state: String, handoff: String)
+                do {
+                    parsed = try SettingsChannelOAuthCallback.parse(callback, expectedScheme: callbackScheme, expectedState: state, expectedStateRef: stateRef)
+                } catch {
+                    throw SettingsChannelConnectFailure(message: Self.message(error, fallback: "Malformed OAuth callback URL."))
+                }
+                let result: SettingsBotChannelOperationResult
+                do {
+                    result = try await perform(.completeOAuth(platform: platform, state: parsed.state, handoffCode: parsed.handoff))
+                } catch {
+                    throw SettingsChannelConnectFailure(message: Self.hostMessage(error))
+                }
                 guard actionRevision == revision else { return }
-                guard case let .connection(connection) = result else { throw GoatCoreError.rpcFailure(message: "Missing connection result") }
+                guard case let .connection(connection) = result else {
+                    // RN refreshes, then reports the missing connection (useMobileBotChannels.ts:362-368). The refresh
+                    // clears action errors, so the sentence is set after it.
+                    await refresh(preservingSnapshotOnFailure: true)
+                    actionError = "The computer finished OAuth without returning the connection."
+                    errorsByAction[key] = actionError
+                    return
+                }
                 applyConnection(connection)
                 actionFeedback = "Connected \(connection.name)."
                 feedbackByAction[key] = actionFeedback
@@ -136,9 +173,13 @@ final class SettingsBotChannelsModel {
             guard actionRevision == revision else { return }
             actionFeedback = "Connection was cancelled."
             feedbackByAction[key] = actionFeedback
+        } catch let failure as SettingsChannelConnectFailure {
+            guard actionRevision == revision else { return }
+            actionError = failure.message
+            errorsByAction[key] = actionError
         } catch {
             guard actionRevision == revision else { return }
-            actionError = "The action could not be completed. Try again."
+            actionError = Self.hostMessage(error)
             errorsByAction[key] = actionError
         }
     }
@@ -317,13 +358,26 @@ final class SettingsBotConnectorsModel {
              throw GoatCoreError.coreBindingNotAttached(operation: "performSettingsConnectorAction")
          }, openURL: @escaping @MainActor (URL) async throws -> Void = { _ in
              throw GoatCoreError.rpcFailure(message: "System browser unavailable")
-         }) {
+         }, acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true }) {
         self.load = load; self.canOpen = canOpen; self.onOpen = onOpen; self.callbackScheme = callbackScheme; self.setEnabled = setEnabled; self.performAction = perform; self.openURL = openURL
+        self.acceptsScheme = acceptsScheme
+    }
+    /// Whether this build registers a URL scheme (P12U-02; the Settings builders pass GoatDeepLink.acceptsScheme). Hosts with goat2 #6717 accept goat2-native and
+    /// goat2-native-dev connector returns; the client cannot tell an older host, so the button shows and the host's
+    /// refusal is surfaced (hostRefusal).
+    @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
+    /// RN runPost (useMobileConnectors.ts:358-376): the host's own message, else "Request failed.".
+    static func hostRefusal(_ error: any Error) -> String {
+        if case let .rpcFailure(message) = error as? GoatCoreError, !message.trimmingCharacters(in: .whitespaces).isEmpty {
+            return message
+        }
+        return "Request failed."
     }
     var showsLoadedContent: Bool { snapshot != nil }
-    var canStartOAuth: Bool { ["goat2", "goat2-dev", "goat2-preview"].contains(callbackScheme) }
+    var canStartOAuth: Bool { acceptsScheme(callbackScheme) }
     func handleOAuthReturn(_ url: URL) async {
-        guard let state = pendingOAuthState, let result = SettingsConnectorOAuthReturn.parse(url, scheme: callbackScheme, expectedState: state) else { return }
+        guard let state = pendingOAuthState, acceptsScheme(callbackScheme),
+              let result = SettingsConnectorOAuthReturn.parse(url, scheme: callbackScheme, expectedState: state) else { return }
         pendingOAuthState = nil
         let expectedRevision = revision &+ 1
         await refresh()
@@ -351,11 +405,11 @@ final class SettingsBotConnectorsModel {
             guard revision == actionRevision else { return false }
             if case .startOAuth = action {
                 guard let url, url.scheme?.lowercased() == "https", url.host != nil, url.user == nil else {
-                    throw GoatCoreError.rpcFailure(message: "Invalid authorization URL")
+                    throw SettingsConnectorOAuthStartError.invalidAuthorizationURL
                 }
                 let states = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.filter { $0.name == "state" } ?? []
                 guard states.count == 1, let state = states[0].value, !state.isEmpty else {
-                    throw GoatCoreError.rpcFailure(message: "Missing authorization state")
+                    throw SettingsConnectorOAuthStartError.missingState
                 }
                 pendingOAuthState = state
                 try await openURL(url)
@@ -367,7 +421,7 @@ final class SettingsBotConnectorsModel {
         } catch {
             guard revision == actionRevision else { return false }
             if case .startOAuth = action { pendingOAuthState = nil }
-            self.error = "The action could not be completed. Try again."
+            self.error = Self.hostRefusal(error)
             return false
         }
     }
@@ -400,7 +454,33 @@ final class SettingsBotConnectorsModel {
             await refresh(preservingSnapshotOnFailure: true)
         } catch {
             guard revision == actionRevision else { return }
-            self.error = "The action could not be completed. Try again."
+            self.error = Self.hostRefusal(error)
         }
+    }
+}
+
+/// A start reply this client will not open (RN opens only an https authorization URL and otherwise does nothing).
+enum SettingsConnectorOAuthStartError: Error {
+    case invalidAuthorizationURL
+    case missingState
+}
+/// A channel connect step that failed, with RN's sentence for it (runConnectPlatformFlow, useMobileBotChannels.ts:218-373).
+struct SettingsChannelConnectFailure: Error {
+    let message: String
+}
+
+extension SettingsBotChannelsModel {
+    static let browserFallback = "Couldn't open system browser."
+    /// RN host_error: the computer's message with secrets redacted; a call that got no answer reads as unreachable
+    /// (useMobileBotChannels.ts:290-295,388).
+    static func hostMessage(_ error: any Error) -> String {
+        message(error, fallback: "Couldn't reach the computer. Try again.")
+    }
+    static func message(_ error: any Error, fallback: String) -> String {
+        if case let .rpcFailure(message) = error as? GoatCoreError {
+            let redacted = SettingsChannelPresentation.redact(message).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !redacted.isEmpty { return redacted }
+        }
+        return fallback
     }
 }

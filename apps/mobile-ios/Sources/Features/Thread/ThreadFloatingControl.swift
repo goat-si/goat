@@ -3,20 +3,22 @@ import SwiftUI
 /// The thread's entry points behind the floating working control (RN `ThreadDetailScreen.tsx:1632-1665`). Each one
 /// exists only while its route can open, so a segment never shows a dead button.
 public struct ThreadFloatingControlDestinations {
-    public var openDevicePreview: (() -> Void)?
-    public var openBrowserPreview: (() -> Void)?
+    /// Each entry takes the machine the thread resolved to; the route that opened the thread may name none
+    /// (P12I-06, P14C-02).
+    public var openDevicePreview: ((_ environmentID: String) -> Void)?
+    public var openBrowserPreview: ((_ environmentID: String) -> Void)?
     /// Takes the machine the thread resolved to; the route that opened the thread may name none.
     public var openAgents: ((_ environmentID: String) -> Void)?
     /// `ThreadQueue` belongs to the composer lane; nil until it registers the route.
-    public var openQueue: (() -> Void)?
+    public var openQueue: ((_ environmentID: String) -> Void)?
     /// Background work's sheet: the background status and its composer card open it (RN `openBackgroundWork`).
     public var openBackgroundWork: ((_ environmentID: String) -> Void)?
 
     public init(
-        openDevicePreview: (() -> Void)? = nil,
-        openBrowserPreview: (() -> Void)? = nil,
+        openDevicePreview: ((_ environmentID: String) -> Void)? = nil,
+        openBrowserPreview: ((_ environmentID: String) -> Void)? = nil,
         openAgents: ((_ environmentID: String) -> Void)? = nil,
-        openQueue: (() -> Void)? = nil,
+        openQueue: ((_ environmentID: String) -> Void)? = nil,
         openBackgroundWork: ((_ environmentID: String) -> Void)? = nil
     ) {
         self.openDevicePreview = openDevicePreview

@@ -76,7 +76,7 @@ final class ThreadChromeHooksTests: XCTestCase {
             return AnyView(Text("thread"))
         }
         let open = try XCTUnwrap(ThreadChromeDestinations.routed(through: nav, thread: ref).openThread)
-        open("side-1")
+        open("side-1", "mac-1")
         let child = GoatRoute.thread(.existing(GoatThreadRef(environmentId: "mac-1", threadId: "side-1")))
         XCTAssertEqual(nav.path.last, child, "RN pushes the side chat on the parent machine")
     }
