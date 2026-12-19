@@ -1,0 +1,6 @@
+w11f_mount_thread_actions	Thread actions	features/threads/ThreadHeader.tsx:105
+w11f_mount_view_device	View device	features/devices/device-preview-button.tsx:15
+w11f_mount_view_browser	View browser	features/browser/browser-preview-button.tsx:15
+w11f_mount_view_prefix	View	features/devices/device-preview-button.tsx:15
+w11f_mount_devices_word	devices	features/devices/device-preview-button.tsx:15
+w11f_mount_browser_tabs_words	browser tabs	features/browser/browser-preview-button.tsx:15
