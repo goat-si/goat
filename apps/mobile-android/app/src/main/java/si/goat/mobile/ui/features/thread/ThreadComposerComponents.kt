@@ -192,8 +192,17 @@ internal fun ThreadComposerBar(
     onRemoveAttachment: (String) -> Unit,
     attachButton: (@Composable () -> Unit)? = null,
     attachmentsStrip: (@Composable () -> Unit)? = null,
+    // Lane A9 hook: the new-thread draft's own send guards (RN ThreadComposer canSend with draftMode.sendBlockedReason
+    // and canOperateThread, ThreadComposer.tsx:433-444, 1081-1091). False or a reason disables Send; the reason is
+    // the button's label.
+    sendAllowed: Boolean = true,
+    sendBlockedReason: String? = null,
+    // Lane A9 hook: the draft's own placeholder (RN draft "Ask anything", NewTaskDraftScreen.tsx:1187-1194); a draft
+    // has no @mention or /slash autocomplete yet, so it must not advertise them.
+    placeholder: String? = null,
 ) {
     val colors = GoatTheme.colors
+    val canSend = state.canSend && sendAllowed && sendBlockedReason == null
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -214,6 +223,7 @@ internal fun ThreadComposerBar(
                     state.attachments.forEach { attachment ->
                         AttachmentChip(
                             attachment = attachment,
+                            enabled = !state.isSending,
                             onRemove = { onRemoveAttachment(attachment.id) },
                         )
                     }
@@ -268,10 +278,10 @@ internal fun ThreadComposerBar(
             OutlinedTextField(
                 value = state.draftText,
                 onValueChange = onDraftChange,
-                enabled = state.hasSnapshot,
+                enabled = state.hasSnapshot && !state.isSending,
                 placeholder = {
                     Text(
-                        when {
+                        placeholder ?: when {
                             !state.hasSnapshot -> "Connect a host to message"
                             state.isOffline -> "Queue message for reconnect..."
                             else -> "Message GOAT 2 (@mention, /slash)"
@@ -313,16 +323,16 @@ internal fun ThreadComposerBar(
 
             Surface(
                 onClick = onSend,
-                enabled = state.canSend,
+                enabled = canSend,
                 shape = RoundedCornerShape(GoatTokens.CardRadius),
-                color = if (state.canSend) colors.primary else colors.groupedCard,
+                color = if (canSend) colors.primary else colors.groupedCard,
                 modifier = Modifier.size(GoatTokens.MinTouchTarget),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = if (state.isOffline) "Queue message" else "Send message",
-                        tint = if (state.canSend) colors.onPrimary else colors.foregroundTertiary,
+                        contentDescription = sendBlockedReason ?: if (state.isOffline) "Queue message" else "Send message",
+                        tint = if (canSend) colors.onPrimary else colors.foregroundTertiary,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -335,6 +345,7 @@ internal fun ThreadComposerBar(
 private fun AttachmentChip(
     attachment: ComposerAttachment,
     onRemove: () -> Unit,
+    enabled: Boolean = true,
 ) {
     val colors = GoatTheme.colors
     Surface(
@@ -356,12 +367,13 @@ private fun AttachmentChip(
             )
             IconButton(
                 onClick = onRemove,
+                enabled = enabled,
                 modifier = Modifier.size(GoatTokens.MinTouchTarget),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = "Remove attachment",
-                    tint = colors.foregroundMuted,
+                    tint = if (enabled) colors.foregroundMuted else colors.foregroundTertiary,
                     modifier = Modifier.size(16.dp),
                 )
             }

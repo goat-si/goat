@@ -395,7 +395,9 @@ internal data class ModelPickerState(
     }
 }
 
-private object ModelPickerFavoritesStore {
+// Lane A9 hook: internal so the new-thread draft's registered NewTaskThreadSettings and NewTaskModelPicker routes
+// (RN Stack.tsx:884-892) host this picker's two stages instead of copying them.
+internal object ModelPickerFavoritesStore {
     private const val PREFS_NAME = "goat2_model_picker_prefs"
     private const val KEY_FAVORITE_MODEL_IDS = "favorite_model_ids"
 
@@ -514,7 +516,7 @@ internal fun ComposerModelPickerSheet(
 }
 
 @Composable
-private fun PickerEffortStage(
+internal fun PickerEffortStage(
     model: ComposerModelOption?,
     draft: ComposerSelection,
     onOpenModels: () -> Unit,
@@ -860,7 +862,7 @@ private fun OptionsRow(
 }
 
 @Composable
-private fun PickerModelStage(
+internal fun PickerModelStage(
     models: List<ComposerModelOption>,
     picker: ModelPickerState,
     onSelectTab: (ModelPickerProviderTab) -> Unit,
@@ -868,6 +870,8 @@ private fun PickerModelStage(
     onBack: () -> Unit,
     onChoose: (ComposerModelOption) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    listModifier: Modifier = Modifier.height(360.dp),
 ) {
     val colors = GoatTheme.colors
     val tabs = ModelPickerState.dockTabs(models)
@@ -881,7 +885,7 @@ private fun PickerModelStage(
         }
     }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .padding(bottom = 24.dp),
@@ -916,12 +920,13 @@ private fun PickerModelStage(
             placeholder = picker.searchPlaceholder(models),
             onQueryChange = onQueryChange,
         )
-        // Fixed list height so switching tabs or filtering never resizes the sheet (PHIL-04).
+        // Fixed list height in the sheet so switching tabs or filtering never resizes it (PHIL-04);
+        // full-screen callers pass Modifier.weight(1f).
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(360.dp)
+                .then(listModifier)
                 .selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {

@@ -41,10 +41,15 @@ sealed class GoatRoute(val name: GoatRouteName) {
     /** A member bot's `botId` and the roster's environment (`BotsTabScreen.tsx:500-509`); both null for GOAT. */
     data class GoatBot(val botId: String? = null, val rosterEnvironmentId: String? = null) : GoatRoute(GoatRouteName.GoatBot)
     data class Thread(val target: GoatThreadTarget) : GoatRoute(GoatRouteName.Thread)
-    data class NewTaskProject(val defaultMachine: Boolean = false) : GoatRoute(GoatRouteName.NewTaskProject)
+    /** RN NewTaskRouteParams (NewTaskRouteScreen.tsx:56-70): prompt-link params, incomingShareId, draftId, machine. */
+    data class NewTaskProject(
+        val defaultMachine: Boolean = false,
+        val params: GoatRouteParams = GoatRouteParams.None,
+    ) : GoatRoute(GoatRouteName.NewTaskProject)
     data object NewTaskEnvironment : GoatRoute(GoatRouteName.NewTaskEnvironment)
     data object NewTaskBranch : GoatRoute(GoatRouteName.NewTaskBranch)
-    data object AddProject : GoatRoute(GoatRouteName.AddProject)
+    /** RN AddProject params: the machine to add the project on (`environmentId`, NewTaskRouteScreen.tsx:331-335). */
+    data class AddProject(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProject)
     data class AddProjectRepository(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProjectRepository)
     data class AddProjectDestination(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProjectDestination)
     data class AddProjectLocal(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProjectLocal)

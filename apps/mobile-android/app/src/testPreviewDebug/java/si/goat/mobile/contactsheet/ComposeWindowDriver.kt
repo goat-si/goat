@@ -65,7 +65,7 @@ internal class ComposeWindowDriver {
         node.config.getOrNull(SemanticsActions.OnClick)?.action != null
 
     /** Clicks the clickable node whose labels contain [label], searching the topmost window first. */
-    fun click(label: String, occurrence: Int = 0) {
+    fun click(label: String, occurrence: Int = 0, settleMillis: Long = 1_500) {
         val matches = nodesByWindow().asReversed().asSequence()
             .map { window -> window.filter { isClickable(it) && label in labelsOf(it) } }
             .firstOrNull { it.isNotEmpty() }
@@ -75,16 +75,19 @@ internal class ComposeWindowDriver {
             ?: throw AssertionError("Only ${matches.size} nodes labelled '$label', wanted #$occurrence")
         val clicked = node.config[SemanticsActions.OnClick].action!!.invoke()
         if (!clicked) throw AssertionError("Click on '$label' was not handled")
-        settle()
+        if (settleMillis > 0) settle(settleMillis)
     }
 
     private fun editableNode(label: String): SemanticsNode =
         nodesByWindow().asReversed().asSequence()
             .flatMap { it.asSequence() }
-            .firstOrNull { node -> node.config.getOrNull(SemanticsActions.SetText) != null && label in labelsOf(node) }
+            .firstOrNull { node ->
+                node.config.getOrNull(SemanticsActions.SetText) != null &&
+                    (label in labelsOf(node) || node.config.getOrNull(SemanticsProperties.EditableText)?.text == label)
+            }
             ?: throw AssertionError("No text field labelled '$label'. Clickable now:\n" + describeClickables())
 
-    /** Replaces the text of the topmost text field whose labels contain [label], as typing would. */
+    /** Replaces the text of the topmost text field whose labels or current text match [label], as typing would. */
     fun typeInto(label: String, text: String) {
         val node = editableNode(label)
         val set = node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))
@@ -92,9 +95,18 @@ internal class ComposeWindowDriver {
         settle()
     }
 
-    /** The text in the topmost text field whose labels contain [label]. */
+    /** The text in the topmost text field whose labels or current text match [label]. */
     fun editableText(label: String): String =
         editableNode(label).config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
+    /** The text in the topmost text field on screen. */
+    fun editableText(): String {
+        val field = nodesByWindow().asReversed().asSequence()
+            .flatMap { it.asSequence() }
+            .firstOrNull { it.config.getOrNull(SemanticsProperties.EditableText) != null }
+            ?: throw AssertionError("No text field on screen. Clickable now:\n" + describeClickables())
+        return field.config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+    }
 
     /** Dismisses the topmost window that exposes a semantics Dismiss action (sheets, dialogs). */
     fun dismissTopmost() {
@@ -120,11 +132,37 @@ internal class ComposeWindowDriver {
         "window $index: " + window.filter(::isClickable).joinToString(" | ") { labelsOf(it).joinToString("/") }
     }
 
+    /** Whether each node labelled exactly [label] is enabled (no Disabled semantics); empty when none is on screen. */
+    fun enabledStates(label: String): List<Boolean> =
+        nodesByWindow().flatten().filter { label in labelsOf(it) }.map { it.config.getOrNull(SemanticsProperties.Disabled) == null }
+
+    /** Whether each clickable node labelled exactly [label] is enabled; empty when none is on screen. */
+    fun clickableEnabledStates(label: String): List<Boolean> =
+        nodesByWindow().flatten().filter { isClickable(it) && label in labelsOf(it) }.map { it.config.getOrNull(SemanticsProperties.Disabled) == null }
+
+    /** The first clickable label starting with [prefix], for controls whose label carries live state. */
+    fun labelStartingWith(prefix: String): String =
+        nodesByWindow().flatten().filter(::isClickable).flatMap(::labelsOf).firstOrNull { it.startsWith(prefix) }
+            ?: throw AssertionError("No clickable label starts with '$prefix'. Clickable now:\n" + describeClickables())
+
+    /** Whether the first text field on screen takes typing. */
+    fun textFieldEnabled(): Boolean {
+        val field = nodesByWindow().flatten().firstOrNull { it.config.getOrNull(SemanticsProperties.EditableText) != null }
+            ?: throw AssertionError("No text field on screen. Clickable now:\n" + describeClickables())
+        return field.config.getOrNull(SemanticsProperties.Disabled) == null
+    }
+
     /** Runs frames for [millis] of virtual time so navigation and sheet animations finish. */
     fun settle(millis: Long = 1_500) {
         val looper = shadowOf(Looper.getMainLooper())
         repeat((millis / FRAME_MS).toInt()) { looper.idleFor(Duration.ofMillis(FRAME_MS)) }
         looper.idle()
+    }
+
+    /** Advances [frames] Choreographer ticks without draining infinite Robolectric animations via idle(). */
+    fun stepFrames(frames: Int = 5) {
+        val looper = shadowOf(Looper.getMainLooper())
+        repeat(frames) { looper.idleFor(Duration.ofMillis(FRAME_MS)) }
     }
 
     fun render(width: Int, height: Int): Bitmap {

@@ -45,8 +45,8 @@ class UsageFleetNavigationTest {
         val navigator = GoatNavigator(GoatNavigationState(), registry)
         val actions = resolveUsageFleetNavigationActions(navigator)
 
-        // Draft route is undrawable on trunk -> New thread must be hidden.
-        assertNull(actions.onNewThread)
+        // Lane A9 registers draft handling in registerWorkspaceDestinations -> New thread is drawable.
+        assertNotNull(actions.onNewThread)
 
         // Settings and SettingsEnvironments are registered on trunk (12F2) -> Open Connections opens the
         // paired-hosts page under Settings, ahead of the Connections fallback.
