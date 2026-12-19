@@ -7,6 +7,13 @@ public struct SettingsProviderAccountsScope {
     public init(selectedEnvironmentIDs: @escaping @MainActor () -> Set<String>?, menu: @escaping @MainActor () -> AnyView) {
         self.selectedEnvironmentIDs = selectedEnvironmentIDs; self.menu = menu
     }
+
+    /// The one Settings filter the hub and every Settings page share (RN settings-environment-filter.tsx), with its menu.
+    @MainActor static func shared(_ context: SettingsPageContext) -> SettingsProviderAccountsScope {
+        let source = SettingsPageScopeSource(store: context.scope, machines: context.machines)
+        return SettingsProviderAccountsScope(selectedEnvironmentIDs: { context.scope.selection.selectedIDs },
+                                             menu: { AnyView(SettingsScopeMenu(model: source)) })
+    }
 }
 
 private struct ProviderWatchToken: Equatable {
@@ -164,7 +171,7 @@ struct SettingsProviderAccountsPage: View {
 
 extension SettingsPageDestinations {
     @MainActor public static func providerAccountsBuilders(_ context: SettingsPageContext) -> [SettingsRouteName: Builder] {
-        providerAccountsBuilders(context, scope: nil)
+        providerAccountsBuilders(context, scope: .shared(context))
     }
     @MainActor public static func providerAccountsBuilders(_ context: SettingsPageContext, scope: SettingsProviderAccountsScope?) -> [SettingsRouteName: Builder] {
         [.settingsProviderAccounts: { request, open in
