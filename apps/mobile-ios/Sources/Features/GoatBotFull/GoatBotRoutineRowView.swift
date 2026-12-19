@@ -62,14 +62,29 @@ struct GoatBotRoutineRowView: View {
                 }
             }
 
-            if !shownRuns.isEmpty {
-                runStrip
+            if routine.showsRunStrip {
+                VStack(alignment: .leading, spacing: 4) {
+                    if routine.recentRunsIncomplete {
+                        Text(GoatBotRoutineCopy.couldNotReadRuns)
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    if !shownRuns.isEmpty {
+                        runStrip
+                    }
+                }
             }
             if let openRun {
-                Text(panelText(openRun))
-                    .font(.subheadline)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(goatBotRunPanelHeader(openRun, clock: viewModel.clock))
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foreground.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                    // A changed reply starts collapsed and is measured again (MobileRoutineRunStrip.tsx:124-125).
+                    GoatBotRunReplyView(text: panelText(openRun))
+                        .id(panelText(openRun))
+                }
+                .padding(.bottom, 4)
             }
             if expanded {
                 Text(routine.prompt)
@@ -130,7 +145,7 @@ struct GoatBotRoutineRowView: View {
         goatBotRunPanelText(
             run,
             isNewest: run.id == routine.recentRuns.first?.id,
-            lastRunError: routine.lastRun?.error,
+            lastRun: routine.lastRun,
             botName: viewModel.bot?.name ?? ""
         )
     }
@@ -264,5 +279,58 @@ private struct GoatBotRunMark: View {
                 .strokeBorder(palette.foregroundMuted.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                 .frame(width: 12, height: 12)
         }
+    }
+}
+
+/// RN MobileRunReply (MobileRoutineRunStrip.tsx:132-170): the reply clamped to six lines, and Show more / Show less
+/// only when an unclamped copy, measured out of sight, needs more lines.
+private struct GoatBotRunReplyView: View {
+    @Environment(\.goatPalette) private var palette
+    let text: String
+    @State private var expanded = false
+    @State private var clampedHeight: CGFloat = 0
+    @State private var fullHeight: CGFloat = 0
+
+    private var isLong: Bool { fullHeight > clampedHeight + 1 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            reply(lineLimit: expanded ? nil : GoatBotRoutineCopy.replyLines)
+                .background(GeometryReader { proxy in
+                    Color.clear.onAppear { if !expanded { clampedHeight = proxy.size.height } }
+                })
+                .background(alignment: .topLeading) {
+                    if !expanded {
+                        reply(lineLimit: nil)
+                            .background(GeometryReader { proxy in
+                                Color.clear.onAppear { fullHeight = proxy.size.height }
+                            })
+                            .hidden()
+                            .accessibilityHidden(true)
+                    }
+                }
+            if isLong {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Text(expanded ? GoatBotRoutineCopy.showLess : GoatBotRoutineCopy.showMore)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                }
+                .buttonStyle(.plain)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                .accessibilityLabel(expanded ? GoatBotRoutineCopy.showLessReply : GoatBotRoutineCopy.showFullReply)
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            }
+        }
+    }
+
+    private func reply(lineLimit: Int?) -> some View {
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(palette.foregroundMuted.color)
+            .lineLimit(lineLimit)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

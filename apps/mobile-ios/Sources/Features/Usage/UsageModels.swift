@@ -1,0 +1,444 @@
+import Foundation
+
+/// `usageProviders.ts:4-31`.
+public enum UsageProviderKind: String, Sendable, Equatable, Hashable, CaseIterable, Identifiable {
+    case codex, claude, grok, cursor, opencode, antigravity, pi, omo, muse
+
+    public var id: String { rawValue }
+
+    public static let displayOrder: [UsageProviderKind] = [
+        .codex, .claude, .grok, .cursor, .opencode, .antigravity, .pi, .omo, .muse,
+    ]
+
+    public var label: String {
+        switch self {
+        case .claude: return "Claude Code"
+        case .codex: return "Codex"
+        case .grok: return "Grok Build"
+        case .cursor: return "Cursor"
+        case .opencode: return "OpenCode"
+        case .antigravity: return "Antigravity"
+        case .pi: return "Pi"
+        case .omo: return "OmO"
+        case .muse: return "Muse Code"
+        }
+    }
+}
+
+public struct UsageProviderAmount: Sendable, Equatable, Identifiable {
+    public var provider: UsageProviderKind
+    public var totalTokens: Int
+    public var costUsd: Double
+    public var id: String { provider.rawValue }
+
+    public init(provider: UsageProviderKind, totalTokens: Int, costUsd: Double) {
+        self.provider = provider
+        self.totalTokens = totalTokens
+        self.costUsd = costUsd
+    }
+}
+
+public struct UsageBucket: Sendable, Equatable, Identifiable {
+    public var key: String
+    public var totalTokens: Int
+    public var costUsd: Double
+    public var sessions: Int
+    public var byProvider: [UsageProviderAmount]
+    public var id: String { key }
+
+    public init(key: String, totalTokens: Int, costUsd: Double, sessions: Int = 0, byProvider: [UsageProviderAmount] = []) {
+        self.key = key
+        self.totalTokens = totalTokens
+        self.costUsd = costUsd
+        self.sessions = sessions
+        self.byProvider = byProvider
+    }
+}
+
+public struct UsageCategoryCost: Sendable, Equatable {
+    public var input: Double, cacheRead: Double, cacheWrite: Double, output: Double, unsplit: Double
+    public init(input: Double = 0, cacheRead: Double = 0, cacheWrite: Double = 0, output: Double = 0, unsplit: Double = 0) {
+        self.input = input
+        self.cacheRead = cacheRead
+        self.cacheWrite = cacheWrite
+        self.output = output
+        self.unsplit = unsplit
+    }
+}
+
+public struct UsageSpeedCost: Sendable, Equatable {
+    public var standard: Double, fast: Double, ultrafast: Double, premium: Double
+    public init(standard: Double = 0, fast: Double = 0, ultrafast: Double = 0, premium: Double = 0) {
+        self.standard = standard
+        self.fast = fast
+        self.ultrafast = ultrafast
+        self.premium = premium
+    }
+}
+
+/// Totals section. `UsageRouteSections.tsx:422-486`.
+public struct UsageTotals: Sendable, Equatable {
+    public var totalTokens: Int
+    public var costUsd: Double
+    public var sessions: Int
+    public var cachedInputTokens: Int
+    public var uncachedInputTokens: Int
+    public var cacheCreationTokens: Int
+    public var outputTokens: Int
+    public var reasoningTokens: Int
+    public var cacheSavingsUsd: Double
+    public var unpricedShare: Double
+    public var records: Int
+    public var categoryCost: UsageCategoryCost?
+    public var speedCost: UsageSpeedCost?
+
+    public init(
+        totalTokens: Int = 0,
+        costUsd: Double = 0,
+        sessions: Int = 0,
+        cachedInputTokens: Int = 0,
+        uncachedInputTokens: Int = 0,
+        cacheCreationTokens: Int = 0,
+        outputTokens: Int = 0,
+        reasoningTokens: Int = 0,
+        cacheSavingsUsd: Double = 0,
+        unpricedShare: Double = 0,
+        records: Int = 0,
+        categoryCost: UsageCategoryCost? = nil,
+        speedCost: UsageSpeedCost? = nil
+    ) {
+        self.totalTokens = totalTokens
+        self.costUsd = costUsd
+        self.sessions = sessions
+        self.cachedInputTokens = cachedInputTokens
+        self.uncachedInputTokens = uncachedInputTokens
+        self.cacheCreationTokens = cacheCreationTokens
+        self.outputTokens = outputTokens
+        self.reasoningTokens = reasoningTokens
+        self.cacheSavingsUsd = cacheSavingsUsd
+        self.unpricedShare = unpricedShare
+        self.records = records
+        self.categoryCost = categoryCost
+        self.speedCost = speedCost
+    }
+
+    public static let zero = UsageTotals()
+}
+
+public struct UsageModelRow: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var provider: UsageProviderKind
+    public var model: String
+    public var totalTokens: Int
+    public var costUsd: Double?
+
+    public init(id: String, provider: UsageProviderKind, model: String, totalTokens: Int, costUsd: Double?) {
+        self.id = id
+        self.provider = provider
+        self.model = model
+        self.totalTokens = totalTokens
+        self.costUsd = costUsd
+    }
+}
+
+/// Model-filter and bucket identities from a usage summary.
+public struct UsageModelIdentity: Sendable, Equatable {
+    public var provider: UsageProviderKind?
+    public var model: String
+    public init(provider: UsageProviderKind? = nil, model: String) {
+        self.provider = provider
+        self.model = model
+    }
+}
+
+public struct UsageModelChartData: Sendable, Equatable {
+    public var filter: [UsageModelIdentity]?
+    public var buckets: [UsageModelIdentity]
+    public var periodModels: [UsageModelIdentity]
+    public init(filter: [UsageModelIdentity]? = nil, buckets: [UsageModelIdentity] = [], periodModels: [UsageModelIdentity] = []) {
+        self.filter = filter
+        self.buckets = buckets
+        self.periodModels = periodModels
+    }
+}
+
+public struct UsageLimitWindow: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var usedPercent: Double
+    public var resetsAt: Date?
+    public var windowDurationMins: Double?
+
+    public init(id: String, label: String, usedPercent: Double, resetsAt: Date? = nil, windowDurationMins: Double? = nil) {
+        self.id = id
+        self.label = label
+        self.usedPercent = usedPercent
+        self.resetsAt = resetsAt
+        self.windowDurationMins = windowDurationMins
+    }
+
+    /// `packages/shared/src/usageLimits.ts:640-655`.
+    public func evenPaceRemaining(now: Date) -> Int? {
+        guard let resetsAt, let minutes = windowDurationMins, minutes.isFinite, minutes > 0 else { return nil }
+        let remaining = resetsAt.timeIntervalSince(now) / (minutes * 60)
+        guard remaining.isFinite else { return nil }
+        return Int((min(1, max(0, remaining)) * 100).rounded())
+    }
+}
+
+/// `UsageLimitsPooled.tsx:56-67`.
+public enum UsageLimitStatus: String, Sendable, Equatable {
+    case ready, blocked, unknown, paused, reauth
+
+    public var label: String {
+        switch self {
+        case .ready: return "Ready"
+        case .blocked: return "Blocked"
+        case .unknown: return "No reading"
+        case .paused: return "Paused"
+        case .reauth: return "Sign in again"
+        }
+    }
+}
+
+public struct UsageResetCredits: Sendable, Equatable {
+    public var availableCount: Int
+    public var expiresIn: String?
+    public var canManage: Bool
+
+    public init(availableCount: Int, expiresIn: String? = nil, canManage: Bool = false) {
+        self.availableCount = availableCount
+        self.expiresIn = expiresIn
+        self.canManage = canManage
+    }
+}
+
+public struct UsageLimitAccount: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var provider: UsageProviderKind
+    public var name: String
+    public var email: String?
+    public var plan: String?
+    public var status: UsageLimitStatus
+    public var releaseAt: Date?
+    public var note: String?
+    public var alsoVia: [String]
+    public var windows: [UsageLimitWindow]
+    public var resetCredits: UsageResetCredits?
+    public var signedInLabels: [String]
+    public var sourceLabel: String?
+
+    public init(
+        id: String,
+        provider: UsageProviderKind,
+        name: String,
+        email: String? = nil,
+        plan: String? = nil,
+        status: UsageLimitStatus = .unknown,
+        releaseAt: Date? = nil,
+        note: String? = nil,
+        alsoVia: [String] = [],
+        windows: [UsageLimitWindow] = [],
+        resetCredits: UsageResetCredits? = nil,
+        signedInLabels: [String] = [],
+        sourceLabel: String? = nil
+    ) {
+        self.id = id
+        self.provider = provider
+        self.name = name
+        self.email = email
+        self.plan = plan
+        self.status = status
+        self.releaseAt = releaseAt
+        self.note = note
+        self.alsoVia = alsoVia
+        self.windows = windows
+        self.resetCredits = resetCredits
+        self.signedInLabels = signedInLabels
+        self.sourceLabel = sourceLabel
+    }
+}
+
+public enum UsageContractMismatch: Sendable, Equatable {
+    case serverBehind, clientBehind
+}
+
+/// One paired environment's usage. The screen filters this; it does not fetch per range.
+public struct UsageEnvironmentRecord: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var enabled: Bool
+    public var connected: Bool
+    public var hubEnabled: Bool
+    public var canReadDiagnostics: Bool
+    public var error: String?
+    public var isSnapshot: Bool
+    public var contractMismatch: UsageContractMismatch?
+    public var hasSummary: Bool
+    public var daily: [UsageBucket]
+    public var hourly: [UsageBucket]
+    public var totals: UsageTotals
+    public var providers: [UsageProviderAmount]
+    public var models: [UsageModelRow]
+    public var limits: [UsageLimitAccount]
+    public var chatGPTUsageAccounts: [String]
+    public var modelChartData: UsageModelChartData?
+
+    public init(
+        id: String,
+        label: String,
+        enabled: Bool,
+        connected: Bool,
+        hubEnabled: Bool = false,
+        canReadDiagnostics: Bool = true,
+        error: String? = nil,
+        isSnapshot: Bool = false,
+        contractMismatch: UsageContractMismatch? = nil,
+        hasSummary: Bool = false,
+        daily: [UsageBucket] = [],
+        hourly: [UsageBucket] = [],
+        totals: UsageTotals = .zero,
+        providers: [UsageProviderAmount] = [],
+        models: [UsageModelRow] = [],
+        limits: [UsageLimitAccount] = [],
+        chatGPTUsageAccounts: [String] = [],
+        modelChartData: UsageModelChartData? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.enabled = enabled
+        self.connected = connected
+        self.hubEnabled = hubEnabled
+        self.canReadDiagnostics = canReadDiagnostics
+        self.error = error
+        self.isSnapshot = isSnapshot
+        self.contractMismatch = contractMismatch
+        self.hasSummary = hasSummary
+        self.daily = daily
+        self.hourly = hourly
+        self.totals = totals
+        self.providers = providers
+        self.models = models
+        self.limits = limits
+        self.chatGPTUsageAccounts = chatGPTUsageAccounts
+        self.modelChartData = modelChartData
+    }
+
+    public var fleetEnvironment: FleetTabEnvironment {
+        FleetTabEnvironment(enabled: enabled, connected: connected, hubEnabled: hubEnabled)
+    }
+
+    public var hasSavedTotals: Bool {
+        hasSummary || totals.totalTokens > 0 || totals.costUsd > 0 || !daily.isEmpty
+    }
+}
+
+public struct UsagePeer: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var viaEnvironmentID: String
+    public var online: Bool
+
+    public init(id: String, name: String, viaEnvironmentID: String, online: Bool) {
+        self.id = id
+        self.name = name
+        self.viaEnvironmentID = viaEnvironmentID
+        self.online = online
+    }
+}
+
+public struct UsageFleetMachine: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var online: Bool
+    public var runningCount: Int
+    public var needsAttention: Int
+    public var statusLabel: String
+
+    public init(id: String, name: String, online: Bool, runningCount: Int = 0, needsAttention: Int = 0, statusLabel: String) {
+        self.id = id
+        self.name = name
+        self.online = online
+        self.runningCount = runningCount
+        self.needsAttention = needsAttention
+        self.statusLabel = statusLabel
+    }
+}
+
+/// What `UsageServiceProtocol` returns. Production passes no service, so this stays empty.
+public struct UsageSnapshot: Sendable, Equatable {
+    public var environments: [UsageEnvironmentRecord]
+    public var peers: [UsagePeer]
+    public var fleetMachines: [UsageFleetMachine]
+    public var duplicateSources: [String]
+    public var sourceMessages: [String]
+    public var readsThreads: Bool
+    public var fleetLedgerStatus: UsageFleetLedgerStatus?
+    public var fleetLedgerHost: String?
+    public var fleetLedgerMachines: [UsageMachineLedgerRow]
+    /// Ledger for "All machines". Nil until a client can read other machines.
+    public var fleetTotals: UsageTotals?
+    public var fleetProviders: [UsageProviderAmount]
+    public var fleetDaily: [UsageBucket]
+    public var fleetHourly: [UsageBucket]
+
+    public init(
+        environments: [UsageEnvironmentRecord] = [],
+        peers: [UsagePeer] = [],
+        fleetMachines: [UsageFleetMachine] = [],
+        duplicateSources: [String] = [],
+        sourceMessages: [String] = [],
+        readsThreads: Bool = false,
+        fleetLedgerStatus: UsageFleetLedgerStatus? = nil,
+        fleetLedgerHost: String? = nil,
+        fleetLedgerMachines: [UsageMachineLedgerRow] = [],
+        fleetTotals: UsageTotals? = nil,
+        fleetProviders: [UsageProviderAmount] = [],
+        fleetDaily: [UsageBucket] = [],
+        fleetHourly: [UsageBucket] = []
+    ) {
+        self.environments = environments
+        self.peers = peers
+        self.fleetMachines = fleetMachines
+        self.duplicateSources = duplicateSources
+        self.sourceMessages = sourceMessages
+        self.readsThreads = readsThreads
+        self.fleetLedgerStatus = fleetLedgerStatus
+        self.fleetLedgerHost = fleetLedgerHost
+        self.fleetLedgerMachines = fleetLedgerMachines
+        self.fleetTotals = fleetTotals
+        self.fleetProviders = fleetProviders
+        self.fleetDaily = fleetDaily
+        self.fleetHourly = fleetHourly
+    }
+
+    public static let noEnvironments = UsageSnapshot()
+}
+
+public enum UsageTokensPhase: Sendable, Equatable {
+    case loading(String)
+    case message(String)
+    case diagnostics([String])
+    case content
+}
+
+/// `UsageRouteScreen.tsx:809-827`, without the live progress atom the client does not expose.
+public func usageEnvironmentSubtitle(_ environment: UsageEnvironmentRecord, refreshing: Bool = false) -> String {
+    switch environment.contractMismatch {
+    case .serverBehind:
+        return "\(environment.label) runs an older server version and is excluded from totals."
+    case .clientBehind:
+        return "This client is older than the server on \(environment.label); its usage is excluded from totals."
+    case nil: break
+    }
+    if let error = environment.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
+        return environment.hasSavedTotals ? "\(error) Showing saved totals." : error
+    }
+    if !environment.connected {
+        return environment.hasSavedTotals ? "Disconnected · showing saved usage" : "Waiting for connection…"
+    }
+    if refreshing {
+        return environment.hasSavedTotals ? "Updating usage…" : "Loading usage…"
+    }
+    return "Usage up to date"
+}

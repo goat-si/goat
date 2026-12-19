@@ -213,80 +213,37 @@ final class CutoverSQLiteAndRaceTests: XCTestCase {
     }
 
     @MainActor
-    func testInboxBiometricPostAuthRevalidationBlocksOverwriteAfterConcurrentDenial() async {
+    func testInboxApprovalCommitsWithoutABiometricPrompt() async throws {
         let client = PreviewGoatCoreClient()
-        let inboxVM = InboxViewModel()
-        let authorizer = PausableBiometricAuthorizer()
-
-        let initial = try? await client.loadWorkspaceSnapshot()
-        guard let protectedItem = initial?.inboxItems.first(where: { $0.id == "dec-1" }) else {
+        let scheduler = ManualInboxUndoScheduler()
+        let inboxVM = InboxViewModel(scheduler: scheduler)
+        let initial = try await client.loadWorkspaceSnapshot()
+        guard let item = initial.inboxItems.first(where: { $0.id == "dec-1" }) else {
             return XCTFail("Missing dec-1")
         }
-
-        // Start biometric approval flow and pause while Face ID prompt is active
-        let approveTask = Task { @MainActor in
-            await inboxVM.resolve(
-                item: protectedItem,
-                action: .approve,
-                using: client,
-                authorizer: authorizer
-            )
-        }
-        await authorizer.waitUntilPromptShown()
-
-        // Concurrently deny dec-1 from another surface/device while prompt is open!
-        try? await client.resolveDecision(decisionID: "dec-1", action: .deny)
-        authorizer.finish(with: .authorized)
-
-        let approved = await approveTask.value
-        XCTAssertFalse(approved)
-        XCTAssertTrue(inboxVM.actionErrorMessage?.contains("changed or was already resolved") == true)
-
-        // Confirm the concurrent denial in thread detail was NOT overwritten with Approved!
-        let detail = try? await client.loadThreadDetail(threadID: "thr-keychain", machineID: "mac-studio")
-        XCTAssertEqual(detail?.messages.first?.inlineApproval?.resolutionLabel, "Denied")
+        XCTAssertTrue(item.requiresBiometricApproval)
+        inboxVM.stageApproval(item: item, action: .approve, queue: [item], client: client)
+        XCTAssertEqual(inboxVM.stagedUndoLabels["dec-1"], "Approved · Undo")
+        await scheduler.fireAll()
+        let after = try await client.loadWorkspaceSnapshot()
+        XCTAssertFalse(after.inboxItems.contains { $0.id == "dec-1" })
+        let detail = try await client.loadThreadDetail(threadID: "thr-keychain", machineID: "mac-studio")
+        XCTAssertEqual(detail.messages.first?.inlineApproval?.resolutionLabel, "Approved")
     }
 
     @MainActor
-    func testThreadDetailAndWorkspaceBiometricRevalidationPreserveConcurrentDenial() async {
-        // 1. ThreadDetailViewModel concurrent denial during Face ID prompt
-        let client1 = PreviewGoatCoreClient()
-        let authorizer1 = PausableBiometricAuthorizer()
-        let detailVM = ThreadDetailViewModel(
-            threadID: "thr-keychain",
-            machineID: "mac-studio",
-            client: client1,
-            biometricAuthorizer: authorizer1
-        )
-        await detailVM.load()
-
-        let detailApprove = Task { @MainActor in
-            await detailVM.resolveInlineApproval(decisionID: "dec-1", action: .approve)
-        }
-        await authorizer1.waitUntilPromptShown()
-        try? await client1.resolveDecision(decisionID: "dec-1", action: .deny)
-        authorizer1.finish(with: .authorized)
-        await detailApprove.value
-
-        let afterDetail = try? await client1.loadThreadDetail(threadID: "thr-keychain", machineID: "mac-studio")
-        XCTAssertEqual(afterDetail?.messages.first?.inlineApproval?.resolutionLabel, "Denied")
-
-        // 2. WorkspaceViewModel concurrent denial during Face ID prompt
+    /// Neither the thread approval path (RN use-selected-thread-requests.ts:335-362) nor the Workspace (Inbox) path asks
+    /// for biometric confirmation (audit U2-26, coordinator ruling 2026-12-19). The Workspace approval resolves at once
+    /// and the paused authorizer is never asked; a prompt would leave this call waiting on it.
+    func testWorkspaceApprovesWithoutBiometricPrompt() async {
         let client2 = PreviewGoatCoreClient()
         let authorizer2 = PausableBiometricAuthorizer()
         let workspaceVM = WorkspaceViewModel(client: client2, identity: .preview, biometricAuthorizer: authorizer2)
         await workspaceVM.refresh()
-
-        let wsApprove = Task { @MainActor in
-            await workspaceVM.resolveDecision(id: "dec-1", action: .approve)
-        }
-        await authorizer2.waitUntilPromptShown()
-        try? await client2.resolveDecision(decisionID: "dec-1", action: .deny)
-        authorizer2.finish(with: .authorized)
-        await wsApprove.value
+        await workspaceVM.resolveDecision(id: "dec-1", action: .approve)
 
         let afterWS = try? await client2.loadThreadDetail(threadID: "thr-keychain", machineID: "mac-studio")
-        XCTAssertEqual(afterWS?.messages.first?.inlineApproval?.resolutionLabel, "Denied")
+        XCTAssertEqual(afterWS?.messages.first?.inlineApproval?.resolutionLabel, "Approved")
     }
 
     @MainActor
@@ -430,22 +387,24 @@ final class CutoverSQLiteAndRaceTests: XCTestCase {
         XCTAssertFalse(ws.isPairingSheetPresented)
 
         // Pairing, Library, and Threads all MUST fail closed through CutoverGatedGoatCoreClient!
-        let pairingVM = PairingViewModel(client: ws.client, identity: .productionCutover, cutoverGate: ws.cutoverGate)
-        pairingVM.pairingLinkText = "goat2-native://pair?host=192.168.1.42:47021"
-        await pairingVM.submitPairingLink()
-        if case .failed = pairingVM.submissionState {
-            // Expected blocked
-        } else {
-            XCTFail("Expected pairing to be blocked while cutover failed, got \(pairingVM.submissionState)")
-        }
+        let pairingVM = PairingViewModel(client: GoatCorePairingClient(ws.client), identity: .productionCutover)
+        await pairingVM.load()
+        pairingVM.hostChanged("192.168.1.42:3773")
+        pairingVM.codeChanged("abcd")
+        await pairingVM.submitHub()
+        XCTAssertNotNil(pairingVM.pairingConnectionError, "Expected pairing to be blocked while cutover failed")
 
         let libraryVM = LibraryViewModel()
         await libraryVM.load(using: ws.client, identity: .productionCutover)
         XCTAssertNil(libraryVM.settings)
 
-        let threadsVM = ThreadsViewModel()
-        await threadsVM.executeSearch(using: ws.client)
-        XCTAssertTrue(threadsVM.pagedItems.isEmpty)
-        XCTAssertNotNil(threadsVM.actionErrorMessage)
+        let threadsVM = ThreadListFixtures.viewModel()
+        threadsVM.openSearch(entryOffset: nil)
+        threadsVM.searchQuery = "keychain"
+        await threadsVM.runSearch(using: ws.client)
+        XCTAssertTrue(threadsVM.searchMatches.isEmpty)
+        XCTAssertTrue(threadsVM.searchFailed)
+        await threadsVM.loadLifecycle(threads: [], client: ws.client)
+        XCTAssertEqual(threadsVM.lifecycle, .empty)
     }
 }

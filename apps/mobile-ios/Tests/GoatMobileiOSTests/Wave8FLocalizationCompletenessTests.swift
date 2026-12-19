@@ -26,7 +26,6 @@ final class Wave8FLocalizationCompletenessTests: XCTestCase {
         "notes_",
         "memory_",
         "media_studio_",
-        "live_view_",
         "settings_",
         "machines_",
         "fleet_",
@@ -418,10 +417,17 @@ final class Wave8FLocalizationCompletenessTests: XCTestCase {
         XCTAssertTrue(parser.parse(), "Failed to parse Android values/strings.xml")
 
         let catalog = try loadCatalog()
+        // Android still owns its M4B Live View strings; iOS retired that surface.
+        let androidOnlyKeys: Set<String> = [
+            "live_view_access_on_machine", "live_view_badge_live", "live_view_controlling_target",
+            "live_view_emergency_stop", "live_view_forward", "live_view_not_enabled",
+            "live_view_redacted_input", "live_view_release", "live_view_take_control", "live_view_title",
+        ]
+        XCTAssertTrue(androidOnlyKeys.isSubset(of: Set(collector.entries.keys)))
         XCTAssertEqual(
             Set(catalog.strings.keys),
-            Set(collector.entries.keys),
-            "iOS Localizable.xcstrings and Android values/strings.xml must have identical key sets"
+            Set(collector.entries.keys).subtracting(androidOnlyKeys),
+            "Shared iOS and Android localization keys must match"
         )
 
         let androidSpecRegex = try NSRegularExpression(pattern: #"%(\d+)\$([sd])"#)

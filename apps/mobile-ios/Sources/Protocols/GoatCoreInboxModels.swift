@@ -1,0 +1,188 @@
+import Foundation
+
+/// RN inbox payloads from `apps/mobile/src/features/workspace/InboxTabScreen.tsx` and the cards it renders.
+/// Native has no decision-inbox feed yet, so these values are injected with the item.
+public struct InboxEscalation: Sendable, Equatable, Hashable, Codable {
+    public let by: String
+    public let reason: String
+
+    public init(by: String, reason: String) {
+        self.by = by
+        self.reason = reason
+    }
+}
+
+/// RN `ProviderApprovalOption.decision` (`InboxTabScreen.tsx` localizedApprovalOptionLabel).
+public enum InboxApprovalDecision: String, Sendable, Equatable, Hashable, Codable {
+    case accept
+    case acceptForSession
+    case decline
+}
+
+public struct InboxApprovalOption: Sendable, Equatable, Hashable, Codable {
+    public let decision: InboxApprovalDecision
+    public let label: String
+
+    public init(decision: InboxApprovalDecision, label: String) {
+        self.decision = decision
+        self.label = label
+    }
+}
+
+/// RN approval request body (`PendingApprovalCard` fields the inbox row reads).
+public struct InboxApprovalRequest: Sendable, Equatable, Hashable, Codable {
+    public let detail: String?
+    public let reason: String?
+    public let options: [InboxApprovalOption]
+    public let isLive: Bool
+    public let appName: String?
+
+    public static let defaultOptions: [InboxApprovalOption] = [
+        InboxApprovalOption(decision: .accept, label: "Allow once"),
+        InboxApprovalOption(decision: .acceptForSession, label: "Allow session"),
+        InboxApprovalOption(decision: .decline, label: "Decline"),
+    ]
+
+    public init(
+        detail: String? = nil,
+        reason: String? = nil,
+        options: [InboxApprovalOption] = InboxApprovalRequest.defaultOptions,
+        isLive: Bool = true,
+        appName: String? = nil
+    ) {
+        self.detail = detail
+        self.reason = reason
+        self.options = options
+        self.isLive = isLive
+        self.appName = appName
+    }
+}
+
+public struct InboxQuestionOption: Sendable, Equatable, Hashable, Codable {
+    public let label: String
+    public let description: String?
+
+    public init(label: String, description: String? = nil) {
+        self.label = label
+        self.description = description
+    }
+}
+
+/// RN `PendingUserInput` question (`PendingUserInputBody`).
+public struct InboxQuestion: Sendable, Equatable, Hashable, Codable, Identifiable {
+    public let id: String
+    public let header: String?
+    public let question: String
+    public let options: [InboxQuestionOption]
+    public let multiSelect: Bool
+    public let allowsCustomAnswer: Bool
+
+    public init(
+        id: String,
+        header: String? = nil,
+        question: String,
+        options: [InboxQuestionOption] = [],
+        multiSelect: Bool = false,
+        allowsCustomAnswer: Bool = false
+    ) {
+        self.id = id
+        self.header = header
+        self.question = question
+        self.options = options
+        self.multiSelect = multiSelect
+        self.allowsCustomAnswer = allowsCustomAnswer
+    }
+}
+
+public struct InboxDecisionOption: Sendable, Equatable, Hashable, Codable, Identifiable {
+    public let id: String
+    public let label: String
+    public let consequence: String?
+
+    public init(id: String, label: String, consequence: String? = nil) {
+        self.id = id
+        self.label = label
+        self.consequence = consequence
+    }
+}
+
+/// RN durable decision (`DecisionDurableCard.tsx`).
+public struct InboxDurableDecision: Sendable, Equatable, Hashable, Codable {
+    public let title: String
+    public let context: String?
+    public let options: [InboxDecisionOption]
+    public let recommendedOptionID: String?
+
+    public init(
+        title: String,
+        context: String? = nil,
+        options: [InboxDecisionOption],
+        recommendedOptionID: String? = nil
+    ) {
+        self.title = title
+        self.context = context
+        self.options = options
+        self.recommendedOptionID = recommendedOptionID
+    }
+}
+
+/// RN handoff target (`HumanHandoffCard` desktop / browser / other).
+public enum InboxHandoffTarget: String, Sendable, Equatable, Hashable, Codable {
+    case desktop
+    case browser
+    case other
+}
+
+public struct InboxHandoffRequest: Sendable, Equatable, Hashable, Codable {
+    public let title: String
+    public let reason: String
+    public let target: InboxHandoffTarget
+    public let kindLabel: String
+    public let stateLabel: String
+    public let canCancel: Bool
+
+    public init(
+        title: String,
+        reason: String,
+        target: InboxHandoffTarget,
+        kindLabel: String,
+        stateLabel: String,
+        canCancel: Bool
+    ) {
+        self.title = title
+        self.reason = reason
+        self.target = target
+        self.kindLabel = kindLabel
+        self.stateLabel = stateLabel
+        self.canCancel = canCancel
+    }
+}
+
+public enum InboxSecretRequestKind: String, Sendable, Equatable, Hashable, Codable {
+    case value
+    case login
+    case card
+}
+
+/// RN secret request (`SecretRequestCard.tsx` pending form).
+public struct InboxSecretRequest: Sendable, Equatable, Hashable, Codable {
+    public let label: String
+    public let reason: String
+    public let requestKind: InboxSecretRequestKind
+    public let placeholder: String?
+    public let privacyNote: String?
+
+    public init(
+        label: String,
+        reason: String,
+        requestKind: InboxSecretRequestKind,
+        placeholder: String? = nil,
+        privacyNote: String? = nil
+    ) {
+        self.label = label
+        self.reason = reason
+        self.requestKind = requestKind
+        self.placeholder = placeholder
+        self.privacyNote = privacyNote
+    }
+}

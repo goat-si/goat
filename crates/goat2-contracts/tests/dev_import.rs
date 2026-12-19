@@ -160,6 +160,8 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         account_join_approvals: Vec::new(),
         tailnet_peers: false,
         bot_tools: false,
+        bot_turn_economy: false,
+        bot_cache_keepwarm: false,
         machine_identity: false,
         thread_find: false,
         conversation_branching: false,

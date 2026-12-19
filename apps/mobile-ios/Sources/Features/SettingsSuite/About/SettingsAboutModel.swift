@@ -78,7 +78,8 @@ public enum SettingsExternalURL {
 }
 
 /// About GOAT 2, App section only (SettingsAboutRouteScreen.tsx:52-196).
-/// Check for app updates and Install app update are expo-updates and are not ported.
+/// Check for app updates and Install app update (SettingsAboutRouteScreen.tsx:166-180, app-updates.ts:95-97) are left
+/// out: owner-approved exception (JUN, 2026-12-19). The native apps update through the stores (TestFlight / App Store).
 @Observable
 @MainActor
 public final class SettingsAboutViewModel {

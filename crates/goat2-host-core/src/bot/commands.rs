@@ -165,6 +165,8 @@ pub(crate) struct BotChange {
     /// saved as `BotProfile.runtime_mode`; None = unchanged.
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
     pub final_confirm: Option<bool>,
+    pub fast_routing: Option<goat2_contracts::BotFastRoutingConfig>,
+    pub cache_policy: Option<goat2_contracts::BotCachePolicyConfig>,
 }
 
 fn apply_memory_capabilities(
@@ -374,6 +376,9 @@ pub(crate) async fn update_bot_with_memory_isolation(
     // Backup models (the new list, or the kept one when only the model changes) are checked
     // against the bot's model after this change, before anything is written: a backup on the old
     // provider becomes one on another provider and needs the person's consent again.
+    let (fast, cache) = (change.fast_routing.as_ref(), change.cache_policy.as_ref());
+    goat2_contracts::validate_turn_economy(fast, cache)
+        .map_err(|why| command_error(Reason::InvalidRequest, why))?;
     if change.approved_fallbacks.is_some() || change.default_model_selection.is_some() {
         let default = change
             .default_model_selection
@@ -477,9 +482,14 @@ pub(crate) async fn update_bot_with_memory_isolation(
         if let Some(on) = change.final_confirm {
             b.final_confirm = on;
         }
+        b.fast_routing = change.fast_routing.clone().or(b.fast_routing.take());
+        b.cache_policy = change.cache_policy.clone().or(b.cache_policy.take());
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
     .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
+    if change.cache_policy.is_some() {
+        host.bot_runtime().cache_policy_changed(host, &updated);
+    }
     if caps_changed {
         host.withdraw_live_memory(None);
     }
@@ -1388,6 +1398,8 @@ mod tests {
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
                     default_work_machine_id: None,
+                    fast_routing: None,
+                    cache_policy: None,
                     runtime_mode: None,
                     final_confirm: None,
                     machine: None,
@@ -1656,6 +1668,8 @@ mod tests {
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
                     default_work_machine_id: None,
+                    fast_routing: None,
+                    cache_policy: None,
                     runtime_mode: None,
                     final_confirm: None,
                     machine: None,
@@ -2070,6 +2084,8 @@ mod tests {
         let reply = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
                 default_work_machine_id: None,
+                fast_routing: None,
+                cache_policy: None,
                 runtime_mode: None,
                 final_confirm: None,
                 machine: None,
@@ -2107,6 +2123,8 @@ mod tests {
         let updated = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
                 default_work_machine_id: None,
+                fast_routing: None,
+                cache_policy: None,
                 runtime_mode: None,
                 final_confirm: None,
                 machine: None,

@@ -15,6 +15,7 @@ import { DEFAULT_SELECTION, useBotModelChange, type Selection } from "../provide
 import { Button, FAINT, INK, MUTED, Plus, text } from "../providers/ui.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import { BackupModelsCard } from "./bot/BackupModelsCard.tsx";
+import { FastRepliesCacheCard } from "./bot/FastRepliesCacheCard.tsx";
 import { ArchivedBanner, LifecycleCard } from "./bot/LifecycleCard.tsx";
 import { ProactiveBotCard } from "./bot/ProactiveBotCard.tsx";
 import { ToolsCard } from "./bot/ToolsCard.tsx";
@@ -72,11 +73,14 @@ function BotModelSection({ bot, editable, online, remoteMachine = null }: { read
         {...(welcome.canRetry ? { onRetry: welcome.retry } : {})}
       />
       {welcome.kind === "needs-choice" || (welcome.kind === "error" && welcome.canChoose) ? null : (
-        <BackupModelsCard
-          bot={bot}
-          selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection}
-          editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")}
-        />
+        <>
+          <BackupModelsCard
+            bot={bot}
+            selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection}
+            editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")}
+          />
+          <FastRepliesCacheCard bot={bot} editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")} />
+        </>
       )}
     </>
   );
