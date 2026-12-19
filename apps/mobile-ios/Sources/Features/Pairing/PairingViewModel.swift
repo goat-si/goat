@@ -102,6 +102,8 @@ public final class PairingViewModel: Identifiable {
     var attempt: UInt64 = 0
     var penAttempt: UInt64 = 0
     var penRunning = false
+    /// Every Pen cancel not finished yet, chained (RN `pendingCancelRef`); the next attempt waits for it.
+    var pendingPenCancel: Task<Void, Never>?
     var resumingPen = false
     var penHeldInvite: String?
     @ObservationIgnored var hubRemovalContinuation: CheckedContinuation<Bool, Never>?
@@ -241,12 +243,7 @@ public final class PairingViewModel: Identifiable {
         penAttempt &+= 1
         penHeldInvite = nil
         answerHubRemoval(remove: false)
-        if penRunning {
-            penRunning = false
-            let discard = !resumingPen
-            let pen = services.pen
-            Task { await pen.cancelActivePairing(discardPending: discard) }
-        }
+        cancelRunningPen(discardPending: !resumingPen)
     }
 
     // MARK: Scanner

@@ -61,10 +61,8 @@ extension PairingViewModel {
 
     private func runPenAttempt(_ input: PenInput, attempt: UInt64) async {
         let pen = services.pen
-        if penRunning {
-            penRunning = false
-            await pen.cancelActivePairing(discardPending: !resumingPen)
-        }
+        cancelRunningPen(discardPending: !resumingPen)
+        await pendingPenCancel?.value
         guard isCurrentPen(attempt) else { return }
 
         let onView: @MainActor (PenPairingView) -> Void = { [weak self] view in
@@ -203,14 +201,32 @@ extension PairingViewModel {
         scanComplete = false
         scannerLocked = false
         let pen = services.pen
-        let wasRunning = penRunning
-        penRunning = false
-        Task { [weak self] in
-            if wasRunning { await pen.cancelActivePairing(discardPending: discardStuck) }
-            if discardStuck {
+        var discard: (@MainActor () async -> Void)?
+        if discardStuck {
+            discard = { [weak self] in
                 await pen.discardPending(nodeId: pendingNode)
                 await self?.refreshPairedMachines()
             }
+        }
+        cancelRunningPen(discardPending: discardStuck, then: discard)
+    }
+
+    /// RN `cancelRunningPenController` (ConnectionsNewRouteScreen.tsx:234-245): cancels the running attempt, if any, and
+    /// chains that cancel, and `then` after it, into `pendingPenCancel`, which the next attempt awaits before dialling
+    /// (:410-411). Cancel chains the discard of a stuck machine the same way (:513-519).
+    func cancelRunningPen(discardPending: Bool, then follow: (@MainActor () async -> Void)? = nil) {
+        let wasRunning = penRunning
+        penRunning = false
+        guard wasRunning || follow != nil else { return }
+        let pen = services.pen
+        let previous = pendingPenCancel
+        let cancelling = Task { @MainActor in
+            if wasRunning { await pen.cancelActivePairing(discardPending: discardPending) }
+        }
+        pendingPenCancel = Task { @MainActor in
+            await previous?.value
+            await cancelling.value
+            await follow?()
         }
     }
 
