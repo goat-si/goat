@@ -16,6 +16,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +32,8 @@ import si.goat.mobile.R
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.components.GoatInboxPill
 import si.goat.mobile.ui.components.GoatInboxEmpty
 import si.goat.mobile.ui.components.GoatInboxGroup
@@ -37,10 +41,15 @@ import si.goat.mobile.ui.components.GoatInboxLoadingSkeleton
 import si.goat.mobile.ui.components.GoatInboxNoMatches
 import si.goat.mobile.ui.components.GoatInboxRow
 import si.goat.mobile.ui.components.GoatInboxUnreachable
+import si.goat.mobile.ui.components.GoatInboxUndo
+import si.goat.mobile.ui.components.GoatInboxActionCard
 import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.ui.components.fleet.MachinePill
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /** RN features/workspace/InboxTabScreen.tsx:329-392, 812-1330. */
 @Composable
@@ -56,6 +65,11 @@ fun InboxScreen(
     val fleetState by fleet.stateFlow.collectAsStateWithLifecycle()
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val client = coreClient as? InboxQueueClient
+    val actionScope = remember(client) { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+    val actions = remember(client) { client?.let { InboxQueueActions(it, actionScope) } }
+    DisposableEffect(actions) { onDispose { if (actions != null) actions.close() else actionScope.coroutineContext[ kotlinx.coroutines.Job ]?.cancel() } }
+    val emptyActions = remember { mutableStateOf(InboxActionState()) }
+    val actionState by (actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }
     val queue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
     var mode by remember { mutableStateOf(InboxDisplayMode.GROUPED) }
@@ -63,6 +77,21 @@ fun InboxScreen(
     var expanded by remember { mutableStateOf<String?>(null) }
     var fleetOpen by remember { mutableStateOf(false) }
     var unreachableOpen by remember { mutableStateOf(false) }
+    var skipped by remember { mutableStateOf<List<String>>(emptyList()) }
+    var focusedId by remember { mutableStateOf<String?>(null) }
+    var nextByPending by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
+    LaunchedEffect(queue.items, queue.checkingItem) {
+        val liveIds = queue.items.map { it.id }.toSet() + listOfNotNull(queue.checkingItem?.id)
+        skipped = skipped.filter { it in liveIds }
+    }
+    LaunchedEffect(actionState.pending) {
+        val completed = nextByPending.keys - actionState.pending.keys
+        completed.forEach { id ->
+            val next = nextByPending[id]
+            if (next != null && next == expanded && next !in actionState.pending) focusedId = next
+        }
+        if (completed.isNotEmpty()) nextByPending = nextByPending - completed
+    }
     val navigator = LocalGoatNavigator.current
     val canPair = navigator.canOpen(GoatRouteName.Settings) && navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)
     val pair: (() -> Unit)? = if (canPair) ({
@@ -72,8 +101,12 @@ fun InboxScreen(
     val state = InboxQueueState(queue.items, queue.isLoading, selectedMachineId = fleetState.selectedMachineId,
         selectedKind = kind, expandedId = expanded, mode = mode)
     val colors = GoatTheme.colors
+    fun threadAction(item: InboxQueueItem): (() -> Unit)? =
+        if (navigator.canOpen(GoatRouteName.Thread) && item.threadId.isNotBlank()) ({
+            navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(item.machineId, item.threadId))))
+        }) else null
 
-    if (queue.items.isEmpty() && !queue.isLoading && queue.unreachable.isEmpty()) {
+    if (queue.items.isEmpty() && queue.checkingItem == null && !queue.isLoading && queue.unreachable.isEmpty()) {
         GoatInboxEmpty(modifier.background(colors.screen))
         return
     }
@@ -117,23 +150,71 @@ fun InboxScreen(
             GoatInboxUnreachable(count, unreachableOpen || queue.items.isEmpty() && count == 1,
                 queue.unreachable.map { it.message }) { unreachableOpen = !unreachableOpen }
         }
-        if (state.filteredItems.isEmpty() && queue.items.isNotEmpty()) {
+        val checkingMatches = queue.checkingItem?.takeUnless { it.id in skipped }?.let {
+            (fleetState.selectedMachineId == null || it.machineId == fleetState.selectedMachineId) && (kind == null || it.kind == kind)
+        } == true
+        if (state.filteredItems.isEmpty() && queue.items.isNotEmpty() && (mode != InboxDisplayMode.FOCUS || !checkingMatches)) {
             GoatInboxNoMatches()
-        } else {
-            val visible = if (mode == InboxDisplayMode.FOCUS) state.filteredItems.take(1) else state.filteredItems
-            visible.groupBy { it.machineId to it.machineLabel }.forEach { (machine, items) ->
+        } else if (mode == InboxDisplayMode.FOCUS && actions != null) {
+            val ordered = queue.items.filterNot { it.id in skipped } + skipped.mapNotNull { id -> queue.items.find { it.id == id } }
+            val item = queue.checkingItem?.takeUnless { it.id in skipped }?.copy(paused = true)
+                ?: focusedId?.let { id -> ordered.find { it.id == id } } ?: ordered.firstOrNull()
+            if (item != null && ((fleetState.selectedMachineId == null || item.machineId == fleetState.selectedMachineId) &&
+                    (kind == null || item.kind == kind))) {
+                val position = ordered.indexOfFirst { it.id == item.id } + 1
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${item.threadTitle} · ${item.machineLabel}", Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                    Text(if (position > 0) stringResource(R.string.inbox_queue_position, position, ordered.size)
+                        else stringResource(R.string.inbox_queue_position_checking),
+                        style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                }
+                InboxRoutingLines(item)
+                GoatInboxActionCard {
+                    InboxRequestBody(item, true, actions, actionState,
+                        onApprove = { decision -> actions.approve(item, decision, grouped = false) }, onOpenThread = null)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (ordered.size > 1 || position == 0 && ordered.isNotEmpty()) GoatInboxPill(stringResource(R.string.inbox_queue_next), false,
+                        enabled = item.id !in actionState.busy && !item.responding) {
+                        skipped = skipped.filterNot { it == item.id } + item.id
+                        focusedId = (queue.items.filterNot { it.id in skipped } + skipped.mapNotNull { id -> queue.items.find { it.id == id } }).firstOrNull()?.id
+                    }
+                    threadAction(item)?.let { open -> GoatInboxPill(stringResource(R.string.inbox_queue_open_thread), false, onClick = open) }
+                }
+                Text(stringResource(R.string.inbox_queue_attachments), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            }
+        } else if (actions != null) {
+            state.filteredItems.groupBy { it.machineId to it.machineLabel }.forEach { (machine, items) ->
                 GoatInboxGroup(machine.second, items.size) {
                     items.forEachIndexed { index, item ->
                         if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
-                        val open = expanded == item.id || mode == InboxDisplayMode.FOCUS
-                        val kindLabel = inboxKindLabel(item.kind, false)
+                        val pending = actionState.pending[item.id]
+                        if (pending != null) {
+                            GoatInboxUndo(item.title, stringResource(if (pending.decision == "decline") R.string.inbox_queue_declined_undo else R.string.inbox_queue_approved_undo),
+                                stringResource(R.string.inbox_queue_undo_item, item.title)) {
+                                if (actions.undo(item.id)) { expanded = item.id; focusedId = item.id }
+                            }
+                            return@forEachIndexed
+                        }
+                        val open = expanded == item.id
+                        val kindLabel = if (item.kind == InboxQueueKind.HANDOFF && item.desktopHandoff)
+                            stringResource(R.string.inbox_queue_desktop_handoff) else inboxKindLabel(item.kind, false)
                         GoatInboxRow(item.title, "$kindLabel · ${item.threadTitle}", kindLabel, open) {
                             expanded = state.toggleRow(item.id).expandedId
+                            if (expanded != null) focusedId = item.id
                         }
-                        if (open) Column(Modifier.fillMaxWidth().background(colors.groupedCard).padding(16.dp)) {
-                            Text(item.detail ?: item.title, color = colors.foreground)
-                            item.questions.forEach { Text(it.text, color = colors.foregroundMuted) }
-                            item.routing.parent?.let { Text(it, color = colors.foregroundMuted) }
+                        if (open) Column(Modifier.fillMaxWidth().background(colors.groupedCard).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            InboxRoutingLines(item)
+                            InboxRequestBody(item, false, actions, actionState, onApprove = { decision ->
+                                if (actions.approve(item, decision, grouped = true)) {
+                                    focusedId = item.id
+                                    val next = items.drop(index + 1).firstOrNull { it.id !in actions.actions.value.pending }?.id
+                                    nextByPending = nextByPending + (item.id to next)
+                                    expanded = next
+                                }
+                            }, onOpenThread = threadAction(item))
                         }
                     }
                 }
@@ -143,6 +224,17 @@ fun InboxScreen(
     if (fleetOpen) FleetSwitcherSheet(machines = machines, selectedId = fleetState.selectedMachineId,
         pinnedIds = fleetState.pinnedIds, recentIds = fleetState.recentIds, allowAllOption = true,
         onClose = { fleetOpen = false }, onSelect = fleet::select, onPair = pair, onTogglePin = fleet::togglePin)
+}
+
+/** RN features/workspace/InboxTabScreen.tsx:1090-1113, 1350-1373. */
+@Composable
+private fun InboxRoutingLines(item: InboxQueueItem) {
+    val color = GoatTheme.colors.foregroundMuted
+    item.routing.parent?.let { Text(stringResource(R.string.inbox_queue_asked_by, it), color = color, style = MaterialTheme.typography.bodySmall) }
+    if (item.routedToAgent) Text(stringResource(R.string.inbox_queue_parent_handling,
+        item.routing.parent ?: stringResource(R.string.inbox_queue_parent_agent)), color = color, style = MaterialTheme.typography.bodySmall)
+    if (item.routing.escalationBy != null && item.routing.reason != null) Text(
+        stringResource(R.string.inbox_queue_handed_by, item.routing.escalationBy, item.routing.reason), color = color, style = MaterialTheme.typography.bodySmall)
 }
 
 /** RN features/workspace/InboxTabScreen.tsx:745-768, 800-809. */

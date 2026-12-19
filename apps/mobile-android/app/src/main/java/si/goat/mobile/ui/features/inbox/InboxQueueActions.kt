@@ -80,7 +80,7 @@ class InboxQueueActions(
                 else live.responseCapability == InboxResponseCapability.LIVE
             if (live == null || !live.canOperate || live.paused || live.responding || !capable ||
                 options.none { it.decision == decision }) {
-                CoreActionResult.Rejected("This approval is no longer available.")
+                CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
             } else client.respondInboxApproval(live.id, requireNotNull(live.requestId), decision)
         }
     }
@@ -152,7 +152,7 @@ class InboxQueueActions(
                 state.update { it.copy(errors = if (error == null) it.errors - id else it.errors + (id to error)) }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                state.update { it.copy(errors = it.errors + (id to (e.message ?: "Unable to respond."))) }
+                state.update { it.copy(errors = it.errors + (id to (e.message?.trim()?.takeIf(String::isNotEmpty) ?: "Could not send answer."))) }
             } finally { state.update { it.copy(busy = it.busy - id) } }
         }
         sends += job

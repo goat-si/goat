@@ -61,6 +61,20 @@ class InboxQueueActionsTest {
             "two" to InboxQuestionAnswer.Single("custom"))), client.answers)
     }
 
+    @Test fun multiselectAndOptionalAnswersPreserveProviderValues() = runTest {
+        val multi = InboxQuestion("multi", "Choose", listOf(InboxQuestionOption("First", "one"),
+            InboxQuestionOption("Second", "two")), multiSelect = true, allowCustomAnswer = false)
+        val item = question.copy(questions = listOf(multi, InboxQuestion("optional", "Optional", optional = true)))
+        val client = Client(listOf(item))
+        val actions = InboxQueueActions(client, backgroundScope)
+        actions.select(item, multi, "two")
+        actions.select(item, multi, "one")
+        assertEquals(mapOf("multi" to InboxQuestionAnswer.Multiple(listOf("two", "one"))), actions.answers(item))
+        actions.select(item, multi, "two")
+        actions.submit(item); runCurrent()
+        assertEquals(listOf(mapOf("multi" to InboxQuestionAnswer.Multiple(listOf("one")))), client.answers)
+    }
+
     @Test fun stalePausedAndNonLiveApprovalsCannotBeSent() = runTest {
         val client = Client(listOf(approval))
         val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
@@ -96,6 +110,7 @@ class InboxQueueActionsTest {
 
     @Test fun focusFallbacksFollowRequestKind() {
         assertEquals(listOf("Continue", "Cancel"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Sign in")).map { it.label })
+        assertEquals("Sign-in required" to "Sign in", inboxFocusApprovalHeading(approval.copy(approvalAppName = "Sign in")))
         assertEquals(listOf("Resume", "Keep paused"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Computer use paused")).map { it.label })
         assertEquals(listOf("Allow once", "Decline"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Computer use: Browser")).map { it.label })
     }

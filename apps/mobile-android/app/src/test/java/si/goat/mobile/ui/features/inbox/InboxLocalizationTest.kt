@@ -19,7 +19,7 @@ class InboxLocalizationTest {
             }.also { assertEquals(nodes.length, it.size) }
         }
         val base = read("values")
-        assertEquals(29, base.size)
+        assertEquals(54, base.size)
         val format = Regex("%\\d+\\$[ds]")
         for (dir in listOf("values-de", "values-es", "values-fr", "values-ja", "values-ko", "values-pt-rBR", "values-ru", "values-zh")) {
             val translated = read(dir)

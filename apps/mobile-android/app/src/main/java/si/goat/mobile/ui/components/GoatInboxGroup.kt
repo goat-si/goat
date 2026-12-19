@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -46,12 +47,12 @@ import si.goat.mobile.R
 
 /** Filter and mode pills in RN features/workspace/InboxTabScreen.tsx:842-865, 920-948. */
 @Composable
-fun GoatInboxPill(label: String, active: Boolean, count: Int? = null, onClick: () -> Unit) {
+fun GoatInboxPill(label: String, active: Boolean, count: Int? = null, enabled: Boolean = true, onClick: () -> Unit) {
     val colors = GoatTheme.colors
     val fill = if (active) colors.primary else colors.groupedCard
     val foreground = if (active) colors.onPrimary else colors.foreground
-    Row(Modifier.heightIn(min = GoatTokens.MinTouchTarget).clip(CircleShape).background(fill)
-        .clickable(role = Role.Button, onClick = onClick)
+    Row(Modifier.heightIn(min = GoatTokens.MinTouchTarget).alpha(if (enabled) 1f else 0.5f).clip(CircleShape).background(fill)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .semantics(mergeDescendants = true) { selected = active }
         .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

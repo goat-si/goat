@@ -21,7 +21,7 @@ class PreviewGoatCoreClient(
         if (item == null || item.requestId != requestId || item.kind != InboxQueueKind.APPROVAL || !item.canOperate || item.paused ||
             item.responding || item.responseCapability !in listOf(null, InboxResponseCapability.LIVE) ||
             (item.groupedApprovalOptions + inboxFocusApprovalOptions(item)).none { it.decision == decision }) {
-            CoreActionResult.Rejected("This approval is no longer available.")
+            CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
         } else {
             _inboxQueue.value = _inboxQueue.value.copy(items = _inboxQueue.value.items.filterNot { it.id == itemId })
             CoreActionResult.Accepted
@@ -32,7 +32,7 @@ class PreviewGoatCoreClient(
         if (item == null || item.requestId != requestId || item.kind != InboxQueueKind.QUESTION || !item.canOperate || item.paused ||
             item.responding || item.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
             !previewAnswersValid(item, answers)) {
-            CoreActionResult.Rejected("These questions are no longer available.")
+            CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
         } else {
             _inboxQueue.value = _inboxQueue.value.copy(items = _inboxQueue.value.items.filterNot { it.id == itemId })
             CoreActionResult.Accepted

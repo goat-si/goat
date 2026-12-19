@@ -22,3 +22,18 @@ fun inboxFocusApprovalOptions(item: InboxQueueItem): List<InboxApprovalOption> {
         }
     }
 }
+
+/** RN features/threads/PendingApprovalCard.tsx:95-145, 182-198. */
+fun inboxFocusApprovalHeading(item: InboxQueueItem): Pair<String, String> {
+    val app = item.approvalAppName.orEmpty().trim()
+    val fallback = inboxFocusApprovalOptions(item.copy(approvalOptions = null))
+    return when (fallback.firstOrNull()?.label) {
+        "Continue" -> "Sign-in required" to "Sign in"
+        "Resume" -> "Computer use paused" to "Resume computer use"
+        "Check again" -> "Computer use permission" to "Permission required"
+        else -> if (app.startsWith("Computer use") || item.requestId?.startsWith("cua_") == true) {
+            val target = if (app.startsWith("Computer use:")) app.removePrefix("Computer use:").trim() else app
+            "Computer use approval" to target.ifEmpty { "Computer use" }
+        } else "Approval needed" to app.ifEmpty { item.title }
+    }
+}

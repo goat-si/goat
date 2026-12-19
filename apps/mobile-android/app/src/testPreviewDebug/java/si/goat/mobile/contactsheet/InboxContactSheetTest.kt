@@ -32,6 +32,23 @@ import si.goat.mobile.core.*
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class InboxContactSheetTest {
     @OptIn(ExperimentalComposeUiApi::class)
+    private fun scrollBody(ui: ComposeWindowDriver, distance: Float) {
+        fun owners(view: View): List<ViewRootForTest> = when (view) {
+            is ViewRootForTest -> listOf(view)
+            is ViewGroup -> (0 until view.childCount).flatMap { owners(view.getChildAt(it)) }
+            else -> emptyList()
+        }
+        val action = ui.rootViews().asReversed().flatMap(::owners).flatMap { owner ->
+            owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+        }.firstNotNullOfOrNull { node ->
+            if (node.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null)
+                node.config.getOrNull(SemanticsActions.ScrollBy)?.action else null
+        } ?: error("Inbox body scroll action missing")
+        check(action(0f, distance))
+        ui.settle()
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
     private fun scrollFilters(ui: ComposeWindowDriver) {
         fun owners(view: View): List<ViewRootForTest> = when (view) {
             is ViewRootForTest -> listOf(view)
@@ -79,6 +96,22 @@ class InboxContactSheetTest {
             ui.click("Run release checks, Approval")
             ui.assertShows("Run the release verification command.")
             shot("grouped-expanded")
+            ui.click("Focus")
+            ui.assertShows("1 of 5")
+            shot("focus")
+            ui.click("Grouped")
+            ui.click("Allow once")
+            ui.assertShows("Approved · Undo")
+            shot("staged-approved")
+            ui.click("Approved · Undo")
+            ui.click("Choose release settings, Question")
+            ui.click("Preview")
+            shot("question-draft")
+            ui.click("Review the build, Handoff")
+            scrollBody(ui, 500f)
+            ui.assertShows("Review the build before continuing.")
+            shot("handoff")
+            scrollBody(ui, -500f)
             ui.click("Questions")
             ui.assertShows("Choose release settings")
             scrollFilters(ui)

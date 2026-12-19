@@ -61,6 +61,7 @@ data class InboxQueueSnapshot(
     val items: List<InboxQueueItem> = emptyList(),
     val isLoading: Boolean = false,
     val unreachable: List<InboxUnreachableMachine> = emptyList(),
+    val checkingItem: InboxQueueItem? = null,
 )
 
 /** Optional queue feed. An unbound client does not implement this interface. */

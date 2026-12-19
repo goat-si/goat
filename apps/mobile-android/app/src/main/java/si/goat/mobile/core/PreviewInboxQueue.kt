@@ -14,7 +14,7 @@ internal fun previewInboxQueue(): InboxQueueSnapshot {
             detail = "Run the release verification command.",
             canOperate = true,
             approvalOptions = listOf(InboxApprovalOption("accept", "Allow once"),
-                InboxApprovalOption("acceptForSession", "Allow session"),
+                InboxApprovalOption("acceptForSession", "Allow release session"),
                 InboxApprovalOption("decline", "Decline"))),
         InboxQueueItem("question", InboxQueueKind.QUESTION, first, office, "Release checks", "Choose release settings",
             requestId = "question",
