@@ -2,7 +2,7 @@
   "schema": "goat.rn-golden.v1",
   "rnSha": "35886fd52328040b7a7b5bcd89ec75abc388f8bf",
   "app": "apps/mobile (React Native, GOAT 2 Dev variant, Debug dev client with Metro)",
-  "generatedAt": "2026-12-19T04:54:48.949Z",
+  "generatedAt": "2026-12-19T05:13:48.851Z",
   "layout": "rn-golden/35886fd52328/<ios-phone|ios-pad|android>/<light|dark>/<route>--<state>.png; recordings under <platform>/motion/",
   "notes": [
     "captures: one entry per capture (route is the React Navigation route name). captured:false entries carry the reason the state could not be produced.",
@@ -12,8 +12,8 @@
   "totals": {
     "routesRegistered": 114,
     "statesInventoried": 666,
-    "capturesPublished": 486,
-    "notCaptured": 16,
+    "capturesPublished": 487,
+    "notCaptured": 18,
     "routesWithACapture": 71
   },
   "captures": [
@@ -6558,6 +6558,39 @@
       "url": "https://raw.githubusercontent.com/goat-si/goat/680da399bec4638ff951c5ac20c5c776ccc052b4/rn-golden/35886fd52328/ios-pad/dark/SettingsOpenSourceLicense--apache-entry.png",
       "assetCommit": "680da399bec4638ff951c5ac20c5c776ccc052b4",
       "kind": "screenshot"
+    },
+    {
+      "route": "Thread",
+      "state": "motion-worklog-fold-open-close",
+      "platform": "ios-phone",
+      "theme": "light",
+      "source": "apps/mobile/src/features/threads/ThreadRouteScreen.tsx:137. Body ThreadDetailScreen.tsx:247. Header ThreadHeader.tsx:22. Feed ThreadFeed.tsx. Composer ThreadComposer.tsx.",
+      "reach": "Threads > 'Fix flaky pairing retry' > tap 'Worked for 1.4s' (expands: thinking, 'Looking at…', 'Searched the web 1 time, changed 1 file, and ran 1 command'), scroll up, tap the header again (collapses). 67 s, simctl recordVideo, Light.",
+      "captured": true,
+      "path": "rn-golden/35886fd52328/ios-phone/motion/worklog-fold-open-close.mp4",
+      "url": "https://raw.githubusercontent.com/goat-si/goat/e4aed18cb49dde538bda112458dcf4ed22b56f7e/rn-golden/35886fd52328/ios-phone/motion/worklog-fold-open-close.mp4",
+      "assetCommit": "e4aed18cb49dde538bda112458dcf4ed22b56f7e",
+      "kind": "recording"
+    },
+    {
+      "route": "Home",
+      "state": "motion-dock-hide-with-keyboard",
+      "platform": "ios-phone",
+      "theme": "light",
+      "source": "apps/mobile/src/features/workspace/WorkspaceRootScreen.tsx:583",
+      "reach": "Threads > Search threads (keyboard up, dock hides) > Cancel",
+      "captured": false,
+      "reason": "Not captured: Phone Use refused the 'Search threads' tap with policy_denied (twice, by element and by point; the Expo dev-tools floating button sits over it in the Dev client), and the dock field 'Message GOAT' opens GOAT Bot instead of raising the keyboard in place."
+    },
+    {
+      "route": "Home",
+      "state": "motion-sheet-detents",
+      "platform": "ios-phone",
+      "theme": "light",
+      "source": "apps/mobile/src/features/workspace/WorkspaceRootScreen.tsx:583",
+      "reach": "Bots > machine pill > Machines sheet: drag the grabber up to the large detent, then down to dismiss",
+      "captured": false,
+      "reason": "Not captured: simctl recordVideo cannot run while GOAT's Device panel stream holds the simulator recorder ('A recording is already in progress'). The workaround (start the recorder before device.open) left this file unfinalized (no moov atom), and Phone Use has no recording API."
     }
   ],
   "routes": [
