@@ -257,3 +257,19 @@ tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
         }
     }
 }
+
+// Hosted CI only (GitHub Actions sets CI=true). The hosted Native Android job builds the three flavors from scratch
+// in one run, and all Kotlin compile tasks share one Kotlin daemon: with three large compilations at once that
+// daemon ran out of its 4 GB heap (runs 50444216277 and 50450296545). On CI the Kotlin compile tasks therefore take
+// one shared slot at a time and their daemon gets 6 GB: Gradle 4 GB + Kotlin 6 GB stays well inside the 16 GB
+// runner and leaves room for the test JVMs. Shared build hosts keep the 4 GB defaults in gradle.properties.
+abstract class KotlinCompileSlot : org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None>
+if (System.getenv("CI") == "true") {
+    val kotlinCompileSlot = gradle.sharedServices.registerIfAbsent("kotlinCompileSlot", KotlinCompileSlot::class.java) {
+        maxParallelUsages.set(1)
+    }
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        usesService(kotlinCompileSlot)
+        kotlinDaemonJvmArguments.set(listOf("-Xmx6g", "-XX:MaxMetaspaceSize=1g", "-Dfile.encoding=UTF-8"))
+    }
+}
