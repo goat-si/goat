@@ -18,6 +18,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 
 class ThreadHeaderModelTest {
 
@@ -403,5 +404,22 @@ class ThreadHeaderModelTest {
         val navigator = GoatNavigator(GoatNavigationState(), registry)
         val blankEnvDestinations = ThreadChromeDestinations.routed(navigator, GoatThreadRef("", "t-1"))
         assertTrue(threadHeaderActions(fullChrome(), blankEnvDestinations).isEmpty())
+    }
+
+    @Test
+    fun wave11FHooksRoutedGatesOnOpenThreadOnRegisteredThreadRouteAndNonBlankEnv() {
+        val emptyNav = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        assertNull(ThreadWave11FHooks.routed(emptyNav, "host-mac-lan").onOpenThread)
+
+        val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Thread) {} }
+        val activeNav = GoatNavigator(GoatNavigationState(), registry)
+        assertNull(ThreadWave11FHooks.routed(activeNav, "").onOpenThread)
+
+        val hooks = ThreadWave11FHooks.routed(activeNav, "host-mac-lan")
+        requireNotNull(hooks.onOpenThread).invoke("thread-target")
+        assertEquals(
+            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("host-mac-lan", "thread-target"))),
+            activeNav.topRoute,
+        )
     }
 }

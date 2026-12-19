@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,7 +60,10 @@ import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
 import si.goat.mobile.features.conversationfind.ConversationFindBar
 import si.goat.mobile.features.conversationfind.ConversationFindEntry
+import si.goat.mobile.features.conversationfind.HistorySearchHit
 import si.goat.mobile.features.git.GitActionProgressOverlay
+import si.goat.mobile.features.threadboard.ThreadBoardSheet
+import si.goat.mobile.features.threadboard.ThreadBoardViewModel
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.ui.adaptive.ThreadCopyTarget
 import si.goat.mobile.ui.adaptive.threadChipClipHtml
@@ -89,6 +93,7 @@ fun ThreadDetailScreen(
     /** The thread route's environment (RN ThreadRouteScreen route params); null where no route carries one. */
     routeEnvironmentId: String? = null,
     destinations: ThreadChromeDestinations = ThreadChromeDestinations.None,
+    wave11FHooks: ThreadWave11FHooks = ThreadWave11FHooks.None,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -122,6 +127,7 @@ fun ThreadDetailScreen(
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var findOpen by rememberSaveable(threadId) { mutableStateOf(false) }
     var findOpenId by rememberSaveable(threadId) { mutableIntStateOf(0) }
+    var boardOpen by rememberSaveable(threadId) { mutableStateOf(false) }
 
     // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
     val listState = remember(coreClient, threadId) { LazyListState() }
@@ -134,6 +140,7 @@ fun ThreadDetailScreen(
         chrome = chrome,
         fallbackEnvironmentName = if (state.hasSnapshot) state.environmentName else null,
     )
+    val canOpenBoard = wave11FHooks.boardClient != null && chrome?.board != null
     val resolvedDestinations = remember(
         destinations,
         resolvedEnvId,
@@ -141,6 +148,7 @@ fun ThreadDetailScreen(
         resolvedTitle,
         context,
         haptics,
+        canOpenBoard,
     ) {
         destinations.withLocalActions(
             copyThread = {
@@ -157,7 +165,39 @@ fun ThreadDetailScreen(
                 findOpen = true
                 findOpenId += 1
             },
+            openBoard = if (canOpenBoard) {
+                { boardOpen = true }
+            } else {
+                null
+            },
         )
+    }
+    val historyHitHandler: ((HistorySearchHit, String) -> Unit)? = remember(
+        wave11FHooks.historySearchClient,
+        wave11FHooks.onOpenHistoryHit,
+        wave11FHooks.onOpenThread,
+        threadId,
+        state.items,
+        uiScope,
+        listState,
+    ) {
+        val explicit = wave11FHooks.onOpenHistoryHit
+        when {
+            explicit != null -> explicit
+            wave11FHooks.historySearchClient != null -> { hit: HistorySearchHit, _: String ->
+                if (hit.threadId == threadId) {
+                    hit.messageId?.let { messageId ->
+                        state.items.indexOfFirst { it.id == messageId }
+                            .takeIf { it >= 0 }
+                            ?.let { index -> uiScope.launch { listState.animateScrollToItem(index) } }
+                    }
+                } else {
+                    wave11FHooks.onOpenThread?.invoke(hit.threadId)
+                }
+                Unit
+            }
+            else -> null
+        }
     }
     val headerActions = remember(chrome, resolvedDestinations) {
         threadHeaderActions(chrome, resolvedDestinations)
@@ -180,6 +220,41 @@ fun ThreadDetailScreen(
             selection = state.composerSelection,
             onSelect = viewModel::updateComposerSelection,
             onDismiss = viewModel::dismissModelPicker,
+        )
+    }
+
+    val boardEntry = chrome?.board
+    val boardClient = wave11FHooks.boardClient
+    if (boardOpen && boardEntry != null && boardClient != null) {
+        val boardViewModel: ThreadBoardViewModel = viewModel(
+            key = "board:$resolvedEnvId:$threadId:${boardEntry.boardId}",
+        ) {
+            ThreadBoardViewModel(
+                client = boardClient,
+                boardId = boardEntry.boardId,
+                canWrite = chrome?.remoteManagementReason.isNullOrBlank(),
+                threadId = threadId,
+                rescueClient = wave11FHooks.boardRescueClient,
+            )
+        }
+        LaunchedEffect(
+            boardViewModel,
+            wave11FHooks.boardActiveRunIds,
+            wave11FHooks.boardForceStopAllowed,
+            wave11FHooks.boardThreadForceStopSupported,
+        ) {
+            boardViewModel.applyRescueContext(
+                activeRunIds = wave11FHooks.boardActiveRunIds,
+                forceStopAllowed = wave11FHooks.boardForceStopAllowed,
+                threadForceStopSupported = wave11FHooks.boardThreadForceStopSupported,
+            )
+        }
+        ThreadBoardSheet(
+            viewModel = boardViewModel,
+            onDismiss = { boardOpen = false },
+            onOpenEvent = {},
+            rescueClient = wave11FHooks.boardRescueClient,
+            onOpenThread = wave11FHooks.onOpenThread,
         )
     }
 
@@ -297,6 +372,9 @@ fun ThreadDetailScreen(
                             onClose = { findOpen = false },
                             modifier = Modifier.fillMaxWidth(),
                             openId = findOpenId,
+                            threadId = threadId,
+                            historySearchClient = wave11FHooks.historySearchClient,
+                            onOpenHistoryHit = historyHitHandler,
                         )
                     }
                     // RN ThreadRouteScreen.tsx:1220-1224 GitActionProgressOverlay:

@@ -31,13 +31,15 @@ data class ThreadChromeDestinations(
     val followThread: (() -> Unit)? = null,
     val stopFollowing: (() -> Unit)? = null,
 ) {
-    /** Fills in local-only actions (Copy thread and Find in thread) unless already provided. */
+    /** Fills in local-only actions (Copy thread, Find in thread, Board sheet) unless already provided. */
     fun withLocalActions(
         copyThread: (() -> Unit)? = null,
         openFind: (() -> Unit)? = null,
+        openBoard: (() -> Unit)? = null,
     ): ThreadChromeDestinations = copy(
         copyThread = this.copyThread ?: copyThread,
         openFind = this.openFind ?: openFind,
+        openBoard = this.openBoard ?: openBoard,
     )
 
     companion object {

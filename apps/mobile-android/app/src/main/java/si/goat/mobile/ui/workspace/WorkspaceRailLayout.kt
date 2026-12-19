@@ -24,10 +24,11 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.thread.ThreadChromeDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.ui.features.thread.ThreadWave11FHooks
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
-// Medium and expanded windows: navigation rail, list, and on expanded the split thread pane (lane 12H owns this layout).
+// Medium and expanded windows: navigation rail, list, and on expanded the split thread pane (lane 12H).
 @Composable
 internal fun AdaptiveRailWorkspace(
     windowLayout: WorkspaceWindowLayout,
@@ -129,6 +130,7 @@ internal fun AdaptiveRailWorkspace(
                         isPreviewDemoActive = isPreviewDemoActive,
                         routeEnvironmentId = envId,
                         destinations = ThreadChromeDestinations.routed(navigator, ref),
+                        wave11FHooks = ThreadWave11FHooks.routed(navigator, envId),
                     )
                 } else {
                     SplitDetailEmptyPane(onStartThread = onCreateNewThread)
