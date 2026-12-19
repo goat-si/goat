@@ -30,6 +30,9 @@ final class PreviewLegacyMemorySuggestionBacking: @unchecked Sendable {
             return .init(status: .pending)
         }
     }
+    func discardIfMatching(memoryID: String) {
+        lock.withLock { if item?.suggestionId == memoryID { item = nil } }
+    }
     func dismiss(environmentID: String, spaceID: String, suggestionID: String) throws {
         try lock.withLock {
             try validate(environmentID: environmentID, spaceID: spaceID)

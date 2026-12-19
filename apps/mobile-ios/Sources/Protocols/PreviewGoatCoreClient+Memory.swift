@@ -174,6 +174,7 @@ public extension PreviewGoatCoreClient {
         return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .write) {
             let result = try legacyMemory.forget(environmentID: environmentID, input: input)
             legacyMemoryImport.noteForgotten(memoryID: input.memoryId)
+            legacyMemorySuggestions.discardIfMatching(memoryID: input.memoryId)
             return result
         }
     }
