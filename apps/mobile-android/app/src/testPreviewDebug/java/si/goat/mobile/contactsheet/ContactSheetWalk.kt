@@ -10,7 +10,7 @@ private const val MODEL_CHIP = "Model Claude Sonnet 4, Effort High. Change model
  * left the app. Labels are the user-visible ones on the preview fixtures.
  */
 internal val WALK: List<WalkStep> = listOf(
-    { ui, shot, _ -> ui.assertShows("Load older threads"); shot("01-threads") },
+    { ui, shot, _ -> ui.click("Bots"); ui.click("Threads"); ui.assertShows("Load older threads"); shot("01-threads") },
     { ui, shot, _ -> ui.click("M3-B Android 4-screen interactive MVP"); ui.assertShows("Open Files"); shot("09-thread") },
     { ui, shot, _ -> ui.click(MODEL_CHIP); ui.assertShows("Effort"); shot("12-model-picker") },
     // The + menu's popup is in semantics at once but draws transparent until its enter animation has run frames;
@@ -31,12 +31,12 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, _, back -> ui.click("Back"); back(); ui.assertShows("Load older threads") },
     { ui, shot, _ -> ui.click("Bots"); ui.assertShows("Android Release Bot"); shot("02-bots") },
     { ui, shot, _ -> ui.click("Inbox"); ui.assertShows("Approve preview release build check"); shot("03-inbox") },
-    { ui, shot, _ -> ui.click("Library"); ui.assertShows("Workspace library"); shot("04-library") },
-    { ui, shot, _ -> ui.click("Pull Requests"); ui.assertShows("All PRs"); shot("05-pull-requests") },
-    { ui, shot, _ -> ui.click("Android inline review and decisions"); ui.assertShows("Overview"); shot("06-pull-request-detail") },
-    { ui, shot, _ -> ui.click("Activity"); ui.assertShows("Could the word diff skip whitespace-only changes?"); shot("07-pull-request-activity") },
-    { ui, shot, back -> back(); back(); ui.click("Archive"); ui.assertShows("Legacy SecureStore AES-GCM key verification"); shot("08-archive") },
-    // The demo has a saved hub, so RN titles the pairing page "Change machine" (connectHubIntent.ts:6-16).
+    { ui, shot, _ -> ui.click("Library"); ui.assertShows("Memory"); shot("04-library") },
+    { ui, shot, _ -> ui.click("Threads"); ui.click("M3-B Android 4-screen interactive MVP"); ui.click("Open PRs"); ui.assertShows("Linked pull requests"); shot("05-pull-requests") },
+    { ui, shot, _ -> ui.clickContaining("Android inline review and decisions"); ui.assertShows("Overview"); shot("06-pull-request-detail") },
+    { ui, shot, _ -> ui.click("Activity"); ui.assertShows("All activity"); shot("07-pull-request-activity") },
+    { ui, shot, back -> back(); back(); ui.click("Archived"); ui.assertShows("Legacy SecureStore AES-GCM key verification"); shot("08-archive") },
+    // RN titles the pairing page Change machine when a hub is saved.
     { ui, shot, _ -> ui.click("Account and connections"); ui.assertShows("Change machine"); shot("14-pairing") },
     // With the Settings list registered, RN openSettings puts the page above it (settings-navigation.ts:73-92),
     // so Back returns to the Settings list first, then to the threads.

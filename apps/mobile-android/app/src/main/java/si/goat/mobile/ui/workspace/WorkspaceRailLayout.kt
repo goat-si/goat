@@ -17,7 +17,7 @@ import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.LibrarySectionId
+import si.goat.mobile.ui.features.library.LibrarySearchState
 import si.goat.mobile.core.WorkspaceSnapshot
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
@@ -47,7 +47,7 @@ internal fun AdaptiveRailWorkspace(
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
     onCreateNewThread: () -> Unit,
-    onSelectLibrarySection: (LibrarySectionId?) -> Unit,
+    librarySearch: LibrarySearchState,
 ) {
     val colors = GoatTheme.colors
     Row(
@@ -100,7 +100,7 @@ internal fun AdaptiveRailWorkspace(
                     onTogglePreviewDemo = onTogglePreviewDemo,
                     onOpenPairing = onOpenPairing,
                     onOpenThread = onOpenThread,
-                    onSelectLibrarySection = onSelectLibrarySection,
+                    librarySearch = librarySearch,
                 )
             }
         }

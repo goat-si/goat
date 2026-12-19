@@ -39,6 +39,7 @@ import si.goat.mobile.ui.components.RecordingGoatHapticEngine
 import si.goat.mobile.ui.features.bots.BotsScreen
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.library.LibraryScreen
+import si.goat.mobile.ui.features.library.LibrarySearchState
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.features.threads.ThreadsScreen
 import si.goat.mobile.ui.theme.GoatNativeTheme
@@ -137,9 +138,11 @@ internal class AdaptiveWorkspaceHarness(
             WorkspaceTab.INBOX -> InboxScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })
             WorkspaceTab.LIBRARY -> LibraryScreen(
                 coreClient = client,
-                cutoverStateFlow = remember { MutableStateFlow(CutoverMigrationState.NoLegacyData) },
-                onRetryCutover = {},
+                search = remember { LibrarySearchState() },
                 onOpenPairing = {},
+                onOpenArtifact = { environmentId, machine, artifactId, actions ->
+                    navigator.navigate(si.goat.mobile.features.artifacts.artifactViewerRoute(environmentId, machine, artifactId, showActions = actions))
+                },
             )
             WorkspaceTab.THREADS -> Unit
         }

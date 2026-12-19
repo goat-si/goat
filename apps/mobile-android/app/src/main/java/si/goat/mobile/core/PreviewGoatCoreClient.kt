@@ -21,16 +21,26 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
+    pullRequestEnvironmentIds: Map<String, String> = emptyMap(),
 ) : GoatCoreClient,
     GoatRichContentHost by PreviewRichContentHost(),
-    PullRequestCoreCalls by PreviewPullRequestCalls(),
+    PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestEnvironmentIds),
     GitHostCalls by PreviewGitHostCalls(),
     NotesHostCalls by PreviewNotesHostCalls(),
     MediaHostCalls by PreviewMediaHostCalls(),
-    ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
-
+    ComposerAttachHostCalls by PreviewComposerAttachHostCalls(),
+    FleetHubClient, GoatRemoteMachinesSource,
+    GoatLibraryClient by PreviewLibraryStore(), GoatMemoryClient by PreviewLibraryStore(),
+    GoatBotLibraryClient by PreviewBotLibraryStore() {
+    override val remoteMachines: StateFlow<Map<String, String>> = MutableStateFlow(mapOf("remote-preview" to "Remote preview"))
+    private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
+    override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
+    override suspend fun setFleetHub(id: String): CoreActionResult {
+        if (_workspace.value.hosts.none { it.id == id }) return CoreActionResult.Rejected("Host not found.")
+        _fleetHubId.value = id
+        return CoreActionResult.Accepted
+    }
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
-
     private val sequence = AtomicInteger(100)
 
     // Demo Settings and GoatBot services: one stable instance each, so state survives screen changes.
@@ -46,10 +56,8 @@ class PreviewGoatCoreClient(
             }
         }
     private var loadedExtraPage = false
-
     private val _preferences = MutableStateFlow(AppPreferences())
     override val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
-
     private val _pairingState = MutableStateFlow<PairingState>(
         PairingState.Paired(
             environmentName = "Mac Studio (Office)",
@@ -57,7 +65,6 @@ class PreviewGoatCoreClient(
         ),
     )
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
-
     private val _workspace = MutableStateFlow(buildInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
 
@@ -249,12 +256,8 @@ class PreviewGoatCoreClient(
                     it
                 }
             }
-            val archivedCount = updated.count { it.isArchived }
             current.copy(
                 threads = updated,
-                librarySections = current.librarySections.map { sec ->
-                    if (sec.id == LibrarySectionId.ARCHIVE) sec.copy(itemCount = archivedCount) else sec
-                },
             )
         }
         return CoreActionResult.Accepted
@@ -577,46 +580,4 @@ class PreviewGoatCoreClient(
         }
     }
 
-    private fun buildInitialWorkspace(): WorkspaceSnapshot {
-        val inbox = PreviewFixtures.initialInboxItems
-        val threads = PreviewFixtures.initialThreadsPageOne
-        val activeHost = PreviewFixtures.initialHosts.first()
-        return WorkspaceSnapshot(
-            connectionState = CoreConnectionState.Connected(
-                environmentId = activeHost.id,
-                environmentName = activeHost.name,
-                transportLabel = activeHost.endpointSummary,
-                routeKind = activeHost.routeKind,
-                latencyMs = activeHost.latencyMs,
-            ),
-            activeEnvironmentName = activeHost.name,
-            accountInitial = "G",
-            needsYouCount = inbox.count { it.bucket == InboxBucket.NEEDS_YOU },
-            bots = PreviewFixtures.initialBots,
-            threads = threads,
-            inboxItems = inbox,
-            librarySections = listOf(
-                LibrarySectionSummary(LibrarySectionId.NOTES, "Notes", "Shared project notes and drafts", 4),
-                LibrarySectionSummary(LibrarySectionId.ARTIFACTS, "Artifacts", "Saved reports, diagrams, and previews", 7),
-                LibrarySectionSummary(LibrarySectionId.PULL_REQUESTS, "Pull Requests", "Open reviews and merge checks", 2),
-                LibrarySectionSummary(LibrarySectionId.MEDIA_STUDIO, "Media Studio", "Generated images and captures", 3),
-                LibrarySectionSummary(LibrarySectionId.USAGE, "Usage", "Provider quotas and token ledger", null),
-                LibrarySectionSummary(
-                    LibrarySectionId.ARCHIVE,
-                    "Archive",
-                    "Archived threads across environments",
-                    threads.count { it.isArchived },
-                ),
-            ),
-            hosts = PreviewFixtures.initialHosts,
-            threadPagination = ThreadPageCursor(nextCursor = "page-2", hasMore = true),
-            cacheSummary = ClientCacheSummary(
-                volatileBytes = 14_680_064L,
-                cachedThreadsCount = threads.size,
-                cachedMessagesCount = 86,
-                durableMetadataPreserved = true,
-            ),
-            isOffline = false,
-        )
-    }
 }

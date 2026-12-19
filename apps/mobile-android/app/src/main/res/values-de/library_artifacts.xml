@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="library_rn_14399b6cb5481930" formatted="false">1 Konflikt</string>
+    <string name="library_rn_5107e62199e1334f" formatted="false">1 Datei</string>
+    <string name="library_rn_d8b9dcb36aee9207" formatted="false">1 Speicherdatei</string>
+    <string name="library_rn_045741aa62df51f8" formatted="false">Alle</string>
+    <string name="library_rn_b0308ee4fec094fa" formatted="false">Alle Bots</string>
+    <string name="library_rn_85337a8f34354a48" formatted="false">Gesamter Speicher</string>
+    <string name="library_rn_6f4688ccf252a697" formatted="false">Artefakte, die du verbunden öffnest, bleiben hier offline lesbar.</string>
+    <string name="library_rn_e8a964f0f4075d9d" formatted="false">Änderung anfragen</string>
+    <string name="library_rn_bd6a35d33bac10f7" formatted="false">Vergessen anfragen</string>
+    <string name="library_rn_8f3f5c8b489d5c23" formatted="false">Bitte darum, „für alle Bots merken“, um eine geteilte Notiz zu speichern.</string>
+    <string name="library_rn_ea97530c0bf20ad4" formatted="false">Bitte {botName}, sich eine feste Regel zu merken.</string>
+    <string name="library_rn_d894f6cb29f7a3ea" formatted="false">Zurück</string>
+    <string name="library_rn_dfc1404fccbaa3c6" formatted="false">Zurück zu allen Speicherordnern</string>
+    <string name="library_rn_62cbf9043d61cf0c" formatted="false">Zurück zur Speicherliste</string>
+    <string name="library_rn_085f3d64c434cafd" formatted="false">Bots</string>
+    <string name="library_rn_f99900fbf35e23cf" formatted="false">Dateien durchsuchen</string>
+    <string name="library_rn_00ad8aeed0a6c461" formatted="false">Abbrechen</string>
+    <string name="library_rn_701964090d7b3438" formatted="false">Suche löschen</string>
+    <string name="library_rn_58058320796d28f6" formatted="false">Code</string>
+    <string name="library_rn_53825be0f4dd5a64" formatted="false">Konzepte</string>
+    <string name="library_rn_b15b490a6b93f51b" formatted="false">Konflikt</string>
+    <string name="library_rn_de87ddcb250f05ce" formatted="false">Konflikte</string>
+    <string name="library_rn_9b758e625011c0ff" formatted="false">Mit {machine} verbinden, um den Speicher zu durchsuchen</string>
+    <string name="library_rn_4d9a7f5bf6e64c38" formatted="false">Kopieren</string>
+    <string name="library_rn_f51c66a658a2ab6e" formatted="false">Host-Speicher konnte nicht geladen werden.</string>
+    <string name="library_rn_167518b5b82d649c" formatted="false">Speicher konnte nicht geladen werden</string>
+    <string name="library_rn_0a31c572c02cd411" formatted="false">Speicherdateien konnten nicht geladen werden.</string>
+    <string name="library_rn_6c726cffd28c555e" formatted="false">Versionen konnten nicht geladen werden.</string>
+    <string name="library_rn_c9698cac8e057bc9" formatted="false">Speicherdatei konnte nicht geöffnet werden.</string>
+    <string name="library_rn_3d3c8a144a813f3e" formatted="false">Speicherdatei konnte nicht gelesen werden.</string>
+    <string name="library_rn_da49b8271b9dffa0" formatted="false">Löschen</string>
+    <string name="library_rn_bf5602410d695db3" formatted="false">Verwerfen</string>
+    <string name="library_rn_429f6530daacc5a2" formatted="false">Externe Quellen</string>
+    <string name="library_rn_cba3e832ece50257" formatted="false">Dateien</string>
+    <string name="library_rn_5aec39a4f29af9f7" formatted="false">Dateien sind für diesen Computer nicht verfügbar.</string>
+    <string name="library_rn_08a45c3604bb4bbc" formatted="false">Nachricht ausfüllen</string>
+    <string name="library_rn_e1c705f72a9e64f9" formatted="false">Bibliothek filtern</string>
+    <string name="library_rn_77e91b75b4c4bb98" formatted="false">Speicherdateien filtern</string>
+    <string name="library_rn_f0a7952b06406d21" formatted="false">Projekte nach Name oder Pfad filtern</string>
+    <string name="library_rn_b2e5b53847468b52" formatted="false">Ersetzte Notizen ausblenden</string>
+    <string name="library_rn_dcac798c85e5eb1f" formatted="false">Tagebuch</string>
+    <string name="library_rn_569571a2b12ca3fe" formatted="false">Bibliothek</string>
+    <string name="library_rn_727c78648636b42c" formatted="false">Bibliotheksgerät, {machine}. Doppeltippen zum Ändern.</string>
+    <string name="library_rn_425be7ecd878142d" formatted="false">Live</string>
+    <string name="library_rn_607ae5734d30830f" formatted="false">Artefakte werden geladen...</string>
+    <string name="library_rn_130c2f5c7580fd00" formatted="false">Host-Speicher wird geladen...</string>
+    <string name="library_rn_2f2aa5aeb3578eab" formatted="false">Notizen werden geladen…</string>
+    <string name="library_rn_732335dfdf7e7ef7" formatted="false">Maschine ist nicht verbunden.</string>
+    <string name="library_rn_7f99aaba0befc867" formatted="false">Maschinen</string>
+    <string name="library_rn_daf2d32015369cd8" formatted="false">Ich</string>
+    <string name="library_rn_32f5b805bc37a878" formatted="false">Auf {machine} unter ~/.goat2/memory gespeicherte Erinnerungen erscheinen hier.</string>
+    <string name="library_rn_2f890e1e55af5ae5" formatted="false">Gedächtnis</string>
+    <string name="library_rn_830837a9da9b58cb" formatted="false">Speicherdatei wurde nicht gefunden.</string>
+    <string name="library_rn_f938f53ce737dbd1" formatted="false">Speicherdateien in ~/.goat2/memory sind verfügbar, sobald dieses Gerät wieder verbunden ist.</string>
+    <string name="library_rn_d1c7b6e7d2c93bbb" formatted="false">Das Gedächtnis wird auf {machine} verwaltet</string>
+    <string name="library_rn_a5d6d6aff21f8d40" formatted="false">Der Speicher ist für diesen Computer nicht verfügbar.</string>
+    <string name="library_rn_b5efd270578af6bd" formatted="false">Das Gedächtnis liegt auf deinem Gerät</string>
+    <string name="library_rn_ac80110a499d6b67" formatted="false">Mehrere Notizen lauten „{text}“, daher wird diese Formulierung hier behalten:</string>
+    <string name="library_rn_30d95fc1f67d25c1" formatted="false">Neue Formulierung</string>
+    <string name="library_rn_5d60b606511f3218" formatted="false">Keine vollständige Notiz passt in die neuesten 64 KB von memory.md.</string>
+    <string name="library_rn_b4a5c448f3def6e1" formatted="false">Keine aktuellen Notizen.</string>
+    <string name="library_rn_399a6665fdabe90a" formatted="false">Kein Gerät</string>
+    <string name="library_rn_a677b4931356c7fb" formatted="false">Keine passenden Ordner</string>
+    <string name="library_rn_6cd0eea513018c02" formatted="false">Keine passenden Speicherdateien</string>
+    <string name="library_rn_6027b0ed63689f5a" formatted="false">Keine Speichereinträge passen zu \"{query}\".</string>
+    <string name="library_rn_6ba5b1de35dad890" formatted="false">Noch keine Gedächtnisdateien</string>
+    <string name="library_rn_540a4e91346c1781" formatted="false">Noch keine Notizen</string>
+    <string name="library_rn_92880fb0ef0889ec" formatted="false">Kein Arbeitsbereich</string>
+    <string name="library_rn_4e2499cd51f09baa" formatted="false">Keine Workspace-Ordner entsprechen „{query}“.</string>
+    <string name="library_rn_01d5c5f7d2cf1017" formatted="false">Noch keine Arbeitsbereichsordner</string>
+    <string name="library_rn_5421e0c2951c79e1" formatted="false">Notizen sind nicht verfügbar, solange {botName} offline ist.</string>
+    <string name="library_rn_825e89138d612163" formatted="false">Für Notizen ist ein neuerer GOAT-Server erforderlich.</string>
+    <string name="library_rn_1d4aadeb4a77268c" formatted="false">Beobachtet am {date}</string>
+    <string name="library_rn_568104f333ea9e15" formatted="false">Artefakt wird geöffnet...</string>
+    <string name="library_rn_1d4c0ae44d9cb778" formatted="false">Datei wird geöffnet...</string>
+    <string name="library_rn_78d53cd4d2eb32e1" formatted="false">Gerät koppeln, um Dateien zu durchsuchen</string>
+    <string name="library_rn_cffa34c4e597c358" formatted="false">Kopple ein Gerät, um Arbeitsbereichsordner und Gerätegedächtnis anzusehen.</string>
+    <string name="library_rn_54f2774b81174152" formatted="false">Gerät koppeln</string>
+    <string name="library_rn_353b08f4363dbb2c" formatted="false">Ausstehend</string>
+    <string name="library_rn_604c0a3435c69c5a" formatted="false">Personen und Organisationen</string>
+    <string name="library_rn_8cf699ae75fd8067" formatted="false">Angeheftet</string>
+    <string name="library_rn_b3d2d4efb06d6ad7" formatted="false">Anleitungen</string>
+    <string name="library_rn_bf0f37f53a4e2d62" formatted="false">Vorschau</string>
+    <string name="library_rn_3d3a532aca0660e7" formatted="false">Auf {machine} geöffnete Projekte werden hier angezeigt.</string>
+    <string name="library_rn_1a6e1eb3c592fd8a" formatted="false">Das Lesen von Host-Speicherdateien ist über diese Verbindung nicht verfügbar.</string>
+    <string name="library_rn_eaa6c91a05d95ce7" formatted="false">Aktualisieren</string>
+    <string name="library_rn_fc76edd6a70035d8" formatted="false">Speicher aktualisieren</string>
+    <string name="library_rn_8ee5d3e6e86f2e60" formatted="false">Das Durchsuchen des Remote-Gedächtnisses ist auf diesem Host nicht aktiviert. Wechsle zu Dateien, um Arbeitsbereichsordner zu prüfen.</string>
+    <string name="library_rn_90da6e873fc87564" formatted="false">Durch eine spätere Notiz ersetzt</string>
+    <string name="library_rn_051e5b1f6777ab02" formatted="false">Ersetzt durch: „{text}“</string>
+    <string name="library_rn_44cd09a6a4a1cba2" formatted="false">Ersetzt am {date}</string>
+    <string name="library_rn_c8c3795f886c2cc6" formatted="false">Ersetzt: „{text}“</string>
+    <string name="library_rn_1c79d42e902ff431" formatted="false">Erneut versuchen</string>
+    <string name="library_rn_40b12a7caab66a34" formatted="false">Artefakte erneut laden</string>
+    <string name="library_rn_5f8c55383576483c" formatted="false">Laden des Speichers wiederholen</string>
+    <string name="library_rn_8cca4c13be5d306e" formatted="false">Öffnen der Speicherdatei wiederholen</string>
+    <string name="library_rn_762fcce45b65eea9" formatted="false">Speichern</string>
+    <string name="library_rn_36f32bd159bdc0d1" formatted="false">QR-Code scannen</string>
+    <string name="library_rn_c08e133553116463" formatted="false">Kopplungs-QR-Code scannen</string>
+    <string name="library_rn_6808a1aa26da6220" formatted="false">Scanne den QR-Code deines Desktops, um Arbeitsbereichsordner und Dateien vom Handy aus anzusehen.</string>
+    <string name="library_rn_3cc30b3af2b72eb4" formatted="false">Gedächtnis durchsuchen</string>
+    <string name="library_rn_165511761be2855c" formatted="false">Projekte durchsuchen</string>
+    <string name="library_rn_15d8ad64ebd578a1" formatted="false">Teilen</string>
+    <string name="library_rn_d295e8ca21981897" formatted="false">Ersetzte Notizen anzeigen ({count})</string>
+    <string name="library_rn_0c60bd8e25a338fd" formatted="false">Sites</string>
+    <string name="library_rn_27dcae60ba950bd2" formatted="false">Quelle</string>
+    <string name="library_rn_754384019b640542" formatted="false">Quelle: {source}</string>
+    <string name="library_rn_2fd1dc283ba77f03" formatted="false">Sync aktiv</string>
+    <string name="library_rn_fae3639874428042" formatted="false">Aufgaben</string>
+    <string name="library_rn_6800803bb0021e8d" formatted="false">Dieses Artefakt wurde geändert. Aktualisiere es und versuche es erneut.</string>
+    <string name="library_rn_d1cce44e292a8a7b" formatted="false">Dieser Bot</string>
+    <string name="library_rn_20312708ce064b93" formatted="false">Diese Speicherdatei ist leer.</string>
+    <string name="library_rn_6d9bf91f0d4b7ba3" formatted="false">Threads</string>
+    <string name="library_rn_fe8ed6127f1d8a28" formatted="false">Erneut versuchen</string>
+    <string name="library_rn_bfc0605cc5744282" formatted="false">Version {version} · {change} · {date}</string>
+    <string name="library_rn_e5181944df63a9e9" formatted="false">Warte auf Verbindung…</string>
+    <string name="library_rn_b2627dccdc8786b7" formatted="false">Arbeit und Projekte</string>
+    <string name="library_rn_3124a91ed1ef6f7e" formatted="false">{count} Konflikte</string>
+    <string name="library_rn_179ef651bab441c9" formatted="false">{count} Dateien</string>
+    <string name="library_rn_04b4bb600ed315d4" formatted="false">{count} Speicherdateien</string>
+    <string name="library_rn_40e550b2e0295749" formatted="false">„{text}“ hat sich geändert, während du geschrieben hast. Deine neue Formulierung:</string>
+    <string name="library_rn_817047065121ef0c" formatted="false">Artefakte</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">Artefakte liegen auf deiner Maschine</string>
+    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Artefakte durchsuchen</string>
+    <string name="library_rn_b10e0ade06466967" formatted="false">Artefakte nach Titel filtern</string>
+    <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">Artefakte sind für diese Maschine nicht verfügbar.</string>
+    <string name="library_rn_e64bb3c15cedadda" formatted="false">Kopple eine Maschine, um die Seiten, Diagramme und Berichte zu lesen, die deine Agenten dort gespeichert haben.</string>
+</resources>

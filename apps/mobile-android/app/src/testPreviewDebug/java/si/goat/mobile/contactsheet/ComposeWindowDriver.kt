@@ -1,6 +1,5 @@
 package si.goat.mobile.contactsheet
 
-import androidx.compose.ui.text.AnnotatedString
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,8 +7,11 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -25,7 +27,8 @@ import org.robolectric.Shadows.shadowOf
  * nodes by their visible label the way an accessibility service would, and renders all windows
  * into one bitmap in z-order. Used for headless contact sheets on machines without an emulator.
  */
-internal class ComposeWindowDriver {
+internal class ComposeWindowDriver(private val frameClock: BroadcastFrameClock? = null) {
+    private var frameNanos = 0L
 
     fun rootViews(): List<View> {
         val globalClass = Class.forName("android.view.WindowManagerGlobal")
@@ -78,6 +81,22 @@ internal class ComposeWindowDriver {
         settle()
     }
 
+    fun clickContaining(label: String) {
+        val node = nodesByWindow().asReversed().asSequence().flatMap { it.asSequence() }
+            .firstOrNull { isClickable(it) && labelsOf(it).any { text -> text.contains(label) } }
+            ?: throw AssertionError("No clickable node containing '$label'. Clickable now:\n" + describeClickables())
+        check(node.config[SemanticsActions.OnClick].action!!.invoke())
+        settle()
+    }
+
+    fun scrollVertically(distance: Float) {
+        val node = nodesByWindow().asReversed().asSequence().flatMap { it.asSequence() }
+            .firstOrNull { it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null && it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+            ?: throw AssertionError("No vertically scrollable node")
+        check(node.config[SemanticsActions.ScrollBy].action!!.invoke(0f, distance))
+        settle()
+    }
+
     private fun editableNode(label: String): SemanticsNode =
         nodesByWindow().asReversed().asSequence()
             .flatMap { it.asSequence() }
@@ -116,6 +135,12 @@ internal class ComposeWindowDriver {
         throw AssertionError("'$label' is not on screen. Clickable now:\n" + describeClickables())
     }
 
+    fun assertDisabled(label: String) {
+        val node = nodesByWindow().flatten().firstOrNull { label in labelsOf(it) }
+            ?: throw AssertionError("'$label' is not on screen")
+        if (!node.config.contains(SemanticsProperties.Disabled)) throw AssertionError("'$label' is enabled")
+    }
+
     fun describeClickables(): String = nodesByWindow().withIndex().joinToString("\n") { (index, window) ->
         "window $index: " + window.filter(::isClickable).joinToString(" | ") { labelsOf(it).joinToString("/") }
     }
@@ -123,7 +148,13 @@ internal class ComposeWindowDriver {
     /** Runs frames for [millis] of virtual time so navigation and sheet animations finish. */
     fun settle(millis: Long = 1_500) {
         val looper = shadowOf(Looper.getMainLooper())
-        repeat((millis / FRAME_MS).toInt()) { looper.idleFor(Duration.ofMillis(FRAME_MS)) }
+        repeat((millis / FRAME_MS).toInt()) {
+            Snapshot.sendApplyNotifications()
+            frameNanos += FRAME_MS * 1_000_000L
+            frameClock?.sendFrame(frameNanos)
+            looper.idleFor(Duration.ofMillis(FRAME_MS))
+        }
+        Snapshot.sendApplyNotifications()
         looper.idle()
     }
 
