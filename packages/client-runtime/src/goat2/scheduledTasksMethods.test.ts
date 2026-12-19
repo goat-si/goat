@@ -1132,3 +1132,52 @@ it("round trips app events and omits them from legacy lists", async () => {
     text: "hello",
   });
 });
+
+describe("app event triggers on the legacy routine upsert", () => {
+  const appEvent = {
+    type: "app_event",
+    provider: "slack",
+    connectionId: "c",
+    eventType: "message",
+    config: {},
+    sameConversation: false,
+  };
+  const cases = [
+    ["a new routine", undefined],
+    ["a timer routine", adaptGoat2ScheduledTaskView(SAMPLE_VIEW)],
+    ["a webhook routine", adaptGoat2ScheduledTaskView({ ...SAMPLE_VIEW, schedule: { type: "webhook" } })],
+  ] as const;
+  for (const [label, baseline] of cases) {
+    it(`refuses an app event trigger for ${label} without sending a command`, async () => {
+      const host = makeHostDouble({
+        command: () => ({ type: "command_result", ok: true, value: { scheduledTask: SAMPLE_VIEW } }),
+      });
+      const error = await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(host.socket);
+            return yield* Effect.flip(
+              upsertGoat2ScheduledTask(wire, {
+                ...(baseline !== undefined ? { id: baseline.id, baselineTask: baseline } : {}),
+                title: "Routine",
+                prompt: "Triage the event",
+                enabled: true,
+                schedule: appEvent,
+                projectId: "proj-main",
+                threadId: baseline?.threadId,
+              } as never),
+            );
+          }),
+        ),
+      );
+      expect(error).toBeInstanceOf(ScheduledTaskError);
+      expect(error.message).toContain("app event trigger");
+      expect(
+        host.sent.filter(
+          (frame) => frame.type === "create_scheduled_task" || frame.type === "update_scheduled_task",
+        ),
+      ).toHaveLength(0);
+      expect(host.sent).toHaveLength(0);
+    });
+  }
+});

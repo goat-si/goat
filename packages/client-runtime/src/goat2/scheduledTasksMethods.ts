@@ -626,7 +626,19 @@ export function toGoat2ScheduleInput(
       ...(schedule.weekdays !== undefined ? { weekdays: [...schedule.weekdays] } : {}),
     };
   }
-  return { type: "webhook" };
+  if (schedule.type === "webhook") return { type: "webhook" };
+  // Never a webhook stand-in: an app event (or unknown) trigger would be saved as the wrong kind.
+  throw new Error(UNSUPPORTED_UPSERT_SCHEDULE);
+}
+
+const UNSUPPORTED_UPSERT_SCHEDULE =
+  "Routines with an app event trigger are created and edited in GOAT desktop settings.";
+
+/** Whether this adapter can send the editor's trigger (interval, fixed time or webhook). */
+function isUpsertSchedule(schedule: { readonly type: string }): boolean {
+  return (
+    schedule.type === "interval" || schedule.type === "fixed_time" || schedule.type === "webhook"
+  );
 }
 
 /**
@@ -675,6 +687,15 @@ export function upsertGoat2ScheduledTask(
   wire: Wire,
   input: ScheduledTaskUpsertInput,
 ): Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError> {
+  // Refused before any frame: the legacy result cannot carry an app event trigger either.
+  if (!isUpsertSchedule(input.schedule)) {
+    return Effect.fail(
+      new ScheduledTaskError({
+        ...(input.id !== undefined ? { taskId: input.id } : {}),
+        message: UNSUPPORTED_UPSERT_SCHEDULE,
+      }),
+    );
+  }
   const schedule = toGoat2ScheduleInput(input.schedule);
   const notification =
     input.notificationPolicy !== undefined ? { notificationPolicy: input.notificationPolicy } : {};
