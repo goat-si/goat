@@ -215,3 +215,40 @@ Command: `CI=true ./gradlew --no-daemon -Pkotlin.daemon.jvmargs=-Xmx6g :app:test
 - `:app:assemblePreviewDebug` & `:app:assembleDevCutoverDebug`: PASSED.
 - `node --experimental-strip-types scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`: 0 findings.
 - NOT RUN: emulator or device run (none required for this headless gate), live host (M3-INT not linked).
+
+## 2026-12-20 · B1 recovery and N18-201
+
+Recovered the clean A09 head `5261be38cba2be8ff6b07b0f4ec2866a6d3e2b42`.
+The earlier red commit `57a0be8b85caa204c8d457b9f7a387cef49b353e` failed in
+`UsageFleetNavigationTest.kt:226` and `NewTaskCapabilityEntryRobolectricTest.kt:85`.
+At `de504b6422a624ea5d16041adba50204ab190544` the isolated lane incorporates stage 13
+`c2a7bce15f31d1d13083cea62d2a7b60bff8bb53`, including `e04c94bd3fba9434e4764b8c8a706d59eecf4170`.
+The only conflict was the parameter list in `ThreadComposerComponents.kt`. Keep the existing
+dictation slots, then append the optional draft send guards and placeholder.
+
+- `GoatCoreClient.supportsNewTaskCatalog` is true for Preview and false for Live and Unbound.
+  Cutover reads only an already resolved client while allowed. The live lane must wire the catalog
+  and twelve operations through the cutover boundary before enabling drafts.
+- A01 owns final integration of `WorkspaceShell.kt` and `WorkspaceDestinations.kt`.
+  Dock and rail use the current thread and machine filter for supported clients. Otherwise they
+  create one thread and surface any refusal. Usage hides its draft action on unsupported clients.
+  Neither entry point chooses support from snapshot contents or retries through a different API.
+- `90c785e5565b285df0b680848ca57e75d9b4f96a` exercises contradictory capability and data states
+  plus a rejected host call. The first run passed 99 unit tests but lost Compose updates in the
+  second and third methods of the same class. Following `app/build.gradle.kts:373-378`, the
+  capability walk now runs all five scenarios in one Robolectric session with separate activities.
+
+### Focused B1 verification
+
+The Android source and tests at `90c785e5565` passed under the shared Gradle lock with
+`./gradlew --no-daemon`. Both `:app:compileDevCutoverDebugKotlin` and
+`:app:compilePreviewDebugKotlin` compiled on the first run and were up to date on the rerun.
+The rerun finished in 1m 2s. JUnit XML showed zero failures, errors or skips in both groups.
+
+| Task | Selection | Passed |
+|---|---|---:|
+| `:app:testPreviewDebugUnitTest --rerun` | `features.newtask.*`, `UsageFleetNavigationTest`, `WorkspaceDestinationsUniqueRegistrationTest` | 99 |
+| `:app:contactSheetPreviewDebug` | `NewTaskCapabilityEntry`, `NewThreadEntryPhone`, `NewThreadEntryTablet`, `NewTaskSendBlocked`, `NewTaskSubmittingLock`, `NewTaskPendingDraftsEmptyThreads` Robolectric tests | 6 |
+
+NOT RUN: full four-flavor gate, APK assembly, emulator, live host, screenshots, independent QA or CI reruns.
+B1 reserves end-to-end verification for the integrated build.
