@@ -253,6 +253,8 @@ public final class SettingsMemoryEditorViewModel {
     public private(set) var pending: Bool = false
     public private(set) var saveStatus: SettingsMemorySaveStatus?
     public private(set) var activeOperationID: String?
+    public var showingDiscardConfirm: Bool = false
+    public var showingSavingAlert: Bool = false
     private var saved: Bool = false
 
     private let client: any GoatCoreClientProtocol
@@ -319,6 +321,11 @@ public final class SettingsMemoryEditorViewModel {
         onTextChange?(next)
     }
 
+    /// MemoryEditor.tsx:187-200: disable interactive swipe-down dismissal while dirty or saving.
+    public var blocksInteractiveDismiss: Bool {
+        !saved && (pending || hasUnsavedChanges)
+    }
+
     public func requestClose() -> CloseOutcome {
         if saved {
             onClose()
@@ -330,7 +337,33 @@ public final class SettingsMemoryEditorViewModel {
         return .closeImmediately
     }
 
-    public func discardAndClose() { onClose() }
+    /// MemoryEditor.tsx:169-200: route Close and sheet dismissal through RN's guarded close alerts.
+    @discardableResult
+    public func guardedClose() -> CloseOutcome {
+        let outcome = requestClose()
+        switch outcome {
+        case .closeImmediately:
+            showingDiscardConfirm = false
+            showingSavingAlert = false
+        case .blockWhileSaving:
+            showingDiscardConfirm = false
+            showingSavingAlert = true
+        case .confirmDiscard:
+            showingSavingAlert = false
+            showingDiscardConfirm = true
+        }
+        return outcome
+    }
+
+    public func discardAndClose() {
+        guard !pending else {
+            showingDiscardConfirm = false
+            showingSavingAlert = true
+            return
+        }
+        showingDiscardConfirm = false
+        onClose()
+    }
     public func reviewLatest() { onReviewLatest?() }
 
     public func save() async {
@@ -375,8 +408,6 @@ public final class SettingsMemoryEditorViewModel {
 
 public struct SettingsMemoryEditorView: View {
     @Bindable var model: SettingsMemoryEditorViewModel
-    @State private var showDiscardConfirm = false
-    @State private var showSavingAlert = false
 
     public init(model: SettingsMemoryEditorViewModel) { self.model = model }
 
@@ -414,23 +445,19 @@ public struct SettingsMemoryEditorView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Close") {
-                    switch model.requestClose() {
-                    case .closeImmediately: break
-                    case .blockWhileSaving: showSavingAlert = true
-                    case .confirmDiscard: showDiscardConfirm = true
-                    }
+                    _ = model.guardedClose()
                 }
                 .disabled(model.pending)
                 .accessibilityLabel("Close editor")
             }
         }
-        .alert("Discard changes?", isPresented: $showDiscardConfirm) {
+        .alert("Discard changes?", isPresented: $model.showingDiscardConfirm) {
             Button("Keep editing", role: .cancel) {}
             Button("Discard changes", role: .destructive) { model.discardAndClose() }
         } message: {
             Text("Your unsaved changes will be lost.")
         }
-        .alert("Saving memory", isPresented: $showSavingAlert) {
+        .alert("Saving memory", isPresented: $model.showingSavingAlert) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Wait for the save request to finish before closing.")

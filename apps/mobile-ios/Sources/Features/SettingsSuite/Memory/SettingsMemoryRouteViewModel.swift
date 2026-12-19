@@ -124,6 +124,18 @@ public final class SettingsMemoryRouteViewModel {
     /// A known GOAT 2 snapshot uses the offline banner, not legacy connection links.
     public var showsOfflineConnectionActions: Bool { state == .offline && !(wasGoat2Host && snapshot != nil) }
 
+    /// Active legacy edit or create editor gated on browser read access.
+    public var activeLegacyEditor: SettingsMemoryEditorViewModel? {
+        guard let legacy, legacy.showsBrowser else { return nil }
+        return legacy.presentedDetail?.activeEditor ?? legacy.creatingEditor
+    }
+
+    /// MemoryEditor.tsx:160-200: route sheet dismissal through RN's guarded close instead of discarding unsaved text.
+    @discardableResult
+    public func requestDismissLegacyEditor() -> SettingsMemoryEditorViewModel.CloseOutcome? {
+        activeLegacyEditor?.guardedClose()
+    }
+
     public func load() async {
         // InterruptedMemoryUndoNotice.tsx:16-22: consume any interrupted restore notice from a prior launch.
         undoCoordinator.checkInterrupted()

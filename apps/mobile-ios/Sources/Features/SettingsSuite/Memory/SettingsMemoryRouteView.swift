@@ -58,13 +58,14 @@ public struct SettingsMemoryRouteView: View {
             }
         }
         .sheet(isPresented: Binding(
-            get: { activeLegacyEditor != nil },
-            set: { if !$0 { dismissLegacyEditor() } }
+            get: { model.activeLegacyEditor != nil },
+            set: { if !$0 { _ = model.requestDismissLegacyEditor() } }
         )) {
-            if let editor = activeLegacyEditor {
+            if let editor = model.activeLegacyEditor {
                 NavigationStack {
                     SettingsMemoryEditorView(model: editor)
                 }
+                .interactiveDismissDisabled(editor.blocksInteractiveDismiss)
             }
         }
         .sheet(item: Binding(
@@ -168,18 +169,6 @@ public struct SettingsMemoryRouteView: View {
                 }
                 .listRowBackground(palette.groupedCard.color)
             }
-        }
-    }
-
-    private var activeLegacyEditor: SettingsMemoryEditorViewModel? {
-        model.legacy?.detail?.activeEditor ?? model.legacy?.creatingEditor
-    }
-
-    private func dismissLegacyEditor() {
-        if model.legacy?.detail?.activeEditor != nil {
-            model.legacy?.detail?.closeEditor()
-        } else if let editor = model.legacy?.creatingEditor {
-            editor.discardAndClose()
         }
     }
 
