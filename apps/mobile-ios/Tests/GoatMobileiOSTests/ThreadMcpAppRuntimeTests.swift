@@ -11,7 +11,8 @@ final class ThreadMcpAppRuntimeTests: XCTestCase {
         func present(_ request: ThreadMcpAppConfirmation, completion: @escaping @MainActor (Bool) -> Void) -> Bool {
             self.completion = completion; return true
         }
-        func dismiss() {}
+        var onDismiss: (() -> Void)?
+        func dismiss() { onDismiss?() }
     }
 
     func testConfirmationUsesPresenterAndStopDeclines() async {
@@ -27,6 +28,8 @@ final class ThreadMcpAppRuntimeTests: XCTestCase {
         let stale = presenter.completion
         let second = await runtime.ask(ThreadMcpAppConfirmation(title: "Second", detail: "", action: "Allow"))
         XCTAssertFalse(second)
+        // UIKit may deliver a previously selected action while the document is being torn down.
+        presenter.onDismiss = { stale?(true) }
         runtime.stop()
         let answer = await asking.value
         XCTAssertFalse(answer)
