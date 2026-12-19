@@ -224,6 +224,17 @@ public enum GoatCoreLegacyMemoryImportResult: Equatable, Sendable, CustomStringC
 
 extension GoatCoreLegacyMemoryImportInput: Codable {
     private enum Keys: String, CodingKey { case memorySpaceId, action, after, sourceId, sessionId, sourceItemKey, sourceFingerprint, format, includeTurnStartFit, operationId, items }
+
+    private struct UncheckedEncoding: Encodable {
+        let value: GoatCoreLegacyMemoryImportInput
+        func encode(to encoder: any Encoder) throws { try value.encodeFields(to: encoder) }
+    }
+    private var withinByteLimit: Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let bytes = try? encoder.encode(UncheckedEncoding(value: self)) else { return false }
+        return bytes.count <= 65536
+    }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         let space = try c.decode(String.self, forKey: .memorySpaceId)
@@ -254,7 +265,7 @@ extension GoatCoreLegacyMemoryImportInput: Codable {
         case "status": self = .status(memorySpaceId: space, operationId: try c.decode(String.self, forKey: .operationId))
         default: throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: "Unknown memory import action")
         }
-        guard valid else { throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: "Invalid memory import input") }
+        guard valid && withinByteLimit else { throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: "Invalid memory import input") }
     }
     private var valid: Bool {
         func uuid(_ value: String) -> Bool {
@@ -287,7 +298,10 @@ extension GoatCoreLegacyMemoryImportInput: Codable {
         }
     }
     public func encode(to encoder: any Encoder) throws {
-        guard valid else { throw EncodingError.invalidValue("Memory import request", .init(codingPath: encoder.codingPath, debugDescription: "Invalid memory import input")) }
+        guard valid && withinByteLimit else { throw EncodingError.invalidValue("Memory import request", .init(codingPath: encoder.codingPath, debugDescription: "Invalid memory import input")) }
+        try encodeFields(to: encoder)
+    }
+    private func encodeFields(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
         case .baseline(let space, let after):
@@ -308,6 +322,17 @@ extension GoatCoreLegacyMemoryImportInput: Codable {
 
 extension GoatCoreLegacyMemoryImportResult: Codable {
     private enum Keys: String, CodingKey { case action, sourceId, items, next, sourceText, savedText, sources, sessionId, receipt, syncStatus }
+
+    private struct UncheckedEncoding: Encodable {
+        let value: GoatCoreLegacyMemoryImportResult
+        func encode(to encoder: any Encoder) throws { try value.encodeFields(to: encoder) }
+    }
+    private var withinByteLimit: Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let bytes = try? encoder.encode(UncheckedEncoding(value: self)) else { return false }
+        return bytes.count <= 65536
+    }
     private var valid: Bool {
         switch self {
         case .baseline(let source, let items, let next):
@@ -344,10 +369,13 @@ extension GoatCoreLegacyMemoryImportResult: Codable {
         case "status": self = .status(receipt: try c.decode(GoatCoreLegacyMemoryImportReceipt.self, forKey: .receipt), syncStatus: try c.decode(GoatCoreLegacyMemorySyncStatus.self, forKey: .syncStatus))
         default: throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: "Unknown memory import result")
         }
-        guard valid else { throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: "Invalid memory import result") }
+        guard valid && withinByteLimit else { throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: "Invalid memory import result") }
     }
     public func encode(to encoder: any Encoder) throws {
-        guard valid else { throw EncodingError.invalidValue(description, .init(codingPath: encoder.codingPath, debugDescription: "Invalid memory import result")) }
+        guard valid && withinByteLimit else { throw EncodingError.invalidValue(description, .init(codingPath: encoder.codingPath, debugDescription: "Invalid memory import result")) }
+        try encodeFields(to: encoder)
+    }
+    private func encodeFields(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
         case .baseline(let source, let items, let next):
