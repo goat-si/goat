@@ -525,6 +525,12 @@ final class S12PullRequestRoutingTests: XCTestCase {
         _ = try await router.loadPullRequestDetailV2(target: Self.sampleTarget())
         XCTAssertEqual(spy.detailCalls, ["remote-box"], "mismatched account identity must fail closed to origin")
 
+        // P19H-01: provider identity comparison must be exact (case-sensitive), matching RN `alternate.provider !== identity.provider`.
+        spy.resetCalls()
+        spy.setIdentity(PullRequestRoutingAccountIdentity(provider: "GitHub", host: "github.com", accountId: "acct-42"), for: "local-mac")
+        _ = try await router.loadPullRequestDetailV2(target: Self.sampleTarget())
+        XCTAssertEqual(spy.detailCalls, ["remote-box"], "provider differing only in case must fail closed to origin")
+
         // Even with matching identity, review guides and goat2-remote: threads are never routed.
         spy.resetCalls()
         spy.setIdentity(PullRequestRoutingAccountIdentity(provider: "github", host: "github.com", accountId: "acct-42"), for: "local-mac")

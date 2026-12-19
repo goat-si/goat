@@ -485,7 +485,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                   destinationID: destinationID,
                   host: identity.host
               ),
-              alternate.provider.lowercased() == identity.provider.lowercased(),
+              alternate.provider == identity.provider,
               alternate.host.lowercased() == identity.host.lowercased(),
               alternate.accountId == identity.accountId else {
             return false
