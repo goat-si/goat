@@ -80,10 +80,8 @@ export function registerDesktopSettingsIpc(input: {
     }),
   );
   // Legacy settings callers see the retired HUD as disabled, including on upgrades.
-  ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, (event) => (trustedInvoke(event) ? false : false));
-  ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, (event) => {
-    if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
-    return false;
-  });
+  // Both answers are constant and touch no state, so any sender gets the same false (no trust check needed).
+  ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, () => false);
+  ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, () => false);
 }
 
