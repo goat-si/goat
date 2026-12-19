@@ -4,7 +4,8 @@
 // useThreadComposerState + HostClient + Outbox pipeline and asserts the SENT wire frame carries `machine`.
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { DEFAULT_HOST_SETTINGS } from "@goat2/client";
 import { ThreadColumn } from "./ThreadMode.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -240,6 +241,7 @@ function waitForThreadOption(id: string) {
   });
 }
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("remote @thread mention wire flow through ThreadColumn", () => {
   it("picks a real remote card row from @ picker, persists machine across draft reload, and emits send_input with machine", async () => {
     const transport = new TestTransport();

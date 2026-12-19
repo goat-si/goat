@@ -1,0 +1,428 @@
+import Foundation
+import Observation
+
+public struct SettingsWebSessionRow: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var origin: String
+    public var detail: String
+    public var timeLabel: String
+    public var revokeLabel: String
+    public var revokeAccessibility: String
+    public init(id: String, origin: String, detail: String, timeLabel: String, revokeLabel: String, revokeAccessibility: String) {
+        self.id = id
+        self.origin = origin
+        self.detail = detail
+        self.timeLabel = timeLabel
+        self.revokeLabel = revokeLabel
+        self.revokeAccessibility = revokeAccessibility
+    }
+}
+
+public struct SettingsWebSessionsPresentation: Equatable, Sendable {
+    public var intro: String
+    public var empty: String?
+    public var error: String?
+    public var notice: String?
+    public var pendingNotice: String?
+    public var showsRevokeAll: Bool
+    public var revokeAllLabel: String
+    public var rows: [SettingsWebSessionRow]
+    public init(intro: String, empty: String?, error: String?, notice: String?, pendingNotice: String?, showsRevokeAll: Bool, revokeAllLabel: String, rows: [SettingsWebSessionRow]) {
+        self.intro = intro
+        self.empty = empty
+        self.error = error
+        self.notice = notice
+        self.pendingNotice = pendingNotice
+        self.showsRevokeAll = showsRevokeAll
+        self.revokeAllLabel = revokeAllLabel
+        self.rows = rows
+    }
+}
+
+public struct SettingsMeshDeviceRow: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var detail: String
+    public var revokeLabel: String
+    public init(id: String, name: String, detail: String, revokeLabel: String) {
+        self.id = id
+        self.name = name
+        self.detail = detail
+        self.revokeLabel = revokeLabel
+    }
+}
+
+public struct SettingsMeshDevicesPresentation: Equatable, Sendable {
+    public var intro: String
+    public var empty: String?
+    public var error: String?
+    public var notice: String?
+    public var rows: [SettingsMeshDeviceRow]
+    public var confirm: SettingsConfirm?
+    public init(intro: String, empty: String?, error: String?, notice: String?, rows: [SettingsMeshDeviceRow], confirm: SettingsConfirm?) {
+        self.intro = intro
+        self.empty = empty
+        self.error = error
+        self.notice = notice
+        self.rows = rows
+        self.confirm = confirm
+    }
+}
+
+/// Account page (SettingsAccountRouteScreen.tsx:150-554). A nil service hides every host section.
+@Observable
+@MainActor
+public final class SettingsAccountViewModel {
+    public private(set) var phase: SettingsAccountPhase = .checking
+    public private(set) var signOutPrompt: SettingsConfirm?
+    public private(set) var unbindPrompt: SettingsConfirm?
+    public private(set) var webSessions: SettingsWebSessionsPresentation?
+    public private(set) var meshDevices: SettingsMeshDevicesPresentation?
+    public private(set) var revealedAccountID = false
+    public private(set) var copiedAccountID = false
+
+    @ObservationIgnored private let machine: SettingsMachineRecord?
+    @ObservationIgnored private let service: (any SettingsAccountServing)?
+    @ObservationIgnored private let copier: any SettingsTextCopying
+    @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
+    @ObservationIgnored private let now: @MainActor () -> Date
+
+    private var status: SettingsAccountStatus?
+    private var deletedNotice: SettingsAccountDeletedNotice?
+    private var isLoading = false
+    private var busy: Busy?
+    private var webState = SettingsWebSessionsState()
+    private var webError: String?
+    private var webNotice: String?
+    private var revokingSessionID: String?
+    private var revokingAll = false
+    private var devices: [SettingsMeshDevice] = []
+    private var meshError: String?
+    private var meshNotice: String?
+    private var revokingDeviceID: String?
+    private var pendingMeshID: String?
+
+    private enum Busy: Equatable { case logout, unbind }
+
+    public init(
+        machine: SettingsMachineRecord?,
+        service: (any SettingsAccountServing)?,
+        copier: any SettingsTextCopying,
+        onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void,
+        now: @escaping @MainActor () -> Date = { Date() }
+    ) {
+        self.machine = machine
+        self.service = service
+        self.copier = copier
+        self.onOpen = onOpen
+        self.now = now
+    }
+
+    public func load() async { await reload(initial: true) }
+    public func refresh() async { await reload(initial: false) }
+    public func retry() async { await reload(initial: status == nil) }
+
+    public var emptyTitle: String { SettingsAccountCopy.emptyTitle }
+    public var emptyDetail: String { SettingsAccountCopy.emptyDetail }
+    public var emptyAction: String { SettingsAccountCopy.emptyAction }
+    public var statusLabel: String? { phase == .checking ? SettingsAccountCopy.checking : nil }
+    public var retryTitle: String { SettingsAccountCopy.retry }
+    public var errorMessage: String? { if case .failed(let message) = phase { return message }; return nil }
+    public var refreshDisabled: Bool { isLoading || busy != nil }
+    public var notSignedInTitle: String { SettingsAccountCopy.notSignedIn }
+    public var sessionSignOutLabel: String { busy == .logout ? SettingsAccountCopy.signingOut : SettingsAccountCopy.signOut }
+
+    public var showsProfile: Bool { phase == .ready && status?.authenticated == true && status?.account != nil }
+    public var profileName: String { status?.account?.displayName ?? "" }
+    public var profileEmail: String? { status?.account?.email }
+    public var displayedAccountID: String {
+        guard let id = status?.account?.accountID else { return "" }
+        return revealedAccountID ? id : SettingsAccountIDMask.mask(id)
+    }
+    public var accountIDToggleLabel: String { revealedAccountID ? SettingsAccountCopy.hideID : SettingsAccountCopy.showID }
+    public var providerLabel: String { SettingsAccountLabels.provider(status?.account?.provider ?? "") }
+    public var tierLabel: String? { status?.earlyAccessTier.map(SettingsAccountLabels.tier) }
+    public var meshBindingLabel: String { status?.meshBound == true ? SettingsAccountCopy.bound : SettingsAccountCopy.notBound }
+    public var machineLabel: String { machine?.label ?? "" }
+
+    public var showsNotSignedIn: Bool {
+        phase == .ready && status != nil && status?.authenticated != true && status?.deletionPending != true
+    }
+    public var showsDeletionHold: Bool { showsNotSignedIn && status?.deletionHold == true }
+    public var showsDanger: Bool {
+        guard phase == .ready, let status, !status.deletionPending else { return false }
+        return status.authenticated || status.meshBound
+    }
+    public var showsUnbind: Bool { showsDanger && status?.meshBound == true }
+    public var showsDelete: Bool { showsDanger && !afterDeletionUnbindOnly }
+    public var unbindLabel: String {
+        if busy == .unbind { return "Unbinding mesh…" }
+        return afterDeletionUnbindOnly ? "Finish unbinding mesh" : "Unbind mesh from account"
+    }
+
+    public func openPairing() { onOpen(SettingsRouteRequest(.settingsEnvironments)) }
+    public func openDelete() { onOpen(SettingsRouteRequest(.settingsAccountDelete)) }
+    public func toggleAccountID() { revealedAccountID.toggle() }
+    public func copyAccountID() {
+        guard let id = status?.account?.accountID, !id.isEmpty else { return }
+        copier.copy(id)
+        copiedAccountID = true
+    }
+
+    public func requestSignOut() {
+        guard let machine, busy == nil, let status else { return }
+        let name = signOutName(status)
+        signOutPrompt = SettingsConfirm(
+            title: "Sign out",
+            message: "Sign out of \(name) on \(machine.label)? Local projects and thread history stay on that computer, while cloud relay and account sync disconnect.",
+            confirmTitle: "Sign out",
+            cancelTitle: "Cancel",
+            isDestructive: true
+        )
+    }
+
+    public func cancelSignOut() { signOutPrompt = nil }
+
+    public func confirmSignOut() async {
+        guard let machine, let service, signOutPrompt != nil, busy == nil else { return }
+        signOutPrompt = nil
+        busy = .logout
+        defer { busy = nil }
+        do {
+            status = try await service.logout(machineID: machine.id)
+            clearSideData()
+            phase = .ready
+        } catch {
+            phase = .failed(SettingsHostErrorText.message(error, fallback: "Could not sign out."))
+        }
+    }
+
+    public func requestUnbind() {
+        guard let machine, busy == nil else { return }
+        unbindPrompt = SettingsConfirm(
+            title: "Unbind mesh from account",
+            message: "Detach this mesh from your GOAT Cloud account and sign out \(machine.label)? Local files stay on each computer, but other machines will stop syncing with this account.",
+            confirmTitle: "Unbind mesh",
+            cancelTitle: "Cancel",
+            isDestructive: true
+        )
+    }
+
+    public func cancelUnbind() { unbindPrompt = nil }
+
+    public func confirmUnbind() async {
+        guard let machine, let service, unbindPrompt != nil, busy == nil else { return }
+        unbindPrompt = nil
+        busy = .unbind
+        defer { busy = nil }
+        do {
+            status = try await service.unbind(machineID: machine.id)
+            if var notice = deletedNotice {
+                notice.meshStillBound = status?.meshBound == true
+                deletedNotice = notice
+            }
+            clearSideData()
+            phase = .ready
+        } catch {
+            phase = .failed(SettingsHostErrorText.message(error, fallback: "Could not unbind mesh."))
+        }
+    }
+
+    public func noteDeleted(_ notice: SettingsAccountDeletedNotice) { deletedNotice = notice }
+
+    private var afterDeletionUnbindOnly: Bool {
+        guard let status, !status.authenticated, !status.deletionPending, status.meshBound else { return false }
+        return deletedNotice?.meshStillBound == true
+    }
+
+    private func signOutName(_ status: SettingsAccountStatus) -> String {
+        let display = status.account?.displayName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !display.isEmpty { return display }
+        let email = status.account?.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return email.isEmpty ? "this account" : email
+    }
+
+    private func reload(initial: Bool) async {
+        guard machine != nil else { phase = .noMachine; return }
+        guard let service, let machine else { phase = .unavailable; clearSideData(); return }
+        isLoading = true
+        if initial && status == nil { phase = .checking }
+        defer { isLoading = false }
+        do {
+            status = try await service.loadStatus(machineID: machine.id)
+            phase = .ready
+            await loadSideData(service: service, machineID: machine.id)
+        } catch {
+            let fallback = SettingsAccountCopy.loadError
+            phase = .failed(SettingsHostErrorText.message(error, fallback: fallback))
+        }
+    }
+
+    private func loadSideData(service: any SettingsAccountServing, machineID: String) async {
+        guard status?.authenticated == true, status?.account != nil else { clearSideData(); return }
+        do {
+            webState = try await service.loadWebSessions(machineID: machineID)
+            webError = nil
+        } catch {
+            webError = SettingsHostErrorText.message(error, fallback: "Could not load active web sessions.")
+        }
+        do {
+            devices = try await service.loadMeshDevices(machineID: machineID)
+            meshError = nil
+        } catch {
+            meshError = SettingsHostErrorText.message(error, fallback: "Could not update paired devices.")
+        }
+        publishSideData()
+    }
+
+    private func clearSideData() {
+        webSessions = nil
+        meshDevices = nil
+        webState = SettingsWebSessionsState()
+        devices = []
+    }
+
+    private func publishSideData() {
+        let rows = webState.sessions.map { session in
+            let browser = [session.browserLabel, session.ipRegion].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            return SettingsWebSessionRow(
+                id: session.id,
+                origin: session.origin,
+                detail: browser.isEmpty ? "Temporary browser" : browser,
+                timeLabel: "\(session.connected ? "Connected" : "Idle") · \(SettingsWebSessionClock.label(expiresAt: session.expiresAt, now: now()))",
+                revokeLabel: revokingSessionID == session.id ? "Revoking…" : "Revoke",
+                revokeAccessibility: "Revoke session on \(session.origin)"
+            )
+        }
+        webSessions = SettingsWebSessionsPresentation(
+            intro: "Temporary read-only browser logins approved from this phone.",
+            empty: rows.isEmpty && webError == nil ? "No active temporary web sessions." : nil,
+            error: webError,
+            notice: webNotice,
+            pendingNotice: webState.pendingRevoke ? "Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest." : nil,
+            showsRevokeAll: !rows.isEmpty,
+            revokeAllLabel: revokingAll ? "Revoking…" : "Revoke all",
+            rows: rows
+        )
+        let deviceRows = devices.map { device in
+            SettingsMeshDeviceRow(
+                id: device.id,
+                name: device.name.isEmpty ? "Unnamed device" : device.name,
+                detail: device.kind == .computer ? "Mesh computer" : "\(SettingsMeshPlatform.label(device.platform)) · \(device.connected ? "Connected" : "Paired phone")",
+                revokeLabel: revokingDeviceID == device.id ? "Revoking…" : "Revoke"
+            )
+        }
+        meshDevices = SettingsMeshDevicesPresentation(
+            intro: "1-tap revocation immediately removes a device and rotates account keys.",
+            empty: deviceRows.isEmpty ? "No other paired phones or mesh computers listed." : nil,
+            error: meshError,
+            notice: meshNotice,
+            rows: deviceRows,
+            confirm: nil
+        )
+    }
+
+    public func revokeWebSession(_ id: String) async {
+        guard let service, let machine, revokingSessionID == nil, !revokingAll else { return }
+        revokingSessionID = id
+        defer { revokingSessionID = nil; publishSideData() }
+        do {
+            let result = try await service.revokeWebSession(machineID: machine.id, sessionID: id)
+            if result.pending {
+                webState.pendingRevoke = true
+            } else {
+                webNotice = "Temporary web session revoked."
+                webState.sessions.removeAll { $0.id == id }
+            }
+            webError = nil
+        } catch {
+            webError = SettingsHostErrorText.message(error, fallback: "Could not revoke web session.")
+        }
+    }
+
+    public func revokeAllWebSessions() async {
+        guard let service, let machine, revokingSessionID == nil, !revokingAll else { return }
+        revokingAll = true
+        defer { revokingAll = false; publishSideData() }
+        do {
+            let result = try await service.revokeAllWebSessions(machineID: machine.id)
+            if result.pending {
+                webState.pendingRevoke = true
+            } else {
+                webNotice = "All temporary web sessions revoked."
+                webState.sessions = []
+            }
+            webError = nil
+        } catch {
+            webError = SettingsHostErrorText.message(error, fallback: "Could not revoke web sessions.")
+        }
+    }
+
+    public func requestRevokeMesh(_ id: String) {
+        guard revokingDeviceID == nil, let device = devices.first(where: { $0.id == id }) else { return }
+        let name = device.name.isEmpty ? "Unnamed device" : device.name
+        pendingMeshID = id
+        meshDevices?.confirm = SettingsConfirm(
+            title: "Revoke \(name)",
+            message: "Immediately revoke \(name)'s keys and disconnect its active sessions? You can pair it again later if needed.",
+            confirmTitle: "Revoke",
+            cancelTitle: "Cancel",
+            isDestructive: true
+        )
+    }
+
+    public func cancelMeshRevoke() {
+        pendingMeshID = nil
+        publishSideData()
+    }
+
+    public func confirmMeshRevoke() async {
+        guard let service, let machine, let id = pendingMeshID, revokingDeviceID == nil else { return }
+        let name = devices.first { $0.id == id }?.name ?? "Unnamed device"
+        pendingMeshID = nil
+        revokingDeviceID = id
+        defer { revokingDeviceID = nil; publishSideData() }
+        do {
+            try await service.revokeMeshDevice(machineID: machine.id, deviceID: id)
+            devices.removeAll { $0.id == id }
+            meshNotice = "Revoked \(name)."
+            meshError = nil
+        } catch {
+            meshError = SettingsHostErrorText.message(error, fallback: "Could not revoke device.")
+        }
+    }
+
+}
+enum SettingsWebSessionClock {
+    static func label(expiresAt: Date?, now: Date) -> String {
+        guard let expiresAt else { return "Active" }
+        let seconds = Int(expiresAt.timeIntervalSince(now))
+        if seconds == 0 { return "Expired" }
+        if seconds < 60 { return "< 1m left" }
+        let minutes = seconds / 60
+        if minutes < 60 { return "\(minutes)m left" }
+        let hours = minutes / 60
+        let rest = minutes % 60
+        return rest == 0 ? "\(hours)h left" : "\(hours)h \(rest)m left"
+    }
+}
+
+enum SettingsMeshPlatform {
+    static func label(_ platform: String?) -> String {
+        switch platform?.lowercased() {
+        case "ios": return "iOS"
+        case "android": return "Android"
+        default:
+            let trimmed = platform?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? "Mobile" : trimmed
+        }
+    }
+}
+
+extension SettingsHostErrorText {
+    static func message(_ error: any Error, fallback: String) -> String {
+        let described = (error as? any LocalizedError)?.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let described, !described.isEmpty { return described }
+        return fallback
+    }
+}

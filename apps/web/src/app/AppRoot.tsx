@@ -9,7 +9,6 @@ import { ComputerUseEmergencyStopCoordinator, RemoteViewerIndicator, DeviceSyste
 import { InboxBridge } from "../inbox/InboxBridge.tsx";
 import { hostProviderPort, type HostProviderPort } from "../providers/hostProviderPort.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
-import { startTrayMenuFeed } from "../desktop/trayMenuFeed.ts";
 import { startThreadPopoutOutboxAdoption } from "../desktop/threadPopoutOutbox.ts";
 import { reconcileAccountReturn } from "../auth/cloudAccountClient.ts";
 import { requestSignInReconcile } from "../auth/signInReconcile.ts";
@@ -24,6 +23,8 @@ import { configureHostedFakeScene, extractAndStripPairingFragment, isHostedBrows
 import { DesktopRestartCoordinator } from "../desktop/RestartCoordinators.tsx";
 import { Disconnected } from "./workspaceParts.tsx";
 import { Workspace } from "./Workspace.tsx";
+
+const loadTrayMenuFeed = () => import("../desktop/trayMenuFeed.ts");
 
 export function applyHostedOriginSceneGate(scene: string | null, hostedOrigin = isHostedBrowserOrigin()): string | null {
   if (hostedOrigin) {
@@ -80,12 +81,21 @@ function NotificationsMount({ ui }: { ui: UiStore }) {
   useEffect(() => {
     const bridge = window.goat2Desktop;
     if (!bridge) return;
-    const stopTrayFeed = startTrayMenuFeed(client, ui, bridge);
+    // The tray menu feed is its own chunk (only the desktop app runs it), started once it arrives after the first frame.
+    let stopTrayFeed: (() => void) | null = null;
+    let disposed = false;
+    void loadTrayMenuFeed().then(
+      ({ startTrayMenuFeed }) => {
+        if (!disposed) stopTrayFeed = startTrayMenuFeed(client, ui, bridge);
+      },
+      (error: unknown) => console.error("GOAT 2 tray menu feed did not load", error),
+    );
     // P15: messages a closed thread popout still had come back here (desktop/threadPopoutOutbox.ts).
     const stopPopoutOutboxes = startThreadPopoutOutboxAdoption(client, bridge.threadPopouts);
     return () => {
+      disposed = true;
       stopPopoutOutboxes();
-      stopTrayFeed();
+      stopTrayFeed?.();
     };
   }, [client, ui]);
   return <ThreadNotifications ui={ui} />;

@@ -87,6 +87,9 @@ pub struct InventoryContext {
     pub project_roots: Vec<PathBuf>,
     /// [`managed_worktrees_directories`].
     pub managed_roots: Vec<PathBuf>,
+    /// `<data_dir>/repos` when available, used to grant explicit `GIT_DIR` ONLY to verified
+    /// managed bare repositories during inventory/cleanup scans (P1-4).
+    pub managed_repos_root: Option<PathBuf>,
     pub managed_records: Vec<super::managed_record::ManagedRecord>,
 }
 
@@ -384,7 +387,14 @@ pub async fn scan_repository_with(
     if !cwd.exists() {
         return None;
     }
-    let records = list_worktrees(git, "worktree.inventory", cwd).await.ok()?;
+    let repo_git = super::managed_repo::git_for_verified_repos_root(
+        git,
+        ctx.managed_repos_root.as_deref(),
+        cwd,
+    );
+    let records = list_worktrees(&repo_git, "worktree.inventory", cwd)
+        .await
+        .ok()?;
     let first = records.first()?.path.clone();
     let repository = cwd.join(&first);
     let managed_roots: Vec<PathBuf> = ctx.managed_roots.iter().map(|r| real(r)).collect();
@@ -394,9 +404,10 @@ pub async fn scan_repository_with(
         let main = record.path == first;
         let managed_roots = &managed_roots;
         let project_roots = &project_roots;
+        let repo_git = &repo_git;
         async move {
             facts_of(
-                git,
+                repo_git,
                 ctx,
                 cwd,
                 &repository,
@@ -443,7 +454,12 @@ pub async fn registered(
             "managed worktree identity changed".into(),
         ));
     }
-    let Some(repository) = repository_of(git, repo).await else {
+    let repo_git = super::managed_repo::git_for_verified_repos_root(
+        git,
+        ctx.managed_repos_root.as_deref(),
+        repo,
+    );
+    let Some(repository) = repository_of(&repo_git, repo).await else {
         return Err(InventoryError::InvalidRequest(format!(
             "{} is not inside a git repository.",
             repo.display()
@@ -454,9 +470,21 @@ pub async fn registered(
             return Ok(());
         }
     }
+    let repo_is_verified_managed_bare = ctx.managed_repos_root.as_deref().is_some_and(|root| {
+        super::managed_repo::is_verified_managed_bare_repo_under_repos_root(root, repo)
+    });
     for record in &ctx.managed_records {
-        if super::managed_record::owns(record, repo)
-            && repository_of(git, &record.main_checkout).await.as_ref() == Some(&repository)
+        let main_git = super::managed_repo::git_for_verified_repos_root(
+            git,
+            ctx.managed_repos_root.as_deref(),
+            &record.main_checkout,
+        );
+        if (super::managed_record::owns(record, repo)
+            || (repo_is_verified_managed_bare && real(&record.main_checkout) == real(repo)))
+            && repository_of(&main_git, &record.main_checkout)
+                .await
+                .as_ref()
+                == Some(&repository)
         {
             return Ok(());
         }
@@ -487,10 +515,15 @@ pub async fn scan_with(
 ) -> Result<Vec<WorktreeFacts>, InventoryError> {
     if let Some(repo) = repo {
         registered(git, ctx, repo).await?;
-        let mut scanned = scan_repository_with(git, repo, ctx, probe)
+        let repo_git = super::managed_repo::git_for_verified_repos_root(
+            git,
+            ctx.managed_repos_root.as_deref(),
+            repo,
+        );
+        let mut scanned = scan_repository_with(&repo_git, repo, ctx, probe)
             .await
             .unwrap_or_default();
-        let repository = repository_of(git, repo).await;
+        let repository = repository_of(&repo_git, repo).await;
         let mut is_project = false;
         for root in &ctx.project_roots {
             if repository_of(git, root).await == repository {
@@ -579,9 +612,14 @@ pub async fn scan_one(
     };
     let managed_roots: Vec<PathBuf> = ctx.managed_roots.iter().map(|r| real(r)).collect();
     let project_roots: Vec<PathBuf> = ctx.project_roots.iter().map(|r| real(r)).collect();
+    let repo_git = super::managed_repo::git_for_verified_repos_root(
+        git,
+        ctx.managed_repos_root.as_deref(),
+        &repository,
+    );
     Ok(Some(
         facts_of(
-            git,
+            &repo_git,
             ctx,
             target,
             &repository,
@@ -788,7 +826,12 @@ pub async fn cleanup_preview(
             kept.push(entry(blocker));
             continue;
         }
-        match unsaved_work(git, fact).await {
+        let repo_git = super::managed_repo::git_for_verified_repos_root(
+            git,
+            ctx.managed_repos_root.as_deref(),
+            &fact.entry.repository,
+        );
+        match unsaved_work(&repo_git, fact).await {
             Err(blocker) => kept.push(entry(blocker)),
             Ok(saved) => removed.push(entry(if fact.entry.missing {
                 "its folder is already gone".to_string()

@@ -3,6 +3,7 @@ import type { BackgroundProcessSummary } from "./BackgroundProcessSummary.ts";
 import type { BotApiOriginStamp } from "./BotApiOriginStamp.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotWorkKind } from "./BotWorkKind.ts";
+import type { CacheKeepWarmStatus } from "./CacheKeepWarmStatus.ts";
 import type { CardCheckout } from "./CardCheckout.ts";
 import type { ChildCounts } from "./ChildCounts.ts";
 import type { EngineConfig } from "./EngineConfig.ts";
@@ -372,4 +373,10 @@ executionFence?: ExecutionFence,
  * point ([crate::bot_api::BotApiOriginStamp]). Durable, written by the host only. Absent for
  * every other thread.
  */
-botApiOrigin?: BotApiOriginStamp, };
+botApiOrigin?: BotApiOriginStamp,
+/**
+ * Wire-only. The bot thread's B-13 1-hour cache policy as this host process runs it
+ * ([crate::CacheKeepWarmStatus]). Projected by `serve_card`; omitted when None and stripped by
+ * the store.
+ */
+cacheKeepWarm?: CacheKeepWarmStatus, };

@@ -50,18 +50,28 @@ public struct GoatHexColor: Sendable, Equatable, Hashable {
     }
 }
 
-/// Complete neutral-chrome + semantic-only palette for GOAT 2 Native iOS.
+/// Complete neutral-chrome + semantic-only palette for GOAT 2 Native iOS, synced to the
+/// `DESIGN.md` Recessed Precision canon (§2.1 surfaces, §2.2 ink, §10.2 mobile floor).
 ///
 /// Rules:
-/// - Neutral chrome: primary CTAs, selected pills, tabs, and switches stay theme-relative ink (`#0D0D0D` / `#ECECEC`).
+/// - Neutral chrome: primary CTAs, selected pills, tabs, and switches stay theme-relative ink (`#15171B` / `#F1F2F5`).
 /// - Semantic hue only: focus/links, status (`attention`, `statusOnline`, `warning`, `danger`), and PR badges.
 /// - Flat opaque surfaces: zero gradients on cards, zero one-sided accent stripes, zero pure `#000000` canvas.
+/// - Recessed floor, raised work: porcelain `#F1F2F4` / obsidian `#0B0B0D` floor under raised cards (`PHIL-01`).
 public struct GoatColorPalette: Sendable, Equatable {
-    // Surfaces (flat opaque; dark screen is #181818, never #000000)
+    // Surfaces (flat opaque; L0 floor is porcelain #F1F2F4 / obsidian #0B0B0D, never #000000)
     public let screen: GoatHexColor
+    /// L2 raised card (`--surface-bevel-inner` light, `--surface-bevel-outer` dark).
     public let card: GoatHexColor
+    /// Grouped controls: buttons, chips, search wells and secondary fills.
     public let groupedCard: GoatHexColor
     public let border: GoatHexColor
+    /// L3 bottom-sheet surface (RN `--color-sheet`).
+    public let sheet: GoatHexColor
+    /// Recessed groove for sliders and trays (`--surface-row-selected`).
+    public let recessedTray: GoatHexColor
+    /// Tonal fill of a selected row inside a raised card (marks the choice once, `PHIL-01`).
+    public let rowSelected: GoatHexColor
 
     // Neutral Chrome & Ink
     public let foreground: GoatHexColor
@@ -94,22 +104,28 @@ public struct GoatColorPalette: Sendable, Equatable {
     public let terminalMuted: GoatHexColor
 
     public static let light = GoatColorPalette(
-        screen: GoatHexColor(hex: 0xFFFFFF),
-        card: GoatHexColor(hex: 0xF7F7F7),
-        groupedCard: GoatHexColor(hex: 0xF3F3F3),
-        border: GoatHexColor(hex: 0xE5E5E5),
-        foreground: GoatHexColor(hex: 0x0D0D0D),
-        foregroundMuted: GoatHexColor(hex: 0x5D5D5D),
-        primary: GoatHexColor(hex: 0x0D0D0D),
+        screen: GoatHexColor(hex: 0xF1F2F4),
+        card: GoatHexColor(hex: 0xFDFDFE),
+        groupedCard: GoatHexColor(hex: 0xEAECF0),
+        border: GoatHexColor(hex: 0xDCDFE5),
+        sheet: GoatHexColor(hex: 0xF1F2F4),
+        recessedTray: GoatHexColor(hex: 0xE0E4EB),
+        rowSelected: GoatHexColor(hex: 0xE0E4EB),
+        foreground: GoatHexColor(hex: 0x15171B),
+        foregroundMuted: GoatHexColor(hex: 0x363E49),
+        primary: GoatHexColor(hex: 0x15171B),
         primaryForeground: GoatHexColor(hex: 0xFFFFFF),
-        icon: GoatHexColor(hex: 0x0D0D0D),
-        iconMuted: GoatHexColor(hex: 0x5D5D5D),
-        focus: GoatHexColor(hex: 0x0169CC),
-        attention: GoatHexColor(hex: 0xB45309),
-        statusOnline: GoatHexColor(hex: 0x059669),
-        warning: GoatHexColor(hex: 0xB45309),
+        icon: GoatHexColor(hex: 0x15171B),
+        iconMuted: GoatHexColor(hex: 0x555E6B),
+        // Canon --signal-needs: the legacy #0169CC falls to 4.23:1 on recessed trays and selected rows.
+        focus: GoatHexColor(hex: 0x115EA6),
+        // Canon --signal-warning: the legacy #B45309 falls to 4.49:1 on the porcelain floor.
+        attention: GoatHexColor(hex: 0x9A4708),
+        // Canon --signal-success: the legacy #059669 falls to 3.36:1 on the porcelain floor and is used as text.
+        statusOnline: GoatHexColor(hex: 0x0F6D43),
+        warning: GoatHexColor(hex: 0x9A4708),
         danger: GoatHexColor(hex: 0xC10007),
-        prOpen: GoatHexColor(hex: 0x059669),
+        prOpen: GoatHexColor(hex: 0x0F6D43),
         prMerged: GoatHexColor(hex: 0x7C3AED),
         prClosed: GoatHexColor(hex: 0xC10007),
         prDraft: GoatHexColor(hex: 0x5D5D5D),
@@ -125,16 +141,19 @@ public struct GoatColorPalette: Sendable, Equatable {
     )
 
     public static let dark = GoatColorPalette(
-        screen: GoatHexColor(hex: 0x181818),
-        card: GoatHexColor(hex: 0x212121),
-        groupedCard: GoatHexColor(hex: 0x2C2C2C),
-        border: GoatHexColor(hex: 0x2F2F2F),
-        foreground: GoatHexColor(hex: 0xECECEC),
-        foregroundMuted: GoatHexColor(hex: 0xA3A3A3),
-        primary: GoatHexColor(hex: 0xECECEC),
-        primaryForeground: GoatHexColor(hex: 0x181818),
-        icon: GoatHexColor(hex: 0xECECEC),
-        iconMuted: GoatHexColor(hex: 0xA3A3A3),
+        screen: GoatHexColor(hex: 0x0B0B0D),
+        card: GoatHexColor(hex: 0x24262C),
+        groupedCard: GoatHexColor(hex: 0x2B2E35),
+        border: GoatHexColor(hex: 0x2D3038),
+        sheet: GoatHexColor(hex: 0x0B0B0D),
+        recessedTray: GoatHexColor(hex: 0x23262D),
+        rowSelected: GoatHexColor(hex: 0x2C3038),
+        foreground: GoatHexColor(hex: 0xF1F2F5),
+        foregroundMuted: GoatHexColor(hex: 0xBCC2CF),
+        primary: GoatHexColor(hex: 0xF1F2F5),
+        primaryForeground: GoatHexColor(hex: 0x15171B),
+        icon: GoatHexColor(hex: 0xF1F2F5),
+        iconMuted: GoatHexColor(hex: 0x9BA3B3),
         focus: GoatHexColor(hex: 0x339CFF),
         attention: GoatHexColor(hex: 0xFBBF24),
         statusOnline: GoatHexColor(hex: 0x34D399),
@@ -157,6 +176,11 @@ public struct GoatColorPalette: Sendable, Equatable {
 
     public static func resolved(for colorScheme: ColorScheme) -> GoatColorPalette {
         colorScheme == .dark ? .dark : .light
+    }
+
+    /// Hairline divider: the border at 70% (RN `--color-border-subtle`), for real boundaries only (`PHIL-01`).
+    public var hairlineColor: Color {
+        border.color.opacity(0.7)
     }
 }
 
@@ -200,6 +224,8 @@ public enum GoatTokens {
         public static let sectionSpacing: CGFloat = 12
         /// Hairline border width (`1pt`).
         public static let borderWidth: CGFloat = 1
+        /// Retina hairline for dividers inside sheets and cards (`0.5pt`, `--hairline-width`).
+        public static let hairlineWidth: CGFloat = 0.5
     }
 
     public enum Typography {

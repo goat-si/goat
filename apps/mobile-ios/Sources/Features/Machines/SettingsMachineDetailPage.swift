@@ -1,0 +1,104 @@
+import SwiftUI
+
+/// Environment detail (SettingsEnvironmentDetailRouteScreen.tsx:269-400).
+/// Title is the machine name (RN :270), falling back to the route title when the id is unknown.
+public struct SettingsMachineDetailPage: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable private var model: SettingsMachineDetailViewModel
+
+    public init(model: SettingsMachineDetailViewModel) {
+        self.model = model
+    }
+
+    public var body: some View {
+        List {
+            if model.isMissing {
+                Section {
+                    Text(model.missingCopy).font(.body).foregroundStyle(palette.foregroundMuted.color)
+                        .listRowBackground(Color.clear)
+                }
+            } else if let connection = model.connection {
+                Section {
+                    Button(action: model.toggleConnection) {
+                        SettingsMachineRowLabel(row: connection)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(connection.accessibilityLabel)
+                    .listRowBackground(palette.groupedCard.color)
+                    if model.connectionExpanded {
+                        Button { Task { await model.reconnect() } } label: {
+                            Label(model.reconnectTitle, systemImage: "arrow.clockwise")
+                                .font(.body)
+                                .foregroundStyle(palette.foreground.color)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(model.reconnectTitle)
+                        .listRowBackground(palette.groupedCard.color)
+                        Button { model.requestRemove() } label: {
+                            Label("Remove", systemImage: "trash")
+                                .font(.body)
+                                .foregroundStyle(palette.danger.color)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(model.removeAccessibility)
+                        .listRowBackground(palette.groupedCard.color)
+                    }
+                } header: {
+                    Text("Connection")
+                }
+                if let role = model.hubRole {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(role.heading).font(.body.weight(.semibold)).foregroundStyle(palette.foreground.color)
+                                Spacer()
+                                if role.showsBadge {
+                                    Text(SettingsMachineCopy.hubBadge)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(palette.screen.color)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(palette.foreground.color, in: Capsule())
+                                }
+                            }
+                            Text(role.copy).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                            if let sleep = role.sleepNote {
+                                Text(sleep).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                            }
+                            if let reason = role.disabledReason {
+                                Text(reason).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                            }
+                        }
+                        .listRowBackground(palette.groupedCard.color)
+                    } header: {
+                        Text("Hub role")
+                    }
+                }
+                if let note = model.manageNote {
+                    Section {
+                        Text(note).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                            .listRowBackground(Color.clear)
+                    }
+                }
+            }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .scrollContentBackground(.hidden)
+        .background(palette.screen.color)
+        .navigationTitle(model.title)
+        .alert(model.removePrompt?.title ?? "", isPresented: promptPresented) {
+            Button(model.removePrompt?.cancelTitle ?? "Cancel", role: .cancel) { model.cancelRemove() }
+            Button(model.removePrompt?.confirmTitle ?? "Remove", role: .destructive) { Task { await model.confirmRemove() } }
+        } message: {
+            Text(model.removePrompt?.message ?? "")
+        }
+        .task { await model.load() }
+    }
+
+    private var promptPresented: Binding<Bool> {
+        Binding(get: { model.removePrompt != nil }, set: { if !$0 { model.cancelRemove() } })
+    }
+}

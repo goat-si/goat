@@ -75,6 +75,7 @@ export interface CuaSafetyBridge {
   reconcileIdleState(): boolean;
   updateHost(target: CuaHostTarget | null): void;
   invalidateReadiness(): Promise<void>;
+  teardownForDisabled(): Promise<boolean>;
   emergencyStop(reason?: string): Promise<boolean>;
   checkPermissionGrant(permission: "accessibility" | "screen-recording"): Promise<boolean>;
   requestPermissionPrompt(): Promise<unknown>;
@@ -688,6 +689,14 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
 
     async invalidateReadiness(): Promise<void> {
       if (host !== null) await postTo(host, "/lifecycle/cua/invalidate-readiness");
+    },
+
+    /** Immediate teardown when the Computer Use feature toggle turns OFF. */
+    async teardownForDisabled(): Promise<boolean> {
+      clearActiveState();
+      const target = host;
+      if (disposed || target === null) return true;
+      return postTo(target, "/lifecycle/cua/emergency-stop", { reason: "computer_use_disabled" });
     },
 
     /** B-F13: Direct HTTP emergency stop via /lifecycle/cua/emergency-stop (no redundant WS feed). */

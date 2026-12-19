@@ -1,0 +1,205 @@
+import Foundation
+import Observation
+
+/// One environment's offline cache (RN EnvironmentClientCacheSummary).
+public struct ClientStorageEnvironment: Equatable, Identifiable, Sendable {
+    public var id: String
+    public var label: String
+    public var payloadBytes: Int64
+    public var symbol: String
+
+    public init(id: String, label: String, payloadBytes: Int64, symbol: String) {
+        self.id = id
+        self.label = label
+        self.payloadBytes = payloadBytes
+        self.symbol = symbol
+    }
+}
+
+/// RN clientCacheSummaryAtom value.
+public struct ClientStorageSnapshot: Equatable, Sendable {
+    public var environments: [ClientStorageEnvironment]
+    public var payloadBytes: Int64
+    public var recordCount: Int
+
+    public init(environments: [ClientStorageEnvironment], payloadBytes: Int64, recordCount: Int) {
+        self.environments = environments
+        self.payloadBytes = payloadBytes
+        self.recordCount = recordCount
+    }
+}
+
+/// Reads and clears this device's client caches.
+@MainActor
+public protocol ClientStorageServing: AnyObject {
+    func load() async throws -> ClientStorageSnapshot
+    func clearAll() async throws -> ClientStorageSnapshot
+    func clearEnvironment(_ id: String) async throws -> ClientStorageSnapshot
+}
+
+/// The native client reports one device-wide cache breakdown (GoatCoreClientProtocol.loadLibrarySettings), not a
+/// per-environment one, so there are no environment rows; the volatile bytes are the clearable total.
+public enum LibraryStorageMapping {
+    public static func snapshot(from storage: StorageCacheBreakdown) -> ClientStorageSnapshot {
+        ClientStorageSnapshot(
+            environments: [],
+            payloadBytes: storage.volatileRenderCacheBytes + storage.volatileMediaThumbnailBytes
+                + storage.volatileOfflineThreadsBytes,
+            recordCount: 0
+        )
+    }
+}
+
+/// Production storage over the client's library settings and clearVolatileCache.
+@MainActor
+public final class LibraryClientStorageService: ClientStorageServing {
+    public struct PerEnvironmentClearUnsupported: Error {}
+
+    private let client: any GoatCoreClientProtocol
+    private let identity: GoatAppIdentity
+
+    public init(client: any GoatCoreClientProtocol, identity: GoatAppIdentity) {
+        self.client = client
+        self.identity = identity
+    }
+
+    public func load() async throws -> ClientStorageSnapshot {
+        LibraryStorageMapping.snapshot(from: try await client.loadLibrarySettings(identity: identity).storage)
+    }
+
+    public func clearAll() async throws -> ClientStorageSnapshot {
+        LibraryStorageMapping.snapshot(from: try await client.clearVolatileCache())
+    }
+
+    /// The breakdown has no environment rows, so the page never offers this; a caller that tries gets an error.
+    public func clearEnvironment(_ id: String) async throws -> ClientStorageSnapshot {
+        throw PerEnvironmentClearUnsupported()
+    }
+}
+
+/// RN formatBytes (SettingsClientStorageRouteScreen.tsx:197-210).
+public enum SettingsStorageByteFormat {
+    public static func label(_ bytes: Int64) -> String {
+        if bytes < 1024 { return "\(number(Double(bytes), digits: 0)) B" }
+        if bytes < 1024 * 1024 {
+            return "\(number(Double(bytes) / 1024, digits: bytes < 10 * 1024 ? 1 : 0)) KB"
+        }
+        return "\(number(Double(bytes) / (1024 * 1024), digits: bytes < 10 * 1024 * 1024 ? 1 : 0)) MB"
+    }
+
+    private static func number(_ value: Double, digits: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = digits
+        formatter.maximumFractionDigits = digits
+        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+    }
+}
+
+/// "Storage on this device" (RN SettingsClientStorageRouteScreen.tsx).
+@Observable
+@MainActor
+public final class SettingsClientStorageViewModel {
+    public enum Phase: Equatable { case loading, ready, unavailable }
+
+    public private(set) var phase: Phase = .loading
+    public private(set) var summary: ClientStorageSnapshot?
+    public private(set) var isClearing = false
+    public private(set) var clearFailed = false
+    public private(set) var alert: SettingsDeviceAlert?
+    @ObservationIgnored private var pendingClear: PendingClear?
+    @ObservationIgnored private let service: any ClientStorageServing
+
+    private enum PendingClear { case all, environment(String) }
+
+    public let sectionTitle = "Environment caches"
+    public let actionsTitle = "Actions"
+    public let loadingText = "Inspecting cached data\u{2026}"
+    public let unavailableTitle = "Storage unavailable"
+    public let unavailableDetail = "Restart the app and try again."
+    public let emptyTitle = "No cached data"
+    public let emptyDetail = "Offline cache records will appear here after environments are used."
+    public let footer = "Clearing caches never removes environment connections, credentials, account data, or appearance preferences."
+
+    public init(service: any ClientStorageServing) {
+        self.service = service
+    }
+
+    public func load() async {
+        do {
+            summary = try await service.load()
+            phase = .ready
+        } catch {
+            phase = .unavailable
+        }
+    }
+
+    /// RN sorts environments by their saved label.
+    public var environmentRows: [(id: String, label: String, detail: String, symbol: String)] {
+        (summary?.environments ?? [])
+            .sorted { $0.label.localizedCompare($1.label) == .orderedAscending }
+            .map { ($0.id, $0.label, "Clear \(SettingsStorageByteFormat.label($0.payloadBytes)) of cached data", $0.symbol) }
+    }
+
+    /// The device breakdown can carry bytes with no environment rows; those bytes are not "No cached data".
+    public var showsEmptyCache: Bool {
+        guard let summary else { return false }
+        return summary.environments.isEmpty && summary.payloadBytes == 0
+    }
+
+    public var clearTitle: String {
+        summary.map { "Clear \(SettingsStorageByteFormat.label($0.payloadBytes))" } ?? "Clear caches"
+    }
+
+    public var clearDisabled: Bool {
+        guard let summary else { return true }
+        return isClearing || (summary.recordCount == 0 && summary.payloadBytes == 0)
+    }
+
+    /// RN shows the failure line when the summary or the last clear failed.
+    public var failureText: String? {
+        phase == .unavailable || clearFailed
+            ? "Client storage is temporarily unavailable. Try again after restarting the app." : nil
+    }
+
+    public func requestClearAll() {
+        pendingClear = .all
+        alert = SettingsDeviceAlert(
+            title: "Clear all client caches?",
+            message: "This removes offline data for every environment. Connections, credentials, account data, and app preferences stay intact.",
+            cancel: "Cancel", confirm: "Clear All Caches", confirmIsDestructive: true
+        )
+    }
+
+    public func requestClear(environmentID: String) {
+        let label = summary?.environments.first { $0.id == environmentID }?.label ?? "Saved machine"
+        pendingClear = .environment(environmentID)
+        alert = SettingsDeviceAlert(
+            title: "Clear cache for \(label)?",
+            message: "This removes offline threads, server metadata, and cached branches for this environment. The saved connection and credentials stay intact.",
+            cancel: "Cancel", confirm: "Clear Cache", confirmIsDestructive: true
+        )
+    }
+
+    public func dismissAlert() {
+        alert = nil
+        pendingClear = nil
+    }
+
+    public func acceptAlert() async {
+        guard let pending = pendingClear else { return }
+        dismissAlert()
+        isClearing = true
+        clearFailed = false
+        defer { isClearing = false }
+        do {
+            switch pending {
+            case .all: summary = try await service.clearAll()
+            case .environment(let id): summary = try await service.clearEnvironment(id)
+            }
+        } catch {
+            clearFailed = true
+        }
+    }
+}

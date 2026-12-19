@@ -41,6 +41,7 @@ pub mod lease;
 pub mod lease_registry;
 pub mod list;
 pub mod managed_record;
+pub mod managed_repo;
 pub mod names;
 pub mod other_homes;
 pub mod preflight;

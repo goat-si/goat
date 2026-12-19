@@ -1,0 +1,61 @@
+import CoreGraphics
+import Observation
+
+/// Which workspace chrome the window gets (RN `resolveWorkspaceChrome`, `workspace-tabs-state.ts:270-345`).
+public enum WorkspaceShellLayout: Equatable, Sendable {
+    /// iPhone: one stack with the floating dock (`usesMuseDock`).
+    case phoneDock
+    /// iPad with room for columns: the selected tab in the primary column, the thread in the detail column.
+    case padSplit
+    /// iPad without room for columns (Slide Over, narrow Split View): the primary column alone, still with its
+    /// bottom tab bar, and pages pushed over it. RN never shows the dock on iPad.
+    case padCollapsed
+
+    /// RN `deriveLayout` (`lib/layout.ts:126-160`). iPad lays the workspace out in UIKit columns, so it splits
+    /// on a regular horizontal size class with a usable width of at least sidebar 280 + detail 320. Any other
+    /// device splits only at 720 x 600 points, which no iPhone window reaches, so phones keep the dock in
+    /// landscape too.
+    public static func resolve(
+        isPad: Bool,
+        horizontalSizeClassIsRegular: Bool,
+        width: CGFloat,
+        height: CGFloat,
+        horizontalSafeArea: CGFloat
+    ) -> WorkspaceShellLayout {
+        if isPad {
+            let usableWidth = max(0, width - horizontalSafeArea)
+            return horizontalSizeClassIsRegular && usableWidth >= 280 + 320 ? .padSplit : .padCollapsed
+        }
+        return width >= 720 && height >= 600 ? .padSplit : .phoneDock
+    }
+
+    public var usesColumns: Bool { self == .padSplit }
+    public var usesDock: Bool { self == .phoneDock }
+}
+
+/// Whether the keyboard is up, as far as the dock is concerned (RN `createDockKeyboardStore`,
+/// `workspace-dock-keyboard.ts:14-56`). Going to the background counts as the keyboard going away, because
+/// iOS sends no hide notification then and the dock would otherwise stay hidden.
+@MainActor
+@Observable
+public final class WorkspaceKeyboardState {
+    public enum Event: Sendable {
+        case willShow
+        case didShow
+        case didHide
+        case enteredBackground
+    }
+
+    public private(set) var isVisible = false
+
+    public init() {}
+
+    public func handle(_ event: Event) {
+        switch event {
+        case .willShow, .didShow:
+            isVisible = true
+        case .didHide, .enteredBackground:
+            isVisible = false
+        }
+    }
+}

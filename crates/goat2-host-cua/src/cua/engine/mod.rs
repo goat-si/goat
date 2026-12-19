@@ -136,6 +136,7 @@ mod press_key_batch;
 mod readiness_wedge;
 mod reliability;
 mod reliability_rpc;
+mod remote_proxy_guard;
 mod secret_fill;
 mod session;
 mod settings_overlay;
@@ -149,6 +150,9 @@ use self::activity_stop::{
 };
 use self::driver_adapters::{LaunchVia, ObserveVia, SettleVia, UnlockedWaitVia};
 pub use self::errors_redaction::{app_error, secure_input_active};
+pub use self::remote_proxy_guard::{
+    REMOTE_SCREENSHOT_MAX_EDGE, cap_screenshot_jpeg, is_remote_blocked_app, is_remote_blocked_tool,
+};
 
 /// `computer_use_disabled`: computer use is off on this host (#4146). Only a person turns it on,
 /// so the next step never tells its reader (often an agent) to do it.
@@ -753,9 +757,11 @@ pub struct CuaAppEngine {
     screen_recording_guide_gate: super::permissions::ScreenRecordingGuideGate,
     /// Persisted `HostSettings.computer_use_enabled` live watch (defaults to enabled when unattached).
     settings:
-        std::sync::RwLock<Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>>>,
+        Arc<std::sync::RwLock<Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>>>>,
     /// Fallback enabled flag for unit tests without a settings watch (default true).
-    enabled_default: std::sync::atomic::AtomicBool,
+    enabled_default: Arc<std::sync::atomic::AtomicBool>,
+    /// Explicit approval gate for remote shared-computer callers (`G2-DSK-5` 3b).
+    remote_proxy_guard: Arc<remote_proxy_guard::RemoteApprovalGate>,
     /// Bumped on every screen lock and every turn-off through `set_enabled`: a capture compares
     /// it across its driver call, so a lock or turn-off reversed before the frame came back still
     /// drops that frame (`capture_stop_refusal`).

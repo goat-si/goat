@@ -1,0 +1,269 @@
+import Foundation
+import Observation
+
+/// Screen-local Usage state. A new view model is a new screen: nothing is written to disk.
+/// React Native keeps the same choices in `useState` (`UsageRouteScreen.tsx:112-126`).
+@Observable
+@MainActor
+public final class UsageViewModel {
+    public private(set) var range: UsageRange = .sevenDays
+    public private(set) var metric: UsageChartMetric = .tokens
+    public private(set) var chartKind: UsageChartKind = .bar
+    public private(set) var longRangeView: UsageLongRangeView = .heatmap
+    public private(set) var selectedDayKey: String?
+    public private(set) var selectedEnvironmentIDs: Set<String>?
+    public private(set) var snapshot: UsageSnapshot
+    public private(set) var isRefreshing = false
+    public private(set) var isLoading = false
+    public private(set) var loadError: String?
+    public private(set) var resetCreditStatus: String?
+    public private(set) var resettingAccountID: String?
+
+    private let service: (any UsageServiceProtocol)?
+    private let tabParam: String?
+    private var choice: UsageTab?
+    private var scopeIsFleet = false
+    private var reloadGeneration = 0
+    /// The time the current window was chosen. A range change or refresh reads the clock again, like RN's
+    /// usageRangeWindow(range) in selectWindow and refreshWindow (UsageRouteScreen.tsx:372-391).
+    public private(set) var now: Date
+    public let timeZone: TimeZone
+    @ObservationIgnored private let clock: @MainActor () -> Date
+
+    public init(
+        service: (any UsageServiceProtocol)? = nil,
+        tabParam: String? = nil,
+        now: Date? = nil,
+        timeZone: TimeZone = .current,
+        initialSnapshot: UsageSnapshot = .noEnvironments,
+        clock: @escaping @MainActor () -> Date = { Date() }
+    ) {
+        self.service = service
+        self.tabParam = tabParam
+        // A fixed now pins the clock (previews, evidence and tests).
+        if let now {
+            self.clock = { now }
+        } else {
+            self.clock = clock
+        }
+        self.now = self.clock()
+        self.timeZone = timeZone
+        self.snapshot = initialSnapshot
+    }
+
+    public var fleetVisible: Bool {
+        showsFleetTab(snapshot.environments.map(\.fleetEnvironment))
+    }
+
+    public var tabOptions: [UsageTabOption] {
+        usageTabOptions(fleetVisible: fleetVisible)
+    }
+
+    public var tab: UsageTab {
+        resolveUsageTab(choice: choice, param: tabParam, fleetVisible: fleetVisible)
+    }
+
+    public var chartKindOptions: [UsageChartKind] {
+        UsageChartKind.options(for: range)
+    }
+
+    public var displayedChartKind: UsageChartKind {
+        if heatmapRangeOf(range) != nil, longRangeView == .heatmap {
+            return .heatmap
+        }
+        return chartKind == .heatmap ? .bar : chartKind
+    }
+
+    /// The window a load asks for. It follows the selected range.
+    public var window: UsageWindow {
+        usageRangeWindow(range, now: now, timeZone: timeZone)
+    }
+
+    public var selectedEnvironments: [UsageEnvironmentRecord] {
+        guard let selectedEnvironmentIDs else { return snapshot.environments }
+        return snapshot.environments.filter { selectedEnvironmentIDs.contains($0.id) }
+    }
+
+    public var merged: UsageMergedSeries {
+        if scopeIsFleet, let totals = snapshot.fleetTotals {
+            return UsageMergedSeries(
+                totals: totals,
+                providers: snapshot.fleetProviders,
+                models: [],
+                daily: snapshot.fleetDaily,
+                hourly: snapshot.fleetHourly,
+                activeDayCount: snapshot.fleetDaily.filter { $0.totalTokens > 0 }.count,
+                activeHourCount: snapshot.fleetHourly.filter { $0.totalTokens > 0 }.count
+            )
+        }
+        return mergeUsage(selectedEnvironments)
+    }
+
+    public var mergedTokens: Int { merged.totals.totalTokens }
+    public var mergedCostUsd: Double { merged.totals.costUsd }
+    public var chatGPTUsageAccounts: [String] {
+        var seen = Set<String>()
+        return selectedEnvironments.flatMap(\.chatGPTUsageAccounts).filter { seen.insert($0).inserted }
+    }
+    /// `UsageRouteScreen.tsx:189-216`.
+    public var periodOnlyModel: UsageModelRow? {
+        let series = merged
+        guard !scopeIsFleet, series.models.count == 1,
+              series.totals.totalTokens > 0 || series.totals.costUsd > 0,
+              let model = series.models.first else { return nil }
+        let summaries = selectedEnvironments.compactMap(\.modelChartData)
+        let matches: (UsageModelIdentity) -> Bool = { $0.model == model.model && $0.provider == model.provider }
+        guard summaries.allSatisfy({ summary in
+            if summary.buckets.isEmpty && summary.periodModels.isEmpty { return true }
+            guard let filter = summary.filter, filter.count == 1, let entry = filter.first else { return false }
+            return entry.model == model.model && (entry.provider == nil || entry.provider == model.provider)
+        }), summaries.allSatisfy({ !$0.buckets.contains(where: matches) }),
+            summaries.contains(where: { $0.periodModels.contains(where: matches) }) else { return nil }
+        return model
+    }
+    public var showsCostBreakdown: Bool { mergedCostUsd > 0 }
+
+    public var tokensPhase: UsageTokensPhase {
+        makeTokensPhase(snapshot: snapshot, selected: selectedEnvironments, isLoading: isLoading, loadError: loadError)
+    }
+
+    public var limitsMessage: String? {
+        makeLimitsMessage(selected: selectedEnvironments)
+    }
+
+    public var showsEnvironmentFilter: Bool {
+        tab != .fleet && (!snapshot.environments.isEmpty || selectedEnvironmentIDs != nil)
+    }
+
+    public var showsAllMachines: Bool {
+        tab == .usage
+            && !snapshot.peers.isEmpty
+            && snapshot.environments.contains { $0.connected && $0.canReadDiagnostics }
+    }
+
+    public var allEnvironmentsSelected: Bool {
+        selectedEnvironmentIDs == nil && !scopeIsFleet
+    }
+
+    public var allMachinesSelected: Bool { scopeIsFleet }
+
+    public var fleetLedgerNotice: String? {
+        guard scopeIsFleet, let status = snapshot.fleetLedgerStatus else { return nil }
+        switch status {
+        case .ready: return nil
+        case .loading: return "Reading every machine…"
+        case .failed: return "Couldn't read the other machines' usage. Try again."
+        case .unsupported:
+            return "\(snapshot.fleetLedgerHost ?? "The connected host") runs an older build that can't read other machines' usage. Update GOAT there to see it."
+        }
+    }
+
+    public var showsLiveThreadSnapshots: Bool {
+        !scopeIsFleet && !selectedEnvironments.isEmpty && selectedEnvironments.allSatisfy(\.isSnapshot)
+    }
+
+    public func selectTab(_ tab: UsageTab) {
+        choice = tab
+    }
+
+    /// Selecting a range loads that window, like RN's windowSelection feeding useUsage. The returned task lets a
+    /// caller await the load; views ignore it.
+    @discardableResult
+    public func selectRange(_ range: UsageRange) -> Task<Void, Never>? {
+        self.range = range
+        selectedDayKey = nil
+        now = clock()
+        guard let service else { return nil }
+        return Task { await reload(service, refreshing: false) }
+    }
+
+    public func selectMetric(_ metric: UsageChartMetric) {
+        self.metric = metric
+        selectedDayKey = nil
+    }
+
+    public func selectChartKind(_ kind: UsageChartKind) {
+        if kind == .heatmap {
+            longRangeView = .heatmap
+            return
+        }
+        chartKind = kind
+        if heatmapRangeOf(range) != nil {
+            longRangeView = .chart
+        }
+    }
+
+    /// `UsageDailyChart.tsx:179`. A second tap on the same day clears it.
+    public func tapDay(_ key: String) {
+        selectedDayKey = selectedDayKey == key ? nil : key
+    }
+
+    public func toggleEnvironment(_ id: String) {
+        scopeIsFleet = false
+        selectedEnvironmentIDs = toggleUsageEnvironment(
+            selected: selectedEnvironmentIDs,
+            environments: snapshot.environments.map(\.id),
+            toggledId: id
+        )
+    }
+
+    public func selectAllEnvironments() {
+        scopeIsFleet = false
+        selectedEnvironmentIDs = nil
+    }
+
+    public func selectAllMachines() {
+        scopeIsFleet = true
+        selectedEnvironmentIDs = nil
+    }
+
+    public func environmentIsOn(_ id: String) -> Bool {
+        if scopeIsFleet { return false }
+        if selectedEnvironmentIDs == nil { return true }
+        return selectedEnvironmentIDs?.contains(id) == true
+    }
+
+    public func loadIfNeeded() async {
+        guard let service, !isLoading, loadError == nil, snapshot.environments.isEmpty else { return }
+        await reload(service, refreshing: false)
+    }
+
+    public func refresh() async {
+        guard let service else { return }
+        now = clock()
+        await reload(service, refreshing: true)
+    }
+
+    public func redeemResetCredit(accountID: String) async {
+        guard let service, resettingAccountID == nil else { return }
+        resettingAccountID = accountID
+        defer { resettingAccountID = nil }
+        do {
+            let outcome = try await service.consumeResetCredit(accountID: accountID)
+            resetCreditStatus = UsageFormatting.resetCreditOutcome(outcome)
+        } catch {
+            resetCreditStatus = error.localizedDescription
+        }
+    }
+
+    private func reload(_ service: any UsageServiceProtocol, refreshing: Bool) async {
+        reloadGeneration += 1
+        let generation = reloadGeneration
+        if refreshing {
+            isRefreshing = true
+        } else {
+            isLoading = true
+        }
+        do {
+            let result = try await service.loadUsage(window: window)
+            guard generation == reloadGeneration else { return }
+            snapshot = result
+            loadError = nil
+        } catch {
+            guard generation == reloadGeneration else { return }
+            loadError = error.localizedDescription
+        }
+        isLoading = false
+        isRefreshing = false
+    }
+}

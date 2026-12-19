@@ -1,0 +1,157 @@
+import Foundation
+
+/// Notification permission on this device (RN useNotificationPermissionStatus).
+public enum SettingsNotificationPermission: Equatable, Sendable {
+    case checking
+    case undetermined
+    case enabled
+    case disabled
+    case unsupported
+}
+
+public enum SettingsChecklistStep: String, Equatable, Sendable {
+    case pairMachine = "pair_machine"
+    case verifyConnection = "verify_connection"
+    case notifications
+    case account
+    case providers
+    case computerUse = "computer_use"
+}
+
+public enum SettingsChecklistStatus: Equatable, Sendable {
+    case done
+    case attention
+    case skipped
+    case pending
+}
+
+public struct SettingsChecklistInput: Equatable, Sendable {
+    public var pairedCount: Int
+    public var onlineCount: Int
+    public var hasErroredMachine: Bool
+    public var notificationPermission: SettingsNotificationPermission
+    public var goatBotLocalAlerts: Bool?
+    public var dismissed: Bool
+    public var computerUse: SettingsComputerUseStatus?
+    /// First connected machine, where the Computer Use step opens.
+    public var liveMachineID: String?
+
+    public init(
+        pairedCount: Int, onlineCount: Int, hasErroredMachine: Bool,
+        notificationPermission: SettingsNotificationPermission, goatBotLocalAlerts: Bool?, dismissed: Bool,
+        computerUse: SettingsComputerUseStatus?, liveMachineID: String?
+    ) {
+        self.pairedCount = pairedCount
+        self.onlineCount = onlineCount
+        self.hasErroredMachine = hasErroredMachine
+        self.notificationPermission = notificationPermission
+        self.goatBotLocalAlerts = goatBotLocalAlerts
+        self.dismissed = dismissed
+        self.computerUse = computerUse
+        self.liveMachineID = liveMachineID
+    }
+}
+
+public struct SettingsChecklistItem: Identifiable, Equatable, Sendable {
+    public let step: SettingsChecklistStep
+    public let status: SettingsChecklistStatus
+    public let request: SettingsRouteRequest
+    public var id: String { step.rawValue }
+    public var completed: Bool { status == .done }
+
+    /// MobileSetupChecklistSection.tsx:28-43.
+    public var title: String {
+        switch step {
+        case .pairMachine: "Pair a computer"
+        case .verifyConnection: "Verify live connection"
+        case .notifications: "Enable notifications"
+        case .account: "Sign in to GOAT Account"
+        case .providers: "Connect an AI provider"
+        case .computerUse: "Set up Computer Use"
+        }
+    }
+
+    /// MobileSetupChecklistSection.tsx:45-60.
+    public var description: String {
+        switch step {
+        case .pairMachine: "Scan a QR code or paste a link from GOAT on your computer."
+        case .verifyConnection: "Confirm your paired computer is online and reachable."
+        case .notifications: "Receive alerts when an agent finishes or needs your input."
+        case .account: "Sync paired machines over relay and manage account settings."
+        case .providers: "Configure provider accounts on your connected host."
+        case .computerUse: "Configure desktop automation on your host computer."
+        }
+    }
+
+    /// MobileSetupChecklistSection.tsx:62-73.
+    public var statusLabel: String {
+        switch status {
+        case .done: "Done"
+        case .attention: "Needs attention"
+        case .skipped: "Skipped"
+        case .pending: "Not set up"
+        }
+    }
+
+    /// MobileSetupChecklistSection.tsx:75-80.
+    public var symbol: String {
+        switch status {
+        case .done: "checkmark.circle"
+        case .attention: "exclamationmark.circle"
+        case .skipped: "circle.dashed"
+        case .pending: "circle"
+        }
+    }
+}
+
+public struct SettingsChecklist: Equatable, Sendable {
+    public let items: [SettingsChecklistItem]
+    public let collapsed: Bool
+
+    public var completedCount: Int { items.filter(\.completed).count }
+    public var totalCount: Int { items.count }
+    public var allDone: Bool { totalCount > 0 && completedCount == totalCount }
+
+    public var progressText: String {
+        allDone ? "All setup steps complete" : "\(completedCount) of \(totalCount) complete"
+    }
+}
+
+/// Port of deriveOnboardingChecklist for the mobile surface (packages/goat2-client/src/onboarding/checklist.ts:60-102)
+/// with the step signals of MobileSetupChecklistSection.tsx:150-185 for a GOAT 2 host. The account and provider steps
+/// follow showAccountRow / showServerSettingsSection, which are false for GOAT 2 hosts, so they never apply.
+public enum SettingsChecklistModel {
+    public static func derive(_ input: SettingsChecklistInput) -> SettingsChecklist {
+        struct Signal {
+            let step: SettingsChecklistStep
+            let completed: Bool
+            var skipped = false
+            var hasError = false
+            let request: SettingsRouteRequest
+        }
+        var signals: [Signal] = [
+            Signal(step: .pairMachine, completed: input.pairedCount > 0,
+                   request: SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "hub"])),
+            Signal(step: .verifyConnection, completed: input.onlineCount > 0,
+                   hasError: input.pairedCount > 0 && input.onlineCount == 0 && input.hasErroredMachine,
+                   request: SettingsRouteRequest(.settingsEnvironments)),
+            Signal(step: .notifications,
+                   completed: input.notificationPermission == .enabled && input.goatBotLocalAlerts != false,
+                   skipped: input.notificationPermission == .disabled,
+                   request: SettingsRouteRequest(.settingsNotifications)),
+        ]
+        if let computerUse = input.computerUse, computerUse.platformSupported {
+            let request = input.liveMachineID.map {
+                SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": $0])
+            } ?? SettingsRouteRequest(.settingsEnvironments)
+            signals.append(Signal(step: .computerUse, completed: computerUse.ready, request: request))
+        }
+        let items = signals.map { signal -> SettingsChecklistItem in
+            let status: SettingsChecklistStatus =
+                signal.completed ? .done : signal.hasError ? .attention : signal.skipped ? .skipped : .pending
+            return SettingsChecklistItem(step: signal.step, status: status, request: signal.request)
+        }
+        let allDone = !items.isEmpty && items.allSatisfy(\.completed)
+        return SettingsChecklist(items: items, collapsed: input.dismissed || allDone)
+    }
+}

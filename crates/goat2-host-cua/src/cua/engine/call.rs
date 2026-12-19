@@ -98,6 +98,32 @@ impl CuaAppEngine {
             .or_else(|| args.get("appId"))
             .or_else(|| args.get("app"))
             .and_then(Value::as_str);
+        if method != AppMethod::EndForeground && goat2_contracts::is_remote_app_thread(&ctx.thread)
+        {
+            if let Some(tool) = args
+                .get("tool")
+                .or_else(|| args.get("tool_name"))
+                .or_else(|| args.get("method"))
+                .and_then(Value::as_str)
+                && remote_proxy_guard::is_remote_blocked_tool(tool)
+            {
+                return Err(not_sent(
+                    "remote_admin_tool_blocked",
+                    "This admin or privileged tool cannot be invoked remotely.",
+                    "Perform administrative steps locally on the host.",
+                ));
+            }
+            if let Some(app) = pre_target_app
+                && !crate::cua::approvals::is_excluded(app)
+                && remote_proxy_guard::is_remote_blocked_app(app)
+            {
+                return Err(not_sent(
+                    "remote_admin_tool_blocked",
+                    "This admin or system app cannot be controlled remotely.",
+                    "Use a non-admin application or perform this step locally on the host.",
+                ));
+            }
+        }
         if method != AppMethod::EndForeground
             && self.live_control_state.is_thread_pid_or_app_controlled(
                 &ctx.thread,
@@ -164,17 +190,8 @@ impl CuaAppEngine {
             ));
         }
         if !self.is_enabled() {
-            let confirmed = Self::stop_driver_and_monitor(
-                &self.active_kill,
-                &self.capture_cancel_dirty,
-                &self.unconfirmed_stop_fenced,
-                self.stop_shutdown_timeout(),
-                inner,
-            )
-            .await;
-            if !confirmed {
-                self.mark_unconfirmed_stop_locked(inner);
-            }
+            drop(inner_guard);
+            self.stop_for_disabled().await;
             return Err(Self::disabled_error());
         }
         if self.is_emergency_stopped() {

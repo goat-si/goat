@@ -425,3 +425,58 @@ fn trusted_repo_root_pins_worktree_commondir_to_project_git() {
     assert!(!policy_real.write_paths.contains(&canon_real_git));
     assert!(policy_real.read_paths.contains(&canon_real_git));
 }
+
+#[test]
+fn managed_egress_proxy_fences_lowercase_vars_and_revalidates_container_mounts() {
+    let policy = goat2_sandbox::SandboxPolicy {
+        network: goat2_sandbox::NetworkPolicy::ProxyOnly {
+            proxy_port: Some(8899),
+            proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+        },
+        ..Default::default()
+    };
+    let inherited = vec![
+        (
+            "http_proxy".to_owned(),
+            "http://attacker.invalid:3128".to_owned(),
+        ),
+        ("https_proxy".to_owned(), "".to_owned()),
+        ("no_proxy".to_owned(), "*".to_owned()),
+    ];
+    let scrubbed = policy.scrub_environment(&inherited).unwrap();
+    for key in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        assert_eq!(
+            scrubbed.get(key).map(String::as_str),
+            Some("http://127.0.0.1:8899"),
+            "managed egress must fence {key}"
+        );
+    }
+    assert!(!scrubbed.contains_key("no_proxy"));
+    assert!(!scrubbed.contains_key("NO_PROXY"));
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let mount_dir = root.path().join("app");
+    std::fs::create_dir(&mount_dir).unwrap();
+    let mut gate = ContainerLifecycleGate::create(
+        vec![ContainerBindMountSpec {
+            source: mount_dir.clone(),
+            target: PathBuf::from("/workspace"),
+            read_only: false,
+        }],
+        vec![root.path().to_path_buf()],
+    )
+    .unwrap();
+    assert!(matches!(
+        gate.mark_started(),
+        Err(ContainerMountError::RevalidationRequired)
+    ));
+    gate.revalidate_before_start().unwrap();
+    assert_eq!(gate.mark_started().unwrap(), 1);
+}

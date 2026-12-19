@@ -194,6 +194,7 @@ impl World {
                     pre_compaction_recommended: false,
                     execution_fence: Default::default(),
                     bot_api_origin: None,
+                    cache_keep_warm: None,
                     active_background_processes: None,
                     has_delivered_conversation: None,
                     goal: None,

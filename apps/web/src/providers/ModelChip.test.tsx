@@ -8,7 +8,8 @@ import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "./context.tsx";
 import { __resetFavoritesCacheForTests, favoriteKey } from "./favorites.ts";
 import type { HostProviderPort } from "./hostProviderPort.ts";
-import { ModelChip, ModelPicker, type Selection } from "./ModelChip.tsx";
+import { ModelChip, type Selection } from "./ModelChip.tsx";
+import { ModelPicker } from "./ModelPickerPanel.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

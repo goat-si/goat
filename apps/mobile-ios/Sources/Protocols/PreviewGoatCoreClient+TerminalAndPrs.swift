@@ -3,6 +3,17 @@ import Foundation
 extension PreviewGoatCoreClient {
     // MARK: - Terminal
 
+    public func subscribeTerminalOutput(sessionID: String) async throws -> AsyncThrowingStream<Data, any Error> {
+        try checkForcedError()
+        let exists = lock.withLock { devSurfaces.terminalSessions.contains { $0.sessionID == sessionID } }
+        guard exists else { throw GoatCoreError.rpcFailure(message: "Terminal session not found.") }
+        let recording = "\u{1B}[?1049h\u{1B}[2J\u{1B}[H\u{1B}[36mGOAT terminal\u{1B}[0m\u{1B}[2;1H\u{1B}[32m✓ Connected\u{1B}[0m\u{1B}[?1049l\u{1B}[36mdev@goat\u{1B}[0m ~/workspace % \u{1B}[32mswift test\u{1B}[0m\r\nAll tests passed.\r\n$ "
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            continuation.yield(Data(recording.utf8))
+            continuation.finish()
+        }
+    }
+
     public func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot {
         try checkForcedError()
         return lock.withLock {
@@ -198,6 +209,52 @@ extension PreviewGoatCoreClient {
                 sessions: devSurfaces.terminalSessions
             )
         }
+    }
+
+    public func terminalAccess(environmentID: String) async throws -> TerminalAccess {
+        try checkForcedError()
+        return TerminalAccess(canRead: true, canOperate: true, isMac: true)
+    }
+
+    public func openTerminal(threadID: String?, terminalID: String) async throws -> TerminalSnapshot {
+        try checkForcedError()
+        return lock.withLock {
+            if !devSurfaces.terminalSessions.contains(where: { $0.sessionID == terminalID }) {
+                let session = TerminalSessionItem(
+                    sessionID: terminalID, environmentID: snapshot.activeMachine?.id ?? "preview",
+                    threadID: threadID ?? "preview", cwd: "/workspace", status: .running,
+                    metadata: TerminalMetadata(title: terminalID, scrollbackLines: 0), outputLines: []
+                )
+                devSurfaces.terminalSessions.append(session)
+            }
+            devSurfaces.activeTerminalSessionID = terminalID
+            devSurfaces.terminalRevision &+= 1
+            return TerminalSnapshot(revision: devSurfaces.terminalRevision, activeSessionID: terminalID,
+                                    sessions: devSurfaces.terminalSessions)
+        }
+    }
+
+    public func resizeTerminal(sessionID: String, cols: Int, rows: Int) async throws -> TerminalSessionItem {
+        try checkForcedError()
+        return try lock.withLock {
+            guard cols > 0, rows > 0, let index = devSurfaces.terminalSessions.firstIndex(where: { $0.sessionID == sessionID }) else {
+                throw GoatCoreError.rpcFailure(message: "Invalid terminal or dimensions")
+            }
+            let old = devSurfaces.terminalSessions[index]
+            let updated = TerminalSessionItem(sessionID: old.sessionID, environmentID: old.environmentID,
+                threadID: old.threadID, cwd: old.cwd, status: old.status, exitCode: old.exitCode,
+                dimensions: TerminalDimensions(cols: cols, rows: rows), metadata: old.metadata,
+                reconnectGeneration: old.reconnectGeneration, cursor: old.cursor, outputLines: old.outputLines)
+            devSurfaces.terminalSessions[index] = updated
+            devSurfaces.terminalRevision &+= 1
+            return updated
+        }
+    }
+
+    public func runTerminalProjectScript(threadID: String?, scriptID: String) async throws -> TerminalSnapshot {
+        try checkForcedError()
+        guard scriptID == "build" else { throw GoatCoreError.rpcFailure(message: "Project script not found.") }
+        return try await openTerminal(threadID: threadID, terminalID: "preview-script-build")
     }
 
     // MARK: - Pull Requests

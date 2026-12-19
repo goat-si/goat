@@ -6,6 +6,7 @@ import { clampFileAttachmentUploadBytes } from "@goat2/client-runtime/state/atta
 
 import { parseLegacyNewTaskDraftKey } from "../state/new-task-draft-key";
 import type { DraftComposerAttachment } from "./composerImages";
+import { machineTransportId } from "./fleetMachineKey";
 
 export interface ComposerAttachmentUploadRequest {
   readonly environmentId: EnvironmentId;
@@ -42,10 +43,10 @@ export function composerDraftEnvironmentId(
   }
   if (draftKey.startsWith("new-task:")) {
     if (draft?.project) {
-      return draft.project.environmentId;
+      return machineTransportId(draft.project.environmentId);
     }
     const legacy = parseLegacyNewTaskDraftKey(draftKey);
-    return legacy === null ? null : EnvironmentId.make(legacy.environmentId);
+    return legacy === null ? null : machineTransportId(EnvironmentId.make(legacy.environmentId));
   }
   let match: EnvironmentId | null = null;
   for (const environmentId of environmentIds) {

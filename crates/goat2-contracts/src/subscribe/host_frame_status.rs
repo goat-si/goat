@@ -677,6 +677,18 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 bot_tools: bool,
+                /// True when this host keeps `BotProfile.fastRouting` and `BotProfile.cachePolicy` from
+                /// `update_bot` (B-13) and serves `ThreadCard.cacheKeepWarm`. The Fast Replies & Cache
+                /// settings show only then: an older host drops the fields. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_turn_economy: bool,
+                /// True when an engine of this host can send a cache-only keepwarm request and an
+                /// expiry compaction (B-13 `EngineFactory::supports_cache_keepwarm`): the bot cache
+                /// settings show only then. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_cache_keepwarm: bool,
                 /// Applied auto Hub and its roster on the owner and secondaries. Clients must
                 /// check phase and bind actions to this generation and roster revision.
                 #[serde(

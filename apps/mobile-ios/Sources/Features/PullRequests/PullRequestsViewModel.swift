@@ -18,9 +18,14 @@ public final class PullRequestsViewModel {
     public private(set) var detailState: PullRequestDetailLoadState = .idle
     public private(set) var isPerformingAction: Bool = false
     public private(set) var actionMessage: String?
+    public private(set) var actionMessageTone: PrActionMessageTone = .neutral
+    public private(set) var actionMessagePrID: String?
+    public private(set) var lastExecutedSearchQuery: String = ""
+    public private(set) var lastKnownWatchedCount: Int?
 
     private var listGeneration: UInt64 = 0
     private var detailGeneration: UInt64 = 0
+    private var lastLoadedSnapshot: PrSnapshot?
 
     public init(client: any GoatCoreClientProtocol) {
         self.client = client
@@ -34,6 +39,15 @@ public final class PullRequestsViewModel {
     public var activeDetail: PrDetailItem? {
         if case .loaded(let detail) = detailState { return detail }
         return nil
+    }
+
+    /// Feedback message scoped to the currently open PR detail sheet so a late action on another PR never leaks across sheets.
+    public var detailActionMessage: String? {
+        guard let message = actionMessage else { return nil }
+        if let ownerID = actionMessagePrID, ownerID != selectedPrID {
+            return nil
+        }
+        return message
     }
 
     public var currentFilter: PrFilter {
@@ -64,15 +78,39 @@ public final class PullRequestsViewModel {
     public func load(preserveActionMessage: Bool = false) async {
         listGeneration &+= 1
         let gen = listGeneration
+        let querySnapshot = searchQuery
+        let previousState = listState
         listState = .loading
         if !preserveActionMessage {
-            actionMessage = nil
+            setActionMessage(nil, tone: .neutral)
         }
         do {
             let next = try await client.loadPullRequests(filter: currentFilter)
+            if Task.isCancelled {
+                if gen == listGeneration {
+                    listState = lastLoadedSnapshot.map(PullRequestsLoadState.loaded) ?? .idle
+                }
+                return
+            }
             guard gen == listGeneration else { return }
+            lastExecutedSearchQuery = querySnapshot
+            lastLoadedSnapshot = next
+            lastKnownWatchedCount = next.watchedCount
             listState = .loaded(next)
+        } catch is CancellationError {
+            if gen == listGeneration {
+                listState = lastLoadedSnapshot.map(PullRequestsLoadState.loaded) ?? previousState
+                if case .loading = listState {
+                    listState = .idle
+                }
+            }
         } catch {
+            if Task.isCancelled {
+                if gen == listGeneration {
+                    listState = lastLoadedSnapshot.map(PullRequestsLoadState.loaded) ?? .idle
+                }
+                return
+            }
             guard gen == listGeneration else { return }
             listState = .failed(error.localizedDescription)
         }
@@ -105,18 +143,19 @@ public final class PullRequestsViewModel {
         let gen = detailGeneration
         selectedPrID = prID
         detailState = .loading
-        actionMessage = nil
+        setActionMessage(nil, tone: .neutral)
         do {
             let detail = try await client.loadPullRequestDetail(prID: prID)
-            guard gen == detailGeneration else { return }
+            guard gen == detailGeneration, selectedPrID == prID else { return }
             detailState = .loaded(detail)
         } catch {
-            guard gen == detailGeneration else { return }
+            guard gen == detailGeneration, selectedPrID == prID else { return }
             detailState = .failed(error.localizedDescription)
         }
     }
 
     public func closeDetail() {
+        detailGeneration &+= 1
         selectedPrID = nil
         detailState = .idle
         pendingConfirmation = nil
@@ -124,24 +163,30 @@ public final class PullRequestsViewModel {
     }
 
     public func toggleWatch(prID: String, currentlyWatched: Bool) async {
-        actionMessage = nil
+        let detailGen = detailGeneration
+        setActionMessage(nil, tone: .neutral)
         do {
             let updated = try await client.setPullRequestWatched(prID: prID, watched: !currentlyWatched)
-            actionMessage = updated.watched ? "Watching PR #\(updated.number)." : "Unwatched PR #\(updated.number)."
+            setActionMessage(
+                updated.watched ? "Watching PR #\(updated.number)." : "Unwatched PR #\(updated.number).",
+                tone: .success,
+                prID: prID
+            )
             await load(preserveActionMessage: true)
-            if selectedPrID == prID {
+            if selectedPrID == prID, detailGen == detailGeneration {
                 let detail = try await client.loadPullRequestDetail(prID: prID)
+                guard detailGen == detailGeneration, selectedPrID == prID else { return }
                 detailState = .loaded(detail)
             }
         } catch {
-            actionMessage = error.localizedDescription
+            setActionMessage(error.localizedDescription, tone: .error, prID: prID)
         }
     }
 
     public func requestMergeConfirmation() {
         guard let detail = activeDetail else { return }
         if let blocked = mergeGuardFailureReason(for: detail) {
-            actionMessage = blocked
+            setActionMessage(blocked, tone: .warning, prID: detail.summary.prID)
             return
         }
         pendingConfirmation = .merge(
@@ -165,7 +210,7 @@ public final class PullRequestsViewModel {
         guard let detail = activeDetail else { return }
         let trimmed = reviewFeedbackDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            actionMessage = "Enter review feedback before requesting changes."
+            setActionMessage("Enter review feedback before requesting changes.", tone: .warning, prID: detail.summary.prID)
             return
         }
         pendingConfirmation = .requestChanges(
@@ -201,7 +246,8 @@ public final class PullRequestsViewModel {
         guard let pending = pendingConfirmation, !isPerformingAction else { return }
         pendingConfirmation = nil
         isPerformingAction = true
-        actionMessage = nil
+        let detailGen = detailGeneration
+        setActionMessage(nil, tone: .neutral)
         defer { isPerformingAction = false }
 
         let prID: String
@@ -226,12 +272,24 @@ public final class PullRequestsViewModel {
 
         do {
             let updated = try await client.performPullRequestAction(prID: prID, action: action)
-            detailState = .loaded(updated)
-            reviewFeedbackDraft = ""
-            actionMessage = "Updated PR #\(updated.summary.number) (\(updated.summary.state.rawValue))."
+            if detailGen == detailGeneration, selectedPrID == prID {
+                detailState = .loaded(updated)
+                reviewFeedbackDraft = ""
+            }
+            setActionMessage(
+                "Updated PR #\(updated.summary.number) (\(updated.summary.state.rawValue)).",
+                tone: .success,
+                prID: prID
+            )
             await load(preserveActionMessage: true)
         } catch {
-            actionMessage = error.localizedDescription
+            setActionMessage(error.localizedDescription, tone: .error, prID: prID)
         }
+    }
+
+    private func setActionMessage(_ message: String?, tone: PrActionMessageTone, prID: String? = nil) {
+        actionMessage = message
+        actionMessageTone = message == nil ? .neutral : tone
+        actionMessagePrID = message == nil ? nil : prID
     }
 }

@@ -1713,6 +1713,18 @@ function buildLaunchThreadProjection(
   });
 }
 
+function mapLaunchAttachments(input: OrchestrationV2ThreadLaunchInput) {
+  return mapChatAttachments(
+    input.initialMessage?.attachments ?? [],
+    (attachmentType) =>
+      new OrchestrationV2ThreadLaunchError({
+        commandId: input.commandId,
+        projectId: input.projectId,
+        message: `Attachment type "${attachmentType}" is not supported by this host`,
+      }),
+  );
+}
+
 export function launchGoat2Thread(
   wire: Wire,
   input: OrchestrationV2ThreadLaunchInput,
@@ -1742,15 +1754,7 @@ export function launchGoat2Thread(
     );
   }
   const rawAttachments = input.initialMessage?.attachments ?? [];
-  return mapChatAttachments(
-    rawAttachments,
-    (attachmentType) =>
-      new OrchestrationV2ThreadLaunchError({
-        commandId: input.commandId,
-        projectId: input.projectId,
-        message: `Attachment type "${attachmentType}" is not supported by this host`,
-      }),
-  ).pipe(
+  return mapLaunchAttachments(input).pipe(
     Effect.flatMap((attachments) => {
       const explicitCwd =
         input.workspaceStrategy.type === "existing_worktree"
@@ -1811,13 +1815,8 @@ export function launchGoat2Thread(
 }
 
 /**
- * A new thread on another machine of the paired host's fleet: the client names it with a
- * 'goat2-remote:<node>:<id>' thread id, and the paired host relays start_thread with that machine
- * (execute_remote_start; the phone socket allows it with orchestration:operate). The relayed start
- * carries no attachments and no structured context records, so attachments are refused here with
- * the reason and context records go into the text. The owner checks the model and Plan support,
- * so this host's provider list is not consulted. The created thread is returned in the same
- * remote form the shell lists that machine's threads in.
+ * Starts a thread on a fleet machine via the paired host's relayed `start_thread` (including
+ * draft attachments forwarded over Pen 2; structured context records still go into the text).
  */
 function launchRemoteGoat2Thread(
   wire: Wire,
@@ -1828,59 +1827,55 @@ function launchRemoteGoat2Thread(
   const target = wireThread(remoteThreadId, wire);
   const machine = target.machine ?? { nodeId, name: nodeId };
   const machineName = machine.name.trim() || nodeId;
-  if ((input.initialMessage?.attachments.length ?? 0) > 0) {
-    return Effect.fail(
-      new OrchestrationV2ThreadLaunchError({
-        commandId: input.commandId,
-        projectId: input.projectId,
-        message: `Attachments can't be sent with a new thread on ${machineName} yet. Remove them and try again.`,
-      }),
-    );
-  }
-  const explicitCwd =
-    input.workspaceStrategy.type === "existing_worktree"
-      ? input.workspaceStrategy.worktreePath
-      : undefined;
-  const projectTarget = resolveProjectTarget(input.projectId, explicitCwd);
-  const prepared =
-    input.initialMessage !== undefined
-      ? prepareGoat2MessageWithContext(input.initialMessage.text, input.initialMessage.context, {
-          structuredRecords: false,
-        })
-      : undefined;
-  const body: CommandBody = {
-    type: "start_thread",
-    kind: "user",
-    ...(input.title ? { title: input.title } : {}),
-    modelSelection: mapModelSelection(input.modelSelection),
-    runtimeMode: input.runtimeMode,
-    ...(input.interactionMode !== "default" ? { interactionMode: input.interactionMode } : {}),
-    ...(projectTarget.projectId !== undefined ? { projectId: projectTarget.projectId } : {}),
-    ...(projectTarget.cwd !== undefined ? { cwd: projectTarget.cwd } : {}),
-    workspaceStrategy: mapWorkspaceStrategy(input.workspaceStrategy),
-    ...(prepared !== undefined ? { text: prepared.text } : {}),
-    machine,
-  };
-  return wire.command(body, { clientRequestId: input.commandId }).pipe(
-    Effect.flatMap((value) => {
-      if (!value?.threadId) {
-        return Effect.fail(
-          new OrchestrationV2ThreadLaunchError({
-            commandId: input.commandId,
-            projectId: input.projectId,
-            message: `${machineName} did not return the created thread`,
-          }),
-        );
-      }
-      const threadId = ThreadId.make(encodeRemoteMachineThreadId(nodeId, value.threadId));
-      return Effect.succeed<OrchestrationV2ThreadLaunchResult>({
-        threadId,
-        projection: buildLaunchThreadProjection(threadId, input),
-        resumed: Boolean(value.deduped),
-        sequence: nextSequence(),
-      });
+  return mapLaunchAttachments(input).pipe(
+    Effect.flatMap((attachments) => {
+      const explicitCwd =
+        input.workspaceStrategy.type === "existing_worktree"
+          ? input.workspaceStrategy.worktreePath
+          : undefined;
+      const projectTarget = resolveProjectTarget(input.projectId, explicitCwd);
+      const prepared =
+        input.initialMessage !== undefined
+          ? prepareGoat2MessageWithContext(input.initialMessage.text, input.initialMessage.context, {
+              structuredRecords: false,
+            })
+          : undefined;
+      const body: CommandBody = {
+        type: "start_thread",
+        kind: "user",
+        ...(input.title ? { title: input.title } : {}),
+        modelSelection: mapModelSelection(input.modelSelection),
+        runtimeMode: input.runtimeMode,
+        ...(input.interactionMode !== "default" ? { interactionMode: input.interactionMode } : {}),
+        ...(projectTarget.projectId !== undefined ? { projectId: projectTarget.projectId } : {}),
+        ...(projectTarget.cwd !== undefined ? { cwd: projectTarget.cwd } : {}),
+        workspaceStrategy: mapWorkspaceStrategy(input.workspaceStrategy),
+        ...(prepared !== undefined ? { text: prepared.text } : {}),
+        ...(attachments !== undefined ? { attachments } : {}),
+        machine,
+      };
+      return wire.command(body, { clientRequestId: input.commandId }).pipe(
+        Effect.flatMap((value) => {
+          if (!value?.threadId) {
+            return Effect.fail(
+              new OrchestrationV2ThreadLaunchError({
+                commandId: input.commandId,
+                projectId: input.projectId,
+                message: `${machineName} did not return the created thread`,
+              }),
+            );
+          }
+          const threadId = ThreadId.make(encodeRemoteMachineThreadId(nodeId, value.threadId));
+          return Effect.succeed<OrchestrationV2ThreadLaunchResult>({
+            threadId,
+            projection: buildLaunchThreadProjection(threadId, input),
+            resumed: Boolean(value.deduped),
+            sequence: nextSequence(),
+          });
+        }),
+        Effect.mapError((error) => mapLaunchError(input, error)),
+      );
     }),
-    Effect.mapError((error) => mapLaunchError(input, error)),
   );
 }
 
