@@ -16,12 +16,23 @@ public struct GoatCoreLegacyMemoryImportError: Error, Codable, Equatable, Sendab
         self.issue = issue; self.operationId = operationId; self.capacity = capacity
     }
     public var errorDescription: String? { "Memory import failed (\(issue.rawValue))." }
-    private enum CodingKeys: String, CodingKey { case tag = "_tag", issue, operationId, capacity }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case tag = "_tag", issue, operationId, capacity }
+    private struct AnyKey: CodingKey {
+        let stringValue: String
+        let intValue: Int? = nil
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
     private var valid: Bool {
         (issue == .capacityExceeded) == (capacity != nil) && (capacity == nil || capacity?.isValid == true) &&
             (operationId == nil || operationId.map(GoatCoreMemoryWireValidation.isMemoryID) == true)
     }
     public init(from decoder: any Decoder) throws {
+        let raw = try decoder.container(keyedBy: AnyKey.self)
+        let allowed = Set(CodingKeys.allCases.map(\.rawValue))
+        guard raw.allKeys.allSatisfy({ allowed.contains($0.stringValue) }) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown import error field"))
+        }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         guard try c.decode(String.self, forKey: .tag) == "MemoryImportRpcError" else {
             throw DecodingError.dataCorruptedError(forKey: .tag, in: c, debugDescription: "Invalid import error tag")

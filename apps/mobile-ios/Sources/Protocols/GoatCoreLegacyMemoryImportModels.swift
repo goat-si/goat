@@ -78,6 +78,7 @@ public struct GoatCoreLegacyMemoryImportItemResult: Codable, Equatable, Sendable
     private enum CodingKeys: String, CodingKey { case sourceItemKey, outcome, issue, capacity, memoryId, revisionId }
     private var valid: Bool {
         ["created", "revised", "noop", "aliased", "suppressed", "rejected", "conflicted"].contains(outcome) &&
+            (issue.map { GoatCoreLegacyMemoryImportError.Issue(rawValue: $0) != nil } ?? true) &&
             (outcome != "rejected" || issue != nil) && ((issue == "capacity_exceeded") == (capacity != nil)) &&
             (capacity == nil || capacity?.isValid == true)
     }
@@ -113,7 +114,9 @@ public struct GoatCoreLegacyMemoryImportReceipt: Codable, Equatable, Sendable {
     }
     private enum CodingKeys: String, CodingKey { case operationId, sourceId, sessionId, sessionNewItems, sessionBodyBytes, state, items, remaining }
     private var valid: Bool {
-        sessionNewItems >= 0 && sessionBodyBytes >= 0 && remaining >= 0 && items.count <= 32 &&
+        GoatCoreMemoryWireValidation.isMemoryID(operationId) && GoatCoreMemoryWireValidation.isMemoryID(sourceId) &&
+            !sessionId.isEmpty && sessionId == sessionId.trimmingCharacters(in: .whitespacesAndNewlines) &&
+            sessionNewItems >= 0 && sessionBodyBytes >= 0 && remaining >= 0 && items.count <= 32 &&
             ["partial", "completed"].contains(state) && ((state == "completed") == (remaining == 0)) && sessionId.utf8.count <= 64
     }
     public init(from decoder: any Decoder) throws {
@@ -161,10 +164,16 @@ extension GoatCoreLegacyMemoryImportInput: Codable {
         let c = try decoder.container(keyedBy: Keys.self)
         let space = try c.decode(String.self, forKey: .memorySpaceId)
         switch try c.decode(String.self, forKey: .action) {
-        case "codexBaseline": self = .baseline(memorySpaceId: space, after: try c.decodeIfPresent(String.self, forKey: .after))
+        case "codexBaseline":
+            let after: String?
+            if c.contains(.after) { after = try c.decode(String.self, forKey: .after) } else { after = nil }
+            self = .baseline(memorySpaceId: space, after: after)
         case "compareCodex": self = .compare(memorySpaceId: space, sourceId: try c.decode(String.self, forKey: .sourceId), sessionId: try c.decode(String.self, forKey: .sessionId), sourceItemKey: try c.decode(String.self, forKey: .sourceItemKey), sourceFingerprint: try c.decode(String.self, forKey: .sourceFingerprint))
         case "discover": self = .discover(memorySpaceId: space, format: try c.decode(String.self, forKey: .format))
-        case "preview": self = .preview(memorySpaceId: space, sourceId: try c.decode(String.self, forKey: .sourceId), includeTurnStartFit: try c.decodeIfPresent(Bool.self, forKey: .includeTurnStartFit))
+        case "preview":
+            let fit: Bool?
+            if c.contains(.includeTurnStartFit) { fit = try c.decode(Bool.self, forKey: .includeTurnStartFit) } else { fit = nil }
+            self = .preview(memorySpaceId: space, sourceId: try c.decode(String.self, forKey: .sourceId), includeTurnStartFit: fit)
         case "apply": self = .apply(memorySpaceId: space, sourceId: try c.decode(String.self, forKey: .sourceId), sessionId: try c.decode(String.self, forKey: .sessionId), operationId: try c.decode(String.self, forKey: .operationId), items: try c.decode([GoatCoreLegacyMemoryImportSelector].self, forKey: .items))
         case "status": self = .status(memorySpaceId: space, operationId: try c.decode(String.self, forKey: .operationId))
         default: throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: "Unknown memory import action")
@@ -173,7 +182,7 @@ extension GoatCoreLegacyMemoryImportInput: Codable {
     }
     private var valid: Bool {
         func uuid(_ value: String) -> Bool {
-            value == value.lowercased() && UUID(uuidString: value) != nil
+            GoatCoreMemoryWireValidation.isMemoryID(value)
         }
         func key(_ value: String) -> Bool {
             !value.isEmpty && value == value.trimmingCharacters(in: .whitespacesAndNewlines) && value.utf8.count <= 512
