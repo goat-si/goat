@@ -23,11 +23,12 @@ class InboxQueueActionsTest {
         override val inboxQueue = MutableStateFlow(InboxQueueSnapshot(items))
         val approvals = mutableListOf<Triple<String, String, String>>()
         val answers = mutableListOf<Map<String, InboxQuestionAnswer>>()
+        var answerResult: CoreActionResult = CoreActionResult.Accepted
         override suspend fun respondInboxApproval(itemId: String, requestId: String, decision: String): CoreActionResult {
             approvals += Triple(itemId, requestId, decision); return CoreActionResult.Accepted
         }
         override suspend fun answerInboxQuestions(itemId: String, requestId: String, answers: Map<String, InboxQuestionAnswer>): CoreActionResult {
-            this.answers += answers; return CoreActionResult.Accepted
+            this.answers += answers; return answerResult
         }
     }
 
@@ -59,6 +60,30 @@ class InboxQueueActionsTest {
         actions.submit(question); runCurrent()
         assertEquals(listOf(mapOf("one" to InboxQuestionAnswer.Single("value-a"),
             "two" to InboxQuestionAnswer.Single("custom"))), client.answers)
+        assertTrue(actions.actions.value.drafts.isEmpty())
+    }
+
+    @Test fun replacementQuestionDoesNotInheritEarlierDrafts() = runTest {
+        val client = Client(listOf(question))
+        val actions = InboxQueueViewModel(client, backgroundScope)
+        actions.select(question, question.questions[0], "value-a")
+        actions.select(question, question.questions[1], "B")
+        val replacement = question.copy(requestId = "new-request")
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(replacement))
+        assertNull(actions.answers(replacement))
+        actions.submit(replacement); runCurrent()
+        assertTrue(client.answers.isEmpty())
+    }
+
+    @Test fun failedQuestionSubmissionRetainsDraftAndShowsError() = runTest {
+        val client = Client(listOf(question))
+        client.answerResult = CoreActionResult.Rejected("Could not send answer.")
+        val actions = InboxQueueViewModel(client, backgroundScope)
+        actions.select(question, question.questions[0], "value-a")
+        actions.select(question, question.questions[1], "B")
+        actions.submit(question); runCurrent()
+        assertNotNull(actions.answers(question))
+        assertEquals("Could not send answer.", actions.actions.value.errors["q"])
     }
 
     @Test fun multiselectAndOptionalAnswersPreserveProviderValues() = runTest {

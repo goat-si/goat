@@ -7,6 +7,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -16,11 +17,12 @@ import si.goat.mobile.core.*
 fun interface InboxUndoClock { suspend fun waitForUndo() }
 
 data class InboxQuestionDraft(val selected: List<String> = emptyList(), val custom: String? = null)
+data class InboxDraftKey(val itemId: String, val machineId: String, val threadId: String, val requestId: String?)
 data class InboxPendingApproval(val item: InboxQueueItem, val decision: String)
 data class InboxActionState(
     val pending: Map<String, InboxPendingApproval> = emptyMap(),
     val busy: Set<String> = emptySet(),
-    val drafts: Map<String, Map<String, InboxQuestionDraft>> = emptyMap(),
+    val drafts: Map<InboxDraftKey, Map<String, InboxQuestionDraft>> = emptyMap(),
     val errors: Map<String, String> = emptyMap(),
 )
 
@@ -34,6 +36,17 @@ class InboxQueueViewModel(
     val actions = state.asStateFlow()
     private val timers = mutableMapOf<String, Job>()
     private val sends = mutableSetOf<Job>()
+
+    init {
+        scope.launch {
+            client.inboxQueue.collect { queue ->
+                val live = (queue.items + listOfNotNull(queue.checkingItem)).map(::draftKey).toSet()
+                state.update { it.copy(drafts = it.drafts.filterKeys { key -> key in live }) }
+            }
+        }
+    }
+
+    private fun draftKey(item: InboxQueueItem) = InboxDraftKey(item.id, item.machineId, item.threadId, item.requestId)
 
     private fun current(item: InboxQueueItem): InboxQueueItem? {
         if (item.machineId.isBlank() || item.threadId.isBlank()) return null
@@ -95,31 +108,32 @@ class InboxQueueViewModel(
         val live = current(item) ?: return
         if (!enabled(live) || live.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
             live.questions.none { it == question } || question.options.none { it.answerValue() == value }) return
-        val previous = draft(item.id, question)
+        val previous = draft(item, question)
         val selected = if (!question.multiSelect) listOf(value) else if (value in previous.selected)
             previous.selected - value else previous.selected + value
-        putDraft(item.id, question.id, InboxQuestionDraft(selected, ""))
+        putDraft(item, question.id, InboxQuestionDraft(selected, ""))
     }
 
     fun custom(item: InboxQueueItem, question: InboxQuestion, value: String) {
         val live = current(item) ?: return
         if (!enabled(live) || live.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
             live.questions.none { it == question } || !question.allowCustomAnswer) return
-        val previous = draft(item.id, question)
-        putDraft(item.id, question.id, previous.copy(selected = if (value.isNotBlank() || question.initialAnswer != null) emptyList() else previous.selected, custom = value))
+        val previous = draft(item, question)
+        putDraft(item, question.id, previous.copy(selected = if (value.isNotBlank() || question.initialAnswer != null) emptyList() else previous.selected, custom = value))
     }
 
-    fun draft(itemId: String, question: InboxQuestion): InboxQuestionDraft =
-        state.value.drafts[itemId]?.get(question.id) ?: InboxQuestionDraft(custom = question.initialAnswer)
+    fun draft(item: InboxQueueItem, question: InboxQuestion): InboxQuestionDraft =
+        state.value.drafts[draftKey(item)]?.get(question.id) ?: InboxQuestionDraft(custom = question.initialAnswer)
 
-    private fun putDraft(itemId: String, questionId: String, draft: InboxQuestionDraft) {
-        state.update { it.copy(drafts = it.drafts + (itemId to (it.drafts[itemId].orEmpty() + (questionId to draft)))) }
+    private fun putDraft(item: InboxQueueItem, questionId: String, draft: InboxQuestionDraft) {
+        val key = draftKey(item)
+        state.update { it.copy(drafts = it.drafts + (key to (it.drafts[key].orEmpty() + (questionId to draft)))) }
     }
 
     fun answers(item: InboxQueueItem): Map<String, InboxQuestionAnswer>? {
         val result = mutableMapOf<String, InboxQuestionAnswer>()
         for (question in item.questions) {
-            val draft = draft(item.id, question)
+            val draft = draft(item, question)
             val custom = if (!question.allowCustomAnswer) null else if (question.initialAnswer != null) draft.custom else draft.custom?.trim()?.takeIf { it.isNotEmpty() }
             val offered = question.options.map { it.answerValue() }.toSet()
             val selected = draft.selected.filter { it in offered }.distinct()
@@ -140,7 +154,11 @@ class InboxQueueViewModel(
         val live = current(item) ?: return
         if (live.kind != InboxQueueKind.QUESTION || !enabled(live) || live.responseCapability == InboxResponseCapability.NOT_RESUMABLE) return
         val answers = answers(live) ?: return
-        perform(live.id) { client.answerInboxQuestions(live.id, requireNotNull(live.requestId), answers) }
+        perform(live.id) {
+            val result = client.answerInboxQuestions(live.id, requireNotNull(live.requestId), answers)
+            if (result == CoreActionResult.Accepted) state.update { it.copy(drafts = it.drafts - draftKey(live)) }
+            result
+        }
     }
 
     private fun perform(id: String, operation: suspend () -> CoreActionResult) {

@@ -61,7 +61,7 @@ fun InboxRequestBody(
                     stringResource(R.string.inbox_queue_not_resumable), style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted)
                 item.questions.forEach { question ->
-                    val draft = actions.draft(item.id, question)
+                    val draft = actions.draft(item, question)
                     Text(question.text, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
                     question.options.forEach { option ->
                         val value = option.answerValue()
