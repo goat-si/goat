@@ -226,6 +226,42 @@ class NewTaskDraftController(
         store.update(requestId) { it.copy(branchCheckout = null) }
     }
 
+    /** Whether [openFleetMachine] is still loading a machine. */
+    fun isOpeningFleetMachine(requestId: String): Boolean =
+        store.get(requestId).fleetOpen is FleetOpen.Running && store.isRunning(fleetOpenKey(requestId))
+
+    /**
+     * RN fleet.open (use-new-task-fleet.ts:133-163): loads [machine]'s projects and models through its relaying host
+     * before the draft moves there. The outcome lands in [NewTaskDraftState.fleetOpen]; a refusal names the machine.
+     */
+    fun openFleetMachine(requestId: String, machine: si.goat.mobile.core.NewTaskEnvironment) {
+        val fleet = machine.fleet ?: return
+        if (isOpeningFleetMachine(requestId) || !fleet.status.selectable) return
+        store.update(requestId) { it.copy(fleetOpen = FleetOpen.Running(machine.environmentId)) }
+        store.track(fleetOpenKey(requestId), scope.launch {
+            val outcome = when (val result = coreClient.openNewTaskFleetMachine(fleet.transportEnvironmentId, machine.environmentId)) {
+                is CoreValueResult.Success -> FleetOpen.Done(machine.environmentId)
+                is CoreValueResult.Failure -> FleetOpen.Failed(
+                    machine.environmentId,
+                    "Could not open ${machine.label}",
+                    result.message.trim().ifEmpty { "${machine.label} did not answer. Try again." },
+                )
+            }
+            store.update(requestId) { it.copy(fleetOpen = outcome) }
+        })
+    }
+
+    fun consumeFleetOpen(requestId: String) {
+        store.update(requestId) { it.copy(fleetOpen = null) }
+    }
+
+    /** RN onReconnectEnvironment for one paired machine (the Environment picker's Reconnect now). */
+    fun reconnect(environmentId: String) {
+        scope.launch { coreClient.reconnectNewTaskEnvironment(environmentId) }
+    }
+
+    private fun fleetOpenKey(requestId: String) = "fleet-open:$requestId"
+
     /** Whether a send started by [send] is still running. */
     fun isSending(requestId: String): Boolean = store.get(requestId).submitting && store.isRunning(sendKey(requestId))
 

@@ -111,6 +111,11 @@ class PreviewGoatCoreClient(
 
     override suspend fun startFleetThread(request: NewTaskFleetStartRequest) = newTaskStore.startOnFleet(request)
 
+    override suspend fun reconnectNewTaskEnvironment(environmentId: String) = newTaskStore.reconnect(environmentId)
+
+    override suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String) =
+        newTaskStore.openFleetMachine(machineEnvironmentId)
+
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
         threadStore.observeStreamingDelta(threadId)
 

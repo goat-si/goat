@@ -39,6 +39,7 @@ internal fun NewTaskDraftState.persistable(): NewTaskDraftState = copy(
     branchesFor = null,
     submitting = false,
     branchCheckout = null,
+    fleetOpen = null,
     branchSearch = null,
     startResult = startResult as? NewTaskStartOutcome.Started,
 )

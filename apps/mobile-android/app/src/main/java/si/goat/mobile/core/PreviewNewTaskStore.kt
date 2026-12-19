@@ -108,6 +108,22 @@ internal class PreviewNewTaskStore(
         return CoreActionResult.Accepted
     }
 
+    /** Demo Reconnect now: the machine comes back. */
+    fun reconnect(environmentId: String): CoreActionResult {
+        _catalog.update { catalog ->
+            catalog.copy(environments = catalog.environments.map { if (it.environmentId == environmentId) it.copy(phase = NewTaskConnectionPhase.CONNECTED, connectionError = null) else it })
+        }
+        return CoreActionResult.Accepted
+    }
+
+    /** Demo fleet machine options: its projects are already in the catalog. */
+    fun openFleetMachine(machineEnvironmentId: String): CoreValueResult<Unit> =
+        if (_catalog.value.environment(machineEnvironmentId)?.fleet != null) {
+            CoreValueResult.Success(Unit)
+        } else {
+            CoreValueResult.Failure("That machine is not in this host's fleet.")
+        }
+
     /** Demo uploads: every attachment gets a relay reference. */
     fun uploadForFleet(attachments: List<ComposerAttachment>): CoreValueResult<List<NewTaskUploadedAttachment>> =
         CoreValueResult.Success(attachments.map { NewTaskUploadedAttachment(it.id, "relay/" + it.id) })

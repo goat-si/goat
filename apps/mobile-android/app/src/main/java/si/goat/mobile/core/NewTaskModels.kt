@@ -85,6 +85,8 @@ data class NewTaskEnvironment(
     val statusText: String = "",
     /** The last connection error; a machine that keeps failing does not hold prompt links (RN connectionError). */
     val connectionError: String? = null,
+    /** When the next automatic reconnect runs (RN useConnectionDiagnosis state.retryAt), epoch milliseconds. */
+    val nextReconnectAtEpochMs: Long? = null,
     /** This device may start work there (RN AuthOrchestrationOperateScope); without it a send is not made. */
     val canOperate: Boolean = true,
     /** This device may check out branches there (RN AuthSourceControlWriteScope, NewTaskContextPickerScreens.tsx:368-371). */

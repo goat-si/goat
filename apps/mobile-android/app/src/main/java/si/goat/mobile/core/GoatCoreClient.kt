@@ -228,6 +228,17 @@ interface GoatCoreClient {
     suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult =
         NewTaskFleetStartResult.Refused(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON)
 
+    /** RN onReconnectEnvironment (useRemoteConnections): the Environment picker's Reconnect now for one paired machine. */
+    suspend fun reconnectNewTaskEnvironment(environmentId: String): CoreActionResult =
+        CoreActionResult.Unavailable(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON)
+
+    /**
+     * RN projectEnvironment.readMachineNewThreadOptions (use-new-task-fleet.ts:133-163): loads a fleet machine's
+     * projects and models through its relaying host into [newTaskCatalog]; a refusal carries the host's words.
+     */
+    suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String): CoreValueResult<Unit> =
+        newTaskNotAttached()
+
     // Command palette (lane A10). Defaults fail as not attached until the live client implements them.
 
     /** RN useProjects (features/keyboard/CommandPalette.tsx:214): every project of the paired machines. */

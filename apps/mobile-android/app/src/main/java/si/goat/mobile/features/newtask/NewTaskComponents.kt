@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.core.NewTaskConnectionPhase
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -171,12 +173,18 @@ internal fun NewTaskSelectionRow(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    /** Drawn before the subtitle, e.g. RN's inline ConnectionStatusDot. */
+    subtitleLeading: (@Composable () -> Unit)? = null,
+    /** RN opacity-50 for a row that cannot be picked (a fleet machine that is offline or needs an update). */
+    dimmed: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
+            .alpha(if (dimmed) 0.5f else 1f)
             .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -186,7 +194,10 @@ internal fun NewTaskSelectionRow(
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrEmpty()) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    subtitleLeading?.invoke()
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
         if (selected) Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = colors.foreground, modifier = Modifier.size(18.dp))
@@ -230,6 +241,19 @@ internal fun NewTaskInlineControl(
 internal fun NewTaskStatusDot(connected: Boolean) {
     val colors = GoatTheme.colors
     Box(Modifier.size(6.dp).clip(CircleShape).background(if (connected) colors.statusOnline else colors.danger))
+}
+
+/** RN ConnectionStatusDot statusDotTone (ConnectionStatusDot.tsx:9-41): online, attention while connecting, danger offline. */
+@Composable
+internal fun NewTaskPhaseDot(phase: NewTaskConnectionPhase) {
+    val colors = GoatTheme.colors
+    val color = when (phase) {
+        NewTaskConnectionPhase.CONNECTED -> colors.statusOnline
+        NewTaskConnectionPhase.CONNECTING, NewTaskConnectionPhase.RECONNECTING -> colors.attention
+        NewTaskConnectionPhase.AVAILABLE, NewTaskConnectionPhase.UNSUPPORTED -> colors.foregroundMuted
+        NewTaskConnectionPhase.OFFLINE, NewTaskConnectionPhase.ERROR -> colors.danger
+    }
+    Box(Modifier.size(6.dp).clip(CircleShape).background(color))
 }
 
 /** One button of an RN `Dialog.alert`. */

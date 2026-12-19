@@ -42,6 +42,13 @@ internal class DelayedNewTaskClient(
     override suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String, cursor: String?): CoreValueResult<NewTaskBranchPage> =
         branchFailure?.let { CoreValueResult.Failure(it) } ?: base.loadNewTaskBranches(environmentId, projectId, query, cursor)
 
+    val reconnects = mutableListOf<String>()
+
+    override suspend fun reconnectNewTaskEnvironment(environmentId: String): si.goat.mobile.core.CoreActionResult {
+        reconnects += environmentId
+        return si.goat.mobile.core.CoreActionResult.Accepted
+    }
+
     fun releaseModels() {
         pendingModels.complete(Unit)
         pendingModels = CompletableDeferred()

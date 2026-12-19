@@ -44,6 +44,15 @@ sealed interface BranchCheckout {
     data class Failed(val message: String) : BranchCheckout
 }
 
+/** Opening a fleet machine for the draft (RN switchingToEnvironmentId and fleet.open): running, ready or refused. */
+sealed interface FleetOpen {
+    val environmentId: String
+
+    data class Running(override val environmentId: String) : FleetOpen
+    data class Done(override val environmentId: String) : FleetOpen
+    data class Failed(override val environmentId: String, val title: String, val message: String) : FleetOpen
+}
+
 /** The Branch picker's host search: one query, its pages so far and the cursor for the next. */
 data class BranchSearch(
     val project: NewTaskProjectRef,
@@ -87,6 +96,7 @@ data class NewTaskDraftState(
     val branchesFor: NewTaskProjectRef? = null,
     val pendingNotice: PendingPromptNotice? = null,
     val branchCheckout: BranchCheckout? = null,
+    val fleetOpen: FleetOpen? = null,
     val branchSearch: BranchSearch? = null,
     /** The send's outcome, kept until the draft screen opens the thread or shows the refusal. */
     val startResult: NewTaskStartOutcome? = null,
