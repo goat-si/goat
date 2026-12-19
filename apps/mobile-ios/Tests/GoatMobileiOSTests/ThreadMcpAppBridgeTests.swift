@@ -25,17 +25,45 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         let calls = await client.calls()
         XCTAssertEqual(calls, [.toolInfo(name: "tool")])
     }
+
+    func testRevisionlessToolCallRefreshesUntilResult() async throws {
+        let client = TestMcpClient()
+        let model = ThreadDetailViewModel(threadID: "conversation", client: PreviewGoatCoreClient())
+        let reference = GoatMcpAppReference(attachmentID: "asset", server: "server", tool: "tool",
+            resourceURI: "ui://example", sourceThreadID: "source", itemID: "item")
+        let runtime = ThreadMcpAppRuntime(client: client, viewModel: model, machine: nil, reference: reference,
+                                         slotID: "test", openURL: { _ in true })
+        await runtime.start()
+        await runtime.refresh(reference: reference)
+        let beforeResult = await client.toolCallCount()
+        XCTAssertEqual(beforeResult, 2)
+        await client.provideResult()
+        await runtime.refresh(reference: reference)
+        await runtime.refresh(reference: reference)
+        let afterResult = await client.toolCallCount()
+        XCTAssertEqual(afterResult, 3)
+        runtime.stop()
+    }
 }
 
 private actor TestMcpClient: GoatCoreMcpAppClient {
     private var requests: [GoatMcpAppRequest] = []
     private let info: String
+    private var fetches = 0
+    private var result: Data?
     init(info: String = "{\"callable\":false,\"readOnly\":true}") { self.info = info }
     func calls() -> [GoatMcpAppRequest] { requests }
+    func toolCallCount() -> Int { fetches }
+    func provideResult() { result = Data("{\"content\":[]}".utf8) }
     func mcpAppRequest(_ target: GoatMcpAppTarget, _ request: GoatMcpAppRequest) async throws -> Data {
         requests.append(request)
         return Data(info.utf8)
     }
-    func mcpAppAssetURL(threadID: String, machine: GoatMcpAppMachine?, attachmentID: String) async throws -> GoatMcpAppAssetURL { throw GoatCoreError.rpcFailure(message: "unused") }
-    func mcpAppToolCall(threadID: String, machine: GoatMcpAppMachine?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall { throw GoatCoreError.rpcFailure(message: "unused") }
+    func mcpAppAssetURL(threadID: String, machine: GoatMcpAppMachine?, attachmentID: String) async throws -> GoatMcpAppAssetURL {
+        GoatMcpAppAssetURL(url: URL(string: "https://example.test/app")!, expiresAt: .distantFuture)
+    }
+    func mcpAppToolCall(threadID: String, machine: GoatMcpAppMachine?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall {
+        fetches += 1
+        return GoatMcpAppToolCall(arguments: Data("{}".utf8), result: result)
+    }
 }
