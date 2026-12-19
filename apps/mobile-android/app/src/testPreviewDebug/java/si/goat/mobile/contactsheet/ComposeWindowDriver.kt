@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -75,6 +77,28 @@ internal class ComposeWindowDriver {
             ?: throw AssertionError("Only ${matches.size} nodes labelled '$label', wanted #$occurrence")
         val clicked = node.config[SemanticsActions.OnClick].action!!.invoke()
         if (!clicked) throw AssertionError("Click on '$label' was not handled")
+        settle()
+    }
+
+    /** Taps a point relative to a labelled node, using real pointer dispatch rather than its semantics action. */
+    fun tapOffsetFrom(label: String, dxDp: Float, dyDp: Float) {
+        val windows = nodesByWindow()
+        val index = windows.indices.reversed().firstOrNull { i ->
+            windows[i].any { label in labelsOf(it) && isClickable(it) }
+        } ?: throw AssertionError("No clickable node labelled '$label'")
+        val node = windows[index].first { label in labelsOf(it) && isClickable(it) }
+        val root = rootViews()[index]
+        val density = root.resources.displayMetrics.density
+        val composeView = composeRoots(root).single() as View
+        val rootLocation = IntArray(2).also(root::getLocationOnScreen)
+        val composeLocation = IntArray(2).also(composeView::getLocationOnScreen)
+        val x = node.boundsInRoot.left + dxDp * density + composeLocation[0] - rootLocation[0]
+        val y = node.boundsInRoot.top + dyDp * density + composeLocation[1] - rootLocation[1]
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(now, now, action, x, y, 0)
+            try { root.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
         settle()
     }
 

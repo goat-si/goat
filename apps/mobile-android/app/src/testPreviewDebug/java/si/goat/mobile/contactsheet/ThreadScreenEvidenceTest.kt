@@ -5,6 +5,8 @@ import android.content.res.Resources
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -21,6 +23,66 @@ import si.goat.mobile.core.ThreadFeedSourceEntry
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ThreadScreenEvidenceTest {
+    @Test fun tappingExpandedQuestionChevronCollapsesCard() {
+        val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
+            .putExtra(DemoLaunch.EXTRA_DEMO, true)
+        val activityController = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        try {
+            val ui = ComposeWindowDriver()
+            ui.settle()
+            ui.click("M3-B Android 4-screen interactive MVP")
+            ui.assertShows("Collapse user input")
+            // The chevron is immediately left of Stop, separated by Stop's 8dp start padding.
+            ui.tapOffsetFrom("Stop", dxDp = -24f, dyDp = 16f)
+            ui.assertShows("Expand user input")
+        } finally {
+            activityController.pause().stop().destroy()
+        }
+    }
+
+    @Test fun sendingFromEarlierHistoryScrollsToTheNewMessage() {
+        val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
+            .putExtra(DemoLaunch.EXTRA_DEMO, true)
+        val activityController = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        val activity = activityController.get()
+        try {
+            val ui = ComposeWindowDriver()
+            ui.settle()
+            ui.click("M3-B Android 4-screen interactive MVP")
+            ui.click("Dismiss without answering")
+            ui.click("Decline")
+            (activity.activeCoreClient as PreviewGoatCoreClient).setOfflineMode(true)
+            ui.scrollFeedBy(-600f)
+            ui.assertShows("Scroll to end")
+            ui.setText("Message GOAT 2", "Sent from earlier history")
+            ui.click("Queue message")
+            ui.assertShows("Sent from earlier history")
+            ui.assertAbsent("Scroll to end")
+        } finally {
+            activityController.pause().stop().destroy()
+        }
+    }
+
+    @Test fun reachingTopLoadsEarlierHistory() {
+        val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
+            .putExtra(DemoLaunch.EXTRA_DEMO, true)
+        val activityController = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        val activity = activityController.get()
+        try {
+            val ui = ComposeWindowDriver()
+            ui.settle()
+            ui.click("M3-B Android 4-screen interactive MVP")
+            ui.click("Dismiss without answering")
+            ui.click("Decline")
+            val client = activity.activeCoreClient as PreviewGoatCoreClient
+            assertTrue(client.observeThread("thread-m3b").value!!.hasMoreHistory)
+            repeat(20) { ui.scrollFeedBy(-400f) }
+            assertFalse(client.observeThread("thread-m3b").value!!.hasMoreHistory)
+        } finally {
+            activityController.pause().stop().destroy()
+        }
+    }
+
     @Test fun pendingQuestionReplacesComposerInBothThemes() {
         for (theme in listOf(AppThemeMode.LIGHT, AppThemeMode.DARK)) {
             val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)

@@ -82,6 +82,31 @@ class ThreadFeedControllerTest {
         assertEquals(listOf(mapOf("privacy" to listOf("Safe generic (Recommended)"))), submitted)
     }
 
+    @Test fun expandingDeferredWorkLoadsOlderHistory() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val activity = ThreadFeedActivity(
+            "deferred", 0, null, kind = ThreadFeedItemKind.COMMAND_EXECUTION,
+            lifecycle = ThreadFeedLifecycle.COMPLETED, label = "deferred", deferredWork = true,
+        )
+        val snapshot = base.observeThread("thread-m3b").value!!.copy(
+            feed = ThreadFeedSource(listOf(ThreadFeedSourceEntry.Activity(activity))),
+        )
+        val snapshots = MutableStateFlow<ThreadDetailSnapshot?>(snapshot)
+        var loads = 0
+        val client = object : GoatCoreClient by base {
+            override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = snapshots
+            override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult {
+                loads++
+                return CoreActionResult.Accepted
+            }
+        }
+        val controller = ThreadFeedController("thread-m3b", client, backgroundScope)
+        val fold = controller.uiState.value.rows.filterIsInstance<ThreadFeedRow.RunFold>().single()
+        assertEquals("Earlier work", fold.fold.label)
+        controller.toggleRunFold(fold.fold.runId)
+        assertEquals(1, loads)
+    }
+
     @Test fun offlineOutboxAppearsAsPendingFeedRow() = runTest(UnconfinedTestDispatcher()) {
         val client = PreviewGoatCoreClient()
         val controller = ThreadFeedController("thread-m3b", client, backgroundScope)
@@ -91,7 +116,7 @@ class ThreadFeedControllerTest {
         assertEquals("Queued message", pending.single().item.text)
     }
 
-    @Test fun dismissRequiresDismissibleLiveRequest() = runTest(UnconfinedTestDispatcher()) {
+    @Test fun dismissRequiresDismissibleAndOperateScopeButNotResumability() = runTest(UnconfinedTestDispatcher()) {
         val base = PreviewGoatCoreClient()
         val snapshots = MutableStateFlow(base.observeThread("thread-m3b").value)
         var calls = 0
@@ -109,9 +134,12 @@ class ThreadFeedControllerTest {
         assertEquals(0, calls)
         snapshots.value = initial.copy(pendingUserInputs = initial.pendingUserInputs.map { it.copy(responseCapability = RequestResponseCapability.NOT_RESUMABLE) })
         controller.dismissUserInput()
-        assertEquals(0, calls)
-        snapshots.value = initial
+        assertEquals(1, calls)
+        snapshots.value = initial.copy(canOperateThread = false)
         controller.dismissUserInput()
         assertEquals(1, calls)
+        snapshots.value = initial
+        controller.dismissUserInput()
+        assertEquals(2, calls)
     }
 }

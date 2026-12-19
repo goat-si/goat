@@ -100,4 +100,42 @@ class ThreadEditPendingTest {
             "Remove attachments from the composer before editing this message.", vm.uiState.value.feedbackMessage,
         )
     }
+
+    @Test fun restoredAttachmentIdDoesNotCollideWithNextAddedAttachment() = runTest(UnconfinedTestDispatcher()) {
+        val client = PreviewGoatCoreClient()
+        val original = ThreadViewModel("thread-m3b", client, backgroundScope, draftStore = ThreadDraftStore())
+        client.setOfflineMode(true)
+        original.updateDraftText("Queued message")
+        original.addAttachment("queued.txt", AttachmentKind.FILE, "1 B")
+        original.sendMessage()
+        val queued = original.uiState.value.outbox.single()
+        val restored = ThreadViewModel("thread-m3b", client, backgroundScope, draftStore = ThreadDraftStore())
+
+        restored.editPending(queued.id)
+        restored.addAttachment("new.txt", AttachmentKind.FILE, "1 B")
+
+        assertEquals(2, restored.uiState.value.attachments.size)
+        assertEquals(2, restored.uiState.value.attachments.map { it.id }.toSet().size)
+    }
+
+    /** Review round 2 P1: a queued attachment whose id collides with a different draft attachment is kept, re-id'd. */
+    @Test fun collidingAttachmentIdsKeepBothAttachments() = runTest(UnconfinedTestDispatcher()) {
+        val client = PreviewGoatCoreClient()
+        val first = ThreadViewModel("thread-m3b", client, backgroundScope, draftStore = ThreadDraftStore())
+        client.setOfflineMode(true)
+        first.updateDraftText("Queued message")
+        first.addAttachment("queued.txt", AttachmentKind.FILE, "1 B")
+        first.sendMessage()
+        val queued = first.uiState.value.outbox.single()
+        // A fresh draft store restarts attachment ids, so the new draft attachment reuses the queued one's id.
+        val vm = ThreadViewModel("thread-m3b", client, backgroundScope, draftStore = ThreadDraftStore())
+        vm.addAttachment("existing.txt", AttachmentKind.FILE, "1 B")
+        assertEquals(queued.attachments.single().id, vm.uiState.value.attachments.single().id)
+
+        vm.editPending(queued.id)
+
+        assertEquals(setOf("existing.txt", "queued.txt"), vm.uiState.value.attachments.map { it.name }.toSet())
+        assertEquals(2, vm.uiState.value.attachments.map { it.id }.toSet().size)
+        assertTrue(vm.uiState.value.outbox.isEmpty())
+    }
 }
