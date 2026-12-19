@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_route_title">Entscheidungen</string>
+    <string name="decisions_route_intro">Offene Fragen, Genehmigungen und Entscheidungen aus Threads.</string>
+    <string name="decisions_route_history">Entscheidungseingang und -verlauf</string>
+    <string name="decisions_route_loading">Entscheidungen werden geladen …</string>
+    <string name="decisions_route_checking_more">Weitere Entscheidungen werden geprüft…</string>
+    <string name="decisions_route_empty">Keine offenen Thread-Anfragen</string>
+    <string name="decisions_route_empty_detail">Offene Fragen und Genehmigungen aus verbundenen Umgebungen erscheinen hier.</string>
+    <string name="decisions_route_checking">Diese Entscheidung wird vor deiner Antwort geprüft.</string>
+    <string name="decisions_route_loaded">%1$d geladen</string>
+    <string name="decisions_route_one_waiting">1 Entscheidung wartet</string>
+    <string name="decisions_route_waiting">%1$d Entscheidungen warten</string>
+    <string name="decisions_route_asked_by">Von einem Agenten in %1$s gefragt</string>
+    <string name="decisions_route_status">%1$s · %2$s</string>
+    <string name="decisions_route_position">%1$d von %2$d</string>
+    <string name="decisions_route_checking_decision">Entscheidung wird geprüft</string>
+    <string name="decisions_route_parent_handling">%1$s kümmert sich zuerst darum. Du kannst trotzdem antworten.</string>
+    <string name="decisions_route_parent_default">Der übergeordnete Agent kümmert sich zuerst darum. Du kannst trotzdem antworten.</string>
+    <string name="decisions_route_handed_by">An dich übergeben von %1$s: %2$s</string>
+    <string name="decisions_route_skip">Überspringen</string>
+    <string name="decisions_route_thread">Zum Thread</string>
+    <string name="decisions_route_attachments">Öffne den Thread, um mit Anhängen zu antworten.</string>
+    <string name="decisions_route_error">Einige Entscheidungen konnten nicht geladen werden.</string>
+    <string name="decisions_route_fill">Offene Antworten ausfüllen</string>
+</resources>

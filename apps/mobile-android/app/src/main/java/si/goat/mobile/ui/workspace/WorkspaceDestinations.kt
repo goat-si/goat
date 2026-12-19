@@ -31,6 +31,7 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.pairing.registerPairingDestinations
+import si.goat.mobile.ui.features.inbox.registerInboxDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 
@@ -72,6 +73,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     }
     registerNewTaskDestinations(coreClient, draftStore)
     registerPairingDestinations(coreClient)
+    registerInboxDestinations(coreClient)
     registerUsageDestinations(coreClient)
     registerPullRequestDestinations(coreClient, draftStore)
     registerSettingsSuite(coreClient) // Wave 12F: Settings list and pages (N3-01)
