@@ -336,3 +336,36 @@ NOT RUN: Stable's thin-LTO size of goat2-pen-rust.
 6. Not done here, same treatment as goat2-pen elsewhere: the computer-use exclusion list (`goat2-host-cua`
    `GOAT_EXCLUDED_EXECUTABLES`) and the macOS `~/.local/bin` CLI shims do not name goat2-pen-rust.
 7. goat2-pen-rust adds about 9 MB per compressed download; thin LTO or `opt-level = "s"` on Nightly could shrink it.
+
+## Settings discovery and integration proof for #6673
+
+PR base for this follow-up was 83ed5853528088f377f06ebcefabf205b051df44. The frozen goat2
+tip was 1da2dea4c8b4973d8a8aaa6f7814dc984bb7a125. The initial merge tree
+bbc207e7a4e93e14a154abf5d72545b2fc8e3e1b preserved both changes in all nine machines
+catalogs, feeds_status.rs, HostFrame.schema.json and generated/index.ts. Checked changed
+translation values, JSON parsing and additions from each parent. No conflict repair was needed.
+
+The shared Settings UI had no dedicated experimental page. Commit
+1111fe7f15e373b94793084fd9744d775285a131 gives the existing PenImplLabsRow its own
+localized section in MachineControls.tsx. Settings search targets machines-labs, opens the
+detail even on narrow screens, and works when a fleet snapshot is empty. The host setting,
+Go default and host status feed are unchanged. Tested on integration tree
+779f7e4abb5c2cac86e841849121158d7a5bab4d.
+
+- Vitest unit project, SettingsNav, MachinesSettingsPage, settingsSearch, PenImplLabsRow,
+  DirectModeRow and LanConnectionsRow, 74 passed. Changed-file pnpm lint:oxlint exited 0.
+- Two Playwright runs in the shared web UI passed in Chrome on Linux. The temporary fake host
+  supplied status frames and echoed settings. Search opened the section, clicks sent rust then go,
+  and captures covered off, restart both ways, running, binaryMissing and notRunning in English
+  and Korean. No fixture changes ship.
+- Linux CLI proof used scripts/release/build-pen.sh and a locked dev build of goat2-pen-cli
+  with GOAT2_PEN_VERSION=0.1.0-nightly.20261219.42. Disk space passed preflight. Machine checks
+  reported missing kache, wrapper and OpenSSL headers. Used two Cargo jobs without kache.
+  A solo anonymous node intentionally has no uplink. With one relaytest peer on loopback, Go,
+  Rust, then Go each reported the same node ID, fingerprint and mesh ID, a fresh uplink event,
+  uplink up and a successful ls. Used SIGTERM for Go as in pen_supervisor/probe.rs and yield
+  for Rust. All three foreground processes exited 0 without a down marker. Explicit down sets
+  a marker and is unsuitable for this host restart test.
+
+NOT RUN: Installed desktop or live Settings-to-host restart, external relay, contract regeneration,
+full CI, release builds, signing and publication in this follow-up.
