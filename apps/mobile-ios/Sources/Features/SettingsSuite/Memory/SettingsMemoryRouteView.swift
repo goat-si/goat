@@ -19,7 +19,7 @@ public struct SettingsMemoryRouteView: View {
             case .chooser:
                 Section {
                     ForEach(model.chooserMachines) { machine in
-                        Button { onOpen(SettingsRouteRequest(.settingsMemory, params: ["environmentId": machine.id])) } label: {
+                        Button { onOpen(SettingsMemoryRouteActions.openMemory(environmentID: machine.id)) } label: {
                             Label("Memory · \(machine.label)", systemImage: "book")
                         }
                     }
@@ -36,14 +36,9 @@ public struct SettingsMemoryRouteView: View {
                 Text("This memory link is invalid. Open Memory from Settings.")
             case .offline:
                 Text("Reconnect this environment to manage its memory.")
-                if let id = model.environmentID, canOpen(.settingsEnvironmentDetail) {
-                    Button { onOpen(SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": id])) } label: {
-                        Label("Open environment connection", systemImage: "desktopcomputer")
-                    }
-                }
-                if canOpen(.settingsEnvironments) {
-                    Button { onOpen(SettingsRouteRequest(.settingsEnvironments)) } label: {
-                        Label("Saved environments", systemImage: "desktopcomputer")
+                ForEach(SettingsMemoryRouteActions.offline(environmentID: model.environmentID, canOpen: canOpen)) { action in
+                    Button { onOpen(action.request) } label: {
+                        Label(action.title, systemImage: "desktopcomputer")
                     }
                 }
             case .loading:
