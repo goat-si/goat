@@ -41,6 +41,20 @@ final class FenceOpenerParityTests: XCTestCase {
         XCTAssertFalse(ThreadRichFenceRoute.endsInsideOpenFence("````swift\nbody\n`````"))
     }
 
+    @MainActor
+    func testStreamingStoreTracksMixedWidthClosers() {
+        let store = ThreadStreamingTailStore()
+        store.reset(messageID: "test", initialText: "````swift\nbody")
+        _ = store.renderedBlocks
+        XCTAssertTrue(store.isInsideOpenFence)
+        store.appendChunk("\n```")
+        _ = store.renderedBlocks
+        XCTAssertTrue(store.isInsideOpenFence)
+        store.appendChunk("\n`````")
+        _ = store.renderedBlocks
+        XCTAssertFalse(store.isInsideOpenFence)
+    }
+
     func testRichBlockRejectsEmbeddedCarriageReturn() {
         let markdown = "```chart-json\rbad\n{}\n```"
         XCTAssertTrue(RichBlockDetector.detectBlocks(in: markdown).isEmpty)

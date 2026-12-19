@@ -1388,17 +1388,10 @@ public enum MarkdownBlockParser {
     // MARK: - Block Line Classifiers
 
     internal static func parseOpeningFence(_ rawLine: String) -> (char: Character, length: Int, language: String?)? {
-        let leadingSpaces = rawLine.prefix { $0 == " " }.count
-        guard leadingSpaces <= 3 else { return nil }
-        let trimmed = rawLine.dropFirst(leadingSpaces)
-        guard let first = trimmed.first, first == "`" || first == "~" else { return nil }
-        let run = trimmed.prefix { $0 == first }
-        guard run.count >= 3 else { return nil }
-        let info = String(trimmed.dropFirst(run.count)).trimmingCharacters(in: .whitespaces)
-        if first == "`" && info.contains("`") {
-            return nil
-        }
-        return (first, run.count, info.isEmpty ? nil : info)
+        guard let opener = FenceOpenerScan.parse(rawLine, indent: .threeSpaces, forbidden: "\n") else { return nil }
+        let info = opener.info.trimmingCharacters(in: .whitespaces)
+        if opener.marker == "`" && info.contains("`") { return nil }
+        return (opener.marker, opener.length, info.isEmpty ? nil : info)
     }
 
     internal static func isClosingFence(_ trimmed: String, char: Character, minLength: Int) -> Bool {

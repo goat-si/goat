@@ -38,17 +38,15 @@ public enum ThreadRichFenceRoute: Equatable, Sendable {
     /// True when the markdown ends inside a fence that has not closed yet.
     public static func endsInsideOpenFence(_ markdown: String) -> Bool {
         var open: (char: Character, length: Int)?
-        for rawLine in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard let first = line.first, first == "\u{60}" || first == "~" else { continue }
-            let run = line.prefix { $0 == first }.count
-            guard run >= 3 else { continue }
+        for rawLine in markdown.components(separatedBy: "\n") {
+            guard let fence = FenceOpenerScan.parse(rawLine, indent: .threeSpaces, forbidden: "\n\r\u{2028}\u{2029}") else { continue }
             if let current = open {
-                if first == current.char, run >= current.length, line.dropFirst(run).trimmingCharacters(in: .whitespaces).isEmpty {
+                if fence.marker == current.char, fence.length >= current.length,
+                   FenceOpenerScan.isJSTrimEmpty(fence.info) {
                     open = nil
                 }
             } else {
-                open = (first, run)
+                open = (fence.marker, fence.length)
             }
         }
         return open != nil

@@ -68,16 +68,15 @@ enum ThreadPromptLink {
         var offset = 0
         var open: (char: Character, length: Int, start: Int)?
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let trimmed = line.drop { $0 == " " || $0 == "\t" || $0 == ">" }
-            if let first = trimmed.first, first == "`" || first == "~" {
-                let run = trimmed.prefix { $0 == first }.count
+            if let fence = FenceOpenerScan.parse(String(line), indent: .quoteIndent) {
                 if let current = open {
-                    if first == current.char, run >= current.length, trimmed.dropFirst(run).allSatisfy({ $0 == " " || $0 == "\t" }) {
+                    if fence.marker == current.char, fence.length >= current.length,
+                       fence.info.allSatisfy({ $0 == " " || $0 == "\t" }) {
                         ranges.append(NSRange(location: current.start, length: offset + line.utf16.count - current.start))
                         open = nil
                     }
-                } else if run >= 3 {
-                    open = (first, run, offset)
+                } else {
+                    open = (fence.marker, fence.length, offset)
                 }
             }
             offset += line.utf16.count + 1

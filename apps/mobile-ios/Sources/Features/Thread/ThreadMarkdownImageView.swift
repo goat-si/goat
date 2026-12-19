@@ -75,16 +75,15 @@ struct ThreadMarkdownImage: Equatable {
         guard markdown.contains("![") else { return [] }
         var images: [ThreadMarkdownImage] = []
         var seen = Set<String>()
-        var fence: Substring?
+        var fence: (marker: Character, length: Int)?
         var counter = MarkdownScanCounter()
         for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
-            let trimmed = line.drop { $0 == " " }
-            let marker = trimmed.prefix { $0 == "`" || $0 == "~" }
-            if marker.count >= 3, Set(marker).count == 1 {
+            if let marker = FenceOpenerScan.parse(String(line), indent: .spaces),
+               marker.info.first != "`", marker.info.first != "~" {
                 if let open = fence {
-                    if marker.first == open.first, marker.count >= open.count { fence = nil }
+                    if marker.marker == open.marker, marker.length >= open.length { fence = nil }
                 } else {
-                    fence = marker
+                    fence = (marker.marker, marker.length)
                 }
                 continue
             }
