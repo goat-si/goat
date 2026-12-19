@@ -139,13 +139,8 @@ public struct ThreadArtifactTemplate: Equatable, Sendable {
     /// resumes after it; a quote with no closing quote anywhere after it is remembered.
     static func attributePairs(in source: String, counter: inout MarkdownScanCounter) -> [(key: String, value: String)] {
         let scalars = Array(source.unicodeScalars)
-        func isWord(_ scalar: Unicode.Scalar) -> Bool {
-            let properties = scalar.properties
-            return properties.isAlphabetic || properties.generalCategory == .decimalNumber
-                || properties.generalCategory == .connectorPunctuation || properties.generalCategory == .nonspacingMark
-                || properties.generalCategory == .spacingMark || properties.generalCategory == .enclosingMark
-                || scalar == "\u{200C}" || scalar == "\u{200D}"
-        }
+        // ICU's own \w: Swift's Unicode properties disagree with the system ICU on some scalars (review of #6799).
+        func isWord(_ scalar: Unicode.Scalar) -> Bool { IcuWordClass.isWord(scalar) }
         // ICU's \s is the Unicode White_Space property.
         func isSpace(_ scalar: Unicode.Scalar) -> Bool { scalar.properties.isWhitespace }
         func string(_ range: Range<Int>) -> String {
