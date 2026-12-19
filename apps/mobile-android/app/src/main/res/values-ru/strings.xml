@@ -688,4 +688,7 @@
     <string name="rich_badge_live">В сети</string>
     <string name="files_add_to_chat">Добавить в чат</string>
     <string name="files_add_to_chat_failed_title">Не удалось добавить файл в чат</string>
+    <string name="rich_thread_link_unavailable_title">Тред недоступен</string>
+    <string name="rich_thread_link_ambiguous">Тред с этим ID есть на нескольких машинах.</string>
+    <string name="rich_thread_link_unplaced">Приложение не может определить, на какой машине работает этот тред.</string>
 </resources>

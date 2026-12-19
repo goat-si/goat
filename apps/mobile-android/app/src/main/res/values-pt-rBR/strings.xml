@@ -686,4 +686,7 @@
     <string name="rich_badge_live">Ao vivo</string>
     <string name="files_add_to_chat">Adicionar ao chat</string>
     <string name="files_add_to_chat_failed_title">Não foi possível adicionar o arquivo ao chat</string>
+    <string name="rich_thread_link_unavailable_title">Tópico indisponível</string>
+    <string name="rich_thread_link_ambiguous">Mais de uma máquina tem um tópico com este ID.</string>
+    <string name="rich_thread_link_unplaced">Este app não consegue identificar em qual máquina este tópico é executado.</string>
 </resources>
