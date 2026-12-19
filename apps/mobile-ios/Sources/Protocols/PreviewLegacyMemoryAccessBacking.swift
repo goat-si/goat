@@ -6,10 +6,15 @@ final class PreviewLegacyMemoryAccessBacking: @unchecked Sendable {
     private static let standard = GoatCoreLegacyMemoryAccessSnapshot(authenticated: true,
         permissions: ["memory:read", "memory:write", "orchestration:read", "filesystem:read", "settings:write"],
         proxiedByHub: false, isGoat2Pen: false)
+    private static let goat2 = GoatCoreLegacyMemoryAccessSnapshot(authenticated: true,
+        permissions: ["memory:read", "memory:write", "orchestration:read", "filesystem:read", "settings:write"],
+        proxiedByHub: false, isGoat2Pen: true)
     private let lock = NSLock()
     private var snapshots: [String: GoatCoreLegacyMemoryAccessSnapshot] = [
         "synthetic-selected-tunnel": PreviewLegacyMemoryAccessBacking.standard,
-        "synthetic-device": PreviewLegacyMemoryAccessBacking.standard
+        "synthetic-device": PreviewLegacyMemoryAccessBacking.standard,
+        "mac-studio": PreviewLegacyMemoryAccessBacking.goat2,
+        "macbookpro2": PreviewLegacyMemoryAccessBacking.goat2
     ]
     private var subscribers: [String: [UUID: Continuation]] = [:]
 

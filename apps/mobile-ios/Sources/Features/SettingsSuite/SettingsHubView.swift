@@ -39,7 +39,9 @@ public struct SettingsHubView: View {
                 SettingsScopeMenu(model: model)
             }
         }
+        .onAppear { model.observeHostChanges() }
         .task { await model.load() }
+        .onDisappear { model.stopObservingHostChanges() }
     }
 }
 
