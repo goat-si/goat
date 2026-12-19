@@ -81,6 +81,15 @@ class InboxInteractionTest {
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "approval" })
     }
 
+    @Test fun focusCanRespondWhileAGroupedChoiceIsStaged() {
+        val (ui, client) = start()
+        ui.click("Run release checks, Approval")
+        ui.click("Allow once")
+        ui.click("Focus")
+        ui.click("Allow once")
+        assertEquals(false, client.inboxQueue.value.items.any { it.id == "approval" })
+    }
+
     @Test fun questionOptionEditsDraftUntilSubmit() {
         val (ui, client) = start()
         ui.click("Choose release settings, Question")

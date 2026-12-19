@@ -43,8 +43,8 @@ class InboxQueueViewModel(
         }
     }
 
-    private fun enabled(item: InboxQueueItem): Boolean = item.canOperate && !item.paused &&
-        !item.responding && item.id !in state.value.busy && item.id !in state.value.pending
+    private fun enabled(item: InboxQueueItem, allowPending: Boolean = false): Boolean = item.canOperate && !item.paused &&
+        !item.responding && item.id !in state.value.busy && (allowPending || item.id !in state.value.pending)
 
     /** RN grouped approval stages, while Focus responds immediately: InboxTabScreen.tsx:530-575, 1138-1145. */
     fun approve(item: InboxQueueItem, decision: String, grouped: Boolean): Boolean {
@@ -52,7 +52,7 @@ class InboxQueueViewModel(
         val options = if (grouped) live.groupedApprovalOptions else inboxFocusApprovalOptions(live)
         val capability = if (grouped) live.responseCapability in listOf(null, InboxResponseCapability.LIVE)
             else live.responseCapability == InboxResponseCapability.LIVE
-        if (live.kind != InboxQueueKind.APPROVAL || !enabled(live) || !capability ||
+        if (live.kind != InboxQueueKind.APPROVAL || !enabled(live, allowPending = !grouped) || !capability ||
             options.none { it.decision == decision } || live.groupedApprovalOptions.none { it.decision == decision }) return false
         if (!grouped) {
             sendApproval(live, decision, grouped = false)

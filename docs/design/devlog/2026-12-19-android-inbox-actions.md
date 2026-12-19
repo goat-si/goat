@@ -37,7 +37,7 @@ An XML/key/format-argument check covers the matching keys in each catalog.
 The standalone Robolectric run of the pre-change screen failed on the missing
 Focus position, absent question options, and absent approval button. The
 preview's blank-answer check and a changed-options-at-commit regression also
-failed before their fixes; the standalone Kotlin/JUnit follow-up passed 19
+failed before their fixes; the standalone Kotlin/JUnit follow-up passed 20
 queue, action, preview and localization tests. The standalone Kotlin UI compilation uses a generated
 resource-symbol stub and does not replace Android resource compilation.
 
@@ -65,6 +65,9 @@ Selected question options use the checked treatment from
 `PendingUserInputBody.tsx:145-181`; headless visual proof is still pending.
 Each interaction test destroys its own activity so retained windows cannot
 mask a later screen assertion.
+Focus can respond immediately while a grouped response is staged, as the RN
+Focus `onRespond` path does (`InboxTabScreen.tsx:1138-1145`). This case failed
+before the view-model change and passed in the standalone test run.
 
 NOT RUN: the three flavor unit-test tasks, contact-sheet gate, preview assemble,
 changed-files discipline check, and Part 2 screenshot inspection remain pending.

@@ -141,6 +141,15 @@ class InboxQueueActionsTest {
         assertTrue(actions.actions.value.pending.isEmpty())
     }
 
+    @Test fun focusCanRespondBeforeAStagedGroupedChoiceCommits() = runTest {
+        val client = Client(listOf(approval))
+        val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        assertTrue(actions.approve(approval, "accept", true))
+        assertTrue(actions.approve(approval, "decline", false))
+        runCurrent()
+        assertEquals(listOf(Triple("a", "r", "decline")), client.approvals)
+    }
+
     @Test fun focusCannotSendFallbackDecisionTheRequestDoesNotOffer() = runTest {
         val item = approval.copy(approvalAppName = "Sign in")
         val client = Client(listOf(item))
