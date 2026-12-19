@@ -93,48 +93,24 @@ internal object LiveGoatCoreClientProjections {
     fun plainLine(markdown: String): String =
         LiveGoatCoreClientFeedParser.plainLine(markdown)
 
-    fun parseBotsList(rawJson: String, environmentName: String): List<BotSummary> {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val botsArr = root.optJSONArray("bots") ?: root.optJSONObject("result")?.optJSONArray("bots") ?: return emptyList()
-        return buildList {
-            for (i in 0 until botsArr.length()) {
-                val b = botsArr.optJSONObject(i) ?: continue
-                if (!b.isNull("archivedAt") && b.optString("archivedAt", "").isNotBlank()) continue
-                val id = (if (b.isNull("botId")) "" else b.optString("botId", "")).ifBlank {
-                    (if (b.isNull("id")) "" else b.optString("id", "")).ifBlank { "bot-$i" }
-                }
-                val name = b.optString("name", "").ifBlank { id }
-                val rawStatus = b.optString("status", "online").lowercase()
-                val status = when {
-                    rawStatus.contains("run") || rawStatus.contains("work") -> BotRunStatus.RUNNING
-                    rawStatus.contains("attention") || rawStatus.contains("approval") -> BotRunStatus.NEEDS_ATTENTION
-                    rawStatus.contains("idle") -> BotRunStatus.IDLE
-                    rawStatus.contains("off") -> BotRunStatus.OFFLINE
-                    else -> BotRunStatus.ONLINE
-                }
-                val modelObj = b.optJSONObject("defaultModelSelection")
-                val modelLabel = modelObj?.optString("model", "").orEmpty().ifBlank { b.optString("defaultModel", "Auto") }
-                val roleSummary = b.optString("purpose", "").ifBlank { b.optString("description", b.optString("role", "")) }
-                add(
-                    BotSummary(
-                        id = id, name = name, environmentName = environmentName, status = status,
-                        statusDetail = b.optString("statusDetail", rawStatus.replaceFirstChar { it.uppercaseChar() }),
-                        activeThreadCount = b.optInt("activeThreadCount", 0), isOwnedByMe = b.optBoolean("ownedByMe", true),
-                        roleSummary = roleSummary, defaultModelLabel = modelLabel,
-                    ),
-                )
-            }
-        }
-    }
-
     fun projectOutboxItems(entries: List<NativeOutboxEntryRecord>, environmentId: String, rawThreadId: String): List<OutboxMessageItem> =
         entries
             .filter { it.kind == NativeOutboxKind.THREAD_MESSAGE && it.environmentId == environmentId && it.threadId == rawThreadId }
             .map { entry ->
-                val text = runCatching { JSONObject(entry.payloadJson) }.getOrNull()?.optString("text", "") ?: ""
+                val payload = runCatching { JSONObject(entry.payloadJson) }.getOrNull()
+                val text = (payload?.optJSONObject("params") ?: payload)?.optString("text", "").orEmpty()
+                val config = payload?.optJSONObject("changeThread")
+                val model = config?.optJSONObject("modelSelection")
+                val selection = if (model == null) ComposerSelection() else ComposerSelection(
+                    modelId = model.optString("model"),
+                    modelLabel = model.optString("model"),
+                    providerInstanceId = model.string("instanceId"),
+                    mode = config.string("interactionMode") ?: config.string("runtimeMode").orEmpty(),
+                    effort = model.optJSONArray("options")?.optJSONObject(0)?.string("value").orEmpty(),
+                )
                 OutboxMessageItem(
                     id = entry.entryId, threadId = HostScopedThreadId.format(entry.environmentId, entry.threadId),
-                    text = text, status = entry.status, errorReason = entry.lastError, createdRelativeLabel = "now",
+                    text = text, selection = selection, status = entry.status, errorReason = entry.lastError, createdRelativeLabel = "now",
                 )
             }
 

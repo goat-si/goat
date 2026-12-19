@@ -74,4 +74,5 @@
     <string name="a8_composer_question_submit">Submit</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card submit TalkBack label) -->
     <string name="a8_composer_question_submit_a11y">Submit answer for %1$s</string>
+    <string name="a8_composer_answer_files_unsupported">Todavía no puedes adjuntar archivos a una respuesta. Responde sin el archivo y luego envíalo como mensaje normal en este hilo.</string>
 </resources>

@@ -94,7 +94,6 @@ internal class LiveGoatCoreClientRuntime(
         streamingDeltaFlows = streamingDeltaFlows,
         latestSeqByThread = latestSeqByThread,
         frames = frames,
-        hostLookup = hostLookup,
         isConnected = ::isConnected,
         activeEnvironmentIdProvider = { activeEnvironmentId },
         monotonicOutboxGeneration = ::monotonicOutboxGeneration,
@@ -180,7 +179,7 @@ internal class LiveGoatCoreClientRuntime(
 
     private fun removeAttachedSocket(environmentId: String): AttachedSocket? {
         connectedSocketIdsByEnv.remove(environmentId)
-        return attachedSockets.remove(environmentId)
+        return attachedSockets.remove(environmentId)?.also { frames.botRoster.disconnect(environmentId, it.socketId) }
     }
 
     fun openManagedSocket(host: PersistedPairedHost, identity: PenPhoneIdentityRecord) =
@@ -387,6 +386,7 @@ internal class LiveGoatCoreClientRuntime(
         }
         if (matchesActive && active != null) {
             attachedSockets.remove(envId, active)
+            frames.botRoster.disconnect(envId, active.socketId)
             connectedSocketIdsByEnv.remove(envId, active.socketId)
         }
         if (pendingId != null && (socketId.isBlank() || pendingId == socketId)) {
@@ -430,7 +430,14 @@ internal class LiveGoatCoreClientRuntime(
     }
 
     fun onHostConnected(attached: AttachedSocket) {
-        subscribeOnHost("ws:cards:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, null)
+        val id = attached.environmentId
+        frames.botRoster.connect(id, attached.socketId, hostLookup(id)?.label ?: id)
+        if (!subscribeOnHost("ws:cards:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, null)) {
+            frames.botRoster.fail(id, attached.socketId)
+        } else scope.launch {
+            kotlinx.coroutines.delay(45_000)
+            frames.botRoster.fail(id, attached.socketId)
+        }
         subscribeOnHost("ws:projects:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS, null)
         subscribeOnHost("ws:providers:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS, null)
         subscribeOnHost("ws:usage:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_USAGE, null)
@@ -445,7 +452,6 @@ internal class LiveGoatCoreClientRuntime(
         }
         val outboxGen = monotonicOutboxGeneration(attached.environmentId, attached.attachmentEpoch)
         scope.launch {
-            outboxSync.refreshBotsForEnvironment(attached.environmentId)
             outboxSync.refreshInboxItems()
             bridge.onOutboxSocketReconnected(attached.environmentId, outboxGen, clockMs())
             outboxSync.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)

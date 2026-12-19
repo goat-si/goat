@@ -1,0 +1,89 @@
+package si.goat.mobile.core
+
+import android.net.Uri
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/** Uploads a normal-message attachment; the returned object is the host's send_input value. */
+internal class LiveAttachmentUpload(
+    private val openContent: (Uri) -> InputStream?,
+    private val sign: suspend (String, String, JSONObject) -> JSONObject,
+    private val upload: suspend (String, String, String, ByteArray) -> HttpResult,
+) {
+    data class HttpResult(val status: Int, val body: String)
+
+    suspend fun upload(environmentId: String, threadId: String, attachment: ComposerAttachment): JSONObject {
+        try {
+            val uri = Uri.parse(attachment.uriString ?: error("missing content"))
+            require(uri.scheme == "content")
+            val name = attachment.name.trim()
+            val mime = attachment.mimeType?.trim().orEmpty()
+            require(name.isNotEmpty() && name.length <= 255 && mime.isNotEmpty() && mime.length <= 100)
+            val image = attachment.kind == AttachmentKind.IMAGE || mime.startsWith("image/", ignoreCase = true)
+            if (image) require(mime in setOf("image/gif", "image/jpeg", "image/png", "image/webp"))
+            val max = if (image) 10 * 1024 * 1024 else 50 * 1024 * 1024
+            val bytes = withContext(Dispatchers.IO) {
+                val stream = openContent(uri) ?: error("missing content")
+                stream.use {
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val count = it.read(buffer)
+                        if (count < 0) break
+                        require(count <= max - out.size())
+                        out.write(buffer, 0, count)
+                    }
+                    out.toByteArray()
+                }
+            }
+            require(bytes.isNotEmpty())
+            val type = if (image) "image" else "file"
+            val request = JSONObject().put("type", type).put("name", name).put("mimeType", mime).put("sizeBytes", bytes.size)
+            val signed = sign(environmentId, threadId, request)
+            val id = requireNotNull(signed.string("attachmentId"))
+            val path = requireNotNull(signed.string("relativeUrl"))
+            require(id.isNotBlank() && id.length <= 256 && path.length <= 4096)
+            val prefix = "/api/attachments/upload/"
+            require(path.startsWith(prefix))
+            val token = path.removePrefix(prefix)
+            require(token.isNotEmpty() && token != "." && token != ".." && token.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' || it == '.' })
+            val response = upload(environmentId, path, mime, bytes)
+            require(response.status == 200)
+            val result = JSONObject(response.body)
+            require(result.string("id") == id && result.string("type") == type && result.string("name") == name)
+            require(result.string("mimeType") == mime && result.getLong("sizeBytes") == bytes.size.toLong())
+            val blob = result.getJSONObject("blob")
+            require(blob.getString("path").isNotBlank() && blob.getLong("sizeBytes") == bytes.size.toLong())
+            return request.put("id", id).put("blob", JSONObject()
+                .put("path", requireNotNull(blob.string("path"))).put("sizeBytes", bytes.size))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw IllegalStateException("Attachment upload failed.")
+        }
+    }
+}
+
+internal fun LiveGoatCoreClientRuntime.attachmentUploader(
+    openContent: (Uri) -> InputStream?,
+    http: LivePenHttp,
+): (String) -> LiveAttachmentUpload = { socket ->
+    LiveAttachmentUpload(
+        openContent,
+        sign = { id, thread, attachment ->
+            check(resolveAttachedSocket(id)?.socketId == socket)
+            val params = JSONObject().put("threadId", thread).put("attachment", attachment)
+            val result = performCanonicalRpc(id, "create_attachment_upload_url", params, java.util.UUID.randomUUID().toString())
+            check(result is CoreValueResult.Success)
+            JSONObject(result.value).getJSONObject("attachmentUpload")
+        },
+        upload = { id, path, mime, bytes ->
+            val (status, body) = http.post(id, path, mime, bytes, socket)
+            LiveAttachmentUpload.HttpResult(status, body)
+        },
+    )
+}

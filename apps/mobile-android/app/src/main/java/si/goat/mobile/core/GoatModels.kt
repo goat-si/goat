@@ -102,6 +102,7 @@ data class ThreadSummary(
     val botId: String? = null,
     val lastMessagePreview: String = "",
     val updatedEpochMs: Long = 0L,
+    val activeRunStartedAtMs: Long? = null,
 )
 
 data class ThreadPageCursor(

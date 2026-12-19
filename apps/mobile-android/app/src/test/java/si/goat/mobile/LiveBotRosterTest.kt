@@ -1,0 +1,123 @@
+package si.goat.mobile
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.core.*
+import si.goat.mobile.cutover.CutoverPairedMachineRecord
+import si.goat.mobile.cutover.CutoverPairedMachineStore
+import si.goat.mobile.cutover.SecureSecretStore
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class LiveBotRosterTest {
+    private class Store : SecureSecretStore {
+        val data = mutableMapOf<String, String>()
+        override fun contains(key: String) = key in data
+        override fun getString(key: String) = data[key]
+        override fun putString(key: String, value: String): Boolean { data[key] = value; return true }
+        override fun remove(key: String) = data.remove(key) != null
+    }
+
+    @Test
+    fun cardsScopesCutoverAndReceiptsStayOnTheChosenMachine() = runTest(UnconfinedTestDispatcher()) {
+        val store = Store()
+        CutoverPairedMachineStore(store).savePairedMachines(listOf("a", "b").map {
+            CutoverPairedMachineRecord(it, "Machine $it", it.repeat(26), it.repeat(43), "dev-$it",
+                listOf("wss://relay.example.com"), emptyList(), ConnectionRouteKind.PEN_RELAY, null)
+        })
+        val bridge = FakeNativeClientBridge()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val gate = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.Running)
+        val client = CutoverGatedGoatCoreClient(PenChannel.DEV, gate, {
+            LiveGoatCoreClient(PenChannel.DEV, bridge, store, dispatcher)
+        }, backgroundScope, dispatcher)
+        assertFalse(client.botCreationAvailability("a").canCreate)
+        assertTrue(client.retryBotRoster() is CoreActionResult.Unavailable)
+        assertTrue(bridge.openedManagedSockets.isEmpty())
+        gate.value = CutoverMigrationState.NoLegacyData
+        val sockets = bridge.openedManagedSockets.associate { it.first to it.second.socketId }
+        fun emit(id: String, frame: String) = bridge.emitInboundFrame(id, sockets.getValue(id), frame)
+        fun profile(name: String) = """{"type":"bot_changed","subId":"c","bot":{"role":"main","name":"$name","botId":"one","sessionThreadId":"thread","face":{"shape":"round"},"defaultModelSelection":{"instanceId":"p","model":"actual"}}}"""
+        val caughtUp = """{"type":"cards_caught_up","subId":"c"}"""
+        emit("a", """{"type":"phone_hello","scopes":["orchestration:operate"]}""")
+        emit("b", """{"type":"phone_hello","scopes":["orchestration:read"]}""")
+        assertEquals(CoreActionResult.Accepted, client.selectBotRosterMachine("a"))
+        emit("a", profile("Alpha"))
+        assertEquals(BotRosterPhase.PENDING, client.botRoster.value.phase)
+        assertFalse(client.botCreationAvailability("a").canCreate)
+        emit("a", caughtUp)
+        emit("b", profile("Beta"))
+        emit("b", caughtUp)
+        emit("a", """{"type":"card_changed","card":{"id":"thread","status":"running","activeRunStartedAt":"2026-01-01T00:00:00Z","latestAnswerExcerpt":"Report"}}""")
+        assertTrue(client.botRoster.value.entries.single().working)
+        assertEquals(1767225600000L, client.botRoster.value.entries.single().startedAtMs)
+        assertEquals("Alpha", client.botRoster.value.entries.single().name)
+        assertFalse(client.botCreationAvailability("b").canCreate)
+        assertTrue(client.createBot("b", "New", "", "bean") is CoreValueResult.Failure)
+        assertTrue(bridge.sentRpcs.none { it.method == "create_bot" })
+        bridge.rpcResponder = { true to "{}" }
+        assertTrue(client.createBot("a", "New", "", "bean", "retry") is CoreValueResult.Failure)
+        val sent = bridge.sentRpcs.last()
+        assertEquals("a", sent.environmentId)
+        assertEquals("retry", sent.clientRequestId)
+        assertEquals("actual", JSONObject(sent.paramsJson).getJSONObject("modelSelection").getString("model"))
+        bridge.rpcResponder = { true to """{"botId":"new","threadId":"new-thread"}""" }
+        assertEquals(CoreValueResult.Success(BotCreationResult("new", "new-thread")), client.createBot("a", "New", "", "bean", "retry"))
+        emit("a", """{"type":"providers","providers":[{"instanceId":"q","models":[{"id":"chosen"}]}]}""")
+        val choice = client.botCreationModels("a").single()
+        client.createBotWithProfile("a", BotCreationProfile("Two", "Work", "round", modelId = choice.id), "other")
+        assertEquals("q", JSONObject(bridge.sentRpcs.last().paramsJson).getJSONObject("modelSelection").getString("instanceId"))
+        client.selectBotRosterMachine("b")
+        assertEquals("Beta", client.botRoster.value.entries.single().name)
+        emit("a", """{"type":"bot_removed","subId":"c","botId":"one"}""")
+        assertEquals("Beta", client.botRoster.value.entries.single().name)
+        emit("b", """{"type":"cards_reset","subId":"c"}""")
+        assertTrue(client.botRoster.value.entries.isEmpty())
+        assertEquals(BotRosterPhase.PENDING, client.botRoster.value.phase)
+        assertEquals(CoreActionResult.Accepted, client.retryBotRoster())
+        val replacement = bridge.openedManagedSockets.last().second.socketId
+        assertNotEquals(sockets.getValue("b"), replacement)
+        bridge.emitInboundFrame("b", replacement, """{"type":"phone_hello","scopes":["orchestration:read"]}""")
+        emit("b", profile("Retired"))
+        bridge.emitInboundFrame("b", replacement, caughtUp)
+        assertTrue(client.botRoster.value.entries.isEmpty())
+        client.selectBotRosterMachine("a")
+        emit("a", profile("A"))
+        assertEquals("A", client.botRoster.value.entries.single().name)
+        gate.value = CutoverMigrationState.Running
+        assertFalse(client.botCreationAvailability("a").canCreate)
+        assertTrue(client.botRoster.value.entries.isEmpty())
+    }
+
+    @Test
+    fun penUsesBoundIdentityAndRefusesForeignUrlsOrChangedSocket() = runTest {
+        var socket = "s1"
+        var calls = 0
+        val host = PersistedPairedHost("a", "A", "node", "public", "device", emptyList(), emptyList(), ConnectionRouteKind.PEN_RELAY, "ref-a")
+        val http = LivePenHttp(PenChannel.DEV, { host }, { paired ->
+            assertEquals("ref-a", paired.phoneKeyRef)
+            PenPhoneIdentityRecord("phone", "", "", "test-only")
+        }, { socket }) { request, body ->
+            calls++
+            assertTrue(request.getString("noiseKey") == "test-only")
+            assertArrayEquals(byteArrayOf(1, 2), body)
+            socket = "s2"
+            JSONObject().put("status", 200)
+        }
+        assertTrue(runCatching { http.image("a", "https://other.example/avatar") }.isFailure)
+        assertTrue(runCatching { http.post("b", "/api/bots/avatars", "image/png", byteArrayOf(1)) }.isFailure)
+        assertTrue(runCatching { http.post("a", "/api/bots/avatars", "image/png", byteArrayOf(1), "retired") }.isFailure)
+        assertEquals(0, calls)
+        assertTrue(runCatching { http.post("a", "/api/bots/avatars", "image/png", byteArrayOf(1, 2)) }.isFailure)
+        assertEquals(1, calls)
+    }
+}

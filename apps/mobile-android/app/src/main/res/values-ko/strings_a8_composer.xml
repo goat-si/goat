@@ -74,4 +74,5 @@
     <string name="a8_composer_question_submit">Submit</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card submit TalkBack label) -->
     <string name="a8_composer_question_submit_a11y">Submit answer for %1$s</string>
+    <string name="a8_composer_answer_files_unsupported">아직 답변에 파일을 첨부할 수 없습니다. 파일 없이 답변한 다음 이 스레드에 일반 메시지로 파일을 보내세요.</string>
 </resources>

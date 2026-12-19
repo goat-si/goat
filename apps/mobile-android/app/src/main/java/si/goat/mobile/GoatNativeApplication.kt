@@ -286,6 +286,7 @@ class GoatNativeApplication : Application() {
             underlyingProvider = {
                 val client = LiveGoatCoreClient(
                     missingKeyText = { getString(R.string.host_pair_again, it) },
+                    applicationContext = this,
                     penChannel = channel,
                     bridge = bridgeFactory(),
                     secretStore = secretStore,
@@ -350,6 +351,7 @@ class GoatNativeApplication : Application() {
             }
             val client = LiveGoatCoreClient(
                 missingKeyText = { getString(R.string.host_pair_again, it) },
+                applicationContext = this,
                 penChannel = channel,
                 bridge = bridge,
                 secretStore = secretStore,

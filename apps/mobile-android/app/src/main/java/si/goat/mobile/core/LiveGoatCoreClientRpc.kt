@@ -76,7 +76,8 @@ internal class LiveGoatCoreClientRpc(
             )
         }
 
-        val reqId = outbound.requestId ?: return CoreValueResult.Success("{}")
+        val reqId = outbound.requestId?.takeIf { it.isNotBlank() }
+            ?: return CoreValueResult.Failure("The host request could not be confirmed.", isUnavailable = true)
         val awaited = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<CoreValueResult<String>> { cont ->
                 val early = synchronized(lock) {
