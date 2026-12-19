@@ -17,7 +17,8 @@ final class GenUiCardParseCache {
     /// The spec to draw: this source when it parses, otherwise while streaming the last one that did. A settled invalid
     /// source clears the preview, so it never comes back (GenUiCardSurface.tsx:55-58).
     func activeSpec(code: String, isFinal: Bool) -> GenUiCardSpec? {
-        if source != code || streaming != !isFinal || result == nil {
+        // Swift String equality normalizes equivalent spellings. JSON field names are exact.
+        if streaming != !isFinal || source?.utf8.elementsEqual(code.utf8) != true {
             source = code
             streaming = !isFinal
             result = GenUiValidator.parse(code, streaming: !isFinal)
@@ -81,7 +82,7 @@ struct GenUiCardView<Fallback: View>: View {
 
     @ViewBuilder
     private func card(_ spec: GenUiCardSpec) -> some View {
-        let state = stateSlot?.cardId == spec.cardId ? stateSlot!.state : GenUiRuntime.initialState(spec)
+        let state = stateSlot.flatMap { $0.cardId == spec.cardId ? $0.state : nil } ?? GenUiRuntime.initialState(spec)
         let interactive = isFinal
         if state.dismissed {
             GenUiDismissedBarView(label: spec.title ?? title ?? copy.dismissedLabel, restoreLabel: copy.restoreLabel,
@@ -243,4 +244,3 @@ struct GenUiDismissedBarView: View {
         .padding(.vertical, 8)
     }
 }
-

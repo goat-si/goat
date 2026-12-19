@@ -75,13 +75,12 @@ public struct StreamingMessageTailView: View {
 
     public var body: some View {
         let usesLiveTail = streamingTail.messageID == messageID && !streamingTail.text.isEmpty
-        VStack(alignment: .leading, spacing: 6) {
-            if usesLiveTail {
-                ThreadMarkdownRendererView(blocks: streamingTail.renderedBlocks, trailingFenceOpen: streamingTail.isInsideOpenFence)
-            } else if !fallbackText.isEmpty {
-                ThreadMarkdownRendererView(markdown: fallbackText)
-            }
-            // RN streams the reply as plain markdown with no status label (`renderMessageEntry.tsx:617-632`).
+        // Keep the same view identity as the snapshot gives way to the incremental tail.
+        // The first snapshot can already contain valid JSON inside an unfinished fence.
+        if usesLiveTail || !fallbackText.isEmpty {
+            let blocks = usesLiveTail ? streamingTail.renderedBlocks : MarkdownBlockParser.parseCached(fallbackText)
+            let open = usesLiveTail ? streamingTail.isInsideOpenFence : ThreadRichFenceRoute.endsInsideOpenFence(fallbackText)
+            ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
         }
     }
 }
@@ -201,6 +200,9 @@ public struct ThreadMessageCardView: View {
                     streamingTail: streamingTail,
                     isStreaming: message.isStreaming
                 )
+            } else if message.isStreaming, message.role == .assistant {
+                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(message.body),
+                                           trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(message.body))
             } else if !message.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ThreadMarkdownRendererView(
                     markdown: message.body,
