@@ -96,4 +96,19 @@ NOT RUN: iPad; live host; the band move (waits on #6702).
 - Find field: VoiceOver reaches the find bar's controls over the feed. Phone Use's `observe()` leaves the bar out when
   feed rows lie behind it and lists it otherwise, as with the Git toast (backlog P2).
 
-NOT RUN: iPad; live host.
+Device run on GOAT Dev iPhone, Preview demo, trunk `fa7adac74b` against the branch:
+
+- Before: with the keyboard up, the pending card and Find open on M3-A, the find bar covers the band's device and
+  browser counts. On Direct Tailscale the open '@' menu draws over the band.
+- After: the find bar, the band and the card stack without overlap, and the band stays below the header. The card's
+  own cap shrinks by the reserve, so with the keyboard up its Submit row sits at the keyboard edge inside the card's
+  scroll view (#6702's cap). The band sits 10 pt above the '@' menu, and the menu's Files row is listed as an element.
+- Phone Use refused the card's custom-answer field and the composer by ref with `target_covered` while their
+  coordinates were free; point taps worked (backlog P2 entry).
+
+Checks on `b47103d987`: `swift build --build-tests -Xswiftc -warnings-as-errors` passed; `swift test` 2287 XCTest,
+66 skipped, 0 failures, 379 Swift Testing passed; GOAT Dev iPhone `ThreadGitToastAccessibilityTests` and
+`ThreadBandReserveTests` 6 tests, 0 failures; generic iOS Simulator build with `-warnings-as-errors` succeeded;
+`check-discipline` 0 findings.
+
+NOT RUN: iPad; live host; Dark "before" captures (the before set is Light only).
