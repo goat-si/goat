@@ -73,7 +73,7 @@ fun buildCommandPaletteItems(
     }
     if (onNewTask != null) action("newTask", labels.newThreadIn, listOf("New thread in…", "new task", "chat", "create", "project"), onNewTask)
     if (navigator.canOpen(GoatRouteName.AddProject)) {
-        action("addProject", labels.addProject, listOf("Add project", "folder", "clone", "repository", "git")) { navigator.navigate(GoatRoute.AddProject) }
+        action("addProject", labels.addProject, listOf("Add project", "folder", "clone", "repository", "git")) { navigator.navigate(GoatRoute.AddProject()) }
     }
     if (navigator.canOpen(GoatRouteName.Settings)) {
         action("settings", labels.openSettings, listOf("Open settings", "preferences", "configuration")) { navigator.selectSettingsTab() }

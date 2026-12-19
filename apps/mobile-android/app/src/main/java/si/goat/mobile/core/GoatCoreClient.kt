@@ -195,6 +195,86 @@ interface GoatCoreClient :
 
     suspend fun performPullRequestAction(prId: String, action: PrActionKind): CoreValueResult<PrDetailItem>
 
+    // New task (lane A9). Defaults fail as not attached; the live client (M3-INT) overrides them.
+
+    /**
+     * Whether this client attaches [newTaskCatalog] and the twelve new-task host calls below (N18-201).
+     * Plain capability property: reading it must not create a client or touch a store.
+     * `LiveGoatCoreClient` stays `false` until the live lane overrides [newTaskCatalog] and the twelve
+     * new-task members; entry points keep the legacy [createThread] path while `false`.
+     */
+    val supportsNewTaskCatalog: Boolean get() = false
+
+    /** Projects, environments and new-thread preferences (RN useProjects, workspaceConnections, mobilePreferences). */
+    val newTaskCatalog: StateFlow<NewTaskCatalog> get() = NewTaskCatalog.notAttachedFlow
+
+    /** The models of a project's environment (RN serverConfig providers, new-task-flow-provider.tsx). */
+    suspend fun loadNewTaskModels(environmentId: String, projectId: String): CoreValueResult<NewTaskModelCatalog> =
+        newTaskNotAttached()
+
+    /** RN usePaginatedBranches / vcsEnvironment.readRefs for the project's workspace root: [query] filters on the host. */
+    suspend fun loadNewTaskBranches(
+        environmentId: String,
+        projectId: String,
+        query: String,
+        cursor: String? = null,
+    ): CoreValueResult<NewTaskBranchPage> = newTaskNotAttached()
+
+    /** RN checkoutNewTaskBranch: a local draft checks the chosen branch out in the project folder. */
+    suspend fun checkoutNewTaskBranch(
+        environmentId: String,
+        projectId: String,
+        branch: String,
+    ): CoreValueResult<NewTaskBranch> = newTaskNotAttached()
+
+    /** RN enqueueThreadOutboxMessage with creation metadata: creates the thread with its first message. */
+    suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> = newTaskNotAttached()
+
+    /** RN useRememberThreadProject: saves the project a new thread last started in. */
+    suspend fun rememberNewTaskProject(ref: NewTaskProjectRef): CoreActionResult =
+        CoreActionResult.Unavailable(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON)
+
+    /** RN composerPullRequests.linkedThreadsUncached: the unarchived thread linked to the pull request, or null. */
+    suspend fun findPullRequestThread(
+        environmentId: String,
+        projectId: String,
+        repository: String,
+        number: Int,
+    ): CoreValueResult<String?> = newTaskNotAttached()
+
+    /** RN composerPullRequests.detail: the pull request's head branch and URL. */
+    suspend fun loadPullRequestHead(
+        environmentId: String,
+        projectId: String,
+        repository: String,
+        number: Int,
+    ): CoreValueResult<NewTaskPullRequestHead> = newTaskNotAttached()
+
+    /** RN prepareFleetStartAttachments (composer-attachment-uploads.ts:318-340): uploads to the relaying host. */
+    suspend fun prepareFleetStartAttachments(
+        transportEnvironmentId: String,
+        requestId: String,
+        attachments: List<ComposerAttachment>,
+    ): CoreValueResult<List<NewTaskUploadedAttachment>> = newTaskNotAttached()
+
+    /** RN threadEnvironment.startTurn through the relaying host (NewTaskDraftScreen.tsx:938-989). */
+    suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult =
+        NewTaskFleetStartResult.Refused(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON)
+
+    /** RN onReconnectEnvironment (useRemoteConnections): the Environment picker's Reconnect now for one paired machine. */
+    suspend fun reconnectNewTaskEnvironment(environmentId: String): CoreActionResult =
+        CoreActionResult.Unavailable(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON)
+
+    /**
+     * RN projectEnvironment.readMachineNewThreadOptions (use-new-task-fleet.ts:133-163): loads a fleet machine's
+     * projects and models through its relaying host into [newTaskCatalog]; a refusal carries the host's words.
+     */
+    suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String): CoreValueResult<Unit> =
+        newTaskNotAttached()
+
+    /** RN rememberExecutionMachine (NewTaskDraftScreen.tsx:980): the next New thread on [hostEnvironmentId] runs on this machine. */
+    suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): CoreActionResult =
+        CoreActionResult.Unavailable(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON)
     /**
      * Settings list and pages (RN SettingsRouteScreen and the Settings* route screens). Default: every call fails
      * as not attached until the live client (M3-INT) implements the host calls listed in SettingsSuiteService.

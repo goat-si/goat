@@ -5,6 +5,8 @@ import si.goat.mobile.features.devicepreview.DevicePreviewDestination
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.devicepreview.isGoatEntryOnTop
 import si.goat.mobile.features.domainkit.registerGitNotesMediaDestinations
+import si.goat.mobile.features.newtask.NewTaskDraftDestination
+import si.goat.mobile.features.newtask.registerNewTaskDestinations
 import si.goat.mobile.features.goatbotfull.registerGoatBot
 import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
 import si.goat.mobile.features.remotebrowser.RemoteBrowserDestination
@@ -38,11 +40,13 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     devicePreviewSource: DevicePreviewSource? = null,
     lastOpenedThreadId: () -> String?,
 ) {
-    // Existing threads only; drafts belong to the thread lane (A3) and stay closed until it registers them.
-    registerPartial(
-        GoatRouteName.Thread,
-        canDraw = { route -> (route as GoatRoute.Thread).target is GoatThreadTarget.Existing },
-    ) { route ->
+    // An existing thread, or a new-thread draft (lane A9, AdaptiveWorkspaceLayout.tsx:547-566).
+    register(GoatRouteName.Thread) { route ->
+        val target = (route as GoatRoute.Thread).target
+        if (target is GoatThreadTarget.Draft) {
+            NewTaskDraftDestination(target.draft, coreClient)
+            return@register
+        }
         val navigator = LocalGoatNavigator.current
         ThreadDetailScreen(
             threadId = checkNotNull(route.threadRef).threadId,
@@ -56,6 +60,8 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
                 ?.let { sheet -> { navigator.navigate(sheet) } },
         )
     }
+    registerNewTaskDestinations(coreClient, draftStore)
+
     registerPairingDestinations(coreClient)
     registerUsageDestinations(coreClient)
     registerPullRequestDestinations(coreClient, draftStore)

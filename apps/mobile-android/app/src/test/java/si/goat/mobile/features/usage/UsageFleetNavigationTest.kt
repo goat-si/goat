@@ -1,10 +1,16 @@
 package si.goat.mobile.features.usage
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.NewTaskCatalog
 import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.features.newtask.NO_PROJECT_START_LOCATION_ID
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -45,8 +51,12 @@ class UsageFleetNavigationTest {
         val navigator = GoatNavigator(GoatNavigationState(), registry)
         val actions = resolveUsageFleetNavigationActions(navigator)
 
-        // Draft route is undrawable on trunk -> New thread must be hidden.
-        assertNull(actions.onNewThread)
+        // Lane A9 registers NewTaskProject + draft handling in registerWorkspaceDestinations:
+        // without coreClient, fallback routes to NewTaskProject(defaultMachine = true), never an empty Draft.
+        assertNotNull(actions.onNewThread)
+        actions.onNewThread!!.invoke()
+        assertEquals(GoatRoute.NewTaskProject(defaultMachine = true), navigator.topRoute)
+        navigator.popToWorkspace()
 
         // Settings and SettingsEnvironments are registered on trunk (12F2) -> Open Connections opens the
         // paired-hosts page under Settings, ahead of the Connections fallback.
@@ -135,5 +145,108 @@ class UsageFleetNavigationTest {
         val qrRoute = navSettings.topRoute as GoatRoute.SettingsPage
         assertEquals("env-hub", qrRoute.params["routeFor"])
         assertEquals("true", qrRoute.params["preferRoute"])
+    }
+
+    @Test
+    fun newThreadWithCoreClientUsesStartNewTaskAndNeverProducesAnEmptyDraft() {
+        val previewClient = PreviewGoatCoreClient()
+        val previewRegistry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(
+                coreClient = previewClient,
+                draftStore = ThreadDraftStore(),
+                isPreviewDemoActive = true,
+                lastOpenedThreadId = { null },
+            )
+        }
+        val previewNav = GoatNavigator(GoatNavigationState(), previewRegistry)
+        val previewActions = resolveUsageFleetNavigationActions(previewNav, previewClient)
+        assertNotNull(previewActions.onNewThread)
+        previewActions.onNewThread!!.invoke()
+        val draft = ((previewNav.topRoute as? GoatRoute.Thread)?.target as? GoatThreadTarget.Draft)?.draft
+        assertNotNull("Expected startNewTask to open a project-scoped draft", draft)
+        assertNotNull("Draft must never have a null environmentId", draft!!.environmentId)
+        assertNotNull("Draft must never have a null projectId", draft.projectId)
+
+        // Outcome 2 (RN AdaptiveWorkspaceLayout.tsx:547-559): connected machine with no projects opens a
+        // no-project draft with the default machine, never an empty draft.
+        val noProjectCatalog = previewClient.newTaskCatalog.value.copy(projects = emptyList(), lastProject = null, threadProjects = emptyMap())
+        val noProjectClient = object : GoatCoreClient by previewClient {
+            override val newTaskCatalog: StateFlow<NewTaskCatalog> = MutableStateFlow(noProjectCatalog)
+        }
+        val noProjectRegistry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(
+                coreClient = noProjectClient,
+                draftStore = ThreadDraftStore(),
+                isPreviewDemoActive = true,
+                lastOpenedThreadId = { null },
+            )
+        }
+        val noProjectNav = GoatNavigator(GoatNavigationState(), noProjectRegistry)
+        val noProjectActions = resolveUsageFleetNavigationActions(noProjectNav, noProjectClient)
+        assertNotNull(noProjectActions.onNewThread)
+        noProjectActions.onNewThread!!.invoke()
+        val noProjectDraft = ((noProjectNav.topRoute as? GoatRoute.Thread)?.target as? GoatThreadTarget.Draft)?.draft
+        assertNotNull("Expected no-project draft on connected machine", noProjectDraft)
+        assertEquals("host-mac-lan", noProjectDraft!!.environmentId)
+        assertEquals(NO_PROJECT_START_LOCATION_ID, noProjectDraft.projectId)
+
+        // Outcome 3: attached catalog with no projects or machines routes to NewTaskProject(defaultMachine = true).
+        val emptyCatalogClient = object : GoatCoreClient by previewClient {
+            override val newTaskCatalog: StateFlow<NewTaskCatalog> = MutableStateFlow(
+                NewTaskCatalog(attached = true, environments = emptyList(), projects = emptyList()),
+            )
+        }
+        val emptyCatalogRegistry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(
+                coreClient = emptyCatalogClient,
+                draftStore = ThreadDraftStore(),
+                isPreviewDemoActive = true,
+                lastOpenedThreadId = { null },
+            )
+        }
+        val emptyCatalogNav = GoatNavigator(GoatNavigationState(), emptyCatalogRegistry)
+        val emptyCatalogActions = resolveUsageFleetNavigationActions(emptyCatalogNav, emptyCatalogClient)
+        assertNotNull(emptyCatalogActions.onNewThread)
+        emptyCatalogActions.onNewThread!!.invoke()
+        assertEquals(GoatRoute.NewTaskProject(defaultMachine = true), emptyCatalogNav.topRoute)
+
+        // N18-201: a client whose newTaskCatalog is not attached (UnboundGoatCoreClient or LiveGoatCoreClient today)
+        // must NOT push NewTaskProject ("Connect your hub") and hides Usage's New thread just like trunk.
+        val unboundClient = UnboundGoatCoreClient()
+        val unboundRegistry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(
+                coreClient = unboundClient,
+                draftStore = ThreadDraftStore(),
+                isPreviewDemoActive = false,
+                lastOpenedThreadId = { null },
+            )
+        }
+        val unboundNav = GoatNavigator(GoatNavigationState(), unboundRegistry)
+        val unboundActions = resolveUsageFleetNavigationActions(unboundNav, unboundClient)
+        assertNull(
+            "Client without newTaskCatalog support must hide Usage New thread instead of pushing NewTaskProject",
+            unboundActions.onNewThread,
+        )
+
+        val liveLikeClient = object : GoatCoreClient by previewClient {
+            override val supportsNewTaskCatalog: Boolean = false
+            override val newTaskCatalog: StateFlow<NewTaskCatalog>
+                get() = error("Usage must not consult the catalog to decide capability")
+        }
+        val liveLikeNav = GoatNavigator(GoatNavigationState(), previewRegistry)
+        val liveLikeActions = resolveUsageFleetNavigationActions(liveLikeNav, liveLikeClient)
+        assertNull(
+            "Connected client without newTaskCatalog support must hide Usage New thread instead of pushing NewTaskProject",
+            liveLikeActions.onNewThread,
+        )
+
+        val waitingClient = object : GoatCoreClient by previewClient {
+            override val newTaskCatalog: StateFlow<NewTaskCatalog> = NewTaskCatalog.notAttachedFlow
+        }
+        val waitingNav = GoatNavigator(GoatNavigationState(), previewRegistry)
+        val waitingActions = resolveUsageFleetNavigationActions(waitingNav, waitingClient)
+        assertNotNull("Missing data must not disable a supported action", waitingActions.onNewThread)
+        waitingActions.onNewThread!!.invoke()
+        assertEquals(GoatRoute.NewTaskProject(defaultMachine = true), waitingNav.topRoute)
     }
 }

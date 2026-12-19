@@ -62,6 +62,9 @@ class LiveGoatCoreClient(
     )
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
 
+    // N18-201: flipped to true by the live lane when it overrides newTaskCatalog and the twelve new-task members.
+    override val supportsNewTaskCatalog: Boolean = false
+
     private val _pairingState = MutableStateFlow<PairingState>(PairingState.Ready)
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
 
