@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.*
@@ -164,7 +165,8 @@ fun InboxScreen(
                 val position = ordered.indexOfFirst { it.id == item.id } + 1
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("${item.threadTitle} · ${item.machineLabel}", Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                        style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (position > 0) stringResource(R.string.inbox_queue_position, position, ordered.size)
                         else stringResource(R.string.inbox_queue_position_checking),
                         style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)

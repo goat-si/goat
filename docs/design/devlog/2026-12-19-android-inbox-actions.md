@@ -63,6 +63,8 @@ Focused option checks also cover permission, computer-use, sign-in and custom
 provider labels; non-approval kinds have no default approval choices.
 Selected question options use the checked treatment from
 `PendingUserInputBody.tsx:145-181`; headless visual proof is still pending.
+The Focus thread and machine label truncates on one line, as at
+`InboxTabScreen.tsx:1079-1085`.
 Each interaction test destroys its own activity so retained windows cannot
 mask a later screen assertion.
 Focus can respond immediately while a grouped response is staged, as the RN
