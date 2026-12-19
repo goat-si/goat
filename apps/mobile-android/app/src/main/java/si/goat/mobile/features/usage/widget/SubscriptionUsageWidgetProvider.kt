@@ -78,6 +78,8 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
                 "production" -> "goat2"
                 "devCutover" -> "goat2-dev"
                 "dev" -> "goat2-native-dev"
+                // RN's development identity (app/build.gradle.kts devCutover, lane A1's BuildConfig.APP_SCHEME).
+                "devCutover" -> "goat2-dev"
                 else -> "goat2-native"
             }
 

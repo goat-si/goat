@@ -133,6 +133,10 @@ android {
             applicationId = "si.goat.goat2.mobile.dev"
             manifestPlaceholders["appName"] = "GOAT 2 Dev"
             manifestPlaceholders["appScheme"] = "goat2-dev"
+            manifestPlaceholders["rnAppScheme"] = "goat2-dev"
+            // The same schemes for code (RN development identity, mobileAppIdentity.ts:21-27).
+            buildConfigField("String", "APP_SCHEME", "\"goat2-dev\"")
+            buildConfigField("String", "RN_APP_SCHEME", "\"goat2-dev\"")
             buildConfigField("String", "GOAT_PEN_CHANNEL", "\"dev\"")
             buildConfigField("String", "GOAT_APP_CHANNEL", "\"devCutover\"")
         }

@@ -33,10 +33,10 @@ class GoatDeepLinkTest {
     @Test
     fun theFlavorsOwnSchemeOpensLinksAndAnotherFlavorsNativeSchemeDoesNot() {
         val own = BuildConfig.APP_SCHEME
-        val expected = mapOf("preview" to "goat2-native", "dev" to "goat2-native-dev", "production" to "goat2")
+        val expected = mapOf("preview" to "goat2-native", "dev" to "goat2-native-dev", "devCutover" to "goat2-dev", "production" to "goat2")
         assertEquals(expected.getValue(BuildConfig.GOAT_APP_CHANNEL), own)
         assertEquals(
-            mapOf("preview" to "goat2-preview", "dev" to "goat2-dev", "production" to "goat2").getValue(BuildConfig.GOAT_APP_CHANNEL),
+            mapOf("preview" to "goat2-preview", "dev" to "goat2-dev", "devCutover" to "goat2-dev", "production" to "goat2").getValue(BuildConfig.GOAT_APP_CHANNEL),
             BuildConfig.RN_APP_SCHEME,
         )
         val usage = checkNotNull(GoatDeepLink.parse("goat2://settings/usage"))
