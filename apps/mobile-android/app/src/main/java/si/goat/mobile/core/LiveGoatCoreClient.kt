@@ -34,6 +34,7 @@ class LiveGoatCoreClient(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val preferencesStore: AppPreferencesStore? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    applicationContext: android.content.Context? = null,
 ) : GoatCoreClient, GoatLifecycleParticipant, GoatMemoryTrimParticipant, GoatBotRosterClient {
 
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
@@ -111,6 +112,11 @@ class LiveGoatCoreClient(
         threadFlows = threadFlows,
         allHostsProvider = { pairingController.allHosts() },
         clockMs = clockMs,
+        uploader = applicationContext?.let { runtime.attachmentUploader(it.contentResolver::openInputStream, penHttp) },
+        answerAttachmentError = {
+            applicationContext?.getString(si.goat.mobile.R.string.a8_composer_answer_files_unsupported)
+                ?: "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread."
+        },
     )
 
     private val devSurfaces = LiveGoatCoreClientDevSurfaces(
@@ -389,14 +395,7 @@ class LiveGoatCoreClient(
         askId: String,
         answer: String,
         attachments: List<ComposerAttachment>,
-    ): CoreActionResult {
-        if (attachments.isNotEmpty()) {
-            return CoreActionResult.Rejected(
-                "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread.",
-            )
-        }
-        return actions.answerInlineAsk(threadId, askId, answer, attachments)
-    }
+    ): CoreActionResult = actions.answerInlineAsk(threadId, askId, answer, attachments)
 
     override suspend fun dismissInlineAsk(threadId: String, askId: String): CoreActionResult =
         actions.dismissInlineAsk(threadId, askId)

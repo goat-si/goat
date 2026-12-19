@@ -285,6 +285,7 @@ class GoatNativeApplication : Application() {
             cutoverState = cutoverMigrationState,
             underlyingProvider = {
                 val client = LiveGoatCoreClient(
+                    applicationContext = this,
                     penChannel = channel,
                     bridge = bridgeFactory(),
                     secretStore = secretStore,
@@ -349,6 +350,7 @@ class GoatNativeApplication : Application() {
                 null
             }
             val client = LiveGoatCoreClient(
+                applicationContext = this,
                 penChannel = channel,
                 bridge = bridge,
                 secretStore = secretStore,
