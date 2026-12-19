@@ -210,9 +210,22 @@ pub(super) fn map_wait_receipt(receipt: CommandReceipt) -> Result<PhoneReply, Ph
         (CommandVerdict::Unverifiable, _)
         | (_, ActionEffect::Unknown)
         | (CommandVerdict::Refused, ActionEffect::Done) => Err(refusal("wait_unverified")),
-        (CommandVerdict::Refused | CommandVerdict::Confirmed, ActionEffect::NotSent) => Err(
-            refusal(receipt.error_code.as_deref().unwrap_or("phone_refused")),
-        ),
+        (CommandVerdict::Refused | CommandVerdict::Confirmed, ActionEffect::NotSent) => {
+            let raw = match receipt.error_code.as_deref() {
+                Some("policy_denied") => super::support::policy_code(
+                    receipt
+                        .detail
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| goat2_phone::extract_embedded_policy_subcode(&receipt.detail))
+                        .unwrap_or_default(),
+                ),
+                Some(code) => code,
+                None => "phone_refused",
+            };
+            Err(refusal(raw))
+        }
     }
 }
 

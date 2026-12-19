@@ -73,12 +73,15 @@ where
     // Whether the wait saw an unresolved retryable transient curtain that has not yet cleared
     // onto an explicitly security-clear observation.
     let mut saw_unresolved_transient_curtain = false;
+    // Whether the wait saw an unresolved transient window-transition refusal (such as
+    // `window_offscreen_transition`) that has not yet settled onto a clear frame.
+    let mut saw_unresolved_transition_code: Option<&'static str> = None;
     loop {
         let before = curtain();
         if before.active {
             return curtain_refusal(method);
         }
-        let Ok(receipt) = tokio::time::timeout_at(deadline, observe()).await else {
+        let Ok(mut receipt) = tokio::time::timeout_at(deadline, observe()).await else {
             // The observation did not finish before the deadline; nothing is known about it.
             inconclusive = true;
             break;
@@ -88,6 +91,7 @@ where
             return curtain_refusal(method);
         }
         polls += 1;
+        crate::refusal::normalize_policy_denied_receipt(&mut receipt);
         match receipt.verdict {
             CommandVerdict::Confirmed => {
                 match classify_wait_security(&receipt.detail) {
@@ -105,6 +109,7 @@ where
                     }
                     WaitSecurityState::Clear => {
                         saw_unresolved_transient_curtain = false;
+                        saw_unresolved_transition_code = None;
                         let complete = observation_complete(&receipt.detail);
                         let hit = find_text(&receipt.detail, &wanted);
                         let elapsed_ms =
@@ -142,18 +147,27 @@ where
                     }
                 }
             }
-            // An observation the device refused (device gone, paused, curtained) will not change by
-            // waiting: report it as is. It sent nothing.
+            // Transient mid-animation window transitions (`window_offscreen_transition`,
+            // `window_not_ready`) may resolve on a later poll; every other refusal stops at once.
             CommandVerdict::Refused => {
-                let mut out = receipt;
-                out.effect = ActionEffect::NotSent;
-                out.nothing_sent = true;
-                out.detail = json!({
-                    "method": method,
-                    "observeCode": out.error_code.clone(),
-                    "polls": polls,
-                });
-                return out;
+                if let Some(code) = receipt
+                    .error_code
+                    .as_deref()
+                    .and_then(transient_transition_code_static)
+                {
+                    saw_unresolved_transition_code = Some(code);
+                    inconclusive = true;
+                } else {
+                    let mut out = receipt;
+                    out.effect = ActionEffect::NotSent;
+                    out.nothing_sent = true;
+                    out.detail = json!({
+                        "method": method,
+                        "observeCode": out.error_code.clone(),
+                        "polls": polls,
+                    });
+                    return out;
+                }
             }
             CommandVerdict::Unverifiable => inconclusive = true,
         }
@@ -168,6 +182,12 @@ where
     }
     if saw_unresolved_transient_curtain {
         return curtain_refusal(method);
+    }
+    if let Some(code) = saw_unresolved_transition_code {
+        return refused(
+            code,
+            json!({ "method": method, "timeoutMs": timeout_ms, "polls": polls }),
+        );
     }
     let code = if inconclusive && mode == WaitMode::Gone {
         "wait_inconclusive"
@@ -198,6 +218,20 @@ const HARD_SECURITY_SIGNAL_KEYS: &[&str] = &[
     "flagSecure",
     "window_flag_secure",
     "windowFlagSecure",
+    "s1WindowManagerFlagSecure",
+    "s1_window_manager_flag_secure",
+    "s1DexWindowSecure",
+    "s1_dex_window_secure",
+    "s2KeyguardOrBiometric",
+    "s2_keyguard_or_biometric",
+    "s3OmittedPasswordNode",
+    "s3_omitted_password_node",
+    "s4BlackFrameWhileDisplayOn",
+    "s4_black_frame_while_display_on",
+    "customPinKeypad",
+    "custom_pin_keypad",
+    "tierBMaskUnresolvable",
+    "tier_b_mask_unresolvable",
     "keyguard",
     "keyguard_active",
     "keyguardActive",
@@ -211,11 +245,73 @@ const HARD_SECURITY_SIGNAL_KEYS: &[&str] = &[
     "blockedBundle",
     "secure_pin_keypad",
     "securePinKeypad",
+    "locked",
     "device_locked",
     "deviceLocked",
     "hard_security",
     "hardSecurity",
 ];
+
+fn transient_transition_code_static(code: &str) -> Option<&'static str> {
+    match code {
+        "window_offscreen_transition" => Some("window_offscreen_transition"),
+        "window_not_ready" => Some("window_not_ready"),
+        _ => None,
+    }
+}
+
+/// Checks whether `curtainSignals.platform` provides explicit, complete proof that an Android
+/// mid-transition curtain fired ONLY because of a transient accessibility scan / foreground
+/// bracket transition (`s3SecurityScanIncomplete` or `s1ForegroundBracketMismatch`), with every
+/// Android S1/S2/S3/S4 hard security signal explicitly `false` and `s1DexSecureWindowPackages`
+/// explicitly empty. Any missing, null, non-bool, or `true` hard signal fails closed (`false`).
+fn is_android_scan_transition_signal_strict(detail: &Value) -> bool {
+    let Some(platform) = detail
+        .get("curtainSignals")
+        .and_then(|s| s.get("platform"))
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    for key in [
+        "s1WindowManagerFlagSecure",
+        "s1DexWindowSecure",
+        "s2KeyguardOrBiometric",
+        "s3OmittedPasswordNode",
+        "s4BlackFrameWhileDisplayOn",
+    ] {
+        if platform.get(key) != Some(&Value::Bool(false)) {
+            return false;
+        }
+    }
+    let Some(secure_pkgs) = platform
+        .get("s1DexSecureWindowPackages")
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    if !secure_pkgs.is_empty() {
+        return false;
+    }
+    if platform.get("locked") != Some(&Value::Bool(false)) {
+        return false;
+    }
+    let scan_incomplete = platform.get("s3SecurityScanIncomplete") == Some(&Value::Bool(true))
+        || platform
+            .get("reason")
+            .and_then(Value::as_str)
+            .is_some_and(|r| r.eq_ignore_ascii_case("security_scan_incomplete"));
+    let bracket_mismatch = platform.get("s1ForegroundBracketMismatch") == Some(&Value::Bool(true));
+    scan_incomplete || bracket_mismatch
+}
+
+/// Returns `true` ONLY when `detail` represents a retryable transient mid-transition curtain
+/// (never a hard security curtain, lock screen, FLAG_SECURE, biometric, password field, or
+/// malformed metadata). A frame returning `true` here must NEVER be accepted as clear or settled;
+/// it only permits bounded retries / wait polling until an explicitly clear, attested frame lands.
+pub(crate) fn is_retryable_transition_curtain(detail: &Value) -> bool {
+    classify_wait_security(detail) == WaitSecurityState::RetryableTransientCurtain
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WaitSecurityState {
@@ -291,6 +387,16 @@ fn inspect_curtain_signals_strict(detail: &Value) -> Result<(bool, Option<bool>)
         if check_map(platform_map)? {
             hard_signal = true;
         }
+        for key in ["s1DexSecureWindowPackages", "s1_dex_secure_window_packages"] {
+            if let Some(val) = platform_map.get(key) {
+                match val {
+                    Value::Null => {}
+                    Value::Array(items) if items.is_empty() => {}
+                    Value::Array(_) => hard_signal = true,
+                    _ => return Err(()),
+                }
+            }
+        }
         for key in ["transient_transition", "transientTransition"] {
             if let Some(val) = platform_map.get(key)
                 && !val.is_null()
@@ -332,10 +438,11 @@ fn classify_wait_security(detail: &Value) -> WaitSecurityState {
         return WaitSecurityState::HardCurtain;
     }
     if curtain_flag == Some(true) || secure_flag == Some(true) {
-        let retryable = transient_flag == Some(true)
+        let explicit_transient = transient_flag == Some(true) && platform_transient != Some(false);
+        let android_scan_transition = is_android_scan_transition_signal_strict(detail);
+        let retryable = (explicit_transient || android_scan_transition)
             && locked_flag == Some(false)
-            && has_password_flag != Some(true)
-            && platform_transient != Some(false);
+            && has_password_flag != Some(true);
         return if retryable {
             WaitSecurityState::RetryableTransientCurtain
         } else {
@@ -432,12 +539,13 @@ where
     // Frames without explicit clear security flags since the last clear one: a wait that ends on
     // them never had evidence the screen was readable, so it reports the curtain, not a timeout.
     let mut saw_unresolved_not_clear = false;
+    let mut saw_unresolved_transition_code: Option<&'static str> = None;
     loop {
         let before = curtain();
         if before.active {
             return curtain_refusal(method);
         }
-        let Ok(receipt) = tokio::time::timeout_at(deadline, observe()).await else {
+        let Ok(mut receipt) = tokio::time::timeout_at(deadline, observe()).await else {
             break;
         };
         let after = curtain();
@@ -445,6 +553,7 @@ where
             return curtain_refusal(method);
         }
         polls += 1;
+        crate::refusal::normalize_policy_denied_receipt(&mut receipt);
         let now = Instant::now();
         let latency = now.saturating_duration_since(poll_started);
         match receipt.verdict {
@@ -464,6 +573,7 @@ where
                 WaitSecurityState::Clear => {
                     saw_unresolved_transient_curtain = false;
                     saw_unresolved_not_clear = false;
+                    saw_unresolved_transition_code = None;
                     match wait_stable_fingerprint(&receipt.detail) {
                         None => {
                             run = None;
@@ -500,15 +610,24 @@ where
                 }
             },
             CommandVerdict::Refused => {
-                let mut out = receipt;
-                out.effect = ActionEffect::NotSent;
-                out.nothing_sent = true;
-                out.detail = json!({
-                    "method": method,
-                    "observeCode": out.error_code.clone(),
-                    "polls": polls,
-                });
-                return out;
+                if let Some(code) = receipt
+                    .error_code
+                    .as_deref()
+                    .and_then(transient_transition_code_static)
+                {
+                    run = None;
+                    saw_unresolved_transition_code = Some(code);
+                } else {
+                    let mut out = receipt;
+                    out.effect = ActionEffect::NotSent;
+                    out.nothing_sent = true;
+                    out.detail = json!({
+                        "method": method,
+                        "observeCode": out.error_code.clone(),
+                        "polls": polls,
+                    });
+                    return out;
+                }
             }
             CommandVerdict::Unverifiable => run = None,
         }
@@ -523,6 +642,12 @@ where
     }
     if saw_unresolved_transient_curtain || saw_unresolved_not_clear {
         return curtain_refusal(method);
+    }
+    if let Some(code) = saw_unresolved_transition_code {
+        return refused(
+            code,
+            json!({ "method": method, "stableMs": stable_ms, "timeoutMs": timeout_ms, "polls": polls }),
+        );
     }
     if let Some(run) = run
         && run.frames >= 2
