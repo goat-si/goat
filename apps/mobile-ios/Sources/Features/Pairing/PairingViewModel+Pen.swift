@@ -217,6 +217,9 @@ extension PairingViewModel {
     /// chains that cancel, and `then` after it, into `pendingPenCancel`, which the next attempt awaits before dialling
     /// (:410-411). Cancel chains the discard of a stuck machine the same way (:513-519).
     func cancelRunningPen(discardPending: Bool, then follow: (@MainActor () async -> Void)? = nil) {
+        // Every caller makes the running attempt stale (a new attempt, Cancel, Scan again, leaving the page); its task
+        // stops here instead of running to its end (P18C-01).
+        activePenTask?.cancel()
         let wasRunning = penRunning
         penRunning = false
         guard wasRunning || follow != nil else { return }

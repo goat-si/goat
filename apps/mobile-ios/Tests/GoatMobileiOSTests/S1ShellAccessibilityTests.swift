@@ -143,7 +143,7 @@ final class S1ShellAccessibilityTests: XCTestCase {
         }
         // UIKit's automation tree (`automationElements`) is what UI tests and Phone Use read; it also lists the text and
         // image nodes inside an element.
-        let children = (object.automationElements as? [Any]).flatMap { $0.isEmpty ? nil : $0 } ?? accessibilityChildren(of: object)
+        let children = object.automationElements.flatMap { $0.isEmpty ? nil : $0 } ?? accessibilityChildren(of: object)
         for child in children {
             collectElements(child, into: &elements, depth: depth + 1)
         }
