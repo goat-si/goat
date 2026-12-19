@@ -19,6 +19,12 @@ public enum GoatAppDestinations {
         LiveSurfaceDestinations.register(into: registry, navigator: workspace.navigator, clients: .current)
         // The one app-wide preference document (RN keeps one settings store); the app root reads its appearance.
         let settingsPreferences = SettingsPreferences.app
+        // The preview demo launch shows an account with one web session for device walks; production has no account
+        // call yet, so it passes none and Account stays hidden (SettingsPageContext.accountService).
+        var accountService: (any SettingsAccountServing)?
+        #if DEBUG
+        if GoatPreviewDemoLaunch.isRequested() { accountService = SettingsAccountPreviewFixtures.demoService() }
+        #endif
         let settingsPages = SettingsPageDestinations.live(SettingsPageContext(
             client: workspace.client,
             preferences: settingsPreferences,
@@ -53,7 +59,8 @@ public enum GoatAppDestinations {
             canOpenExternal: { [weak workspace] name in
                 guard let workspace, let route = GoatRouteName(rawValue: name.rawValue) else { return false }
                 return workspace.navigator.canOpen(route)
-            }
+            },
+            accountService: accountService
         ))
         let openRoute: @MainActor (SettingsRouteRequest) -> Void = { [weak workspace] request in
             if let workspace { openSettingsRoute(request, in: workspace.navigator) }
@@ -68,6 +75,7 @@ public enum GoatAppDestinations {
                     client: workspace.client,
                     preferences: settingsPreferences,
                     identity: workspace.identity,
+                    capabilities: SettingsHostCapabilities(account: accountService == nil ? nil : true),
                     destinations: settingsPages,
                     isOpen: workspace.navigator.isSettingsOpen,
                     embedsNavigationStack: false,

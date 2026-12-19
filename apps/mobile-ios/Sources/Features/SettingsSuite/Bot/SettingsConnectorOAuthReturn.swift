@@ -2,9 +2,10 @@ import Foundation
 
 // RN: useMobileConnectors.ts:151-184, 328-351. Callback carries state and result only.
 enum SettingsConnectorOAuthReturn {
+    /// Whether the build registers the scheme is the caller's check (GoatDeepLink.acceptsScheme, P12U-02).
     static func parse(_ url: URL, scheme: String, expectedState: String) -> String? {
-        guard ["goat2", "goat2-dev", "goat2-preview"].contains(scheme),
-              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+        let scheme = scheme.lowercased()
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.scheme?.lowercased() == scheme, parts.host?.lowercased() == "oauth",
               parts.path.lowercased() == "/connector-callback", parts.user == nil, parts.password == nil,
               parts.port == nil, !(parts.fragment?.lowercased().contains("token") ?? false) else { return nil }
