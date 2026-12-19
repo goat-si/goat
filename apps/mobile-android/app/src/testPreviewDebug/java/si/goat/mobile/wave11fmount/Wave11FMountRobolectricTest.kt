@@ -56,8 +56,9 @@ class Wave11FMountRobolectricTest {
         ui.click("M3-B Android 4-screen interactive MVP")
         ui.assertShows("Open Files")
 
-        // Below the header (RN ThreadDetailScreen.tsx:1456-1467).
-        ui.assertShows("Computer use active")
+        // Below the header (RN ThreadDetailScreen.tsx:1456-1467): the strip's Stop, whatever the title names
+        // ("Computer use active" or "Controlling {target}", MobileAutomationStrip.tsx:217-218).
+        ui.assertShows("Emergency stop")
         // Floating browser card over the feed (RN ThreadBrowserFloat.tsx:118).
         ui.assertShows("Open live view")
         // Preview chips above the composer (RN floating-working-control.tsx:237-241, device/browser-preview-button.tsx:15).
