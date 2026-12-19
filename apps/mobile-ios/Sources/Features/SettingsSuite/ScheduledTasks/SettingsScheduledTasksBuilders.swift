@@ -131,51 +131,66 @@ struct SettingsScheduledTaskEditorRouteHost: View {
             guard let model else { return }
             Task { await model.syncConnectionStates(next) }
         }
+        .onDisappear {
+            store.clear()
+        }
         .task {
             if model != nil { return }
-            if let session = store.session {
-                let matchesMode = (mode == .edit) == (session.task != nil)
-                if matchesMode {
-                    model = SettingsScheduledTaskEditorModel(
-                        session: session,
-                        client: client,
-                        onDidMutate: store.onDidMutate
-                    )
-                    return
-                }
-            }
-            guard mode == .create else { return }
             loadingDeepLink = true
             defer { loadingDeepLink = false }
-            let connected = machines().filter { $0.status == .online || $0.status == .degraded }
-            var eligible: [SettingsScheduledTaskEditorEnvironment] = []
-            for machine in connected {
-                if let result = try? await client.loadScheduledTasks(environmentID: machine.id),
-                   result.mobileRoutineCrud == true, result.canWrite {
-                    eligible.append(SettingsScheduledTaskEditorEnvironment(
-                        id: machine.id,
-                        label: machine.label,
-                        projects: result.projects,
-                        timeZone: result.timeZone
-                    ))
-                }
-            }
-            if let first = eligible.first {
-                model = SettingsScheduledTaskEditorModel(
-                    session: SettingsScheduledTaskEditorSession(
-                        environmentID: first.id,
-                        environmentLabel: first.label,
-                        task: nil,
-                        projects: first.projects,
-                        timeZone: first.timeZone,
-                        mobileRoutineCrud: true,
-                        canWrite: true,
-                        availableEnvironments: eligible
-                    ),
-                    client: client,
-                    onDidMutate: store.onDidMutate
-                )
-            }
+            model = await Self.resolveModel(
+                mode: mode,
+                store: store,
+                client: client,
+                machines: machines
+            )
         }
+    }
+
+    @MainActor
+    static func resolveModel(
+        mode: SettingsScheduledTaskEditorRouteMode,
+        store: SettingsScheduledTaskEditorStore,
+        client: any GoatCoreClientProtocol,
+        machines: @MainActor () -> [SettingsMachineRecord]
+    ) async -> SettingsScheduledTaskEditorModel? {
+        if let handoff = store.consume(matchingEdit: mode == .edit) {
+            return SettingsScheduledTaskEditorModel(
+                session: handoff.session,
+                client: client,
+                onDidMutate: handoff.onDidMutate
+            )
+        }
+        guard mode == .create else { return nil }
+        let connected = machines().filter { $0.status == .online || $0.status == .degraded }
+        var eligible: [SettingsScheduledTaskEditorEnvironment] = []
+        for machine in connected {
+            guard let result = try? await client.loadScheduledTasks(environmentID: machine.id),
+                  let hostFlag = (try? await client.readHostRoutineCrud(environmentID: machine.id)) ?? result.mobileRoutineCrud,
+                  hostFlag, result.mobileRoutineCrud != false, result.canWrite else {
+                continue
+            }
+            eligible.append(SettingsScheduledTaskEditorEnvironment(
+                id: machine.id,
+                label: machine.label,
+                projects: result.projects,
+                timeZone: result.timeZone
+            ))
+        }
+        guard let first = eligible.first else { return nil }
+        return SettingsScheduledTaskEditorModel(
+            session: SettingsScheduledTaskEditorSession(
+                environmentID: first.id,
+                environmentLabel: first.label,
+                task: nil,
+                projects: first.projects,
+                timeZone: first.timeZone,
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: eligible
+            ),
+            client: client,
+            onDidMutate: nil
+        )
     }
 }

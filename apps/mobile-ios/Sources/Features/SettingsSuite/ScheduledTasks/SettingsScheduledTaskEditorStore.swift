@@ -60,7 +60,24 @@ public final class SettingsScheduledTaskEditorStore {
         self.onDidMutate = onDidMutate
     }
 
+    /// Consumes a pending handoff session matching the requested editor mode and clears the store so a later
+    /// deep-linked route can never reuse stale capability, projects, or mutation callbacks.
+    public func consume(matchingEdit isEdit: Bool) -> (
+        session: SettingsScheduledTaskEditorSession,
+        onDidMutate: (@MainActor (String) async -> Void)?
+    )? {
+        guard let pending = session else { return nil }
+        guard (pending.task != nil) == isEdit else {
+            if !isEdit { clear() }
+            return nil
+        }
+        let callback = onDidMutate
+        clear()
+        return (pending, callback)
+    }
+
     public func clear() {
         session = nil
+        onDidMutate = nil
     }
 }
