@@ -408,6 +408,7 @@ class Wave11FParity6N7403Test {
                         onClose = {},
                         threadId = threadId,
                         historySearchClient = fakeClient,
+                        onOpenHistoryHit = { _, _ -> },
                     )
                 }
             }

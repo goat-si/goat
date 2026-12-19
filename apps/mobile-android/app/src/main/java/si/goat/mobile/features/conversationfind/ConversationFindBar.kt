@@ -123,12 +123,9 @@ fun ConversationFindBar(
             ),
         )
     }
-    // RN ConversationFind.tsx:64,169: hide Search history on remote-machine threads.
-    val effectiveHistoryClient = if (isHistorySearchEligible(threadId, historySearchClient)) {
-        historySearchClient
-    } else {
-        null
-    }
+    // RN ConversationFind.tsx:64,85,169: hide Search history on remote-machine threads and when no host screen
+    // can open a hit.
+    val effectiveHistoryClient = historySearchClientFor(threadId, historySearchClient, canOpenHit = onOpenHistoryHit != null)
     var historySheetQuery by remember(threadId) { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
     val entriesNow = rememberUpdatedState(entries)

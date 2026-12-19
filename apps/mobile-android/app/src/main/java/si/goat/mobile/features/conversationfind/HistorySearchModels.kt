@@ -159,6 +159,13 @@ fun isHistorySearchEligible(
     return !isRemoteMachineThreadId(threadId)
 }
 
+/**
+ * The client Search history may use, or null to hide it: the thread is eligible and the host screen can open a hit
+ * (RN ConversationFind.tsx:85 always opens the hit's thread or jumps to it; a hit must never go nowhere).
+ */
+fun historySearchClientFor(threadId: String?, client: HistorySearchClient?, canOpenHit: Boolean): HistorySearchClient? =
+    if (canOpenHit && isHistorySearchEligible(threadId, client)) client else null
+
 /** True when `query.trim()` has at least 2 Unicode code points (RN HistorySearchSheet.tsx:90). */
 fun historyQueryMeetsMinimumLength(query: String): Boolean {
     val trimmed = query.trim()
