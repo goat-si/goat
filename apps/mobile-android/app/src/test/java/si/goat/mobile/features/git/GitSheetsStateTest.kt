@@ -1,14 +1,19 @@
 package si.goat.mobile.features.git
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitBranchMutationOutcome
@@ -30,15 +35,23 @@ import si.goat.mobile.navigation.GoatThreadRef
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GitSheetsStateTest {
+    private val testDispatcher = StandardTestDispatcher()
     private val ref = GoatThreadRef("env-1", "thread-1")
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        GitActionStateStore.clearAllForTest()
+    }
 
     @After
     fun tearDown() {
         GitActionStateStore.clearAllForTest()
+        Dispatchers.resetMain()
     }
 
     @Test
-    fun defaultGitHostCallsFailHonestlyAsNotAttached() = runTest {
+    fun defaultGitHostCallsFailHonestlyAsNotAttached() = runTest(testDispatcher) {
         val unattached = object : GitHostCalls {}
         val controller = GitOverviewController(ref, unattached, this)
         controller.load()
@@ -52,7 +65,7 @@ class GitSheetsStateTest {
     }
 
     @Test
-    fun overviewPullUpdatesStatusAndClearsBehindCount() = runTest {
+    fun overviewPullUpdatesStatusAndClearsBehindCount() = runTest(testDispatcher) {
         val fake = FakeGitHostCalls(
             status = GitThreadStatusSnapshot(
                 refName = "feat/sync",
@@ -74,7 +87,7 @@ class GitSheetsStateTest {
     }
 
     @Test
-    fun commitRequiresMessageWithoutTextGenKeepsTypedMessageOnFailureAndRespectsFocus() = runTest {
+    fun commitRequiresMessageWithoutTextGenKeepsTypedMessageOnFailureAndRespectsFocus() = runTest(testDispatcher) {
         val files = listOf(
             GitChangedFile("src/include.kt", 12, 3),
             GitChangedFile("src/later.kt", 4, 1),
@@ -121,7 +134,7 @@ class GitSheetsStateTest {
     }
 
     @Test
-    fun commitToggleSelectAllHandlesDisappearingExcludedFilesLikeRn() = runTest {
+    fun commitToggleSelectAllHandlesDisappearingExcludedFilesLikeRn() = runTest(testDispatcher) {
         val fake = FakeGitHostCalls(
             status = GitThreadStatusSnapshot(
                 refName = "feat/toggle",
@@ -146,7 +159,7 @@ class GitSheetsStateTest {
     }
 
     @Test
-    fun branchesOccupancyPaginationBasePreservationAndRunningTurnGuardMatchRn() = runTest {
+    fun branchesOccupancyPaginationBasePreservationAndRunningTurnGuardMatchRn() = runTest(testDispatcher) {
         val pageOne = listOf(
             GitBranchRef("main", current = true, isDefault = true, worktreePath = "/repo"),
             GitBranchRef("feat/other-wt", worktreePath = "/repo-other"),
@@ -210,7 +223,7 @@ class GitSheetsStateTest {
     }
 
     @Test
-    fun confirmHonorsRouteActionAndHandlesFeatureBranchFlow() = runTest {
+    fun confirmHonorsRouteActionAndHandlesFeatureBranchFlow() = runTest(testDispatcher) {
         val fake = FakeGitHostCalls(
             status = GitThreadStatusSnapshot(
                 refName = "main",
@@ -268,7 +281,7 @@ class GitSheetsStateTest {
     }
 
     @Test
-    fun confirmDisablesStandaloneFeatureBranchPushWhenManageBranchRefsIsFalse() = runTest {
+    fun confirmDisablesStandaloneFeatureBranchPushWhenManageBranchRefsIsFalse() = runTest(testDispatcher) {
         val fake = FakeGitHostCalls(
             status = GitThreadStatusSnapshot(
                 refName = "main",

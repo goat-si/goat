@@ -92,31 +92,15 @@ class GitOverviewController(
     fun pullLatest() {
         val status = _uiState.value.status ?: return
         if (!status.capabilities.canWriteSourceControl || !status.capabilities.gitPullSupported) return
+        if (actionStore.operationLabelFor(ref) != null) return
+        val deferred = actionStore.runnerFor(ref).pullLatest(gitHostCalls)
         scope.launch {
-            actionStore.beginOperation(ref, "Pulling latest changes")
-            try {
-                when (val result = gitHostCalls.pullGitBranch(ref.environmentId, ref.threadId)) {
-                    is CoreValueResult.Success -> {
-                        val updated = result.value.updatedStatus
-                        if (updated != null) {
-                            _uiState.update { it.copy(status = updated, loadError = null) }
-                        } else {
-                            refreshQuietly()
-                        }
-                        val title = if (result.value.status == si.goat.mobile.core.GitPullOutcomeStatus.SKIPPED_UP_TO_DATE) {
-                            "Already up to date"
-                        } else {
-                            "Pulled latest on ${result.value.refName}"
-                        }
-                        actionStore.showResult(ref, GitActionNotification(isError = false, title = title))
-                        actionStore.bumpStatusRevision(ref)
-                    }
-                    is CoreValueResult.Failure -> {
-                        actionStore.showError(ref, result.message)
-                    }
+            val result = deferred.await()
+            if (result is CoreValueResult.Success) {
+                val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
+                if (updated != null) {
+                    _uiState.update { it.copy(status = updated, loadError = null) }
                 }
-            } finally {
-                actionStore.endOperation(ref)
             }
         }
     }
@@ -124,43 +108,25 @@ class GitOverviewController(
     fun runDirectAction(action: GitStackedAction) {
         val status = _uiState.value.status ?: return
         if (!status.capabilities.canWriteSourceControl) return
+        if (actionStore.operationLabelFor(ref) != null) return
+        val request = GitStackedActionRequest(action = action)
+        val deferred = actionStore.runnerFor(ref).runStackedAction(gitHostCalls, request)
         scope.launch {
-            actionStore.beginOperation(ref, "Running source control action")
-            try {
-                val request = GitStackedActionRequest(action = action)
-                when (val result = gitHostCalls.runGitStackedAction(ref.environmentId, ref.threadId, request)) {
-                    is CoreValueResult.Success -> {
-                        val updated = result.value.updatedStatus
-                        if (updated != null) {
-                            _uiState.update { it.copy(status = updated, loadError = null) }
-                        } else {
-                            refreshQuietly()
-                        }
-                        actionStore.showResult(
-                            ref,
-                            GitActionNotification(
-                                isError = false,
-                                title = result.value.toastTitle,
-                                description = result.value.toastDescription,
-                                prUrl = result.value.prUrl,
-                            ),
-                        )
-                        actionStore.bumpStatusRevision(ref)
-                    }
-                    is CoreValueResult.Failure -> {
-                        actionStore.showError(ref, result.message)
-                    }
+            val result = deferred.await()
+            if (result is CoreValueResult.Success) {
+                val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
+                if (updated != null) {
+                    _uiState.update { it.copy(status = updated, loadError = null) }
                 }
-            } finally {
-                actionStore.endOperation(ref)
             }
         }
     }
 
     fun linkPullRequest(reference: String, onAlert: (String, String) -> Unit) {
         val term = changeRequestTerminologyFor(_uiState.value.status?.sourceControlProviderKind)
+        val deferred = actionStore.runnerFor(ref).linkPullRequest(gitHostCalls, reference, term)
         scope.launch {
-            when (val result = gitHostCalls.linkThreadPullRequest(ref.environmentId, ref.threadId, reference)) {
+            when (val result = deferred.await()) {
                 is CoreValueResult.Success -> _uiState.update { it.copy(status = result.value) }
                 is CoreValueResult.Failure -> onAlert("Couldn't link this ${term.singular}", result.message)
             }
@@ -169,16 +135,9 @@ class GitOverviewController(
 
     fun unlinkPullRequest(pr: GitLinkedPullRequest, onAlert: (String, String) -> Unit) {
         val term = changeRequestTerminologyFor(_uiState.value.status?.sourceControlProviderKind)
+        val deferred = actionStore.runnerFor(ref).unlinkPullRequest(gitHostCalls, pr, term)
         scope.launch {
-            when (
-                val result = gitHostCalls.unlinkThreadPullRequest(
-                    ref.environmentId,
-                    ref.threadId,
-                    pr.host,
-                    pr.repository,
-                    pr.number,
-                )
-            ) {
+            when (val result = deferred.await()) {
                 is CoreValueResult.Success -> _uiState.update { it.copy(status = result.value) }
                 is CoreValueResult.Failure -> onAlert("Couldn't unlink this ${term.singular}", result.message)
             }
@@ -186,27 +145,16 @@ class GitOverviewController(
     }
 
     fun toggleWatchPullRequest(pr: GitLinkedPullRequest, onAlert: (String, String) -> Unit) {
+        val deferred = actionStore.runnerFor(ref).setPullRequestWatching(
+            gitHostCalls = gitHostCalls,
+            pr = pr,
+            watching = !pr.isWatching,
+        )
         scope.launch {
-            when (
-                val result = gitHostCalls.setThreadPullRequestWatching(
-                    ref.environmentId,
-                    ref.threadId,
-                    pr.host,
-                    pr.repository,
-                    pr.number,
-                    watching = !pr.isWatching,
-                )
-            ) {
+            when (val result = deferred.await()) {
                 is CoreValueResult.Success -> _uiState.update { it.copy(status = result.value) }
                 is CoreValueResult.Failure -> onAlert("Couldn't change watching", result.message)
             }
-        }
-    }
-
-    private suspend fun refreshQuietly() {
-        val refreshed = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = true)
-        if (refreshed is CoreValueResult.Success) {
-            _uiState.update { it.copy(status = refreshed.value, loadError = null) }
         }
     }
 }

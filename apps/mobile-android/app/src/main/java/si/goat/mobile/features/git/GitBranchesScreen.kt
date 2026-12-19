@@ -209,31 +209,22 @@ class GitBranchesController(
         if (raw.isEmpty()) return
         val branch = sanitizeFeatureBranchName(raw)
         if (branch.isEmpty()) return
+        val deferred = actionStore.runnerFor(ref).createBranch(
+            gitHostCalls = gitHostCalls,
+            branchName = branch,
+            switchRef = true,
+        )
         scope.launch {
-            actionStore.beginOperation(ref, "Creating branch")
-            try {
-                when (
-                    val result = gitHostCalls.createGitBranch(
-                        environmentId = ref.environmentId,
-                        threadId = ref.threadId,
-                        branchName = branch,
-                        switchRef = true,
-                    )
-                ) {
-                    is CoreValueResult.Success -> {
-                        if (result.value.updatedStatus != null) {
-                            _uiState.update { it.copy(status = result.value.updatedStatus) }
-                        }
-                        actionStore.bumpStatusRevision(ref)
-                        if (isStillFocused()) {
-                            _uiState.update { it.copy(newBranchName = "") }
-                            onSuccess()
-                        }
-                    }
-                    is CoreValueResult.Failure -> actionStore.showError(ref, result.message)
+            val result = deferred.await()
+            if (result is CoreValueResult.Success) {
+                val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
+                if (updated != null) {
+                    _uiState.update { it.copy(status = updated) }
                 }
-            } finally {
-                actionStore.endOperation(ref)
+                if (isStillFocused()) {
+                    _uiState.update { it.copy(newBranchName = "") }
+                    onSuccess()
+                }
             }
         }
     }
@@ -244,35 +235,23 @@ class GitBranchesController(
         val baseBranch = current.worktreeBaseBranch.trim()
         val newBranch = current.worktreeBranchName.trim()
         if (baseBranch.isEmpty() || newBranch.isEmpty()) return
+        val deferred = actionStore.runnerFor(ref).createWorktree(
+            gitHostCalls = gitHostCalls,
+            baseBranch = baseBranch,
+            newBranch = newBranch,
+            hasRunningTurn = current.status?.hasRunningTurn == true,
+        )
         scope.launch {
-            actionStore.beginOperation(ref, "Creating worktree")
-            try {
-                if (current.status?.hasRunningTurn == true) {
-                    actionStore.showError(ref, WORKTREE_MOVE_BUSY_MESSAGE)
-                    return@launch
+            val result = deferred.await()
+            if (result is CoreValueResult.Success) {
+                val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
+                if (updated != null) {
+                    _uiState.update { it.copy(status = updated) }
                 }
-                when (
-                    val result = gitHostCalls.createGitWorktree(
-                        environmentId = ref.environmentId,
-                        threadId = ref.threadId,
-                        baseBranch = baseBranch,
-                        newBranch = sanitizeFeatureBranchName(newBranch),
-                    )
-                ) {
-                    is CoreValueResult.Success -> {
-                        if (result.value.updatedStatus != null) {
-                            _uiState.update { it.copy(status = result.value.updatedStatus) }
-                        }
-                        actionStore.bumpStatusRevision(ref)
-                        if (isStillFocused()) {
-                            _uiState.update { it.copy(worktreeBranchName = "") }
-                            onSuccess()
-                        }
-                    }
-                    is CoreValueResult.Failure -> actionStore.showError(ref, result.message)
+                if (isStillFocused()) {
+                    _uiState.update { it.copy(worktreeBranchName = "") }
+                    onSuccess()
                 }
-            } finally {
-                actionStore.endOperation(ref)
             }
         }
     }
@@ -281,27 +260,18 @@ class GitBranchesController(
         val current = _uiState.value
         if (!current.canManageBranchRefs || actionStore.operationLabelFor(ref) != null) return
         if (current.isBranchOccupiedElsewhere(branch)) return
+        val deferred = actionStore.runnerFor(ref).switchBranch(
+            gitHostCalls = gitHostCalls,
+            branchName = branch.name,
+        )
         scope.launch {
-            actionStore.beginOperation(ref, "Switching branch")
-            try {
-                when (
-                    val result = gitHostCalls.switchGitBranch(
-                        environmentId = ref.environmentId,
-                        threadId = ref.threadId,
-                        branchName = branch.name,
-                    )
-                ) {
-                    is CoreValueResult.Success -> {
-                        if (result.value.updatedStatus != null) {
-                            _uiState.update { it.copy(status = result.value.updatedStatus) }
-                        }
-                        actionStore.bumpStatusRevision(ref)
-                        if (isStillFocused()) onSuccess()
-                    }
-                    is CoreValueResult.Failure -> actionStore.showError(ref, result.message)
+            val result = deferred.await()
+            if (result is CoreValueResult.Success) {
+                val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
+                if (updated != null) {
+                    _uiState.update { it.copy(status = updated) }
                 }
-            } finally {
-                actionStore.endOperation(ref)
+                if (isStillFocused()) onSuccess()
             }
         }
     }

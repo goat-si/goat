@@ -1,9 +1,30 @@
 package si.goat.mobile.features.git
 
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.GitBranchMutationOutcome
+import si.goat.mobile.core.GitHostCalls
+import si.goat.mobile.core.GitLinkedPullRequest
+import si.goat.mobile.core.GitPullOutcome
+import si.goat.mobile.core.GitPullOutcomeStatus
+import si.goat.mobile.core.GitRefKind
+import si.goat.mobile.core.GitStackedAction
+import si.goat.mobile.core.GitStackedActionOutcome
+import si.goat.mobile.core.GitStackedActionRequest
+import si.goat.mobile.core.GitThreadStatusSnapshot
+import si.goat.mobile.core.GitWorktreeMutationOutcome
 import si.goat.mobile.navigation.GoatThreadRef
 
 /**
@@ -17,36 +38,73 @@ data class GitActionNotification(
 )
 
 /**
- * Shared thread-scoped Git action state mirroring RN `use-vcs-action-state.ts` +
- * `use-selected-thread-git-state.ts`:
- * - Tracks the active `gitOperationLabel` per `(environmentId, threadId)` so all Git sheets stay in sync.
- * - Tracks the latest failure/success notification per thread (`GitActionFailure` only shows errors for its own thread).
- * - Exposes a monotonic `statusRevision` per thread so `GitOverview` refreshes after a child sheet mutates Git.
+ * Shared thread-scoped Git action state and per-thread mutation runner mirroring RN
+ * `use-vcs-action-state.ts` + `use-selected-thread-git-actions.ts` + `use-selected-thread-git-state.ts`:
+ * - Holds one process-wide [GitThreadActionRunner] per `(environmentId, threadId)` with its own
+ *   [SupervisorJob] scope on [Dispatchers.Main.immediate] so closing a sheet never cancels an
+ *   in-flight host mutation.
+ * - Tracks the active `gitOperationLabel` per thread so all Git sheets stay in sync.
+ * - Tracks the latest failure/success notification per thread (`GitActionFailureCard` shows errors
+ *   for its own thread).
+ * - Exposes a monotonic `statusRevision` and latest status snapshot per thread so `GitOverview`
+ *   refreshes after any sheet mutates Git.
  */
 object GitActionStateStore {
     data class Snapshot(
         val operationLabels: Map<GoatThreadRef, String> = emptyMap(),
         val notifications: Map<GoatThreadRef, GitActionNotification> = emptyMap(),
         val statusRevisions: Map<GoatThreadRef, Long> = emptyMap(),
+        val latestStatuses: Map<GoatThreadRef, GitThreadStatusSnapshot> = emptyMap(),
     )
 
     private val _state = MutableStateFlow(Snapshot())
     val state: StateFlow<Snapshot> = _state.asStateFlow()
 
+    private val runners = ConcurrentHashMap<GoatThreadRef, GitThreadActionRunner>()
+    private val nextOperationToken = AtomicLong(1L)
+    private val operationTokens = ConcurrentHashMap<GoatThreadRef, Long>()
+
+    fun runnerFor(ref: GoatThreadRef): GitThreadActionRunner =
+        runners.computeIfAbsent(ref) { GitThreadActionRunner(it, this) }
+
     fun operationLabelFor(ref: GoatThreadRef): String? = _state.value.operationLabels[ref]
 
     fun notificationFor(ref: GoatThreadRef): GitActionNotification? = _state.value.notifications[ref]
 
+    fun latestStatusFor(ref: GoatThreadRef): GitThreadStatusSnapshot? = _state.value.latestStatuses[ref]
+
     fun beginOperation(ref: GoatThreadRef, label: String) {
+        beginTrackedOperation(ref, label)
+    }
+
+    fun endOperation(ref: GoatThreadRef) {
+        operationTokens.remove(ref)
+        _state.update { current ->
+            current.copy(operationLabels = current.operationLabels - ref)
+        }
+    }
+
+    internal fun beginTrackedOperation(ref: GoatThreadRef, label: String): Long {
+        val token = nextOperationToken.getAndIncrement()
+        operationTokens[ref] = token
         _state.update { current ->
             current.copy(
                 operationLabels = current.operationLabels + (ref to label),
                 notifications = current.notifications - ref,
             )
         }
+        return token
     }
 
-    fun endOperation(ref: GoatThreadRef) {
+    internal fun updateTrackedOperation(ref: GoatThreadRef, token: Long, label: String) {
+        if (operationTokens[ref] != token) return
+        _state.update { current ->
+            current.copy(operationLabels = current.operationLabels + (ref to label))
+        }
+    }
+
+    internal fun endTrackedOperation(ref: GoatThreadRef, token: Long) {
+        if (!operationTokens.remove(ref, token)) return
         _state.update { current ->
             current.copy(operationLabels = current.operationLabels - ref)
         }
@@ -68,6 +126,12 @@ object GitActionStateStore {
         }
     }
 
+    fun recordLatestStatus(ref: GoatThreadRef, status: GitThreadStatusSnapshot) {
+        _state.update { current ->
+            current.copy(latestStatuses = current.latestStatuses + (ref to status))
+        }
+    }
+
     fun bumpStatusRevision(ref: GoatThreadRef) {
         _state.update { current ->
             val next = (current.statusRevisions[ref] ?: 0L) + 1L
@@ -76,6 +140,331 @@ object GitActionStateStore {
     }
 
     fun clearAllForTest() {
+        val existing = runners.values.toList()
+        runners.clear()
+        existing.forEach { it.cancel() }
+        operationTokens.clear()
         _state.value = Snapshot()
+    }
+}
+
+/**
+ * Per-thread Git mutation runner owned by [GitActionStateStore]. Runs every host Git mutation
+ * in its own [SupervisorJob] scope on [Dispatchers.Main.immediate] so closing a sheet never
+ * cancels an in-flight push, PR creation, commit, pull, branch/worktree, or linked-PR call.
+ */
+class GitThreadActionRunner internal constructor(
+    val ref: GoatThreadRef,
+    private val store: GitActionStateStore,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    internal fun cancel() {
+        scope.cancel()
+    }
+
+    fun runStackedAction(
+        gitHostCalls: GitHostCalls,
+        request: GitStackedActionRequest,
+    ): Deferred<CoreValueResult<GitStackedActionOutcome>> = runTracked("Running source control action") {
+        executeStackedAction(gitHostCalls, request)
+    }
+
+    fun pullLatest(
+        gitHostCalls: GitHostCalls,
+    ): Deferred<CoreValueResult<GitPullOutcome>> = runTracked("Pulling latest changes") {
+        when (val result = gitHostCalls.pullGitBranch(ref.environmentId, ref.threadId)) {
+            is CoreValueResult.Success -> {
+                val updated = result.value.updatedStatus
+                if (updated != null) {
+                    store.recordLatestStatus(ref, updated)
+                } else {
+                    refreshQuietly(gitHostCalls)
+                }
+                val title = if (result.value.status == GitPullOutcomeStatus.SKIPPED_UP_TO_DATE) {
+                    "Already up to date"
+                } else {
+                    "Pulled latest on ${result.value.refName}"
+                }
+                store.showResult(ref, GitActionNotification(isError = false, title = title))
+                store.bumpStatusRevision(ref)
+                result
+            }
+            is CoreValueResult.Failure -> {
+                store.showError(ref, result.message)
+                result
+            }
+        }
+    }
+
+    fun switchBranch(
+        gitHostCalls: GitHostCalls,
+        branchName: String,
+    ): Deferred<CoreValueResult<GitBranchMutationOutcome>> = runTracked("Switching branch") {
+        when (val result = gitHostCalls.switchGitBranch(ref.environmentId, ref.threadId, branchName)) {
+            is CoreValueResult.Success -> {
+                val updated = result.value.updatedStatus
+                if (updated != null) {
+                    store.recordLatestStatus(ref, updated)
+                } else {
+                    refreshQuietly(gitHostCalls)
+                }
+                store.bumpStatusRevision(ref)
+                result
+            }
+            is CoreValueResult.Failure -> {
+                store.showError(ref, result.message)
+                result
+            }
+        }
+    }
+
+    fun createBranch(
+        gitHostCalls: GitHostCalls,
+        branchName: String,
+        switchRef: Boolean = true,
+    ): Deferred<CoreValueResult<GitBranchMutationOutcome>> = runTracked("Creating branch") {
+        when (
+            val result = gitHostCalls.createGitBranch(
+                environmentId = ref.environmentId,
+                threadId = ref.threadId,
+                branchName = branchName,
+                switchRef = switchRef,
+            )
+        ) {
+            is CoreValueResult.Success -> {
+                val updated = result.value.updatedStatus
+                if (updated != null) {
+                    store.recordLatestStatus(ref, updated)
+                } else {
+                    refreshQuietly(gitHostCalls)
+                }
+                store.bumpStatusRevision(ref)
+                result
+            }
+            is CoreValueResult.Failure -> {
+                store.showError(ref, result.message)
+                result
+            }
+        }
+    }
+
+    fun createWorktree(
+        gitHostCalls: GitHostCalls,
+        baseBranch: String,
+        newBranch: String,
+        hasRunningTurn: Boolean,
+    ): Deferred<CoreValueResult<GitWorktreeMutationOutcome>> = runTracked("Creating worktree") {
+        if (hasRunningTurn) {
+            store.showError(ref, WORKTREE_MOVE_BUSY_MESSAGE)
+            return@runTracked CoreValueResult.Failure(WORKTREE_MOVE_BUSY_MESSAGE)
+        }
+        when (
+            val result = gitHostCalls.createGitWorktree(
+                environmentId = ref.environmentId,
+                threadId = ref.threadId,
+                baseBranch = baseBranch,
+                newBranch = sanitizeFeatureBranchName(newBranch),
+            )
+        ) {
+            is CoreValueResult.Success -> {
+                val updated = result.value.updatedStatus
+                if (updated != null) {
+                    store.recordLatestStatus(ref, updated)
+                } else {
+                    refreshQuietly(gitHostCalls)
+                }
+                store.bumpStatusRevision(ref)
+                result
+            }
+            is CoreValueResult.Failure -> {
+                store.showError(ref, result.message)
+                result
+            }
+        }
+    }
+
+    fun moveToFeatureBranchAndRunStackedAction(
+        gitHostCalls: GitHostCalls,
+        action: GitStackedAction,
+        includesCommit: Boolean,
+    ): Deferred<CoreValueResult<GitStackedActionOutcome>> {
+        if (includesCommit) {
+            return runStackedAction(
+                gitHostCalls,
+                GitStackedActionRequest(action = action, featureBranch = true),
+            )
+        }
+        return runTracked("Creating branch") { token ->
+            val branchesResult = gitHostCalls.listGitBranches(
+                environmentId = ref.environmentId,
+                threadId = ref.threadId,
+                cursor = null,
+                limit = 100,
+                refKind = GitRefKind.LOCAL,
+                refresh = true,
+            )
+            val refs = when (branchesResult) {
+                is CoreValueResult.Success -> dedupeRemoteBranchesWithLocalMatches(branchesResult.value.refs)
+                    .filterNot { it.isRemote }
+                    .map { it.name }
+                is CoreValueResult.Failure -> {
+                    store.showError(ref, branchesResult.message)
+                    return@runTracked CoreValueResult.Failure(branchesResult.message)
+                }
+            }
+            val newBranchName = resolveAutoFeatureBranchName(refs)
+            when (
+                val created = gitHostCalls.createGitBranch(
+                    environmentId = ref.environmentId,
+                    threadId = ref.threadId,
+                    branchName = newBranchName,
+                    switchRef = true,
+                )
+            ) {
+                is CoreValueResult.Success -> {
+                    if (created.value.updatedStatus != null) {
+                        store.recordLatestStatus(ref, created.value.updatedStatus)
+                    }
+                    store.bumpStatusRevision(ref)
+                }
+                is CoreValueResult.Failure -> {
+                    store.showError(ref, created.message)
+                    return@runTracked CoreValueResult.Failure(created.message)
+                }
+            }
+            store.updateTrackedOperation(ref, token, "Running source control action")
+            executeStackedAction(gitHostCalls, GitStackedActionRequest(action = action))
+        }
+    }
+
+    fun linkPullRequest(
+        gitHostCalls: GitHostCalls,
+        reference: String,
+        terminology: ChangeRequestTerminology,
+    ): Deferred<CoreValueResult<GitThreadStatusSnapshot>> = runPrMutation(
+        operationLabel = "Linking ${terminology.singular}",
+        failureTitle = "Couldn't link this ${terminology.singular}",
+    ) {
+        gitHostCalls.linkThreadPullRequest(ref.environmentId, ref.threadId, reference)
+    }
+
+    fun unlinkPullRequest(
+        gitHostCalls: GitHostCalls,
+        pr: GitLinkedPullRequest,
+        terminology: ChangeRequestTerminology,
+    ): Deferred<CoreValueResult<GitThreadStatusSnapshot>> = runPrMutation(
+        operationLabel = "Unlinking ${terminology.singular}",
+        failureTitle = "Couldn't unlink this ${terminology.singular}",
+    ) {
+        gitHostCalls.unlinkThreadPullRequest(
+            ref.environmentId,
+            ref.threadId,
+            pr.host,
+            pr.repository,
+            pr.number,
+        )
+    }
+
+    fun setPullRequestWatching(
+        gitHostCalls: GitHostCalls,
+        pr: GitLinkedPullRequest,
+        watching: Boolean,
+    ): Deferred<CoreValueResult<GitThreadStatusSnapshot>> = runPrMutation(
+        operationLabel = if (watching) "Watching pull request" else "Stopping watch",
+        failureTitle = "Couldn't change watching",
+    ) {
+        gitHostCalls.setThreadPullRequestWatching(
+            ref.environmentId,
+            ref.threadId,
+            pr.host,
+            pr.repository,
+            pr.number,
+            watching = watching,
+        )
+    }
+
+    private fun runPrMutation(
+        operationLabel: String,
+        failureTitle: String,
+        call: suspend () -> CoreValueResult<GitThreadStatusSnapshot>,
+    ): Deferred<CoreValueResult<GitThreadStatusSnapshot>> = runTracked(
+        label = operationLabel,
+        failureTitle = failureTitle,
+    ) {
+        when (val result = call()) {
+            is CoreValueResult.Success -> {
+                store.recordLatestStatus(ref, result.value)
+                store.bumpStatusRevision(ref)
+                result
+            }
+            is CoreValueResult.Failure -> {
+                store.showError(ref, result.message, title = failureTitle)
+                result
+            }
+        }
+    }
+
+    private suspend fun executeStackedAction(
+        gitHostCalls: GitHostCalls,
+        request: GitStackedActionRequest,
+    ): CoreValueResult<GitStackedActionOutcome> {
+        return when (val result = gitHostCalls.runGitStackedAction(ref.environmentId, ref.threadId, request)) {
+            is CoreValueResult.Success -> {
+                val updated = result.value.updatedStatus
+                if (updated != null) {
+                    store.recordLatestStatus(ref, updated)
+                } else {
+                    refreshQuietly(gitHostCalls)
+                }
+                store.showResult(
+                    ref,
+                    GitActionNotification(
+                        isError = false,
+                        title = result.value.toastTitle,
+                        description = result.value.toastDescription,
+                        prUrl = result.value.prUrl,
+                    ),
+                )
+                store.bumpStatusRevision(ref)
+                result
+            }
+            is CoreValueResult.Failure -> {
+                store.showError(ref, result.message)
+                result
+            }
+        }
+    }
+
+    private suspend fun refreshQuietly(gitHostCalls: GitHostCalls) {
+        val refreshed = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = true)
+        if (refreshed is CoreValueResult.Success) {
+            store.recordLatestStatus(ref, refreshed.value)
+        }
+    }
+
+    private fun <T> runTracked(
+        label: String,
+        failureTitle: String = "Git action failed",
+        block: suspend (token: Long) -> CoreValueResult<T>,
+    ): Deferred<CoreValueResult<T>> {
+        val token = store.beginTrackedOperation(ref, label)
+        val deferred = scope.async {
+            try {
+                block(token)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val message = t.message?.takeIf { it.isNotBlank() } ?: "Git action failed."
+                store.showError(ref, message, title = failureTitle)
+                CoreValueResult.Failure(message)
+            } finally {
+                store.endTrackedOperation(ref, token)
+            }
+        }
+        if (deferred.isCancelled) {
+            store.endTrackedOperation(ref, token)
+        }
+        return deferred
     }
 }

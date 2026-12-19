@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitHostCalls
-import si.goat.mobile.core.GitRefKind
 import si.goat.mobile.core.GitStackedAction
 import si.goat.mobile.core.GitStackedActionRequest
 import si.goat.mobile.core.GitThreadStatusSnapshot
@@ -100,81 +99,25 @@ class GitConfirmController(
         val current = _uiState.value
         val action = current.confirmAction ?: return
         if (!current.canWriteSourceControl || current.copy == null) return
+        if (actionStore.operationLabelFor(ref) != null) return
         onReturnToThread()
-        scope.launch {
-            executeStackedAction(GitStackedActionRequest(action = action))
-        }
+        actionStore.runnerFor(ref).runStackedAction(
+            gitHostCalls = gitHostCalls,
+            request = GitStackedActionRequest(action = action),
+        )
     }
 
     fun moveToFeatureBranchAndContinue(onReturnToThread: () -> Unit) {
         val current = _uiState.value
         val action = current.confirmAction ?: return
         if (!current.canFeatureBranchContinue || current.copy == null) return
+        if (actionStore.operationLabelFor(ref) != null) return
         onReturnToThread()
-        scope.launch {
-            if (current.includesCommit) {
-                executeStackedAction(GitStackedActionRequest(action = action, featureBranch = true))
-                return@launch
-            }
-            actionStore.beginOperation(ref, "Creating branch")
-            try {
-                val branchesResult = gitHostCalls.listGitBranches(
-                    environmentId = ref.environmentId,
-                    threadId = ref.threadId,
-                    cursor = null,
-                    limit = 100,
-                    refKind = GitRefKind.LOCAL,
-                    refresh = true,
-                )
-                val refs = when (branchesResult) {
-                    is CoreValueResult.Success -> dedupeRemoteBranchesWithLocalMatches(branchesResult.value.refs)
-                        .filterNot { it.isRemote }
-                        .map { it.name }
-                    is CoreValueResult.Failure -> {
-                        actionStore.showError(ref, branchesResult.message)
-                        return@launch
-                    }
-                }
-                val newBranchName = resolveAutoFeatureBranchName(refs)
-                val created = gitHostCalls.createGitBranch(
-                    environmentId = ref.environmentId,
-                    threadId = ref.threadId,
-                    branchName = newBranchName,
-                    switchRef = true,
-                )
-                if (created is CoreValueResult.Failure) {
-                    actionStore.showError(ref, created.message)
-                    return@launch
-                }
-                actionStore.bumpStatusRevision(ref)
-            } finally {
-                actionStore.endOperation(ref)
-            }
-            executeStackedAction(GitStackedActionRequest(action = action))
-        }
-    }
-
-    private suspend fun executeStackedAction(request: GitStackedActionRequest) {
-        actionStore.beginOperation(ref, "Running source control action")
-        try {
-            when (val result = gitHostCalls.runGitStackedAction(ref.environmentId, ref.threadId, request)) {
-                is CoreValueResult.Success -> {
-                    actionStore.showResult(
-                        ref,
-                        GitActionNotification(
-                            isError = false,
-                            title = result.value.toastTitle,
-                            description = result.value.toastDescription,
-                            prUrl = result.value.prUrl,
-                        ),
-                    )
-                    actionStore.bumpStatusRevision(ref)
-                }
-                is CoreValueResult.Failure -> actionStore.showError(ref, result.message)
-            }
-        } finally {
-            actionStore.endOperation(ref)
-        }
+        actionStore.runnerFor(ref).moveToFeatureBranchAndRunStackedAction(
+            gitHostCalls = gitHostCalls,
+            action = action,
+            includesCommit = current.includesCommit,
+        )
     }
 }
 

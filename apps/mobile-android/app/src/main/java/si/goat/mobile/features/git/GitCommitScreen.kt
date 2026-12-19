@@ -51,7 +51,6 @@ import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitChangedFile
 import si.goat.mobile.core.GitHostCalls
 import si.goat.mobile.core.GitStackedAction
-import si.goat.mobile.core.GitStackedActionOutcome
 import si.goat.mobile.core.GitStackedActionRequest
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GoatCoreClient
@@ -152,49 +151,30 @@ class GitCommitController(
             null
         }
 
+        val request = GitStackedActionRequest(
+            action = GitStackedAction.COMMIT,
+            commitMessage = trimmed.ifEmpty { null },
+            featureBranch = featureBranch,
+            filePaths = filePaths,
+        )
+        val deferred = actionStore.runnerFor(ref).runStackedAction(gitHostCalls, request)
         scope.launch {
             _uiState.update { it.copy(isSubmitting = true) }
-            actionStore.beginOperation(ref, "Running source control action")
             try {
-                val request = GitStackedActionRequest(
-                    action = GitStackedAction.COMMIT,
-                    commitMessage = trimmed.ifEmpty { null },
-                    featureBranch = featureBranch,
-                    filePaths = filePaths,
-                )
-                when (val result = gitHostCalls.runGitStackedAction(ref.environmentId, ref.threadId, request)) {
-                    is CoreValueResult.Success -> handleCommitSuccess(result.value, isStillFocused, onCommitted)
-                    is CoreValueResult.Failure -> {
-                        // Sheet and typed message stay intact on failure (GitCommitSheet.tsx:74).
-                        actionStore.showError(ref, result.message)
+                val result = deferred.await()
+                if (result is CoreValueResult.Success) {
+                    val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
+                    if (updated != null) {
+                        _uiState.update { it.copy(status = updated) }
                     }
+                    if (isStillFocused()) onCommitted()
                 }
+                // Sheet and typed message stay intact on failure (GitCommitSheet.tsx:74);
+                // GitActionFailureCard observes the recorded error from actionStore.
             } finally {
-                actionStore.endOperation(ref)
                 _uiState.update { it.copy(isSubmitting = false) }
             }
         }
-    }
-
-    private fun handleCommitSuccess(
-        outcome: GitStackedActionOutcome,
-        isStillFocused: () -> Boolean,
-        onCommitted: () -> Unit,
-    ) {
-        if (outcome.updatedStatus != null) {
-            _uiState.update { it.copy(status = outcome.updatedStatus) }
-        }
-        actionStore.showResult(
-            ref,
-            GitActionNotification(
-                isError = false,
-                title = outcome.toastTitle,
-                description = outcome.toastDescription,
-                prUrl = outcome.prUrl,
-            ),
-        )
-        actionStore.bumpStatusRevision(ref)
-        if (isStillFocused()) onCommitted()
     }
 }
 
