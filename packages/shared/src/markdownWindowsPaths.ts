@@ -48,6 +48,11 @@ function isAsciiWord(char: string): boolean {
   );
 }
 
+function unfinishedDriveMatch(text: string, start: number): RegExpExecArray {
+  const match: [string] = [text.slice(start)];
+  return Object.assign(match, { index: start, input: text });
+}
+
 function unfinishedDrivePathExec(text: string, meter?: LinearScanMeter): RegExpExecArray | null {
   // `(?:^|\W)[A-Za-z]:(?:[\\/]\S*)?$` can only start beside the final non-whitespace word.
   // One backward whitespace search and one forward word scan avoid retrying the suffix per drive letter.
@@ -64,11 +69,11 @@ function unfinishedDrivePathExec(text: string, meter?: LinearScanMeter): RegExpE
     const start = index === 0 ? 0 : isAsciiWord(text.charAt(index - 1)) ? -1 : index - 1;
     if (start < 0) continue;
     if (index + 2 === text.length) {
-      return Object.assign([text.slice(start)], { index: start, input: text, groups: undefined });
+      return unfinishedDriveMatch(text, start);
     }
     const separator = text.charAt(index + 2);
     if (separator === "/" || separator === "\\") {
-      return Object.assign([text.slice(start)], { index: start, input: text, groups: undefined });
+      return unfinishedDriveMatch(text, start);
     }
   }
   return null;
