@@ -110,9 +110,13 @@ class LiveGoatCoreClient(
                 // A native (re-)pairing replaces any unusable migrated key for this machine.
                 phoneKeyProblems.remove(host.environmentId)
                 runtime.clearUserDisconnected(host.environmentId)
-                pairingController.saveActiveHostId(host.environmentId)
-                runtime.activeEnvironmentId = host.environmentId
-                runtime.rebuildHostList()
+                try {
+                    pairingController.saveActiveHostId(host.environmentId)
+                    runtime.activeEnvironmentId = host.environmentId
+                } finally {
+                    // The pairing was stored even when saving the separate active preference failed.
+                    runtime.rebuildHostList()
+                }
             },
             onOpenManagedSocket = { host, identity -> runtime.openManagedSocket(host, identity) },
             ioDispatcher = ioDispatcher,
@@ -243,8 +247,11 @@ class LiveGoatCoreClient(
         runtime.rebuildHostList()
         if (runtime.projectConnectedActiveHost(host)) return CoreActionResult.Accepted
         if (runtime.reconnect.isRevoked(host.environmentId)) {
-            val problem = phoneKeyProblems[host.environmentId] ?: missingKeyText(host.label)
-            runtime.markPhoneKeyMissing(host, problem)
+            val problem = phoneKeyProblems[host.environmentId] ?: "Host revoked this device. Pair again."
+            _workspace.update {
+                it.copy(connectionState = CoreConnectionState.AuthExpired(host.label, problem),
+                    activeEnvironmentName = host.label, isOffline = true)
+            }
             return CoreActionResult.Unavailable(problem)
         }
         return tryDial(host)

@@ -48,7 +48,8 @@ internal class LiveGoatCoreClientRuntime(
     var activeEnvironmentId: String? = null
 
     private val attachedSockets = ConcurrentHashMap<String, AttachedSocket>()
-    private val latestDial = ConcurrentHashMap<String, String>()
+    private val dialLocks = ConcurrentHashMap<String, Any>()
+    private fun dialLock(id: String) = dialLocks.computeIfAbsent(id) { Any() }
     private val pendingSockets = ConcurrentHashMap<String, String>()
     private val latestEpochByEnv = ConcurrentHashMap<String, Long>()
     private val connectedSocketIdsByEnv = ConcurrentHashMap<String, String>()
@@ -126,7 +127,7 @@ internal class LiveGoatCoreClientRuntime(
         if (socketId.isBlank()) return true
         val active = attachedSockets[environmentId]
         val pending = pendingSockets[environmentId]
-        if (active == null && pending == null) return !latestDial.containsKey(environmentId)
+        if (active == null && pending == null) return !dialLocks.containsKey(environmentId)
         return active?.socketId == socketId || pending == socketId
     }
 
@@ -183,11 +184,13 @@ internal class LiveGoatCoreClientRuntime(
         return attachedSockets.remove(environmentId)
     }
 
-    fun openManagedSocket(host: PersistedPairedHost, identity: PenPhoneIdentityRecord) {
+    fun openManagedSocket(host: PersistedPairedHost, identity: PenPhoneIdentityRecord) =
+        synchronized(dialLock(host.environmentId)) { openSerially(host, identity) }
+
+    private fun openSerially(host: PersistedPairedHost, identity: PenPhoneIdentityRecord) {
         reconnect.cancelPendingTimer(host.environmentId)
         val gen = socketGenerationCounter.getAndIncrement()
         val socketId = "pen-${host.environmentId}-$gen"
-        latestDial[host.environmentId] = socketId
         val previousPending = pendingSockets.put(host.environmentId, socketId)
         if (previousPending != null && previousPending != socketId) {
             bridge.closePenSocket(previousPending, 1000, "superseded_pending")
@@ -229,6 +232,9 @@ internal class LiveGoatCoreClientRuntime(
                 ),
                 nowMs = clockMs(),
             )
+            if (!isCurrentOrPendingSocket(host.environmentId, socketId)) {
+                bridge.closePenSocket(socketId, 1000, "superseded_pending")
+            }
         } catch (error: Throwable) {
             if (!pendingSockets.remove(host.environmentId, socketId)) throw error
             if (error is kotlinx.coroutines.CancellationException) throw error
@@ -311,8 +317,14 @@ internal class LiveGoatCoreClientRuntime(
     }
 
     private fun markSocketConnected(envId: String, socketId: String, incomingEpoch: Long) {
+        val lock = dialLocks[envId]
+        if (lock == null) attachCurrent(envId, socketId, incomingEpoch)
+        else synchronized(lock) { attachCurrent(envId, socketId, incomingEpoch) }
+    }
+
+    private fun attachCurrent(envId: String, socketId: String, incomingEpoch: Long) {
         if (envId.isBlank() || socketId.isBlank()) return
-        if (latestDial.containsKey(envId) && pendingSockets[envId] != socketId &&
+        if (dialLocks.containsKey(envId) && pendingSockets[envId] != socketId &&
             attachedSockets[envId]?.socketId != socketId) return
         val existing = attachedSockets[envId]
         val prevEpoch = latestEpochByEnv[envId] ?: 0L
