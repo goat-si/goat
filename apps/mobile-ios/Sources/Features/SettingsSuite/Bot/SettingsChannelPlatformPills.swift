@@ -47,10 +47,14 @@ private struct SettingsChannelPillStyle: ButtonStyle {
             .font(.subheadline.weight(.medium))
             .foregroundStyle(selected ? palette.screen.color : palette.foreground.color)
             .padding(.horizontal, 16)
-            .frame(minWidth: 44, minHeight: 44)
-            .background(Capsule(style: .continuous).fill(selected ? palette.foreground.color : palette.card.color))
-            .overlay(Capsule(style: .continuous).strokeBorder(selected ? Color.clear : palette.border.color, lineWidth: 1))
-            .contentShape(Capsule(style: .continuous))
+            .frame(minWidth: 44)
+            .frame(height: 44)
+            .background(shape.fill(selected ? palette.foreground.color : palette.card.color))
+            .overlay(shape.strokeBorder(selected ? Color.clear : palette.border.color, lineWidth: 1))
+            .contentShape(shape)
             .opacity(configuration.isPressed ? 0.75 : 1)
     }
+
+    /// RN rounded-full on a 44 pt pill.
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .circular) }
 }
