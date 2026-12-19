@@ -152,6 +152,10 @@ async fn a_cache_policy_drives_the_installed_lifecycle_hook() {
         seen_for(&tid).iter().any(|s| matches!(s, Seen::Settled(_)))
     })
     .await;
+    eventually("the runtime is idle", || {
+        !host.runtime_of(&tid).is_some_and(|rt| rt.busy)
+    })
+    .await;
     let settled = seen_for(&tid)
         .into_iter()
         .find_map(|s| match s {
