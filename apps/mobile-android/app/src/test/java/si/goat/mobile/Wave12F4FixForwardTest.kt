@@ -69,4 +69,18 @@ class Wave12F4FixForwardTest {
         vm.dismissActionError()
         assertNull(vm.uiState.value.homeSheetAlert())
     }
+
+    @Test
+    fun aFailedPeekLoadIsAFailureNotAnEmptyConversation() = runTest(dispatcher) {
+        val vm = failingBot()
+        vm.load()
+        advanceUntilIdle()
+        val task = vm.uiState.value.snapshot!!.workTasks.first()
+        vm.openTaskPeek(task.taskId)
+        advanceUntilIdle()
+        // RN MobileBotPeek.tsx:352: "Couldn't load this thread's messages." when the fetch failed and nothing is shown.
+        assertTrue(vm.uiState.value.peekFailed)
+        vm.closeTaskPeek()
+        assertFalse(vm.uiState.value.peekFailed)
+    }
 }

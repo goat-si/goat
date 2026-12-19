@@ -448,6 +448,8 @@ data class GoatBotFullUiState(
     /** The search hit a Peek was opened from, so tasks outside the work list still open (RN MobileBotTaskSearch.tsx:95-103). */
     val peekSearchHit: GoatBotTaskSearchHit? = null,
     val peekLoading: Boolean = false,
+    /** The Peek's messages failed to load (RN MobileBotPeek.tsx:352 "Couldn't load this thread's messages."). */
+    val peekFailed: Boolean = false,
     val peekData: GoatBotTaskPeek? = null,
     val stoppingFollowedThreadKeys: Set<String> = emptySet(),
     val taskSearch: GoatBotTaskSearchUiState = GoatBotTaskSearchUiState(),

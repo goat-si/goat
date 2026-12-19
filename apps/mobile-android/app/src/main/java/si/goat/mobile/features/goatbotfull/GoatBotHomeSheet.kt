@@ -218,6 +218,7 @@ internal fun GoatBotHomeSheet(
                         task = peekTask,
                         peek = state.peekData,
                         loading = state.peekLoading,
+                        failed = state.peekFailed,
                         canOpenThread = canOpenThread,
                         onOpenThread = onOpenThread,
                         onBack = viewModel::closeTaskPeek,
