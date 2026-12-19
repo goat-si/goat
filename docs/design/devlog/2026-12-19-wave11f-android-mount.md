@@ -91,7 +91,7 @@ supplying sources so the demo shows them.
   harness; `wave11fDictationTranscriber` gives no transcriber to a non-preview client whatever its services carry).
   The preview buttons float over the feed's bottom edge, with the end left clear for jump-to-latest. Dictation sits in
   the composer's model row: idle is a plain mic button that adds no height, and an active dictation takes over the
-  row like RN's ComposerDictationToolbar. This adds a `dictation` slot (two hook lines and two marked lines) in A3's
+  row like RN's ComposerDictationToolbar. This adds a `dictation` slot (four lines marked as hooks) in A3's
   `ui/features/thread/ThreadComposerComponents.kt`.
 - Known gap: RN gives its list a bottom inset for the floating control. Native adds none (no layout height, as
   requested), so the floating buttons can cover the bottom lines of the newest message until A3's FloatingWorkingControl
