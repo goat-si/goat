@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -482,5 +483,116 @@ final class ThreadReviewTests: XCTestCase {
             }
         }
         XCTAssertEqual(violations, [])
+    }
+
+    func testChangedFilesToggleHiddenOnCompactWidthAndNoCompactSheetExists() async throws {
+        let client = PreviewGoatCoreClient()
+        let (prefs, _) = makePreferences()
+        let vm = ThreadReviewViewModel(
+            thread: sampleThread,
+            client: client,
+            preferences: prefs,
+            reviewSelection: ThreadReviewSelection(),
+            selectionStore: ThreadReviewSelectionStore(),
+            commentStore: ThreadReviewCommentSelectionStore(),
+            feedbackStore: ThreadGitActionFeedbackStore()
+        )
+        await vm.load()
+        XCTAssertFalse(vm.visibleFiles.isEmpty)
+        XCTAssertFalse(vm.showsChangedFilesToggle(supportsAuxiliaryPane: false))
+        XCTAssertTrue(vm.showsChangedFilesToggle(supportsAuxiliaryPane: true))
+
+        let screenURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/Review/ThreadReviewScreen.swift")
+        let source = try String(contentsOf: screenURL, encoding: .utf8)
+        XCTAssertFalse(source.contains("compactChangedFilesPresented"))
+        XCTAssertFalse(source.contains("openURL"))
+    }
+
+    func testReviewViewPRQuickActionRoutesInAppWhenRegisteredAndHidesUntilThen() async throws {
+        let client = PreviewGoatCoreClient()
+        let status = ThreadGitStatusSnapshot(
+            isRepo: true,
+            refName: "feat/pr-route",
+            isDefaultRef: false,
+            hasPrimaryRemote: true,
+            hasUpstream: true,
+            hasWorkingTreeChanges: false,
+            aheadCount: 0,
+            behindCount: 0,
+            pr: ThreadGitPullRequestInfo(
+                number: 42,
+                state: "open",
+                url: "https://github.com/goat-si/goat/pull/42"
+            ),
+            projectId: "proj-goat"
+        )
+        client.configurePreviewGitStatus(status, for: sampleThread.threadId)
+        let (prefs, _) = makePreferences()
+        let vm = ThreadReviewViewModel(
+            thread: sampleThread,
+            client: client,
+            preferences: prefs,
+            reviewSelection: ThreadReviewSelection(),
+            selectionStore: ThreadReviewSelectionStore(),
+            commentStore: ThreadReviewCommentSelectionStore(),
+            feedbackStore: ThreadGitActionFeedbackStore()
+        )
+        await vm.load()
+        XCTAssertEqual(vm.quickGitAction.kind, .openPR)
+        XCTAssertFalse(vm.showsQuickGitAction(canOpenPullRequest: false))
+        XCTAssertTrue(vm.showsQuickGitAction(canOpenPullRequest: true))
+
+        let expectedRoute = GoatRoute.pullRequest(
+            environmentId: sampleThread.environmentId,
+            projectId: "proj-goat",
+            repository: "goat-si/goat",
+            number: 42,
+            host: "github.com",
+            threadId: sampleThread.threadId,
+            navigationUrl: "https://github.com/goat-si/goat/pull/42"
+        )
+        let unregisteredNav = GoatNavigator(registry: GoatDestinationRegistry())
+        await vm.runQuickGitAction(navigator: unregisteredNav)
+        XCTAssertTrue(unregisteredNav.path.isEmpty)
+
+        // Register real S12 pull request routes so `navigator.canOpen(.pullRequest)` is true.
+        let registry = GoatDestinationRegistry()
+        let coordinator = PullRequestCoordinatorStore(
+            client: client,
+            preferences: PullRequestPreferencesStore(
+                storage: MemoryPullRequestStorage(),
+                settingsPreferences: SettingsPreferences(storage: MemoryPreferenceStorage())
+            )
+        )
+        PullRequestsDestinations.register(into: registry, coordinator: coordinator)
+        let registeredNav = GoatNavigator(registry: registry)
+        XCTAssertTrue(registeredNav.canOpen(.pullRequest))
+        XCTAssertTrue(ThreadGitPullRequestRouting.canOpen(route: vm.openPullRequestRoute, navigator: registeredNav))
+        await vm.runQuickGitAction(navigator: registeredNav)
+        XCTAssertEqual(registeredNav.path.last, expectedRoute)
+
+        // Unparseable PR URL hides View PR even when `.pullRequest` is registered.
+        let unparseable = ThreadGitStatusSnapshot(
+            isRepo: true,
+            refName: "feat/ship",
+            isDefaultRef: false,
+            hasPrimaryRemote: true,
+            hasUpstream: true,
+            pr: ThreadGitPullRequestInfo(
+                number: 42,
+                state: "open",
+                url: "https://example.com/not-a-pr",
+                repository: "goat-si/goat"
+            ),
+            projectId: "proj-goat"
+        )
+        client.configurePreviewGitStatus(unparseable, for: sampleThread.threadId)
+        await vm.refresh()
+        XCTAssertNil(vm.openPullRequestRoute)
+        XCTAssertFalse(vm.showsQuickGitAction(canOpenPullRequest: true))
     }
 }

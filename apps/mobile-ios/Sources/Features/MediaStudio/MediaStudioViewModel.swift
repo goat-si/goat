@@ -42,6 +42,8 @@ public final class MediaStudioViewModel {
     private var listTask: Task<Void, Never>?
     private var capabilitiesTask: Task<Void, Never>?
     private var generationTasks: [String: Task<Void, Never>] = [:]
+    var uploadTasks: [UUID: Task<Bool, Never>] = [:]
+    var reservedReferenceSlots: Int = 0
     private var resolvedFileURLsByPath: [String: URL] = [:]
     var disposed = false
 
@@ -474,13 +476,24 @@ public final class MediaStudioViewModel {
     // MARK: - References & Item Actions
 
     public func uploadReference(data: Data, mimeType: String, previewURL: String? = nil) async -> Bool {
+        guard !Task.isCancelled, !disposed else { return false }
         guard MediaStudioLogic.supportedUploadMimeTypes.contains(mimeType) else {
             capsuleHint = "Could not add image"
             return false
         }
+        guard remainingPhotoPickerSlots > 0 else {
+            capsuleHint = "Could not add image"
+            return false
+        }
+        reservedReferenceSlots += 1
+        defer { reservedReferenceSlots = max(0, reservedReferenceSlots - 1) }
         do {
             let uploaded = try await client.uploadMediaInput(environmentId: environmentId, data: data, mimeType: mimeType)
-            guard !disposed else { return false }
+            guard !Task.isCancelled, !disposed else { return false }
+            guard draft.references.count < Self.maxPhotoPickerReferences else {
+                capsuleHint = "Could not add image"
+                return false
+            }
             let reference = MediaStudioReference(
                 path: uploaded.path,
                 previewUrl: previewURL,
@@ -489,8 +502,12 @@ public final class MediaStudioViewModel {
             )
             draft.references.append(reference)
             return true
+        } catch is CancellationError {
+            return false
         } catch {
-            capsuleHint = "Could not add image"
+            if !Task.isCancelled && !disposed {
+                capsuleHint = "Could not add image"
+            }
             return false
         }
     }
@@ -528,6 +545,15 @@ public final class MediaStudioViewModel {
         viewerItemId = nil
     }
 
+    /// Deletes an item from the fullscreen viewer and dismisses immediately (`MobileMediaStudioScreen.tsx:357-360`).
+    @discardableResult
+    public func deleteFromViewer(_ item: MediaLibraryItem) -> Task<Void, Never> {
+        viewerItemId = nil
+        return Task { @MainActor [weak self] in
+            await self?.remove(itemId: item.id)
+        }
+    }
+
     public func applyStarterPrompt(_ prompt: String) {
         capsuleHint = nil
         draft.prompt = prompt
@@ -539,6 +565,8 @@ public final class MediaStudioViewModel {
         capabilitiesTask?.cancel()
         for task in generationTasks.values { task.cancel() }
         generationTasks.removeAll()
+        for task in uploadTasks.values { task.cancel() }
+        uploadTasks.removeAll()
     }
 
     private func pinImplicitModelBeforeCapabilitiesChange(previous: MediaCapabilitiesResponse?) {

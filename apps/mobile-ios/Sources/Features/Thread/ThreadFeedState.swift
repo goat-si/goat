@@ -16,7 +16,9 @@ public enum ThreadFeedSourceResolver {
         isStreamingActive: Bool
     ) -> Resolved {
         if let feed { return Resolved(source: merge(feed, messages: messages), timingKnown: true) }
-        return Resolved(source: legacySource(messages, isStreamingActive: isStreamingActive), timingKnown: false)
+        // Messages that all carry the host's times fold with a real duration; otherwise the fold reads "Worked".
+        let timed = !messages.isEmpty && messages.allSatisfy { $0.createdAt != nil || $0.updatedAt != nil }
+        return Resolved(source: legacySource(messages, isStreamingActive: isStreamingActive), timingKnown: timed)
     }
 
     /// The feed's messages take the view model's latest copy (streaming flags, committed text); messages the
@@ -51,8 +53,9 @@ public enum ThreadFeedSourceResolver {
         )
     }
 
-    /// Today's snapshot: tool calls and the diff preview sit inside the assistant message; RN shows them as
-    /// work items before the reply.
+    /// A snapshot with messages only (what the live client sends today). Tool calls and the diff preview inside a message,
+    /// and every `.tool` message, become work items, as RN turns non-message items into activities
+    /// (`lib/threadActivity.ts:1881-1995`). Entries take the host's times when they have them.
     static func legacySource(_ messages: [ThreadMessageItem], isStreamingActive: Bool) -> ThreadFeedSource {
         var entries: [ThreadFeedSourceEntry] = []
         var tick = 0.0
@@ -62,23 +65,45 @@ public enum ThreadFeedSourceResolver {
         }
         var lastPromptDate: Date?
         for message in messages {
+            let stamp = message.createdAt ?? message.updatedAt
             if message.role != .user {
                 for call in message.toolCalls {
-                    entries.append(.activity(activity(for: call, messageID: message.id, at: nextDate())))
+                    entries.append(.activity(activity(for: call, messageID: message.id, at: stamp ?? nextDate())))
                 }
                 if let diff = message.diffPreview {
-                    entries.append(.activity(activity(for: diff, at: nextDate())))
+                    entries.append(.activity(activity(for: diff, at: stamp ?? nextDate())))
                 }
             }
-            let date = nextDate()
+            if message.role == .tool {
+                if message.toolCalls.isEmpty, message.diffPreview == nil {
+                    entries.append(.activity(activity(forToolMessage: message, at: stamp ?? nextDate())))
+                }
+                continue
+            }
+            let date = stamp ?? nextDate()
             if message.role == .user { lastPromptDate = date }
-            entries.append(.message(ThreadFeedMessage(item: message, runID: nil, createdAt: date)))
+            entries.append(.message(ThreadFeedMessage(item: message, runID: nil, createdAt: date, updatedAt: message.updatedAt ?? date)))
         }
         return ThreadFeedSource(
             entries: entries,
             latestRun: nil,
             activeWorkStartedAt: isStreamingActive ? lastPromptDate : nil,
             runlessWorkActive: isStreamingActive
+        )
+    }
+
+    /// A tool entry the client sent as a message: its text is the call (the command or tool line).
+    static func activity(forToolMessage message: ThreadMessageItem, at date: Date) -> ThreadFeedActivity {
+        let text = message.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ThreadFeedActivity(
+            id: "\(message.id):tool",
+            createdAt: date,
+            runID: nil,
+            kind: .dynamicTool,
+            lifecycle: message.isStreaming ? .inProgress : .completed,
+            action: .other,
+            label: ThreadWorkLogText.compact(text.split(separator: "\n").first.map(String.init) ?? ""),
+            callText: text.isEmpty ? nil : text
         )
     }
 

@@ -13,6 +13,7 @@ public final class GitCommitViewModel {
     public private(set) var isLoading = false
     public private(set) var isBusy = false
     public private(set) var loadErrorMessage: String?
+    public private(set) var allowsLoadRetry = true
 
     public var commitMessage: String = ""
     public private(set) var excludedFilePaths: Set<String> = []
@@ -125,11 +126,14 @@ public final class GitCommitViewModel {
             isLoading = true
         }
         loadErrorMessage = nil
+        allowsLoadRetry = true
         do {
             status = try await client.loadThreadGitStatus(thread: thread)
             loadErrorMessage = nil
+            allowsLoadRetry = true
         } catch {
             loadErrorMessage = error.localizedDescription
+            allowsLoadRetry = !ThreadGitPullRequestRouting.isUnattachedClientError(error)
         }
         isLoading = false
     }

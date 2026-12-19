@@ -25,7 +25,6 @@ public enum ThreadListItem: Sendable, Equatable, Identifiable {
     case threadsDivider
     case row(ThreadListRowModel)
     case shelfHeader(ThreadListShelf, count: Int, expanded: Bool)
-    case showMore(hidden: Int, canShowLess: Bool)
 
     public var id: String {
         switch self {
@@ -33,7 +32,6 @@ public enum ThreadListItem: Sendable, Equatable, Identifiable {
         case .threadsDivider: return "threads-divider"
         case .row(let row): return "row:\(row.id)"
         case .shelfHeader(let shelf, _, _): return "shelf:\(shelf.rawValue)"
-        case .showMore: return "show-more"
         }
     }
 }
@@ -62,15 +60,14 @@ public struct ThreadListPartitionInput: Sendable {
     public var threads: [ThreadSummary]
     public var lifecycle: ThreadListLifecycleSnapshot = .empty
     public var searchQuery: String = ""
-    /// Server message matches for the query (RN `threadSearch`), listed after local title matches.
-    public var searchMatches: [ThreadSummary] = []
     public var machineID: String?
     public var projectName: String?
     public var preferences = ThreadListShelfPreferences()
     public var selectedThreadID: String?
     /// Rows Priority showed before, by thread id, with their settled state then (RN `ThreadPriorityHolds`).
     public var priorityHolds: [String: Bool] = [:]
-    public var settledLimit: Int = ThreadListPartition.settledPageCount
+    /// RN `limit`: ordinary rows page 1 lists, plus 20 per Show more (`usePagedThreadList.ts:84-90`).
+    public var pageLimit: Int = ThreadListPartition.previewCount
     public var now: Date = Date()
 
     public init(threads: [ThreadSummary]) {
@@ -86,6 +83,9 @@ public struct ThreadListLayout: Sendable, Equatable {
     public let snoozedCount: Int
     public let settledCount: Int
     public let hiddenSettledCount: Int
+    /// RN `projectThreadWindow`: idle rows hidden past the window, and all idle candidates.
+    public let hiddenIdleCount: Int
+    public let idleCount: Int
     /// RN `hasAnyThreads` before the machine, project and search scopes (`HomeScreen.tsx:775-778`).
     public let hasAnyThreads: Bool
 
@@ -98,8 +98,10 @@ public struct ThreadListLayout: Sendable, Equatable {
 /// `threadListV2ListItems.ts:247-395`) for the data native threads carry. Launch folds, pending tasks,
 /// the bots fold and other machines' live heads have no native data and are not built.
 public enum ThreadListPartition {
-    /// RN `PROJECT_THREAD_PAGE_COUNT`: rows each Show more adds to the Settled shelf.
-    public static let settledPageCount = 20
+    /// RN `THREAD_LIST_V2_SETTLED_INITIAL_COUNT`: ordinary rows on page 1.
+    public static let previewCount = 10
+    /// RN `PROJECT_THREAD_PAGE_COUNT`: ordinary rows each Show more adds.
+    public static let pageCount = 20
 
     /// RN `resolveThreadPriorityRank` + `holdThreadPriorityRank` (`threadListPriority.ts:164-205`):
     /// 0 approval, input or child attention; 1 working or waiting; 2 unseen completion or woke, or a held
@@ -110,12 +112,18 @@ public enum ThreadListPartition {
         settled: Bool,
         heldSettled: Bool?
     ) -> Int? {
-        if thread.runState == .needsApproval || lifecycle.needsInput || lifecycle.hasChildAttention { return 0 }
-        switch thread.runState {
-        case .running: return 1
-        case .needsApproval, .idle, .failed: break
+        // RN ranks only Approval and Input as asking the person; a guest Request is not ranked
+        // (`threadListPriority.ts:170-176`).
+        switch thread.status {
+        case .approval, .input: return 0
+        default: break
         }
-        if lifecycle.isWaiting { return 1 }
+        if lifecycle.needsInput || lifecycle.hasChildAttention { return 0 }
+        // A waiting runtime lifts only a thread the host calls ready; RN resolves Request before Waiting
+        // (`threadListPriority.ts:36-59`).
+        if thread.status == .working || thread.status == .waiting || (lifecycle.isWaiting && thread.status == .ready) {
+            return 1
+        }
         if thread.unreadCount > 0 || lifecycle.isWoke { return 2 }
         if let heldSettled, heldSettled == settled { return 2 }
         return nil
@@ -129,11 +137,11 @@ public enum ThreadListPartition {
         let live = input.threads.filter { !$0.isArchived }
         let scoped = live.filter { thread in
             if let machineID = input.machineID, thread.machineID != machineID { return false }
-            if let project = input.projectName, thread.projectName != project {
+            if let project = input.projectName, thread.projectKey != project {
                 // RN keeps active work and queued sends from other projects listed while not searching
                 // (`threadListV2.ts:488-495`, `isActiveThreadWork` in `threadInbox.ts:70-75`).
                 let life = lifecycle.lifecycle(for: thread.id)
-                let activeWork = thread.runState == .running || thread.runState == .needsApproval
+                let activeWork = [.approval, .input, .working, .waiting].contains(thread.status)
                     || life.needsInput || life.hasChildAttention || life.hasQueuedSend
                 return query.isEmpty && activeWork
             }
@@ -199,13 +207,21 @@ public enum ThreadListPartition {
 
         let isSelected = { (thread: ThreadSummary) in thread.id == input.selectedThreadID }
         let prefs = input.preferences
+        let window = Self.window(
+            unread: priority.filter { $0.0 == 2 }.map(\.1), active: active, settled: settled,
+            expanded: prefs.settledShelfExpanded, limit: input.pageLimit, order: scoped,
+            isSelected: isSelected, isOrdinary: { thread in
+                let life = lifecycle.lifecycle(for: thread.id)
+                let activeWork = [.approval, .input, .working, .waiting].contains(thread.status)
+                    || life.needsInput || life.hasChildAttention
+                return !thread.isPinned && !activeWork && !life.hasQueuedSend
+            })
         let visibleWorking = prefs.workingShelfExpanded ? working : working.filter(isSelected)
         let visibleSnoozed = prefs.snoozedShelfExpanded ? orderedSnoozed : orderedSnoozed.filter(isSelected)
-        var pagedSettled = Array(settled.prefix(max(0, input.settledLimit)))
-        if let selected = settled.first(where: isSelected), !pagedSettled.contains(selected) {
-            pagedSettled.append(selected)
-        }
+        let pagedSettled = settled.filter { !window.hidden.contains($0.id) }
         let visibleSettled = prefs.settledShelfExpanded ? pagedSettled : pagedSettled.filter(isSelected)
+        let windowActive = active.filter { !window.hidden.contains($0.id) }
+        let windowPriority = orderedPriority.filter { !window.hidden.contains($0.id) }
 
         func row(_ thread: ThreadSummary, variant: ThreadListRowVariant, snoozed: Bool, pinned: Bool,
                  moveIndex: Int? = nil, moveCount: Int = 0) -> ThreadListItem {
@@ -221,16 +237,17 @@ public enum ThreadListPartition {
         }
 
         var items: [ThreadListItem] = []
-        if !orderedPriority.isEmpty {
-            items.append(.priorityHeader(count: orderedPriority.count))
-            items += orderedPriority.map { row($0, variant: .card, snoozed: false, pinned: $0.isPinned) }
+        if !windowPriority.isEmpty {
+            items.append(.priorityHeader(count: windowPriority.count))
+            items += windowPriority.map { row($0, variant: .card, snoozed: false, pinned: $0.isPinned) }
         }
         let activeRows = pinned.enumerated().map {
             row($0.element, variant: .card, snoozed: false, pinned: true, moveIndex: $0.offset, moveCount: pinned.count)
-        } + active.enumerated().map {
-            row($0.element, variant: .card, snoozed: false, pinned: false, moveIndex: $0.offset, moveCount: active.count)
+        } + windowActive.enumerated().map {
+            row($0.element, variant: .card, snoozed: false, pinned: false, moveIndex: $0.offset,
+                moveCount: windowActive.count)
         }
-        if !orderedPriority.isEmpty && !activeRows.isEmpty {
+        if !windowPriority.isEmpty && !activeRows.isEmpty {
             items.append(.threadsDivider)
         }
         items += activeRows
@@ -246,20 +263,32 @@ public enum ThreadListPartition {
         if !settled.isEmpty {
             items.append(.shelfHeader(.settled, count: settled.count, expanded: prefs.settledShelfExpanded))
             items += visibleSettled.map { row($0, variant: .slim, snoozed: false, pinned: false) }
-            let canShowLess = input.settledLimit > settledPageCount
-            if prefs.settledShelfExpanded && (hiddenSettled > 0 || canShowLess) {
-                items.append(.showMore(hidden: hiddenSettled, canShowLess: canShowLess))
-            }
         }
         return ThreadListLayout(
             items: items,
-            priorityThreadIDs: orderedPriority.map(\.id),
+            priorityThreadIDs: windowPriority.map(\.id),
             workingCount: working.count,
             snoozedCount: orderedSnoozed.count,
             settledCount: settled.count,
             hiddenSettledCount: hiddenSettled,
+            hiddenIdleCount: window.hiddenIdle,
+            idleCount: window.idleCount,
             hasAnyThreads: hasAnyThreads
         )
+    }
+
+    /// RN `projectThreadWindow`: ordinary idle roots (unread Priority rows and active rows) and, with the Settled
+    /// shelf open, ordinary settled roots share `limit` rows in host order; the selected row always shows.
+    static func window(
+        unread: [ThreadSummary], active: [ThreadSummary], settled: [ThreadSummary], expanded: Bool, limit: Int,
+        order: [ThreadSummary], isSelected: (ThreadSummary) -> Bool, isOrdinary: (ThreadSummary) -> Bool
+    ) -> (hidden: Set<String>, hiddenIdle: Int, idleCount: Int) {
+        let position = Dictionary(order.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let idle = (unread + active).filter(isOrdinary)
+        let candidates = (expanded ? idle + settled.filter(isOrdinary) : idle)
+            .sorted { (position[$0.id] ?? .max) < (position[$1.id] ?? .max) }
+        let hidden = Set(candidates.dropFirst(max(0, limit)).filter { !isSelected($0) }.map(\.id))
+        return (hidden, idle.filter { hidden.contains($0.id) }.count, idle.count)
     }
 
     /// Searching lists every match flat, each row keeping its shelf's look (`threadListV2.ts:567-610`).
@@ -270,19 +299,12 @@ public enum ThreadListPartition {
         section: (ThreadSummary) -> Section,
         hasAny: Bool
     ) -> ThreadListLayout {
-        // RN ranks listed threads with the command palette's scoring, typos included (`threadListV2.ts:501-530`).
-        let local = ThreadsSearchRanking.rank(scoped, query: query, now: input.now)
-        // Server message matches join after the ranked rows, loaded or not, within the same scope.
-        let inScope = { (thread: ThreadSummary) -> Bool in
-            !thread.isArchived
-                && (input.machineID == nil || thread.machineID == input.machineID)
-                && (input.projectName == nil || thread.projectName == input.projectName)
-        }
-        var seen = Set(local.map(\.id))
-        var results = local
-        for match in input.searchMatches where inScope(match) && seen.insert(match.id).inserted {
-            results.append(scoped.first { $0.id == match.id } ?? match)
-        }
+        // `scoped` is the host's search page. RN ranks that page with the command palette's scoring, typos included,
+        // keeps the page when the scoring matches nothing, and lists threads matched only by their messages after
+        // the ranked rows in the host's order (`threadListV2.ts:556-568,621-670`).
+        let ranked = ThreadsSearchRanking.rank(scoped, query: query, now: input.now)
+        var seen = Set(ranked.map(\.id))
+        let results = ranked.isEmpty ? scoped : ranked + scoped.filter { seen.insert($0.id).inserted }
         let items: [ThreadListItem] = results.map { thread in
             let kind = section(thread)
             let slim: Bool
@@ -310,6 +332,8 @@ public enum ThreadListPartition {
             snoozedCount: 0,
             settledCount: 0,
             hiddenSettledCount: 0,
+            hiddenIdleCount: 0,
+            idleCount: 0,
             hasAnyThreads: hasAny
         )
     }

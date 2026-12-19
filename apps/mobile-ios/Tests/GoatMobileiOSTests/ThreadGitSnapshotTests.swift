@@ -52,7 +52,24 @@ final class ThreadGitSnapshotTests: XCTestCase {
             pr: nil,
             sourceControlProviderKind: .github,
             worktreePath: "/Users/dev/goat/worktrees/feat-ios-review-git",
-            capabilities: ThreadGitCapabilities()
+            projectId: "proj-goat",
+            repository: "goat-si/goat",
+            linkedPullRequests: [
+                ThreadGitLinkedPullRequest(
+                    repository: "goat-si/goat",
+                    number: 6596,
+                    url: "https://github.com/goat-si/goat/pull/6596",
+                    title: "Native Review & Git sheets parity",
+                    state: "open",
+                    additions: 42,
+                    deletions: 6,
+                    isWatching: true
+                ),
+            ],
+            capabilities: ThreadGitCapabilities(
+                canLinkPullRequests: true,
+                canWatchPullRequests: true
+            )
         )
         behindClient.configurePreviewGitStatus(behindStatus, for: thread.threadId)
         let overviewBehindVM = GitOverviewViewModel(
@@ -110,7 +127,7 @@ final class ThreadGitSnapshotTests: XCTestCase {
             let suffix = scheme == .dark ? "dark" : "light"
 
             try render(
-                GitOverviewSheetView(viewModel: overviewCleanVM)
+                NavigationStack { GitOverviewSheetView(viewModel: overviewCleanVM) }
                     .environment(\.goatPalette, palette)
                     .tint(palette.focus.color),
                 size: CGSize(width: 402, height: 640),
@@ -119,16 +136,16 @@ final class ThreadGitSnapshotTests: XCTestCase {
             )
 
             try render(
-                GitOverviewSheetView(viewModel: overviewBehindVM)
+                NavigationStack { GitOverviewSheetView(viewModel: overviewBehindVM) }
                     .environment(\.goatPalette, palette)
                     .tint(palette.focus.color),
-                size: CGSize(width: 402, height: 760),
+                size: CGSize(width: 402, height: 820),
                 scheme: scheme,
                 to: directory.appendingPathComponent("git-overview-behind-\(suffix).png")
             )
 
             try render(
-                GitCommitSheetView(viewModel: commitVM)
+                NavigationStack { GitCommitSheetView(viewModel: commitVM) }
                     .environment(\.goatPalette, palette)
                     .tint(palette.focus.color),
                 size: CGSize(width: 402, height: 760),
@@ -137,7 +154,7 @@ final class ThreadGitSnapshotTests: XCTestCase {
             )
 
             try render(
-                GitBranchesSheetView(viewModel: branchesVM)
+                NavigationStack { GitBranchesSheetView(viewModel: branchesVM) }
                     .environment(\.goatPalette, palette)
                     .tint(palette.focus.color),
                 size: CGSize(width: 402, height: 760),

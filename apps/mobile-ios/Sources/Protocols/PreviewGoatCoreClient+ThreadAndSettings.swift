@@ -21,8 +21,7 @@ extension PreviewGoatCoreClient {
             let config = composerConfigByThreadID[threadID] ?? ComposerConfiguration(
                 modelID: "claude-opus-4-6",
                 modelLabel: "Claude Opus 4.6",
-                effort: .high,
-                mode: .auto
+                effort: .high
             )
             let outbox = outboxEntriesByID.values
                 .filter { $0.threadID == threadID }
@@ -33,10 +32,26 @@ extension PreviewGoatCoreClient {
                 activeModelLabel: config.modelLabel,
                 composerConfig: config,
                 availableModels: PreviewGoatCoreFixtures.sampleModels,
-                autocompleteItems: PreviewGoatCoreFixtures.sampleAutocompleteItems,
+                autocompleteItems: [],
                 outboxEntries: outbox,
                 isStreamingActive: streamingActiveByThreadID[threadID] ?? false,
                 isMachineOffline: simulateOfflineForThreadIDsUnsafe.contains(threadID),
+                runState: previewRunState(threadID: threadID),
+                connection: simulateOfflineForThreadIDsUnsafe.contains(threadID)
+                    ? ComposerConnectionState(
+                        phase: .offline,
+                        machineLabel: snapshot.machines.first(where: { $0.id == summary.machineID })?.name,
+                        snapshotCapturedAt: previewSnapshotCapturedAt
+                    )
+                    : .connected,
+                attachmentCapabilities: ComposerAttachmentCapabilities(
+                    fileAttachments: true,
+                    attachmentUploads: true,
+                    maxUploadBytes: 50 * 1024 * 1024
+                ),
+                providerSlashCommands: PreviewGoatCoreFixtures.sampleProviderSlashCommands,
+                sideChatAllowed: !sideChatDisallowedThreadIDs.contains(threadID)
+                    && !sideChatChildByParentID.values.contains { $0.id == threadID },
                 feed: PreviewGoatCoreFixtures.sampleThreadFeed(threadID: threadID, messages: messagesByThreadID[threadID] ?? [])
             )
         }
@@ -68,8 +83,10 @@ extension PreviewGoatCoreClient {
                 role: .user,
                 authorLabel: "You",
                 body: trimmed + attachmentSuffix,
-                timestampLabel: "Now",
-                isStreaming: false
+                timestampLabel: "",
+                isStreaming: false,
+                createdAt: Date(),
+                updatedAt: Date()
             )
             messagesByThreadID[threadID, default: []].append(message)
             return message
@@ -79,25 +96,117 @@ extension PreviewGoatCoreClient {
     public func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot {
         try checkForcedError()
         lock.withLock {
+            // RN interrupts with holdQueue: the stopped run is "interrupted", so Resume thread shows next.
+            if streamingActiveByThreadID[threadID] == true {
+                resumableThreadIDs.insert(threadID)
+            }
             streamingActiveByThreadID[threadID] = false
             if var list = messagesByThreadID[threadID], let last = list.last, last.isStreaming {
-                list[list.count - 1] = ThreadMessageItem(
-                    id: last.id,
-                    role: last.role,
-                    authorLabel: last.authorLabel,
-                    body: last.body,
-                    timestampLabel: last.timestampLabel,
-                    isStreaming: false,
-                    toolCalls: last.toolCalls,
-                    diffPreview: last.diffPreview,
-                    inlineApproval: last.inlineApproval,
-                    askRequest: last.askRequest
-                )
+                list[list.count - 1] = last.replacing(isStreaming: false)
                 messagesByThreadID[threadID] = list
             }
         }
         return try await loadThreadDetail(threadID: threadID)
     }
+
+    public func dispatchMessage(
+        threadID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode
+    ) async throws -> ComposerDispatchResult {
+        lock.withLock { recordedDispatchModes.append(dispatchMode) }
+        let message = try await sendMessage(
+            threadID: threadID,
+            text: text,
+            attachments: attachments,
+            configuration: configuration
+        )
+        let runState = lock.withLock { () -> ComposerRunState in
+            switch dispatchMode {
+            case .queue where streamingActiveByThreadID[threadID] == true:
+                queueCountByThreadID[threadID, default: 0] += 1
+            case .auto where streamingActiveByThreadID[threadID] != true:
+                streamingActiveByThreadID[threadID] = true
+                resumableThreadIDs.remove(threadID)
+            default:
+                break
+            }
+            return previewRunState(threadID: threadID)
+        }
+        return ComposerDispatchResult(message: message, runState: runState)
+    }
+
+    /// RN `resumeThread` (`resume-thread.ts:70-108`): release a held queue, else continue the interrupted run
+    /// with "Continue where you left off.".
+    public func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot {
+        try checkForcedError()
+        lock.withLock {
+            if (queueCountByThreadID[threadID] ?? 0) > 0 {
+                queueCountByThreadID[threadID] = 0
+            } else {
+                messagesByThreadID[threadID, default: []].append(
+                    ThreadMessageItem(
+                        id: "msg-\(UUID().uuidString.prefix(8))",
+                        role: .user,
+                        authorLabel: "You",
+                        body: "Continue where you left off.",
+                        timestampLabel: "",
+                        isStreaming: false,
+                        createdAt: Date(),
+                        updatedAt: Date()
+                    )
+                )
+            }
+            resumableThreadIDs.remove(threadID)
+            streamingActiveByThreadID[threadID] = true
+        }
+        return try await loadThreadDetail(threadID: threadID)
+    }
+
+    public func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary {
+        try checkForcedError()
+        return try lock.withLock {
+            let allThreads = snapshot.threads + page2Threads
+            guard let parent = allThreads.first(where: { $0.id == threadID }) else {
+                throw GoatCoreError.rpcFailure(message: "Thread \(threadID) not found")
+            }
+            recordedSideChatPrompts.append(prompt)
+            let child = sideChatChildByParentID[threadID] ?? PreviewThreadRecord(
+                environmentID: parent.machineID, threadID: "\(threadID)-side", projectID: parent.projectID,
+                title: "Side chat: \(parent.title)", status: .working, updatedAtMs: PreviewGoatCoreFixtures.agoMs(0)
+            ).summary(projects: PreviewGoatCoreFixtures.sampleProjects, machines: snapshot.machines)
+            sideChatChildByParentID[threadID] = child
+            if !prompt.isEmpty {
+                messagesByThreadID[child.id, default: []].append(
+                    ThreadMessageItem(
+                        id: "msg-\(UUID().uuidString.prefix(8))",
+                        role: .user,
+                        authorLabel: "You",
+                        body: prompt,
+                        timestampLabel: "Now",
+                        isStreaming: false
+                    )
+                )
+            }
+            return child
+        }
+    }
+
+    /// Caller holds `lock`.
+    func previewRunState(threadID: String) -> ComposerRunState {
+        let queued = queueCountByThreadID[threadID] ?? 0
+        if streamingActiveByThreadID[threadID] == true {
+            return ComposerRunState(phase: .running, canSteer: true, canStop: true, queueCount: queued)
+        }
+        return ComposerRunState(
+            phase: .idle,
+            canResume: resumableThreadIDs.contains(threadID) || queued > 0,
+            queueCount: queued
+        )
+    }
+
 
     public func updateComposerConfiguration(
         threadID: String,
@@ -276,15 +385,7 @@ extension PreviewGoatCoreClient {
         for (threadID, list) in messagesByThreadID {
             messagesByThreadID[threadID] = list.map { msg in
                 guard let approval = msg.inlineApproval, approval.decisionID == decisionID else { return msg }
-                return ThreadMessageItem(
-                    id: msg.id,
-                    role: msg.role,
-                    authorLabel: msg.authorLabel,
-                    body: msg.body,
-                    timestampLabel: msg.timestampLabel,
-                    isStreaming: msg.isStreaming,
-                    toolCalls: msg.toolCalls,
-                    diffPreview: msg.diffPreview,
+                return msg.replacing(
                     inlineApproval: ThreadInlineApprovalCard(
                         decisionID: approval.decisionID,
                         title: approval.title,
@@ -293,8 +394,7 @@ extension PreviewGoatCoreClient {
                         resolutionLabel: label,
                         options: approval.options,
                         canRespond: approval.canRespond
-                    ),
-                    askRequest: msg.askRequest
+                    )
                 )
             }
         }
@@ -304,18 +404,7 @@ extension PreviewGoatCoreClient {
         for (threadID, list) in messagesByThreadID {
             messagesByThreadID[threadID] = list.map { msg in
                 guard let ask = msg.askRequest, ask.decisionID == decisionID else { return msg }
-                return ThreadMessageItem(
-                    id: msg.id,
-                    role: msg.role,
-                    authorLabel: msg.authorLabel,
-                    body: msg.body,
-                    timestampLabel: msg.timestampLabel,
-                    isStreaming: msg.isStreaming,
-                    toolCalls: msg.toolCalls,
-                    diffPreview: msg.diffPreview,
-                    inlineApproval: msg.inlineApproval,
-                    askRequest: ask.answered(answer)
-                )
+                return msg.replacing(askRequest: ask.answered(answer))
             }
         }
     }

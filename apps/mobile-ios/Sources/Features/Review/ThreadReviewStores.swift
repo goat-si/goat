@@ -3,6 +3,16 @@ import Observation
 
 // MARK: - Review Section & File Collapse Store
 
+public struct ThreadReviewSectionKey: Sendable, Hashable {
+    public let thread: GoatThreadRef
+    public let sectionID: String
+
+    public init(thread: GoatThreadRef, sectionID: String) {
+        self.thread = thread
+        self.sectionID = sectionID
+    }
+}
+
 @MainActor
 @Observable
 public final class ThreadReviewSelectionStore {
@@ -10,7 +20,8 @@ public final class ThreadReviewSelectionStore {
     public static let defaultChangesSectionID = "git:branch-range"
 
     public private(set) var selectedSectionIDByThread: [GoatThreadRef: String] = [:]
-    public private(set) var collapsedFileIDsBySection: [String: Set<String>] = [:]
+    public private(set) var collapsedFileIDsBySection: [ThreadReviewSectionKey: Set<String>] = [:]
+    public private(set) var viewedFileIDsBySection: [ThreadReviewSectionKey: Set<String>] = [:]
     public private(set) var revealedLargeFileIDs: Set<String> = []
 
     public init() {}
@@ -49,23 +60,43 @@ public final class ThreadReviewSelectionStore {
         return sections.first?.id
     }
 
-    public func isFileCollapsed(_ fileID: String, sectionID: String) -> Bool {
-        collapsedFileIDsBySection[sectionID]?.contains(fileID) == true
+    public func isFileCollapsed(_ fileID: String, thread: GoatThreadRef, sectionID: String) -> Bool {
+        collapsedFileIDsBySection[ThreadReviewSectionKey(thread: thread, sectionID: sectionID)]?.contains(fileID) == true
     }
 
-    public func setFileCollapsed(_ fileID: String, collapsed: Bool, sectionID: String) {
-        var set = collapsedFileIDsBySection[sectionID] ?? []
+    public func setFileCollapsed(_ fileID: String, collapsed: Bool, thread: GoatThreadRef, sectionID: String) {
+        let key = ThreadReviewSectionKey(thread: thread, sectionID: sectionID)
+        var set = collapsedFileIDsBySection[key] ?? []
         if collapsed {
             set.insert(fileID)
         } else {
             set.remove(fileID)
         }
-        collapsedFileIDsBySection[sectionID] = set
+        collapsedFileIDsBySection[key] = set
     }
 
-    public func toggleFileCollapsed(_ fileID: String, sectionID: String) {
-        let collapsed = isFileCollapsed(fileID, sectionID: sectionID)
-        setFileCollapsed(fileID, collapsed: !collapsed, sectionID: sectionID)
+    public func toggleFileCollapsed(_ fileID: String, thread: GoatThreadRef, sectionID: String) {
+        let collapsed = isFileCollapsed(fileID, thread: thread, sectionID: sectionID)
+        setFileCollapsed(fileID, collapsed: !collapsed, thread: thread, sectionID: sectionID)
+    }
+
+    public func isFileViewed(_ fileID: String, thread: GoatThreadRef, sectionID: String) -> Bool {
+        viewedFileIDsBySection[ThreadReviewSectionKey(thread: thread, sectionID: sectionID)]?.contains(fileID) == true
+    }
+
+    /// Toggles viewed state for `fileID` scoped to `(thread, sectionID)`, auto-collapsing when marked viewed
+    /// (RN `reviewFileVisibility.ts:112-131`).
+    public func toggleFileViewed(_ fileID: String, thread: GoatThreadRef, sectionID: String) {
+        let key = ThreadReviewSectionKey(thread: thread, sectionID: sectionID)
+        var set = viewedFileIDsBySection[key] ?? []
+        let willBeViewed = !set.contains(fileID)
+        if willBeViewed {
+            set.insert(fileID)
+            setFileCollapsed(fileID, collapsed: true, thread: thread, sectionID: sectionID)
+        } else {
+            set.remove(fileID)
+        }
+        viewedFileIDsBySection[key] = set
     }
 
     public func isLargeFileRevealed(_ fileID: String) -> Bool {
@@ -79,6 +110,7 @@ public final class ThreadReviewSelectionStore {
     public func reset() {
         selectedSectionIDByThread.removeAll()
         collapsedFileIDsBySection.removeAll()
+        viewedFileIDsBySection.removeAll()
         revealedLargeFileIDs.removeAll()
     }
 }

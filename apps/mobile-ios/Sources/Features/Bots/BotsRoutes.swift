@@ -35,6 +35,8 @@ public struct BotsTabRoutes {
     public var openMachines: () -> Void
     public var openAddEnvironment: () -> Void
     public var openGoatBot: (String?) -> Void
+    /// Opens a roster tap's GoatBot route as built by `BotsOpenRouting.goatBotRoute` (it can name the roster machine).
+    public var openGoatBotRoute: (GoatRoute) -> Void = { _ in }
     public var openMachinesSettings: (() -> Void)?
     public var openThread: (_ threadID: String, _ machineID: String) -> Void
     public var refresh: () async -> Void
@@ -98,6 +100,10 @@ public struct BotsTabRoutes {
         )
         routes.addEnvironmentAvailable = { navigator.canOpen(.settingsEnvironmentNew) }
         routes.machinesSettingsAvailable = { navigator.canOpen(.settingsEnvironments) }
+        routes.openGoatBotRoute = { route in
+            guard navigator.canOpen(.goatBot) else { return }
+            navigator.selectDetail(route)
+        }
         return routes
     }
 }

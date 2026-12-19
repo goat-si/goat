@@ -187,8 +187,11 @@ internal fun ThreadComposerBar(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onOpenModelPicker: () -> Unit,
-    onOpenAttachPicker: () -> Unit,
+    /** The legacy attach button; null hides it. A8 passes [attachButton] instead (pass-7 N8-506). */
+    onOpenAttachPicker: (() -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
+    attachButton: (@Composable () -> Unit)? = null,
+    attachmentsStrip: (@Composable () -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     Column(
@@ -199,17 +202,21 @@ internal fun ThreadComposerBar(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (state.attachments.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                state.attachments.forEach { attachment ->
-                    AttachmentChip(
-                        attachment = attachment,
-                        onRemove = { onRemoveAttachment(attachment.id) },
-                    )
+            if (attachmentsStrip != null) {
+                attachmentsStrip()
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.attachments.forEach { attachment ->
+                        AttachmentChip(
+                            attachment = attachment,
+                            onRemove = { onRemoveAttachment(attachment.id) },
+                        )
+                    }
                 }
             }
         }
@@ -241,17 +248,21 @@ internal fun ThreadComposerBar(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconButton(
-                onClick = onOpenAttachPicker,
-                enabled = state.hasSnapshot && !state.isSending,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.AttachFile,
-                    contentDescription = "Add attachment",
-                    tint = if (state.hasSnapshot) colors.foregroundMuted else colors.foregroundTertiary,
-                    modifier = Modifier.size(20.dp),
-                )
+            if (attachButton != null) {
+                attachButton()
+            } else if (onOpenAttachPicker != null) {
+                IconButton(
+                    onClick = onOpenAttachPicker,
+                    enabled = state.hasSnapshot && !state.isSending,
+                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AttachFile,
+                        contentDescription = "Add attachment",
+                        tint = if (state.hasSnapshot) colors.foregroundMuted else colors.foregroundTertiary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
 
             OutlinedTextField(

@@ -21,6 +21,7 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.features.composerattach.providerAttachmentLimitError
 
 class ThreadViewModel(
     private val threadId: String,
@@ -216,6 +217,35 @@ class ThreadViewModel(
         }
     }
 
+    /** Appends validated real attachments up to the 100-item contract cap; returns rejected overflow count. */
+    fun addAttachments(newAttachments: List<ComposerAttachment>): Int {
+        if (!uiState.value.hasSnapshot || newAttachments.isEmpty()) return 0
+        var rejected = 0
+        store.mutate(threadId) { current ->
+            val remaining = (MAX_COMPOSER_ATTACHMENTS - current.attachments.size).coerceAtLeast(0)
+            val accepted = newAttachments.take(remaining)
+            rejected = (newAttachments.size - accepted.size).coerceAtLeast(0)
+            if (accepted.isEmpty()) return@mutate current
+            val existingIds = current.attachments.mapTo(HashSet()) { it.id }
+            var seq = current.nextAttachmentSeq
+            val normalized = accepted.map { item ->
+                val uniqueId = if (item.id.isBlank() || item.id in existingIds) {
+                    "att-${seq++}"
+                } else {
+                    item.id
+                }
+                existingIds += uniqueId
+                item.copy(id = uniqueId)
+            }
+            current.copy(
+                attachments = current.attachments + normalized,
+                nextAttachmentSeq = seq,
+                draftRevision = current.draftRevision + 1L,
+            )
+        }
+        return rejected
+    }
+
     fun removeAttachment(attachmentId: String) {
         store.mutate(threadId) { current ->
             current.copy(
@@ -290,6 +320,11 @@ class ThreadViewModel(
      */
     fun sendMessage() {
         if (!scope.isActive) return
+        // The contract rejects the turn otherwise (chatAttachment.ts:208-225); the draft and attachments stay.
+        providerAttachmentLimitError(uiState.value.attachments)?.let { limitError ->
+            chrome.update { it.copy(feedbackMessage = limitError) }
+            return
+        }
         val reservation = store.tryReserveSend(threadId) ?: return
         val selection = uiState.value.composerSelection
         chrome.update { it.copy(feedbackMessage = null) }
@@ -537,5 +572,6 @@ class ThreadViewModel(
 
     private companion object {
         const val RETRY_LOAD_ACTION_ID = "__thread_retry_load__"
+        const val MAX_COMPOSER_ATTACHMENTS = 100
     }
 }

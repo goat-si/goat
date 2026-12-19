@@ -77,12 +77,24 @@ public struct ThreadPendingRequestsView: View {
 }
 
 enum ThreadPendingRequests {
+    /// One card per pending decision (RN keeps one pending approval per request, `client-runtime threadDetail.ts:764-796`). A
+    /// host can send one decision twice (its turn item and its runtime request): the first copy shows, and a copy resolved
+    /// anywhere settles the decision.
     static func approvals(in messages: [ThreadMessageItem]) -> [ThreadInlineApprovalCard] {
-        messages.compactMap(\.inlineApproval).filter { $0.resolutionLabel == nil }
+        pending(messages.compactMap(\.inlineApproval), id: \.decisionID) { $0.resolutionLabel != nil }
     }
 
     static func questions(in messages: [ThreadMessageItem]) -> [ThreadAskRequestCard] {
-        messages.compactMap(\.askRequest).filter { $0.answeredText == nil }
+        pending(messages.compactMap(\.askRequest), id: \.decisionID) { $0.answeredText != nil }
+    }
+
+    private static func pending<Card>(_ cards: [Card], id: KeyPath<Card, String>, settled: (Card) -> Bool) -> [Card] {
+        let settledIDs = Set(cards.filter(settled).map { $0[keyPath: id] })
+        var seen = Set<String>()
+        return cards.filter { card in
+            let key = card[keyPath: id]
+            return !settledIDs.contains(key) && seen.insert(key).inserted
+        }
     }
 }
 

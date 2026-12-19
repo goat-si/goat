@@ -28,7 +28,7 @@ public struct InboxTabView: View {
         let loading = workspace.loadState == .loading
         let waiting = items.filter { !$0.routedToParent }.count
         let countLabel = inboxCountLine(isPartial: loading, queueCount: items.count, waitingCount: waiting)
-        let machineFilter = routes.machineFilterID() ?? viewModel.selectedMachineID
+        let machineFilter = inboxMachineFilter(routes: routes, localSelection: viewModel.selectedMachineID)
         let filtered = inboxFilteredQueue(
             items: items,
             machines: machines,

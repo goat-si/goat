@@ -28,7 +28,6 @@ public final class ThreadReviewViewModel {
 
     public var selectedFileID: String?
     public var isChangedFilesPresented: Bool = false
-    public var pendingExternalPRURL: URL?
 
     public init(
         thread: GoatThreadRef,
@@ -120,8 +119,10 @@ public final class ThreadReviewViewModel {
         !showConnectionNotice || sections.contains(where: { $0.diff != nil })
     }
 
-    public var showChangedFilesToggle: Bool {
-        !showConnectionNotice && selectedSection != nil && !visibleFiles.isEmpty
+    /// Matches RN `ReviewSheet.tsx:710` (`panes.supportsAuxiliaryPane && showChangedFilesPane`):
+    /// the Changed files toggle only exists when an auxiliary pane is supported (never compact iPhone).
+    public func showsChangedFilesToggle(supportsAuxiliaryPane: Bool) -> Bool {
+        supportsAuxiliaryPane && !showConnectionNotice && selectedSection != nil && !visibleFiles.isEmpty
     }
 
     public var headerTitle: String {
@@ -187,21 +188,91 @@ public final class ThreadReviewViewModel {
         return []
     }
 
+    public var isGitRepo: Bool {
+        gitStatus?.isRepo ?? true
+    }
+
     public var quickGitAction: GitSheetQuickAction {
-        ThreadGitActionsLogic.resolveQuickAction(
+        guard isGitRepo else {
+            return GitSheetQuickAction(
+                label: "Git unavailable",
+                disabled: true,
+                kind: .showHint,
+                hint: "This workspace is not a git repository."
+            )
+        }
+        var action = ThreadGitActionsLogic.resolveQuickAction(
             status: gitStatus,
             isBusy: isRunningGitAction,
             isDefaultBranch: gitStatus?.isDefaultRef ?? false,
-            hasOriginRemote: gitStatus?.hasPrimaryRemote ?? true
+            hasOriginRemote: gitStatus?.hasPrimaryRemote ?? false
         )
+        if action.kind == .runPull && gitStatus?.capabilities.gitPullSupported != true {
+            action = GitSheetQuickAction(
+                label: action.label,
+                disabled: true,
+                kind: action.kind,
+                action: action.action,
+                hint: ThreadGitActionsLogic.pullUnavailableHint
+            )
+        }
+        if (action.kind == .runPull || action.kind == .runAction),
+           gitStatus?.capabilities.canWriteSourceControl == false {
+            action = GitSheetQuickAction(
+                label: action.label,
+                disabled: true,
+                kind: action.kind,
+                action: action.action,
+                hint: ThreadGitActionsLogic.readOnlySourceControlReason
+            )
+        }
+        return action
+    }
+
+    public var openPullRequestRoute: GoatRoute? {
+        ThreadGitPullRequestRouting.route(thread: thread, status: gitStatus)
+    }
+
+    /// Hides the `View PR` quick action until `.pullRequest` is registered (P7T2a-02), and hides
+    /// default-branch confirm actions when `.gitConfirm` is unregistered so no enabled row no-ops (P7T2a-06).
+    public func showsQuickGitAction(
+        canOpenPullRequest: Bool,
+        canOpenGitConfirm: Bool = true
+    ) -> Bool {
+        let quick = quickGitAction
+        if quick.kind == .openPR {
+            return canOpenPullRequest && openPullRequestRoute != nil
+        }
+        if !quick.disabled,
+           quick.kind == .runAction,
+           let action = quick.action,
+           let isDefault = gitStatus?.isDefaultRef,
+           ThreadGitActionsLogic.requiresDefaultBranchConfirmation(action: action, isDefaultBranch: isDefault) {
+            return canOpenGitConfirm
+        }
+        return true
     }
 
     public var gitBranchLabel: String {
-        gitStatus?.refName ?? "Detached HEAD"
+        ThreadGitMenuLogic.compactMenuBranchLabel(gitStatus?.refName ?? "Detached HEAD")
     }
 
     public var gitStatusSummary: String {
-        ThreadGitActionsLogic.statusSummary(gitStatus)
+        guard let status = gitStatus else { return "Checking status" }
+        guard status.isRepo else { return "Not a repo" }
+        var parts: [String] = []
+        if status.hasWorkingTreeChanges {
+            parts.append("\(status.workingTreeFiles.count) changed")
+        } else if status.aheadCount == 0 && status.behindCount == 0 {
+            parts.append("Clean")
+        }
+        if status.aheadCount > 0 { parts.append("\(status.aheadCount) ahead") }
+        if status.behindCount > 0 { parts.append("\(status.behindCount) behind") }
+        if status.pr?.state == "open", let number = status.pr?.number {
+            let term = ThreadGitActionsLogic.changeRequestTerminology(for: status)
+            parts.append("\(term.shortLabel) #\(number)")
+        }
+        return parts.joined(separator: " · ")
     }
 
     // MARK: - Loading & Refreshing
@@ -268,12 +339,40 @@ public final class ThreadReviewViewModel {
 
     public func isFileExpanded(_ fileID: String) -> Bool {
         guard let sectionID = selectedSection?.id else { return true }
-        return !selectionStore.isFileCollapsed(fileID, sectionID: sectionID)
+        return !selectionStore.isFileCollapsed(fileID, thread: thread, sectionID: sectionID)
     }
 
     public func toggleFileExpanded(_ fileID: String) {
         guard let sectionID = selectedSection?.id else { return }
-        selectionStore.toggleFileCollapsed(fileID, sectionID: sectionID)
+        selectionStore.toggleFileCollapsed(fileID, thread: thread, sectionID: sectionID)
+    }
+
+    public func isFileViewed(_ fileID: String) -> Bool {
+        guard let sectionID = selectedSection?.id else { return false }
+        return selectionStore.isFileViewed(fileID, thread: thread, sectionID: sectionID)
+    }
+
+    public func toggleFileViewed(_ fileID: String) {
+        guard let sectionID = selectedSection?.id else { return }
+        selectionStore.toggleFileViewed(fileID, thread: thread, sectionID: sectionID)
+    }
+
+    /// RN `handleReturnToThread` (`ReviewSheet.tsx:686-695`): pops when a route sits underneath,
+    /// otherwise selects the thread in split view.
+    public func returnToThread(navigator: GoatNavigator?) {
+        guard let navigator else { return }
+        if !navigator.presentations.isEmpty || navigator.path.count > 1 {
+            navigator.goBack()
+            return
+        }
+        if navigator.usesColumns {
+            let threadRoute = GoatRoute.thread(.existing(thread))
+            if navigator.registry.canDraw(threadRoute) {
+                navigator.selectDetail(threadRoute)
+                return
+            }
+        }
+        navigator.goBack()
     }
 
     public func isLargeDiffRevealed(_ fileID: String) -> Bool {
@@ -292,8 +391,8 @@ public final class ThreadReviewViewModel {
         }
         selectedFileID = fileID
         if let sectionID = selectedSection?.id,
-           selectionStore.isFileCollapsed(fileID, sectionID: sectionID) {
-            selectionStore.setFileCollapsed(fileID, collapsed: false, sectionID: sectionID)
+           selectionStore.isFileCollapsed(fileID, thread: thread, sectionID: sectionID) {
+            selectionStore.setFileCollapsed(fileID, collapsed: false, thread: thread, sectionID: sectionID)
         }
     }
 
@@ -366,8 +465,10 @@ public final class ThreadReviewViewModel {
         case .showHint:
             return
         case .openPR:
-            if let urlString = gitStatus?.pr?.url, let url = URL(string: urlString) {
-                pendingExternalPRURL = url
+            if let route = openPullRequestRoute,
+               let navigator,
+               ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) {
+                navigator.navigate(route)
             }
         case .runPull:
             guard gitStatus?.capabilities.canWriteSourceControl == true else {
