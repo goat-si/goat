@@ -49,29 +49,32 @@ struct SettingsRoutineDispatchTests {
     }
 
     @Test func allHostsLoseGrantsBeforeFirstReadAndRefreshIndependently() async throws {
-        var held = false
-        var gates = [String: CheckedContinuation<Void, Never>]()
+        @MainActor final class Reads {
+            var held = false
+            var gates = [String: CheckedContinuation<Void, Never>]()
+        }
+        let reads = Reads()
         let model = SettingsScheduledTasksModel(targets: [a, b], hasAvailableTargets: true, load: { id in
-            if held { await withCheckedContinuation { gates[id] = $0 } }
+            if reads.held { await withCheckedContinuation { reads.gates[id] = $0 } }
             return result
         }, setEnabled: { _, _, _ in }, runNow: { _, _ in })
         await model.refresh(a)
         await model.refresh(b)
         model.requestDelete(target: b, task: task)
-        held = true
+        reads.held = true
         let refresh = Task { await model.syncConnectionStates(machines) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(1))
-        while gates.count < 2 && ContinuousClock.now < deadline { await Task.yield() }
+        while reads.gates.count < 2 && ContinuousClock.now < deadline { await Task.yield() }
         #expect(!model.canManage(a) && !model.canManage(b))
         #expect(model.pendingDelete == nil)
-        #expect(gates.count == 2)
-        held = false
-        gates.removeValue(forKey: b.id)?.resume()
+        #expect(reads.gates.count == 2)
+        reads.held = false
+        reads.gates.removeValue(forKey: b.id)?.resume()
         let ready = ContinuousClock.now.advanced(by: .seconds(1))
         while !model.canManage(b) && ContinuousClock.now < ready { await Task.yield() }
         #expect(model.canManage(b) && !model.canManage(a))
         model.handleDisconnect(environmentID: a.id)
-        gates.removeValue(forKey: a.id)?.resume()
+        reads.gates.removeValue(forKey: a.id)?.resume()
         await refresh.value
         #expect(!model.canManage(a))
     }
