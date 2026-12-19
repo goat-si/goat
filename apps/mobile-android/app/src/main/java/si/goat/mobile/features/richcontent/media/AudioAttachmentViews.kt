@@ -296,6 +296,9 @@ internal fun ThreadInlineFilePreviewCard(
                 GoatRoute.ThreadAttachment(
                     ref = GoatThreadRef(scope.environmentId, scope.threadId),
                     attachmentId = attachment.attachmentId,
+                    fileName = attachment.name,
+                    mimeType = attachment.mimeType,
+                    sizeBytes = attachment.sizeBytes,
                 ),
             )
         }

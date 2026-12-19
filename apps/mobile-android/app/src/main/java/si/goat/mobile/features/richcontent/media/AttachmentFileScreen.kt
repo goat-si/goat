@@ -79,6 +79,8 @@ fun AttachmentFileScreen(
     AttachmentFileScreenContent(
         routeKey = route,
         isDraft = false,
+        routeName = route.fileName,
+        routeSizeBytes = route.sizeBytes,
         loadPayload = {
             host.loadThreadAttachment(
                 environmentId = route.ref.environmentId,
@@ -107,6 +109,8 @@ fun AttachmentFileScreen(
     AttachmentFileScreenContent(
         routeKey = route,
         isDraft = true,
+        routeName = route.fileName,
+        routeSizeBytes = route.sizeBytes,
         loadPayload = { source.load(route.attachmentId) },
         markdownScope = null,
         canPasteInlineFromSource = { source.canPasteInline(route.attachmentId) },
@@ -120,6 +124,8 @@ fun AttachmentFileScreen(
 private fun AttachmentFileScreenContent(
     routeKey: Any,
     isDraft: Boolean,
+    routeName: String?,
+    routeSizeBytes: Long?,
     loadPayload: suspend () -> HostCallResult<HostMediaPayload>,
     markdownScope: RichContentScope?,
     canPasteInlineFromSource: () -> Boolean,
@@ -192,8 +198,15 @@ private fun AttachmentFileScreenContent(
     val activeDoc = document
     val payload = activeDoc?.payload
     val defaultAttachmentTitle = stringResource(R.string.files_attachment_default_title)
-    val fileName = payload?.name?.ifBlank { defaultAttachmentTitle } ?: defaultAttachmentTitle
-    val sizeBytes = payload?.bytes?.size?.toLong() ?: 0L
+    val header = resolveAttachmentHeader(
+        payloadName = payload?.name,
+        payloadSizeBytes = payload?.bytes?.size?.toLong(),
+        routeName = routeName,
+        routeSizeBytes = routeSizeBytes,
+        defaultTitle = defaultAttachmentTitle,
+    )
+    val fileName = header.name
+    val sizeBytes = header.sizeBytes
     val subtitle = buildAttachmentSubtitle(isDraft = isDraft, sizeBytes = sizeBytes, resources = context.resources)
 
     val triggerShare: () -> Unit = {

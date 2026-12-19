@@ -40,7 +40,9 @@ import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import java.time.Duration
@@ -70,7 +72,7 @@ class AttachmentRowAffordanceTest {
 
     @Test
     fun withoutAThreadTheRowsOfferOnlyTheLongPressShare() {
-        render(threadId = null, registerAttachmentScreen = true, listOf(docx, audio)) { nodes ->
+        render(threadId = null, registerAttachmentScreen = true, listOf(docx, audio)) { nodes, _ ->
             for (name in listOf("report.docx", "memo.m4a")) {
                 assertNull("no Open label for $name", nodes.firstOrNull { it.descriptions().contains("Open $name") })
                 val row = nodes.firstOrNull { it.descriptions().contains(name) }
@@ -84,7 +86,7 @@ class AttachmentRowAffordanceTest {
 
     @Test
     fun withoutTheAttachmentScreenTheRowsDoNotOpenEither() {
-        render(threadId = "thr-1", registerAttachmentScreen = false, listOf(docx)) { nodes ->
+        render(threadId = "thr-1", registerAttachmentScreen = false, listOf(docx)) { nodes, _ ->
             assertNull(nodes.firstOrNull { it.descriptions().contains("Open report.docx") })
             assertEquals(0, nodes.count { it.config.getOrNull(SemanticsProperties.TestTag) == ATTACHMENT_OPEN_CHEVRON_TAG })
         }
@@ -92,7 +94,7 @@ class AttachmentRowAffordanceTest {
 
     @Test
     fun rowsThatCanOpenKeepTheChevronLabelAndTap() {
-        render(threadId = "thr-1", registerAttachmentScreen = true, listOf(docx, audio)) { nodes ->
+        render(threadId = "thr-1", registerAttachmentScreen = true, listOf(docx, audio)) { nodes, _ ->
             for (name in listOf("report.docx", "memo.m4a")) {
                 val row = nodes.firstOrNull { it.descriptions().contains("Open $name") }
                 assertNotNull("Open label for $name", row)
@@ -104,11 +106,23 @@ class AttachmentRowAffordanceTest {
 
     @Test
     fun aPdfOpensItsPreviewWithoutAThread() {
-        render(threadId = null, registerAttachmentScreen = false, listOf(pdf)) { nodes ->
+        render(threadId = null, registerAttachmentScreen = false, listOf(pdf)) { nodes, _ ->
             val row = nodes.firstOrNull { it.descriptions().contains("Open spec.pdf") }
             assertNotNull(row)
             assertNotNull(row!!.config.getOrNull(SemanticsActions.OnClick))
             assertTrue(nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == ATTACHMENT_OPEN_CHEVRON_TAG })
+        }
+    }
+
+    @Test
+    fun openingAFileRowCarriesItsNameTypeAndSizeToTheAttachmentScreen() {
+        render(threadId = "thr-1", registerAttachmentScreen = true, listOf(docx)) { nodes, navigator ->
+            val row = nodes.first { it.descriptions().contains("Open report.docx") }
+            row.config[SemanticsActions.OnClick].action?.invoke()
+            assertEquals(
+                GoatRoute.ThreadAttachment(GoatThreadRef("env-1", "thr-1"), "att-docx", docx.name, docx.mimeType, docx.sizeBytes),
+                navigator.stack.last().route,
+            )
         }
     }
 
@@ -120,7 +134,7 @@ class AttachmentRowAffordanceTest {
         threadId: String?,
         registerAttachmentScreen: Boolean,
         attachments: List<MessageAttachmentRef>,
-        verify: (List<SemanticsNode>) -> Unit,
+        verify: (List<SemanticsNode>, GoatNavigator) -> Unit,
     ) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
@@ -172,6 +186,7 @@ class AttachmentRowAffordanceTest {
                     owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) +
                         owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
                 },
+                navigator,
             )
         } finally {
             recomposer.cancel()
