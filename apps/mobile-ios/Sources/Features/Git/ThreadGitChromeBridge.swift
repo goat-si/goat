@@ -34,7 +34,8 @@ public enum ThreadGitChromeBridge {
         navigator: GoatNavigator,
         client: any GoatCoreClientProtocol,
         feedbackStore: ThreadGitActionFeedbackStore = .shared,
-        onStatusDidChange: (@MainActor () -> Void)? = nil
+        onStatusDidChange: (@MainActor () -> Void)? = nil,
+        openExternalURL: (@MainActor (URL) -> Void)? = nil
     ) -> ThreadGitChromeActions {
         let confirmRoute = GoatRoute.gitConfirm(thread, confirmAction: .push)
         let confirmGitAction: ((ThreadGitStackedAction) -> Void)? = navigator.registry.canDraw(confirmRoute)
@@ -48,20 +49,28 @@ public enum ThreadGitChromeBridge {
             : nil
 
         let trimmedProjectId = projectId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasInAppPRPath = navigator.canOpen(.pullRequest)
+            && trimmedProjectId.map { !$0.isEmpty } == true
         let openChangeRequest: ((String) -> Bool)?
-        if navigator.canOpen(.pullRequest), let trimmedProjectId, !trimmedProjectId.isEmpty {
+        if hasInAppPRPath || openExternalURL != nil {
             openChangeRequest = { rawURL in
-                guard let route = PullRequestLinkParser.route(
-                    fromURL: rawURL,
-                    environmentId: thread.environmentId,
-                    projectId: trimmedProjectId,
-                    threadId: thread.threadId
-                ),
-                ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) else {
-                    return false
+                if let trimmedProjectId, !trimmedProjectId.isEmpty,
+                   let route = PullRequestLinkParser.route(
+                       fromURL: rawURL,
+                       environmentId: thread.environmentId,
+                       projectId: trimmedProjectId,
+                       threadId: thread.threadId
+                   ),
+                   ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) {
+                    navigator.navigate(route)
+                    return true
                 }
-                navigator.navigate(route)
-                return true
+                if let openExternalURL,
+                   let externalURL = ThreadGitPullRequestRouting.allowedExternalWebURL(rawURL) {
+                    openExternalURL(externalURL)
+                    return true
+                }
+                return false
             }
         } else {
             openChangeRequest = nil

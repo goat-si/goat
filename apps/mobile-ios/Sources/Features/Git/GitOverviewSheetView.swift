@@ -4,6 +4,7 @@ import SwiftUI
 public struct GitOverviewSheetView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: GitOverviewViewModel
@@ -84,19 +85,8 @@ public struct GitOverviewSheetView: View {
                             links: viewModel.linkedPullRequests,
                             canEdit: viewModel.canLinkPullRequests,
                             canWatch: viewModel.canWatchPullRequests,
-                            canOpenLink: { link in
-                                ThreadGitPullRequestRouting.canOpen(
-                                    route: viewModel.resolveLinkedPullRequestRoute(link),
-                                    navigator: navigator
-                                )
-                            },
                             onOpen: { link in
-                                guard let route = viewModel.resolveLinkedPullRequestRoute(link),
-                                      let navigator,
-                                      ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator)
-                                else { return }
-                                navigator.dismissPresentation()
-                                navigator.navigate(route)
+                                openLinkedPullRequest(link)
                             },
                             onToggleWatch: { link in
                                 Task { _ = await viewModel.toggleWatch(link) }
@@ -275,12 +265,31 @@ public struct GitOverviewSheetView: View {
                   ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) else { return }
             navigator.dismissPresentation()
             navigator.navigate(route)
+        case .openExternalURL(let url):
+            openURL(url)
         case .dismissAndRunAction(let request):
             let model = viewModel
             closeSheet()
             Task { _ = await model.runAction(request) }
         case .showAlert(let title, let message):
             viewModel.presentAlert(title: title, message: message)
+        }
+    }
+
+    private func openLinkedPullRequest(_ link: ThreadGitLinkedPullRequest) {
+        let canOpenInApp = ThreadGitPullRequestRouting.canOpen(
+            route: viewModel.resolveLinkedPullRequestRoute(link),
+            navigator: navigator
+        )
+        switch viewModel.resolveLinkedPullRequestDestination(link, canOpenInApp: canOpenInApp) {
+        case .inApp(let route):
+            guard let navigator else { return }
+            navigator.dismissPresentation()
+            navigator.navigate(route)
+        case .externalBrowser(let url):
+            openURL(url)
+        case nil:
+            viewModel.reportOpenPRFailed()
         }
     }
 
