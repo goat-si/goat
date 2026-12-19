@@ -63,8 +63,9 @@ fun LibraryScreen(
     val selection = remember { LibraryMachineSelection(preferences.getString("goat.library.machine.v1", null)) }
     val localFleet = remember(context) { FleetSelectionStore(FleetPreferences(context.getSharedPreferences("fleet", android.content.Context.MODE_PRIVATE))) }
     val fleet = fleetSelection ?: localFleet
-    val sharedId = fleet.state.selectedMachineId
-    val revision = fleet.state.selectionRevision
+    val fleetState by fleet.stateFlow.collectAsStateWithLifecycle()
+    val sharedId = fleetState.selectedMachineId
+    val revision = fleetState.selectionRevision
     var pickerOpen by remember { mutableStateOf(false) }
     var selectionVersion by remember { mutableIntStateOf(0) }
     val activeId = remember(hosts, sharedId, revision, selectionVersion, remoteMachines) {
@@ -88,8 +89,8 @@ fun LibraryScreen(
                 if (browsable) preferences.edit().putString("goat.library.machine.v1", id).apply()
                 selectionVersion++
             }
-        }, onPair = onOpenPairing, selectedId = activeId, pinnedIds = fleet.state.pinnedIds,
-            recentIds = fleet.state.recentIds, allowAllOption = false, preserveOrder = true,
+        }, onPair = onOpenPairing, selectedId = activeId, pinnedIds = fleetState.pinnedIds,
+            recentIds = fleetState.recentIds, allowAllOption = false, preserveOrder = true,
             onTogglePin = fleet::togglePin)
     }
     val keyboard = LocalSoftwareKeyboardController.current
