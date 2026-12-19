@@ -415,4 +415,110 @@ struct SettingsScheduledTaskEditorTests {
         #expect(!model.canWrite)
         #expect(!model.canSubmit)
     }
+
+    @Test func editingOnlyNameOfSubMinuteIntervalTaskOmitsScheduleFromUpdate() async {
+        let baseline = GoatScheduledTask(
+            id: "submin-1",
+            projectID: "p1",
+            title: "Fast heartbeat",
+            prompt: "Ping worker",
+            enabled: true,
+            schedule: .interval(everyMilliseconds: 30_000),
+            notificationPolicy: "all_runs"
+        )
+        @MainActor final class Capture { var updates: [(String, GoatScheduledTaskUpdateInput)] = [] }
+        let capture = Capture()
+        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
+        let model = SettingsScheduledTaskEditorModel(
+            session: SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: baseline,
+                projects: projects,
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [env]
+            ),
+            createTask: { _, _ in fatalError("Unexpected create") },
+            updateTask: { envID, input in
+                capture.updates.append((envID, input))
+                var updated = baseline
+                if let title = input.title { updated.title = title }
+                if let schedule = input.schedule { updated.schedule = schedule }
+                return updated
+            },
+            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") }
+        )
+
+        #expect(model.draft.intervalMinutes == "0.5")
+        #expect(!model.hasChanges)
+        #expect(!model.isIntervalInvalid)
+
+        model.draft.title = "Fast heartbeat renamed"
+        var didSave = false
+        await model.save { didSave = true }
+        #expect(didSave)
+        #expect(capture.updates.count == 1)
+        #expect(capture.updates[0].1 == GoatScheduledTaskUpdateInput(
+            id: "submin-1",
+            title: "Fast heartbeat renamed",
+            prompt: nil,
+            schedule: nil,
+            enabled: nil,
+            notificationPolicy: nil
+        ))
+    }
+
+    @Test func explicitlyEditingSubMinuteIntervalValidatesAndSendsChangedSchedule() async {
+        let baseline = GoatScheduledTask(
+            id: "submin-2",
+            projectID: "p1",
+            title: "Fast heartbeat",
+            prompt: "Ping worker",
+            enabled: true,
+            schedule: .interval(everyMilliseconds: 30_000),
+            notificationPolicy: "all_runs"
+        )
+        @MainActor final class Capture { var updates: [GoatScheduledTaskUpdateInput] = [] }
+        let capture = Capture()
+        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
+        let model = SettingsScheduledTaskEditorModel(
+            session: SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: baseline,
+                projects: projects,
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [env]
+            ),
+            createTask: { _, _ in fatalError("Unexpected create") },
+            updateTask: { _, input in
+                capture.updates.append(input)
+                var updated = baseline
+                if let schedule = input.schedule { updated.schedule = schedule }
+                return updated
+            },
+            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") }
+        )
+
+        // Editing to another sub-minute value fails validation.
+        model.draft.intervalMinutes = "0.25"
+        #expect(model.isIntervalInvalid)
+        await model.save {}
+        #expect(capture.updates.isEmpty)
+        #expect(model.alertError?.title == "Incomplete task")
+
+        // Editing to 1 minute is valid and sends the updated schedule.
+        model.alertError = nil
+        model.draft.intervalMinutes = "1"
+        #expect(!model.isIntervalInvalid)
+        var didSave = false
+        await model.save { didSave = true }
+        #expect(didSave)
+        #expect(capture.updates.count == 1)
+        #expect(capture.updates[0].schedule == .interval(everyMilliseconds: 60_000))
+    }
 }
