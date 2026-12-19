@@ -344,6 +344,19 @@ internal class ThreadsRowActionsController(
     }
 
     private fun showUndo(threadId: String, kind: ThreadUndoActionKind, steps: List<ThreadUndoStep>) {
+        val calls = availableActionCalls
+        if (steps.any { step ->
+                when (step) {
+                    ThreadUndoStep.Unsettle -> ThreadListActionCall.UNSETTLE
+                    ThreadUndoStep.Unsnooze -> ThreadListActionCall.UNSNOOZE
+                    is ThreadUndoStep.Pin -> ThreadListActionCall.PIN
+                    is ThreadUndoStep.Snooze -> ThreadListActionCall.SNOOZE
+                } !in calls
+            }
+        ) {
+            dismissUndo()
+            return
+        }
         undoTimerJob?.cancel()
         val id = ++undoSequence
         val notice = ThreadUndoNoticeState(id = id, threadId = threadId, kind = kind, steps = steps)

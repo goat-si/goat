@@ -392,5 +392,21 @@ class ThreadsListV2PartitionTest {
         val openNav = GoatNavigator(GoatNavigationState(), openRegistry)
         assertTrue(openNav.canOpen(singleControl.route.name))
         assertTrue(openNav.canOpen(stackControl.route.name))
+
+        // A route name can be registered while its particular parameters are still unsupported.
+        val partialRegistry = GoatDestinationRegistry().apply {
+            registerPartial(GoatRouteName.PullRequest, canDraw = { false }) {}
+        }
+        val partialNav = GoatNavigator(GoatNavigationState(), partialRegistry)
+        assertTrue(partialNav.canOpen(singleControl.route.name))
+        assertFalse(partialNav.canDraw(singleControl.route))
+    }
+
+    @Test
+    fun singlePullRequestRequiresRealProjectAndRepositoryIdentifiers() {
+        val item = thread("t1", project = "Display name", prNumber = 42)
+        assertNull(resolveThreadPrControl(item, null))
+        assertNull(resolveThreadPrControl(item, ThreadListItemMetadata("t1", "host-1", projectId = "project")))
+        assertNull(resolveThreadPrControl(item, ThreadListItemMetadata("t1", "host-1", prRepository = "owner/repo")))
     }
 }

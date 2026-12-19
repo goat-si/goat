@@ -14,9 +14,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.core.ThreadListActionCall
+import si.goat.mobile.core.ThreadsListActionsClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadsRowActionsViewModelTest {
+
+    @Test
+    fun undoIsHiddenWhenAnyRequiredRestoreCallIsUnavailable() = runTest(UnconfinedTestDispatcher()) {
+        val client = PreviewGoatCoreClient()
+        val vm = ThreadsViewModel(coreClient = client, scope = backgroundScope)
+        val row = vm.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.ThreadRow>()
+            .first { it.thread.id == "thread-pen-relay" }
+        val partial = object : ThreadsListActionsClient by client {
+            override val supportedActionCalls = setOf(ThreadListActionCall.SETTLE)
+        }
+        val controller = ThreadsRowActionsController(partial, backgroundScope) { 1_800_000_000_000L }
+        controller.performAction(ThreadRowAction.Settle, row, null)
+        assertNull(controller.state.value.undoNotice)
+    }
 
     @Test
     fun settleSnoozeAndUnpinShowUndoNoticesAndUndoRestoresState() = runTest(UnconfinedTestDispatcher()) {

@@ -174,7 +174,7 @@ private fun ThreadListV2CardRow(
     val colors = GoatTheme.colors
     val navigator = LocalGoatNavigator.current
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
-    val prControl = entry.prControl?.takeIf { navigator.canOpen(it.route.name) }
+    val prControl = entry.prControl?.takeIf { navigator.canDraw(it.route) }
 
     Column(
         modifier = modifier

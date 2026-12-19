@@ -87,7 +87,7 @@ fun resolveThreadStatusWord(status: ThreadListStatus): ThreadStatusWord? = when 
  * Interactive PR control model matching RN `ThreadPrPresentation` & `useOpenThreadPullRequests`
  * (`state/thread-pr-presentation.ts:64-137`, `features/threads/use-open-thread-pull-requests.ts:13-35`).
  *
- * UI composables MUST gate rendering on `navigator.canOpen(route.name)` (pass-3 N2-08).
+ * UI composables must gate rendering on `navigator.canDraw(route)`.
  */
 data class ThreadListV2PrControl(
     val label: String,
@@ -123,10 +123,12 @@ fun resolveThreadPrControl(
     val route: GoatRoute = if (opensList) {
         GoatRoute.ThreadPullRequests(GoatThreadRef(environmentId = envId, threadId = thread.id))
     } else {
+        val projectId = metadata?.projectId?.takeIf { it.isNotBlank() } ?: return null
+        val repository = metadata?.prRepository?.takeIf { it.isNotBlank() } ?: return null
         GoatRoute.PullRequest(
             environmentId = envId,
-            projectId = metadata?.projectId?.ifBlank { thread.projectName } ?: thread.projectName,
-            repository = metadata?.prRepository?.ifBlank { thread.projectName } ?: thread.projectName,
+            projectId = projectId,
+            repository = repository,
             number = number,
         )
     }
