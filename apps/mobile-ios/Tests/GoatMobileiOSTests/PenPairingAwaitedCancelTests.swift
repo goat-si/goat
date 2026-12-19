@@ -141,11 +141,15 @@ final class PenPairingAwaitedCancelTests: XCTestCase {
         model.penLinkChanged(first)
         for _ in 0..<200 where !live.holding { await Task.yield() }
         XCTAssertEqual(live.wire, ["open A"])
+        let cancelsWhileAIsOpen = live.cancelCalls
 
         model.penLinkChanged(second)
         for _ in 0..<400 where !live.wire.contains("open B") { await Task.yield() }
         XCTAssertEqual(live.wire, ["open A", "close A", "open B"], "one close, then the next attempt")
-        XCTAssertEqual(live.cancelCalls, 1, "the new attempt does not cancel again after the awaited cancel (#6755 review P2)")
+        XCTAssertEqual(
+            live.cancelCalls - cancelsWhileAIsOpen, 1,
+            "the new attempt does not cancel again after the awaited cancel (#6755 review P2)"
+        )
         XCTAssertEqual(model.displayedPenView, .requesting, "the new attempt is the one on screen")
 
         model.teardown()
