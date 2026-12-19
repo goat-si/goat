@@ -23,15 +23,38 @@ parser lives. Every non-GenUI fence (live-html, chart-json, code) is skipped who
 - `Number(...)` coercion in `sum`, `gt` and `lt` follows JavaScript for the values a card holds, including empty text as 0 and
   hex, octal and binary prefixes.
 - `resolve` returns nil for an `open_file` path that fails the check; RN's would throw. Validated specs cannot reach that case.
+- Numbers print as JavaScript's `String(number)` (ECMAScript Number::toString) from Swift's shortest round-trip digits, so any
+  finite value a card holds prints without a fixed-width integer conversion; NaN and Infinity print as nothing, as RN's
+  `formatStateScalar` does.
+- String equality in `equals`, `not_equals` and the `equals` computed op compares UTF-16 code units, as JavaScript `===` does.
+- A `join` result stops at 8,192 UTF-16 units while it is built. This is a deliberate difference from RN (`runtime.ts:129-133`,
+  `210-215` have no bound): 128 chained joins of 16 sources each grow a card under 64 KiB to 16^128 times its start in RN, which
+  hangs or exhausts memory on the main thread. Every visible use of a value is cut to 8,192 units by interpolation anyway, so a
+  card only sees the difference when it compares or submits a joined value longer than that.
 
-## Tests (25)
+## Tests (29)
 - `GenUiValidatorTests` (14): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5, without the serde round
   trip), plus the boolean trap, the full path refusal list, and the node and depth limits.
-- `GenUiRuntimeTests` (4): `genui.test.ts` "evaluates all 5 bindings and resolves all 8 typed intents deterministically", the reducer,
-  interpolation and the computed operations.
-- `GenUiFenceTests` (7): every GenUI case in `liveVisualBlocks.test.ts` (6) plus title meta and tilde fences.
+- `GenUiRuntimeTests` (8): `genui.test.ts` "evaluates all 5 bindings and resolves all 8 typed intents deterministically", the reducer,
+  interpolation and the computed operations, plus the four review cases below.
+- `GenUiFenceTests` (8): every GenUI case in `liveVisualBlocks.test.ts` (6), title meta and tilde fences, and CRLF fences.
 
 Red first: the test-only commit `fd146b5c5b6` failed to build on the missing `GenUiValidator`. The full case set was written after the
 validator, so it was not seen failing against a wrong implementation.
+
+## Review round 1 (head `86ce8697c39`, FAIL: 3 P1, 2 P2)
+
+Red tests in `e0a0e30edbd`, run against `86ce8697c39` sources; fixes in `5fb484c2525` (fence) and `804a9aadef3` (runtime).
+
+| Finding | Red result before the fix | Fix |
+|---|---|---|
+| P1 `numberText` traps on `1e20` (`Int64` conversion) | `testLargeNumbersFormatLikeJavaScript`: fatal error, Double cannot be converted to Int64 | Number::toString from shortest digits |
+| P1 CRLF fence body loses its last character; empty CRLF body traps | `testACRLFFenceKeepsItsWholeBody`: `{"a":1` for `{"a":1}`, then "Can't remove more items" | trim one `\r\n` or `\n` in UTF-16 units (RN `liveVisualBlocks.ts:214`) |
+| P1 chained joins grow state exponentially (RN has the same growth) | `testChainedJoinsStayBounded`: 3 steps gave 172,030 units, expected 8,192; it stops at the first failure so the 128-step case cannot hang | bounded join, see Native rules |
+| P2 fallback fence language keeps a CRLF (one Character) | `testBuildsAFallbackFenceTheSourceCannotClose`: newline kept in the info string | filter by Unicode scalar (RN `liveVisualBlocks.ts:86`) |
+| P2 canonical string equality; radix past UInt64 is NaN | `testStringEqualityComparesCodeUnits` 2 failures; `testRadixNumbersBeyondUInt64ReadLikeJavaScript` 10 failures | UTF-16 equality; exact radix reading rounded to nearest, ties to even |
+
+The radix test also exposed a bug the review did not list: `UInt64(...).map(Double.init)` resolved to `Double(bitPattern:)`, so
+`"0xFF"` read as `1.26e-321` where RN reads 255. The new reader replaces that code.
 
 NOT RUN: the TS/Rust difference audit beyond the cases above (none found in the ported cases); a property or fuzz pass on the validator.

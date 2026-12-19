@@ -69,7 +69,7 @@ final class GenUiRuntimeTests: XCTestCase {
         XCTAssertEqual(GenUiRuntime.numberText(1e20), "100000000000000000000")
         XCTAssertEqual(GenUiRuntime.numberText(-1e20), "-100000000000000000000")
         XCTAssertEqual(GenUiRuntime.numberText(Double(Int64.max)), "9223372036854776000")
-        XCTAssertEqual(GenUiRuntime.numberText(9_007_199_254_740_993), "9007199254740992")
+        XCTAssertEqual(GenUiRuntime.numberText(Double(9_007_199_254_740_993 as Int64)), "9007199254740992", "2^53 + 1 rounds to 2^53")
         XCTAssertEqual(GenUiRuntime.numberText(1e21), "1e+21")
         XCTAssertEqual(GenUiRuntime.numberText(1.5e300), "1.5e+300")
         XCTAssertEqual(GenUiRuntime.numberText(-0.0), "0")
