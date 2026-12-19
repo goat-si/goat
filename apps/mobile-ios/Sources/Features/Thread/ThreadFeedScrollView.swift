@@ -186,6 +186,7 @@ public struct ThreadFeedScrollView: View {
                                     machine: viewModel.machineID.map { GoatMcpAppMachine(nodeID: $0, name: detail.summary.machineName) })
         })
         .environment(\.threadMcpAppFeed, detail.feed)
+        .environment(\.threadMcpAppFeedGeneration, viewModel.feedUpdateGeneration)
         // Use template puts RN's prompt in the draft (ThreadDetailScreen.tsx:1372-1381); focusing the composer needs a
         // composer-lane hook.
         .environment(\.threadUseArtifactTemplate, { [viewModel] template in

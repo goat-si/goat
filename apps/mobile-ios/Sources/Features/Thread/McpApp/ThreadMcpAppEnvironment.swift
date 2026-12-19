@@ -11,6 +11,9 @@ private struct ThreadMcpAppClientKey: EnvironmentKey {
 private struct ThreadMcpAppFeedKey: EnvironmentKey {
     static let defaultValue: ThreadFeedSource? = nil
 }
+private struct ThreadMcpAppFeedGenerationKey: EnvironmentKey {
+    static let defaultValue: UInt64 = 0
+}
 extension EnvironmentValues {
     var threadMcpAppContext: ThreadMcpAppFeedContext? {
         get { self[ThreadMcpAppClientKey.self] }
@@ -19,5 +22,9 @@ extension EnvironmentValues {
     var threadMcpAppFeed: ThreadFeedSource? {
         get { self[ThreadMcpAppFeedKey.self] }
         set { self[ThreadMcpAppFeedKey.self] = newValue }
+    }
+    var threadMcpAppFeedGeneration: UInt64 {
+        get { self[ThreadMcpAppFeedGenerationKey.self] }
+        set { self[ThreadMcpAppFeedGenerationKey.self] = newValue }
     }
 }

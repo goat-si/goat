@@ -5,6 +5,7 @@ struct ThreadMcpAppView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var scheme
     @Environment(\.threadMcpAppFeed) private var feed
+    @Environment(\.threadMcpAppFeedGeneration) private var feedGeneration
     @ObservedObject private var pool = LiveHtmlWebViewPoolCoordinator.shared
     @StateObject private var runtime: ThreadMcpAppRuntime
     let reference: GoatMcpAppReference
@@ -47,6 +48,7 @@ struct ThreadMcpAppView: View {
         }
         .onChange(of: reference) { _, next in Task { await runtime.refresh(reference: next) } }
         .onChange(of: feed) { _, _ in Task { await runtime.refresh(reference: reference) } }
+        .onChange(of: feedGeneration) { _, _ in Task { await runtime.refresh(reference: reference) } }
         .onDisappear { runtime.stop() }
         .sheet(item: $runtime.confirmation, onDismiss: { runtime.decline() }) { confirmation in
             ThreadMcpAppConfirmationView(confirmation: confirmation, answer: runtime.answer)
