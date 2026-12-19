@@ -22,7 +22,6 @@ public struct SettingsMachineDetailPage: View {
                     Button(action: model.toggleConnection) {
                         SettingsMachineRowLabel(row: connection)
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel(connection.accessibilityLabel)
                     .listRowBackground(palette.groupedCard.color)
                     if model.connectionExpanded {
