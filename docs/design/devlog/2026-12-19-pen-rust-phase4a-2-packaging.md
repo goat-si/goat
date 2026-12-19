@@ -210,8 +210,12 @@ does) is a follow-up, not part of this lane.
 ## Verification
 
 Commits on top of `goat2` `fd9213187`: `b36dbd8f5` (release packaging), `aafcf6faa` (host status), `6e1bb1d1b` (installers,
-C-1, fixtures, docs), `dae11cba4` (line ratchet), `c9cbfe529` (review P2s), `fc4bc9fcd` (fmt), `5dd34e77b` (builder test), and
-this devlog commit. Observed on Linux x64 (Ubuntu 24.04, 4 cores, 15 GB, rustc 1.95.0, Node 26.12.1, Go 1.26.0):
+C-1, fixtures, docs), `dae11cba4` (line ratchet), `c9cbfe529` (review P2s), `fc4bc9fcd` (fmt), `5dd34e77b` (builder test),
+`3f9eb91ef` (devlog), `2ed772d71` (fixed staging folder), then a merge of `goat2` at `f22726010` (`4f572941d`, no conflicts)
+and this note. After the merge, `cargo test -p goat2-contracts --test generated` (bindings current), the ratchets, discipline
+(0 findings), actionlint, the release suite (274 tests, 266 passed, 0 failed, 8 skipped), the `fetch-server-runtime`,
+`goat2-release` and `mobile-paired-e2e` tests (60 passed) and `cargo check -p goat2-mesh -p goat2-host-mesh -p goat2-host-ws
+-p goat2-host --lib` passed again. Observed on Linux x64 (Ubuntu 24.04, 4 cores, 15 GB, rustc 1.95.0, Node 26.12.1, Go 1.26.0):
 
 - `node --test scripts/release/*.test.ts`: 277 tests, 269 passed, 0 failed, 8 skipped (Windows-only, no `pwsh`, no local
   Nightly scratch binaries). New or changed: `verify-desktop-pen` (both nodes; missing, non-executable, wrong arch, `pen
