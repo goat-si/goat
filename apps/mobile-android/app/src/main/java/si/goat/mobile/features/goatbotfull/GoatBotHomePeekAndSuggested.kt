@@ -243,6 +243,7 @@ internal fun GoatBotTaskPeekOverlay(
     task: GoatBotWorkTask,
     peek: GoatBotTaskPeek?,
     loading: Boolean,
+    failed: Boolean = false,
     canOpenThread: (environmentId: String, threadId: String) -> Boolean,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
     onBack: () -> Unit,
@@ -298,7 +299,9 @@ internal fun GoatBotTaskPeekOverlay(
             color = colors.foregroundMuted,
         )
 
-        if (loading && activity.isEmpty()) {
+        if (failed && activity.isEmpty()) {
+            Text(text = "Couldn't load this thread's messages.", style = MaterialTheme.typography.bodySmall, color = colors.danger)
+        } else if (loading && activity.isEmpty()) {
             Text(text = "Loading messages…", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         } else if (activity.isEmpty()) {
             Text(text = "No messages yet.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
