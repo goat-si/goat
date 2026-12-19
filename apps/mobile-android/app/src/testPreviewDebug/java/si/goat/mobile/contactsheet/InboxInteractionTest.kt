@@ -33,6 +33,7 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.theme.GoatNativeTheme
 
@@ -126,6 +127,34 @@ class InboxInteractionTest {
         navigator.navigate(GoatRoute.Notes)
         ui.settle()
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "approval" })
+    }
+
+    @Test fun openThreadUsesTheRequestEnvironmentRatherThanTheMachineFilter() {
+        val client = PreviewGoatCoreClient()
+        val snapshot = client.inboxQueue.value
+        client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
+            if (it.id == "approval") it.copy(machineId = "remote-machine", environmentId = "relay-environment") else it
+        }))
+        val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Thread) { Text("Thread") } }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
+            .putExtra(DemoLaunch.EXTRA_DEMO, true)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        activityController = controller
+        FleetSelectionStore(FleetPreferences(controller.get().getSharedPreferences("goat.fleet.ui", 0))).select(null)
+        controller.get().setContent {
+            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
+                GoatNavigationHost(navigator) { InboxScreen(client, onOpenPairing = {}, onOpenThread = {}) }
+            }
+        }
+        val ui = ComposeWindowDriver()
+        ui.settle()
+        ui.click("Run release checks, Approval")
+        ui.click("Open thread")
+        val route = navigator.stack.last().route as GoatRoute.Thread
+        val target = route.target as GoatThreadTarget.Existing
+        assertEquals("relay-environment", target.ref.environmentId)
+        assertEquals("thread-m3b", target.ref.threadId)
     }
 
     @Test fun focusCanRespondWhileAGroupedChoiceIsStaged() {

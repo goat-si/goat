@@ -16,27 +16,27 @@ class PreviewGoatCoreClient(
     private val _inboxQueue = MutableStateFlow(previewInboxQueue())
     override val inboxQueue: StateFlow<InboxQueueSnapshot> = _inboxQueue.asStateFlow()
     fun setPreviewInboxQueue(snapshot: InboxQueueSnapshot) = synchronized(_inboxQueue) { _inboxQueue.value = snapshot }
-    override suspend fun respondInboxApproval(itemId: String, requestId: String, decision: String): CoreActionResult = synchronized(_inboxQueue) {
-        val item = _inboxQueue.value.items.find { it.id == itemId }
-        if (item == null || item.requestId != requestId || item.machineId.isBlank() || item.threadId.isBlank() ||
+    override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult = synchronized(_inboxQueue) {
+        val item = _inboxQueue.value.items.find { it.id == ref.itemId }
+        if (item == null || item.requestRef() != ref ||
             item.kind != InboxQueueKind.APPROVAL || !item.canOperate || item.paused ||
             item.responding || item.responseCapability != InboxResponseCapability.LIVE ||
             item.groupedApprovalOptions.none { it.decision == decision }) {
             CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
         } else {
-            _inboxQueue.value = _inboxQueue.value.copy(items = _inboxQueue.value.items.filterNot { it.id == itemId })
+            _inboxQueue.value = _inboxQueue.value.copy(items = _inboxQueue.value.items.filterNot { it.id == ref.itemId })
             CoreActionResult.Accepted
         }
     }
-    override suspend fun answerInboxQuestions(itemId: String, requestId: String, answers: Map<String, InboxQuestionAnswer>): CoreActionResult = synchronized(_inboxQueue) {
-        val item = _inboxQueue.value.items.find { it.id == itemId }
-        if (item == null || item.requestId != requestId || item.machineId.isBlank() || item.threadId.isBlank() ||
+    override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult = synchronized(_inboxQueue) {
+        val item = _inboxQueue.value.items.find { it.id == ref.itemId }
+        if (item == null || item.requestRef() != ref ||
             item.kind != InboxQueueKind.QUESTION || !item.canOperate || item.paused ||
             item.responding || item.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
             !previewAnswersValid(item, answers)) {
             CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
         } else {
-            _inboxQueue.value = _inboxQueue.value.copy(items = _inboxQueue.value.items.filterNot { it.id == itemId })
+            _inboxQueue.value = _inboxQueue.value.copy(items = _inboxQueue.value.items.filterNot { it.id == ref.itemId })
             CoreActionResult.Accepted
         }
     }

@@ -13,9 +13,9 @@ import si.goat.mobile.core.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class InboxQueueActionsTest {
     private val approval = InboxQueueItem("a", InboxQueueKind.APPROVAL, "m", "Mac", "Thread", "Approval",
-        requestId = "r", threadId = "thread", canOperate = true, responseCapability = InboxResponseCapability.LIVE)
+        environmentId = "env", requestId = "r", threadId = "thread", canOperate = true, responseCapability = InboxResponseCapability.LIVE)
     private val question = InboxQueueItem("q", InboxQueueKind.QUESTION, "m", "Mac", "Thread", "Question",
-        requestId = "rq", threadId = "thread", canOperate = true, responseCapability = InboxResponseCapability.LIVE,
+        environmentId = "env", requestId = "rq", threadId = "thread", canOperate = true, responseCapability = InboxResponseCapability.LIVE,
         questions = listOf(InboxQuestion("one", "One?", listOf(InboxQuestionOption("A", "value-a"))),
             InboxQuestion("two", "Two?", listOf(InboxQuestionOption("B")))))
 
@@ -24,10 +24,10 @@ class InboxQueueActionsTest {
         val approvals = mutableListOf<Triple<String, String, String>>()
         val answers = mutableListOf<Map<String, InboxQuestionAnswer>>()
         var answerResult: CoreActionResult = CoreActionResult.Accepted
-        override suspend fun respondInboxApproval(itemId: String, requestId: String, decision: String): CoreActionResult {
-            approvals += Triple(itemId, requestId, decision); return CoreActionResult.Accepted
+        override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult {
+            approvals += Triple(ref.itemId, ref.requestId, decision); return CoreActionResult.Accepted
         }
-        override suspend fun answerInboxQuestions(itemId: String, requestId: String, answers: Map<String, InboxQuestionAnswer>): CoreActionResult {
+        override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult {
             this.answers += answers; return answerResult
         }
     }
@@ -137,6 +137,8 @@ class InboxQueueActionsTest {
         assertFalse(actions.approve(approval, "accept", true))
         client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(threadId = "")))
         assertFalse(actions.approve(approval.copy(threadId = ""), "accept", true))
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(environmentId = null)))
+        assertFalse(actions.approve(approval.copy(environmentId = null), "accept", true))
     }
 
     @Test fun changedApprovalOptionsCannotBeCommitted() = runTest {
@@ -156,6 +158,16 @@ class InboxQueueActionsTest {
         assertTrue(actions.approve(approval, "accept", true))
         runCurrent()
         client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(machineId = "other")))
+        advanceTimeBy(3_500); runCurrent()
+        assertTrue(client.approvals.isEmpty())
+    }
+
+    @Test fun approvalCannotMoveToAnotherEnvironmentDuringUndoWindow() = runTest {
+        val client = Client(listOf(approval))
+        val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        assertTrue(actions.approve(approval, "accept", true))
+        runCurrent()
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(environmentId = "other-env")))
         advanceTimeBy(3_500); runCurrent()
         assertTrue(client.approvals.isEmpty())
     }

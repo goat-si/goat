@@ -33,8 +33,7 @@ fun InboxRequestBody(
 ) {
     val colors = GoatTheme.colors
     val busy = item.responding || item.id in state.busy
-    val enabled = item.canOperate && !item.paused && !busy && item.requestId != null &&
-        item.machineId.isNotBlank() && item.threadId.isNotBlank()
+    val enabled = item.canOperate && !item.paused && !busy && item.requestRef() != null
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when (item.kind) {
             InboxQueueKind.APPROVAL -> {

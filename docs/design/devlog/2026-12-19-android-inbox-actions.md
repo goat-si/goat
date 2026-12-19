@@ -40,7 +40,7 @@ An XML/key/format-argument check covers the matching keys in each catalog.
 The standalone Robolectric run of the pre-change screen failed on the missing
 Focus position, absent question options, and absent approval button. The
 preview's blank-answer check and a changed-options-at-commit regression also
-failed before their fixes; the standalone Kotlin/JUnit follow-up passed 30
+failed before their fixes; the standalone Kotlin/JUnit follow-up passed 31
 queue, action, preview and localization tests. The standalone Kotlin UI compilation uses a generated
 resource-symbol stub and does not replace Android resource compilation.
 
@@ -71,6 +71,11 @@ The queue session is held by the shell's Inbox view model so question drafts,
 selected request, view mode and kind filter survive tab switches, as in
 `InboxTabScreen.tsx:329-342,399-405`. The shell-session unit test passes; the
 tab-switch UI tests are written and not yet run.
+Machine filter identity and request environment identity stay separate:
+`threadMachineKey` drives grouping, while `item.ref` drives the Thread route and
+response (`InboxTabScreen.tsx:640-670,1217-1222`;
+`useDecisionInbox.ts:340-351`). The scoped reference is revalidated by the
+preview client. A headless remote-route regression is written and pending.
 Failed staged responses remain visible beneath collapsed rows, as at
 `InboxTabScreen.tsx:1352-1360`; a headless regression is written and pending.
 Approval options wrap as in `InboxTabScreen.tsx:1395-1447`, so long provider

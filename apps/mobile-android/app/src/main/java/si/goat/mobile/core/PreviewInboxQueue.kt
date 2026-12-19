@@ -8,6 +8,7 @@ internal fun previewInboxQueue(): InboxQueueSnapshot {
     val builder = "cc-03 (Linux Builder)"
     return InboxQueueSnapshot(items = listOf(
         InboxQueueItem("approval", InboxQueueKind.APPROVAL, first, office, "Release checks", "Run release checks",
+            environmentId = first,
             requestId = "approval",
             responseCapability = InboxResponseCapability.LIVE,
             approvalRequestKind = InboxApprovalRequestKind.COMMAND,
@@ -18,16 +19,17 @@ internal fun previewInboxQueue(): InboxQueueSnapshot {
                 InboxApprovalOption("acceptForSession", "Allow release session"),
                 InboxApprovalOption("decline", "Decline"))),
         InboxQueueItem("question", InboxQueueKind.QUESTION, first, office, "Release checks", "Choose release settings",
+            environmentId = first,
             requestId = "question",
             responseCapability = InboxResponseCapability.LIVE,
             threadId = "thread-m3b",
             canOperate = true,
             questions = listOf(InboxQuestion("channel", "Which channel?", listOf(InboxQuestionOption("Preview"), InboxQuestionOption("Stable"))),
                 InboxQuestion("notes", "Include release notes?", listOf(InboxQuestionOption("Yes"), InboxQuestionOption("No"))))),
-        InboxQueueItem("decision", InboxQueueKind.DECISION, second, builder, "Build pipeline", "Choose a build target", threadId = "thread-pen-relay"),
+        InboxQueueItem("decision", InboxQueueKind.DECISION, second, builder, "Build pipeline", "Choose a build target", environmentId = second, threadId = "thread-pen-relay"),
         InboxQueueItem("handoff", InboxQueueKind.HANDOFF, second, builder, "Build pipeline", "Review the build",
-            threadId = "thread-pen-relay", detail = "Review the build before continuing.", handoffKindLabel = "Handoff", handoffStateLabel = "Pending"),
-        InboxQueueItem("secret", InboxQueueKind.SECRET, second, builder, "Deployment", "Sign-in code", threadId = "thread-pen-relay"),
+            environmentId = second, threadId = "thread-pen-relay", detail = "Review the build before continuing.", handoffKindLabel = "Handoff", handoffStateLabel = "Pending"),
+        InboxQueueItem("secret", InboxQueueKind.SECRET, second, builder, "Deployment", "Sign-in code", environmentId = second, threadId = "thread-pen-relay"),
     ))
 }
 

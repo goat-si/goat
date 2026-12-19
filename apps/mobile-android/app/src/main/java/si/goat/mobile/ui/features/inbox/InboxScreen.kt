@@ -125,8 +125,8 @@ fun InboxScreen(
         selectedKind = kind, expandedId = expanded, mode = mode)
     val colors = GoatTheme.colors
     fun threadAction(item: InboxQueueItem): (() -> Unit)? =
-        if (navigator.canOpen(GoatRouteName.Thread) && item.threadId.isNotBlank()) ({
-            navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(item.machineId, item.threadId))))
+        if (navigator.canOpen(GoatRouteName.Thread) && !item.environmentId.isNullOrBlank() && item.threadId.isNotBlank()) ({
+            navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(item.environmentId, item.threadId))))
         }) else null
 
     if (queue.items.isEmpty() && queue.checkingItem == null && !queue.isLoading && queue.unreachable.isEmpty()) {

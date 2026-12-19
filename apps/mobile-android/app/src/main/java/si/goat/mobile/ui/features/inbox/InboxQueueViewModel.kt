@@ -17,7 +17,7 @@ import si.goat.mobile.core.*
 fun interface InboxUndoClock { suspend fun waitForUndo() }
 
 data class InboxQuestionDraft(val selected: List<String> = emptyList(), val custom: String? = null)
-data class InboxDraftKey(val itemId: String, val kind: InboxQueueKind, val machineId: String, val threadId: String, val requestId: String?)
+data class InboxDraftKey(val itemId: String, val kind: InboxQueueKind, val machineId: String, val environmentId: String?, val threadId: String, val requestId: String?)
 data class InboxPendingApproval(val item: InboxQueueItem, val decision: String)
 data class InboxPresentationState(
     val mode: InboxDisplayMode = InboxDisplayMode.GROUPED,
@@ -54,17 +54,16 @@ class InboxQueueViewModel(
         }
     }
 
-    private fun draftKey(item: InboxQueueItem) = InboxDraftKey(item.id, item.kind, item.machineId, item.threadId, item.requestId)
+    private fun draftKey(item: InboxQueueItem) = InboxDraftKey(item.id, item.kind, item.machineId, item.environmentId, item.threadId, item.requestId)
 
     fun updatePresentation(transform: (InboxPresentationState) -> InboxPresentationState) {
         presentationState.update(transform)
     }
 
     private fun current(item: InboxQueueItem): InboxQueueItem? {
-        if (item.machineId.isBlank() || item.threadId.isBlank()) return null
+        val ref = item.requestRef() ?: return null
         return client.inboxQueue.value.items.find {
-            it.id == item.id && it.kind == item.kind && it.machineId == item.machineId && it.threadId == item.threadId &&
-                it.requestId != null && it.requestId == item.requestId
+            it.kind == item.kind && it.requestRef() == ref
         }
     }
 
@@ -110,7 +109,7 @@ class InboxQueueViewModel(
             if (live == null || !live.canOperate || live.paused || live.responding || !capable ||
                 options.none { it.decision == decision } || live.groupedApprovalOptions.none { it.decision == decision }) {
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
-            } else client.respondInboxApproval(live.id, requireNotNull(live.requestId), decision)
+            } else client.respondInboxApproval(requireNotNull(live.requestRef()), decision)
         }
     }
 
@@ -170,7 +169,7 @@ class InboxQueueViewModel(
             val result = if (latest == null || !latest.canOperate || latest.paused || latest.responding ||
                 latest.responseCapability == InboxResponseCapability.NOT_RESUMABLE || latest.questions != live.questions) {
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
-            } else client.answerInboxQuestions(latest.id, requireNotNull(latest.requestId), answers)
+            } else client.answerInboxQuestions(requireNotNull(latest.requestRef()), answers)
             if (result == CoreActionResult.Accepted) state.update { it.copy(drafts = it.drafts - draftKey(live)) }
             result
         }
