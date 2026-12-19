@@ -7,3 +7,5 @@ Audit: a missing list method yields the unavailable card, while an offline machi
 Verification: `:app:testPreviewDebugUnitTest --tests si.goat.mobile.ui.features.library.MemoryRulesTest` initially failed on missing symbols, then passed. The full locked Gradle invocation `:app:testPreviewDebugUnitTest :app:testPreviewReleaseUnitTest :app:assemblePreviewDebug` exited 0: 260 Debug tests and 257 Release tests, zero failures or skips, plus Debug assembly. The Android 15 Robolectric Memory contact sheet rendered and was visually inspected in Light and Dark: populated, folder, reader, unavailable, and bot notes. An earlier full run saw the existing demo contact walk fail on a thread navigation; it passed alone and on the final full run.
 
 NOT RUN: emulator verification (lane instruction); live host calls (the native app remains unbound); independent review (worker brief forbids subagents).
+
+Follow-up: folder and reader Back controls stay pinned above the scroll body, matching `HostMemoryBrowser.tsx:408-419, 516-536`. The full locked Debug/Release/assembly gate was rerun successfully after this change, and all ten headless images were inspected again.

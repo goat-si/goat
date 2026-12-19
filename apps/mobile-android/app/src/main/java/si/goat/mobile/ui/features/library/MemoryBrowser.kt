@@ -28,7 +28,14 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
     BackHandler(enabled = backEnabled && (reader != MemoryReader.Closed || (folder != null && query.isBlank()))) {
         if (reader != MemoryReader.Closed) controller.closeReader() else folder = null
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize()) {
+        val showHeader = environmentId != null && connected && supported != false && state is MemoryLoad.Ready
+        if (showHeader && reader != MemoryReader.Closed) {
+            TextButton(onClick = controller::closeReader, modifier = Modifier.semantics { contentDescription = "Back to memory list" }) { Text("‹  Memory") }
+        } else if (showHeader && folder != null && query.isBlank()) {
+            TextButton(onClick = { folder = null }, modifier = Modifier.semantics { contentDescription = "Back to all memory folders" }) { Text("‹  All memory · $folder") }
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when {
             environmentId == null -> if (machine != null) Text("Memory is not available for this machine.") else MemoryCard("Memory lives on your machine", "Pair a machine to view workspace folders and machine memory.") { Button(onClick = onPair) { Text("Scan QR code") } }
             !connected -> MemoryCard("Connect to $machine to browse memory", "Memory files in ~/.goat2/memory become available once this machine reconnects.") {}
@@ -42,7 +49,6 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
             }
             reader != MemoryReader.Closed -> {
                 val r = reader
-                TextButton(onClick = { controller.closeReader() }, modifier = Modifier.semantics { contentDescription = "Back to memory list" }) { Text("‹  Memory") }
                 val file = when (r) { is MemoryReader.Loading -> r.file; is MemoryReader.Error -> r.file; is MemoryReader.Ready -> r.file; else -> error("closed") }
                 val readView = (r as? MemoryReader.Ready)?.let { prepareMemoryReadView(it.document.content) }
                 val title = file.title?.takeIf { it.isNotBlank() } ?: readView?.title
@@ -59,7 +65,6 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
             }
             state is MemoryLoad.Ready -> {
                 val ready = state as MemoryLoad.Ready
-                if (folder != null && query.isBlank()) TextButton(onClick = { folder = null }, modifier = Modifier.semantics { contentDescription = "Back to all memory folders" }) { Text("‹  All memory · $folder") }
                 val total = ready.status?.fileCount ?: ready.files.size
                 Card { Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("$total memory ${if (total == 1) "file" else "files"}" + (if (ready.status?.syncEnabled == true) "   Sync on" else "") + (ready.status?.conflictCount?.takeIf { it > 0 }?.let { "   $it ${if (it == 1) "conflict" else "conflicts"}" } ?: ""), modifier = Modifier.weight(1f).padding(vertical = 16.dp), style = MaterialTheme.typography.bodySmall)
@@ -78,6 +83,7 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
             }
         }
         if (environmentId != null && botNotes && reader == MemoryReader.Closed) BotMemoryFooter(client, environmentId, notesConnected)
+        }
     }
 }
 
