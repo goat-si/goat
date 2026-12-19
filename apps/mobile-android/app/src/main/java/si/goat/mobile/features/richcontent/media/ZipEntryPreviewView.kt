@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Visibility
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,12 +53,14 @@ internal fun ZipEntryPreviewScreen(
     archiveName: String,
     entry: ZipEntryData,
     markdownScope: RichContentScope?,
+    draftTarget: AttachmentDraftTarget?,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val dispatchers = LocalAttachmentDispatchers.current
     val kind = remember(entry) { classifyAttachmentPreviewKind(entry.name, entry.mimeType) }
     val isText = kind == AttachmentPreviewKind.TEXT ||
         kind == AttachmentPreviewKind.MARKDOWN ||
@@ -103,6 +107,28 @@ internal fun ZipEntryPreviewScreen(
                 if (!ok) {
                     alertDialog = context.getString(R.string.files_save_failed_title) to
                         context.getString(R.string.common_please_try_again)
+                }
+            }
+        }
+    }
+
+    // RN addToChat (ZipArchiveView.tsx:762-768): the entry joins the draft; a refusal or failure shows its message.
+    val addToChat: () -> Unit = {
+        val target = draftTarget
+        if (!busy && target != null) {
+            busy = true
+            coroutineScope.launch {
+                val failure = try {
+                    withContext(dispatchers.io) { target.addFile(entry.name, entry.mimeType, entry.bytes) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.common_please_try_again)
+                } finally {
+                    busy = false
+                }
+                if (failure != null) {
+                    alertDialog = context.getString(R.string.files_add_to_chat_failed_title) to failure
                 }
             }
         }
@@ -155,6 +181,20 @@ internal fun ZipEntryPreviewScreen(
                             contentDescription = stringResource(
                                 if (rendered) R.string.files_show_source else R.string.files_show_preview,
                             ),
+                            tint = colors.foreground,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (draftTarget != null) {
+                    IconButton(
+                        onClick = addToChat,
+                        enabled = !busy,
+                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AddComment,
+                            contentDescription = stringResource(R.string.files_add_to_chat),
                             tint = colors.foreground,
                             modifier = Modifier.size(20.dp),
                         )

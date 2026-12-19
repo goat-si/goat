@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.sheets
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -12,7 +13,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.PullRequestDetail
 import si.goat.mobile.features.pullrequests.data.PullRequestRef
 import si.goat.mobile.features.pullrequests.data.PullRequestReviewerCandidate
@@ -23,7 +23,7 @@ import si.goat.mobile.features.pullrequests.data.PullRequestTarget
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestReviewersStateHolderTest {
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
 
     @Test
     fun reviewerCandidateViewHandlesAllTruncationModes() {
@@ -88,7 +88,7 @@ class PullRequestReviewersStateHolderTest {
     @Test
     fun sortsRequestedFirstAndTogglesUserAndTeamReviewers() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         var teamRequested = false
         val client = object : GoatCoreClient by delegate {
             override suspend fun loadPullRequestReviewerCandidates(
@@ -146,7 +146,7 @@ class PullRequestReviewersStateHolderTest {
     fun debouncedHostSearchRunsWhenCandidatesAreTruncated() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val queries = mutableListOf<String?>()
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by delegate {
             override suspend fun loadPullRequestReviewerCandidates(
                 ref: PullRequestRef,
@@ -199,7 +199,7 @@ class PullRequestReviewersStateHolderTest {
     fun manualFallbackRequestsByIdWhenProviderCannotListCandidates() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val requested = mutableListOf<Pair<String, Boolean>>()
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by delegate {
             override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {
                 val base = (delegate.loadPullRequestDetail(ref) as CoreValueResult.Success).value
@@ -240,9 +240,9 @@ class PullRequestReviewersStateHolderTest {
     @Test
     fun offlineEnvironmentSurfacesDetailErrorInsteadOfEmptyCandidates() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val offlineTarget = PullRequestTarget("env-laptop", "proj-goat", "goat-si/goat", 6537)
+        val offlineTarget = PullRequestTarget("host-cc03-ts", "proj-goat", "goat-si/goat", 6537)
         val holder = PullRequestReviewersStateHolder(
-            coreClient = PreviewGoatCoreClient(),
+            coreClient = previewClientWithOfflineMachine(),
             target = offlineTarget,
             scope = backgroundScope,
             dispatcher = dispatcher,

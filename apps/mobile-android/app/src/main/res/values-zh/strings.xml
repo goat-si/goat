@@ -693,4 +693,9 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">实时</string>
+    <string name="files_add_to_chat">添加到聊天</string>
+    <string name="files_add_to_chat_failed_title">无法将文件添加到聊天</string>
+    <string name="rich_thread_link_unavailable_title">对话不可用</string>
+    <string name="rich_thread_link_ambiguous">有多台机器存在此 ID 的对话。</string>
+    <string name="rich_thread_link_unplaced">此应用无法判断此对话在哪台机器上运行。</string>
 </resources>

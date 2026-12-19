@@ -11,6 +11,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import si.goat.mobile.features.pullrequests.files.PullRequestFilesStateHolder
+import si.goat.mobile.features.pullrequests.files.pullRequestFilesSectionItems
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -22,6 +28,7 @@ import si.goat.mobile.features.pullrequests.data.PullRequestMergeMethod
 import si.goat.mobile.features.pullrequests.data.PullRequestReactionContent
 import si.goat.mobile.features.pullrequests.data.PullRequestUpdateMethod
 import si.goat.mobile.features.pullrequests.ui.PullRequestCardGroup
+import si.goat.mobile.features.pullrequests.ui.PullRequestToolbarClearance
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -63,16 +70,18 @@ internal fun OverviewTabContent(
     onDescriptionExpandedChange: (Boolean) -> Unit,
     canDrawReviewers: Boolean,
     canDrawLabels: Boolean,
-    canDrawFiles: Boolean,
     canDrawThread: Boolean,
     canDrawLayer: (Int) -> Boolean,
+    listState: LazyListState,
+    filesSection: PullRequestFilesStateHolder?,
+    filesJumpPending: Boolean,
+    onFilesJumpHandled: () -> Unit,
     onSelectTab: (PullRequestDetailTab) -> Unit,
     onSelectStatusAction: (PullRequestAction) -> Unit,
     onCopyBranch: (String) -> Unit,
     onOpenLayer: (Int) -> Unit,
     onOpenReviewers: () -> Unit,
     onOpenLabels: () -> Unit,
-    onOpenFiles: () -> Unit,
     onSelectAgentEvent: (String) -> Unit,
     onApproveWorkflows: () -> Unit,
     onUpdateBranch: (PullRequestUpdateMethod) -> Unit,
@@ -88,10 +97,21 @@ internal fun OverviewTabContent(
     val shownReactions = remember(state.activity?.reactions, state.pendingReactions) {
         PullRequestReactionsLogic.applyPending(state.activity?.reactions.orEmpty(), state.pendingReactions)
     }
+    val filesState = filesSection?.uiState?.collectAsState()?.value
+    // The toolbar's Changed files button scrolls here (RN jumpToFiles, PullRequestRouteScreen.tsx:317-331).
+    val filesHeaderIndex = if (state.stack != null) 5 else 4
+    LaunchedEffect(filesJumpPending, filesState != null) {
+        if (filesJumpPending && filesState != null) {
+            listState.animateScrollToItem(filesHeaderIndex)
+            onFilesJumpHandled()
+        }
+    }
+    // Sections are 20dp apart; the file rows below them sit flush, as one list (RN overview list).
+    val section = Modifier.padding(top = 20.dp)
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = PullRequestToolbarClearance),
     ) {
         item(key = "header") {
             DetailTabHeader(
@@ -105,6 +125,7 @@ internal fun OverviewTabContent(
         if (state.stack != null) {
             item(key = "stack") {
                 PullRequestStackCard(
+                    modifier = section,
                     currentNumber = pr.number,
                     stack = state.stack,
                     isFresh = state.stackFresh,
@@ -114,7 +135,7 @@ internal fun OverviewTabContent(
             }
         }
         item(key = "status-group") {
-            PullRequestCardGroup {
+            PullRequestCardGroup(section) {
                 PullRequestChecksRow(
                     state = state,
                     pr = pr,
@@ -152,6 +173,7 @@ internal fun OverviewTabContent(
         }
         item(key = "labels") {
             PullRequestLabelsSection(
+                modifier = section,
                 pr = pr,
                 canEdit = state.permissions.canWrite,
                 canDrawLabels = canDrawLabels,
@@ -160,6 +182,7 @@ internal fun OverviewTabContent(
         }
         item(key = "description") {
             PullRequestDescriptionSection(
+                modifier = section,
                 markdown = state.effectiveDescriptionBody,
                 provider = pr.provider,
                 changeRequestUrl = pr.url,
@@ -178,14 +201,8 @@ internal fun OverviewTabContent(
                 },
             )
         }
-        item(key = "files") {
-            PullRequestCardGroup {
-                PullRequestFilesOverviewRow(
-                    pr = pr,
-                    canDrawFiles = canDrawFiles,
-                    onOpenFiles = onOpenFiles,
-                )
-            }
+        if (filesSection != null && filesState != null) {
+            pullRequestFilesSectionItems(target = state.target, state = filesState, holder = filesSection)
         }
     }
 }

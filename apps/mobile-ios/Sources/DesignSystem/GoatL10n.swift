@@ -751,6 +751,11 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     case notificationsGenericTurnFinished = "notifications_generic_turn_finished"
     case notificationsGenericTurnFailed = "notifications_generic_turn_failed"
     case settingsHostSettingNotSaved = "settings_host_setting_not_saved"
+    case filesAddToChat = "files_add_to_chat"
+    case filesAddToChatFailedTitle = "files_add_to_chat_failed_title"
+    case richThreadLinkUnavailableTitle = "rich_thread_link_unavailable_title"
+    case richThreadLinkAmbiguous = "rich_thread_link_ambiguous"
+    case richThreadLinkUnplaced = "rich_thread_link_unplaced"
 
     /// Canonical English fallback value used if the key is absent from the active bundle table.
     public var defaultValue: String {
@@ -1394,6 +1399,11 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
         case .notificationsGenericTurnFinished: return "Turn finished"
         case .notificationsGenericTurnFailed: return "Turn failed"
         case .settingsHostSettingNotSaved: return "The computer did not save the setting."
+        case .filesAddToChat: return "Add to chat"
+        case .filesAddToChatFailedTitle: return "Could not add file to chat"
+        case .richThreadLinkUnavailableTitle: return "Thread unavailable"
+        case .richThreadLinkAmbiguous: return "More than one machine has a thread with this id."
+        case .richThreadLinkUnplaced: return "This app can't tell which machine this thread runs on."
         }
     }
 }

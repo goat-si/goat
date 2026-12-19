@@ -695,4 +695,9 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">Live</string>
+    <string name="files_add_to_chat">Add to chat</string>
+    <string name="files_add_to_chat_failed_title">Could not add file to chat</string>
+    <string name="rich_thread_link_unavailable_title">Thread unavailable</string>
+    <string name="rich_thread_link_ambiguous">More than one machine has a thread with this id.</string>
+    <string name="rich_thread_link_unplaced">This app can\'t tell which machine this thread runs on.</string>
 </resources>
