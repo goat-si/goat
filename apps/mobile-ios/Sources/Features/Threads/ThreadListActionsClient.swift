@@ -14,7 +14,8 @@ public protocol ThreadListActionsClient: Sendable {
     func renameThread(threadID: String, title: String) async throws
     func deleteThread(threadID: String) async throws
     func markThreadUnread(threadID: String) async throws
-    func markThreadRead(threadID: String) async throws
+    /// RN `threadEnvironment.visit`; `visitedAt` nil visits now.
+    func markThreadRead(threadID: String, visitedAt: Date?) async throws
     func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws
     func setThreadAutoSettle(threadID: String, enabled: Bool) async throws
     func turnThreadIntoProject(threadID: String) async throws
@@ -78,8 +79,8 @@ extension CutoverGatedGoatCoreClient: ThreadListActionsClient {
         try await forward("mark threads unread") { try await $0.markThreadUnread(threadID: threadID) }
     }
 
-    public func markThreadRead(threadID: String) async throws {
-        try await forward("mark threads read") { try await $0.markThreadRead(threadID: threadID) }
+    public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
+        try await forward("mark threads read") { try await $0.markThreadRead(threadID: threadID, visitedAt: visitedAt) }
     }
 
     public func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws {

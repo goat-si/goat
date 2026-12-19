@@ -230,7 +230,22 @@ public final class ThreadReviewViewModel {
     }
 
     public var openPullRequestRoute: GoatRoute? {
-        ThreadGitPullRequestRouting.route(thread: thread, status: gitStatus)
+        ThreadGitPullRequestRouting.route(
+            thread: thread,
+            status: gitStatus,
+            projectIdOverride: resolvedProjectId
+        )
+    }
+
+    private var fallbackProjectId: String?
+
+    private var resolvedProjectId: String? {
+        for candidate in [gitStatus?.pr?.projectId, gitStatus?.projectId, fallbackProjectId] {
+            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
     }
 
     /// Hides the `View PR` quick action until `.pullRequest` is registered (P7T2a-02), and hides
@@ -306,6 +321,12 @@ public final class ThreadReviewViewModel {
             environmentLabel = snapshot.environmentLabel
             hasLoadedOnce = true
             errorMessage = nil
+            if resolvedProjectId == nil,
+               let chromeProjectId = try? await client.loadThreadChrome(threadID: thread.threadId).projectId?
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               !chromeProjectId.isEmpty {
+                fallbackProjectId = chromeProjectId
+            }
         } catch is CancellationError {
             return
         } catch {

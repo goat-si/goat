@@ -143,6 +143,18 @@ final class ThreadsTabSnapshotTests: XCTestCase {
         let wokeWorkspace = await loadedWorkspace(wokeClient, vm: wokeVM)
         shots.append(("woke-queued", AnyView(ThreadsTabView(workspace: wokeWorkspace, destinations: destinations, viewModel: wokeVM))))
 
+        // P14B-07/09: after Clear read threads the failed Nightly row has been read, so it leaves Priority and reads as
+        // ready with its time (RN `resolveThreadListRowStatus`).
+        let clearedVM = viewModel(expanded: true)
+        let clearedClient = PreviewGoatCoreClient()
+        let clearedWorkspace = await loadedWorkspace(clearedClient, vm: clearedVM)
+        let clearedThreads = clearedVM.listedThreads(snapshot: clearedWorkspace.snapshot)
+        await clearedVM.clearReadThreads(threads: clearedThreads, client: clearedClient) {
+            await clearedWorkspace.refresh()
+            await ThreadListFixtures.loadHostPage(clearedVM, clearedClient)
+        }
+        shots.append(("priority-cleared", AnyView(ThreadsTabView(workspace: clearedWorkspace, destinations: destinations, viewModel: clearedVM))))
+
         let hubClient = PreviewGoatCoreClient(snapshot: emptySnapshot(machines: []), page2Threads: [], messagesByThreadID: [:])
         let hubVM = viewModel(expanded: false)
         shots.append(("empty-connect-hub", AnyView(ThreadsTabView(workspace: await loadedWorkspace(hubClient, vm: hubVM), destinations: destinations, viewModel: hubVM))))
