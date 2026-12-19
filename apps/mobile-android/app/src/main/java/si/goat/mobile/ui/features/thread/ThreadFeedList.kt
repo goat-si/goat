@@ -71,7 +71,10 @@ internal fun ThreadFeedList(
     val tapToDismiss = Modifier.pointerInput(Unit) { detectTapGestures(onTap = { focusManager.clearFocus() }) }
     if (presentation is ThreadContentPresentation.Unavailable) {
         val retry = actions.onRetryLoad?.takeIf { canRetryThreadContentPresentation(presentation) }
-        ThreadFeedPlaceholder(presentation.title, presentation.detail, loading = false, onRetry = retry, modifier = modifier.then(tapToDismiss))
+        ThreadFeedPlaceholder(
+            presentation.title, presentation.detail, loading = false, onRetry = retry,
+            modifier = modifier.then(tapToDismiss),
+        )
         return
     }
     if (presentation is ThreadContentPresentation.Loading && rows.isEmpty()) {
@@ -138,7 +141,7 @@ private fun ThreadFeedRowView(
                 ThreadUserMessageRow(
                     item = item,
                     footer = ThreadUserMessageFooter(
-                        intentBadge = if (row.message.intent == si.goat.mobile.core.ThreadFeedInputIntent.STEER) "Steer" else null,
+                        intentBadge = steerIntentBadge(row.message.intent, row.message.isUnread),
                         pending = false,
                     ),
                     onCopy = { onCopy(row.key, it) },
@@ -172,7 +175,7 @@ private fun ThreadFeedRowView(
                 attachments = row.item.attachments,
             ),
             footer = ThreadUserMessageFooter(
-                intentBadge = null,
+                intentBadge = steerIntentBadge(row.item.intent, true),
                 pending = true,
                 waitReason = row.waitReason,
                 onRetry = if (row.canRetry) ({ actions.onRetryPending(row.item.id) }) else null,

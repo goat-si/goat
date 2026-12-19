@@ -2,7 +2,13 @@ package si.goat.mobile.ui.features.thread
 
 import si.goat.mobile.core.*
 
-data class ThreadFeedRunFold(val runId: String, val createdAt: Long, val hiddenEntryIds: Set<String>, val label: String, val deferredWork: Boolean)
+data class ThreadFeedRunFold(
+    val runId: String,
+    val createdAt: Long,
+    val hiddenEntryIds: Set<String>,
+    val label: String,
+    val deferredWork: Boolean,
+)
 private val ThreadFeedGroupedEntry.id: String get() = when (this) {
     is ThreadFeedGroupedEntry.Group -> group.id
     is ThreadFeedGroupedEntry.Message -> message.item.id
@@ -15,11 +21,16 @@ private val ThreadFeedGroupedEntry.endedAt: Long get() = when (this) {
     is ThreadFeedGroupedEntry.Group -> group.activities.maxOfOrNull { it.createdAt } ?: group.createdAt
     is ThreadFeedGroupedEntry.Message -> message.updatedAt
 }
-private val ThreadFeedGroupedEntry.group: ThreadFeedActivityGroup? get() = (this as? ThreadFeedGroupedEntry.Group)?.group
-private val ThreadFeedGroupedEntry.message: ThreadFeedMessage? get() = (this as? ThreadFeedGroupedEntry.Message)?.message
-private val ThreadFeedGroupedEntry.user: ThreadFeedMessage? get() = message?.takeIf { it.item.kind == ThreadMessageKind.USER }
-private val ThreadFeedGroupedEntry.assistant: ThreadFeedMessage? get() = message?.takeIf { it.item.kind == ThreadMessageKind.ASSISTANT }
-private val ThreadFeedGroupedEntry.isCompaction: Boolean get() = group?.activities?.firstOrNull()?.kind == ThreadFeedItemKind.COMPACTION
+private val ThreadFeedGroupedEntry.group: ThreadFeedActivityGroup?
+    get() = (this as? ThreadFeedGroupedEntry.Group)?.group
+private val ThreadFeedGroupedEntry.message: ThreadFeedMessage?
+    get() = (this as? ThreadFeedGroupedEntry.Message)?.message
+private val ThreadFeedGroupedEntry.user: ThreadFeedMessage?
+    get() = message?.takeIf { it.item.kind == ThreadMessageKind.USER }
+private val ThreadFeedGroupedEntry.assistant: ThreadFeedMessage?
+    get() = message?.takeIf { it.item.kind == ThreadMessageKind.ASSISTANT }
+private val ThreadFeedGroupedEntry.isCompaction: Boolean
+    get() = group?.activities?.firstOrNull()?.kind == ThreadFeedItemKind.COMPACTION
 
 private fun substantiveReply(text: String): Boolean {
     val trimmed = text.trim().trim('\uFEFF', '\u0085')
@@ -27,17 +38,27 @@ private fun substantiveReply(text: String): Boolean {
     return trimmed.lineSequence().any { line ->
         val value = line.trimStart().trimStart('\uFEFF')
         value.startsWith('#') || value.startsWith("```") || value.startsWith('|') ||
-            value.startsWith("- ") || value.startsWith("* ") || value.startsWith("+ ") || Regex("^\\d+\\. ").containsMatchIn(value)
+            value.startsWith("- ") || value.startsWith("* ") || value.startsWith("+ ") ||
+            Regex("^\\d+\\. ").containsMatchIn(value)
     }
 }
 
 /** RN `apps/mobile/src/lib/threadActivity.ts:763-791,793-1023` and `threadActivity.toolCallVisibility.ts:71-94`. */
-fun deriveRunFolds(feed: List<ThreadFeedGroupedEntry>, latestRun: ThreadFeedRun?, runlessWorkActive: Boolean, timingKnown: Boolean = true): Map<String, ThreadFeedRunFold> {
-    data class RunGroup(val entries: MutableList<ThreadFeedGroupedEntry> = mutableListOf(), val start: Long? = null, val steers: MutableList<Pair<Int, ThreadFeedMessage>> = mutableListOf())
+fun deriveRunFolds(
+    feed: List<ThreadFeedGroupedEntry>,
+    latestRun: ThreadFeedRun?,
+    runlessWorkActive: Boolean,
+    timingKnown: Boolean = true,
+): Map<String, ThreadFeedRunFold> {
+    data class RunGroup(
+        val entries: MutableList<ThreadFeedGroupedEntry> = mutableListOf(),
+        val start: Long? = null,
+        val steers: MutableList<Pair<Int, ThreadFeedMessage>> = mutableListOf(),
+    )
     val promptIndices = mutableMapOf<String, Int>()
     feed.forEachIndexed { index, entry ->
         val user = entry.user
-        if (user != null && user.intent != ThreadFeedInputIntent.STEER && user.runId != null) promptIndices.putIfAbsent(user.runId, index)
+        if (user != null && !user.intent.isSteer && user.runId != null) promptIndices.putIfAbsent(user.runId, index)
     }
     val groups = linkedMapOf<String, RunGroup>()
     val terminals = mutableMapOf<String, String>()
@@ -52,8 +73,10 @@ fun deriveRunFolds(feed: List<ThreadFeedGroupedEntry>, latestRun: ThreadFeedRun?
         if (user != null) {
             val runId = user.runId
             val existing = runId?.let { groups[it] }
-            if (user.intent == ThreadFeedInputIntent.STEER && existing != null && existing.entries.isNotEmpty()) {
-                if (existing.steers.lastOrNull()?.first == existing.entries.size) existing.steers.removeAt(existing.steers.lastIndex)
+            if (user.intent.isSteer && existing != null && existing.entries.isNotEmpty()) {
+                if (existing.steers.lastOrNull()?.first == existing.entries.size) {
+                    existing.steers.removeAt(existing.steers.lastIndex)
+                }
                 existing.steers.add(existing.entries.size to user)
             }
             boundary = user.createdAt
@@ -74,7 +97,9 @@ fun deriveRunFolds(feed: List<ThreadFeedGroupedEntry>, latestRun: ThreadFeedRun?
     val folds = linkedMapOf<String, ThreadFeedRunFold>()
     for ((runId, group) in groups) {
         val entries = group.entries
-        if ((latestRun?.runId == runId && latestRun.isUnsettled) || (runlessWorkActive && runId == runless) || runId in interrupted || runId in failed || entries.any { it.assistant?.item?.isStreaming == true }) continue
+        if ((latestRun?.runId == runId && latestRun.isUnsettled) || (runlessWorkActive && runId == runless) ||
+            runId in interrupted || runId in failed || entries.any { it.assistant?.item?.isStreaming == true }
+        ) continue
         val terminalId = terminals[runId]
         val context = mutableSetOf<String>()
         entries.forEachIndexed { index, entry ->
@@ -90,8 +115,12 @@ fun deriveRunFolds(feed: List<ThreadFeedGroupedEntry>, latestRun: ThreadFeedRun?
         val hidden = entries.filter { entry ->
             val message = entry.assistant
             val retained = message != null && (message.phase == ThreadFeedAnswerPhase.FINAL_ANSWER ||
-                (message.phase == null && !message.item.isStreaming && message.lifecycle == ThreadFeedLifecycle.COMPLETED && substantiveReply(message.item.body)))
-            val prominent = entry.group?.activities?.any { it.isProminent || it.questionAnswer != null || it.kind == ThreadFeedItemKind.NOTIFICATION || it.kind == ThreadFeedItemKind.HANDOFF || it.subagent?.status?.isActive == true } == true
+                (message.phase == null && !message.item.isStreaming &&
+                    message.lifecycle == ThreadFeedLifecycle.COMPLETED && substantiveReply(message.item.body)))
+            val prominent = entry.group?.activities?.any {
+                it.isProminent || it.questionAnswer != null || it.kind == ThreadFeedItemKind.NOTIFICATION ||
+                    it.kind == ThreadFeedItemKind.HANDOFF || it.subagent?.status?.isActive == true
+            } == true
             entry.id != terminalId && !retained && entry.id !in context && entry.id != visibleCompaction && !prominent
         }.map { it.id }.toSet()
         fun hidesWork(segment: List<ThreadFeedGroupedEntry>) = segment.any { it.id in hidden && !it.isCompaction }
@@ -100,26 +129,45 @@ fun deriveRunFolds(feed: List<ThreadFeedGroupedEntry>, latestRun: ThreadFeedRun?
         val last = entries.last()
         val started = if (latestRun?.runId == runId) latestRun.startedAt else null
         val completed = if (latestRun?.runId == runId) latestRun.completedAt else null
-        val duration = if (!timingKnown) null else formatThreadWorkDuration(((if (started != null && completed != null) completed - started else maxOf(entries.firstOrNull { it.id == terminalId }?.endedAt ?: last.endedAt, last.endedAt) - (group.start ?: first.createdAt)).coerceAtLeast(0)).toDouble())
-        val stopped = latestRun?.runId == runId && latestRun.status in setOf(ThreadFeedRunStatus.INTERRUPTED, ThreadFeedRunStatus.CANCELLED)
-        val label = if (stopped) duration?.let { "You stopped after $it" } ?: "You stopped this response" else duration?.let { "Worked for $it" } ?: "Worked"
+        val elapsed = if (started != null && completed != null) completed - started else {
+            maxOf(entries.firstOrNull { it.id == terminalId }?.endedAt ?: last.endedAt, last.endedAt) -
+                (group.start ?: first.createdAt)
+        }
+        val duration = if (!timingKnown) null else formatThreadWorkDuration(elapsed.coerceAtLeast(0).toDouble())
+        val stopped = latestRun?.runId == runId &&
+            latestRun.status in setOf(ThreadFeedRunStatus.INTERRUPTED, ThreadFeedRunStatus.CANCELLED)
+        val label = if (stopped) duration?.let { "You stopped after $it" } ?: "You stopped this response"
+        else duration?.let { "Worked for $it" } ?: "Worked"
         data class Segment(val key: String, val entries: List<ThreadFeedGroupedEntry>, val label: String)
-        val segments = mutableListOf(Segment(runId, entries.subList(0, group.steers.firstOrNull()?.first ?: entries.size), label))
+        val segments = mutableListOf(
+            Segment(runId, entries.subList(0, group.steers.firstOrNull()?.first ?: entries.size), label),
+        )
         group.steers.forEachIndexed { index, (start, steer) ->
             val end = group.steers.getOrNull(index + 1)?.first ?: entries.size
             val segment = entries.subList(start, end)
-            val segmentLabel = if (!timingKnown) "Continued" else "Continued for ${formatThreadWorkDuration(((segment.maxOfOrNull { it.endedAt } ?: steer.createdAt) - steer.createdAt).coerceAtLeast(0).toDouble())}"
+            val segmentElapsed = ((segment.maxOfOrNull { it.endedAt } ?: steer.createdAt) - steer.createdAt)
+                .coerceAtLeast(0).toDouble()
+            val segmentLabel = if (!timingKnown) "Continued"
+            else "Continued for ${formatThreadWorkDuration(segmentElapsed)}"
             segments.add(Segment("$runId:steer:${steer.item.id}", segment, segmentLabel))
         }
         segments.forEach { segment ->
             val anchor = segment.entries.firstOrNull { it.id in hidden }
-            if (anchor != null && hidesWork(segment.entries)) folds[anchor.id] = ThreadFeedRunFold(segment.key, anchor.createdAt, segment.entries.map { it.id }.filter { it in hidden }.toSet(), segment.label, segment.entries.any { it.group?.activities?.any(ThreadFeedActivity::deferredWork) == true })
+            if (anchor != null && hidesWork(segment.entries)) {
+                folds[anchor.id] = ThreadFeedRunFold(
+                    segment.key, anchor.createdAt, segment.entries.map { it.id }.filter { it in hidden }.toSet(),
+                    segment.label,
+                    segment.entries.any { it.group?.activities?.any(ThreadFeedActivity::deferredWork) == true },
+                )
+            }
         }
     }
     val covered = folds.values.flatMap { it.hiddenEntryIds }.toSet()
     feed.forEach { entry ->
         if (entry.id !in covered && entry.group?.activities?.any(ThreadFeedActivity::deferredWork) == true)
-            folds[entry.id] = ThreadFeedRunFold("deferred-work:${entry.id}", entry.createdAt, setOf(entry.id), "Earlier work", true)
+            folds[entry.id] = ThreadFeedRunFold(
+                "deferred-work:${entry.id}", entry.createdAt, setOf(entry.id), "Earlier work", true,
+            )
     }
     return folds
 }

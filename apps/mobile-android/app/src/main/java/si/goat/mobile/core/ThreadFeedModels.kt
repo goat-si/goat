@@ -84,7 +84,11 @@ data class ThreadFeedActivity(
 }
 
 enum class ThreadFeedActivityOutcome { SUCCESS, FAILURE, NEUTRAL }
-enum class ThreadFeedInputIntent { NORMAL, STEER }
+enum class ThreadFeedInputIntent {
+    NORMAL, STEER, PROMOTED_QUEUED_TO_STEER;
+
+    val isSteer: Boolean get() = this == STEER || this == PROMOTED_QUEUED_TO_STEER
+}
 enum class ThreadFeedAnswerPhase { FINAL_ANSWER, COMMENTARY }
 data class ThreadFeedCheckpoint(val runId: String, val fileCount: Int, val additions: Int, val deletions: Int)
 data class ThreadFeedMessage(
@@ -96,6 +100,7 @@ data class ThreadFeedMessage(
     val updatedAt: Long = createdAt,
     val checkpoint: ThreadFeedCheckpoint? = null,
     val lifecycle: ThreadFeedLifecycle = ThreadFeedLifecycle.COMPLETED,
+    val isUnread: Boolean = false,
 )
 sealed interface ThreadFeedSourceEntry {
     data class Message(val message: ThreadFeedMessage) : ThreadFeedSourceEntry

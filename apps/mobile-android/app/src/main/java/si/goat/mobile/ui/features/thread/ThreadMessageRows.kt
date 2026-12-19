@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import si.goat.mobile.core.ThreadFeedItem
+import si.goat.mobile.core.ThreadFeedInputIntent
 import si.goat.mobile.ui.components.GoatHeaderCircleButton
 import si.goat.mobile.ui.theme.GoatTheme
 
@@ -49,6 +50,12 @@ import si.goat.mobile.ui.theme.GoatTheme
 private val UserBubbleRadius = 18.dp
 private const val UserBubbleMaxWidthFraction = 0.82f
 private val FooterStyle = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+
+internal fun steerIntentBadge(intent: ThreadFeedInputIntent, unread: Boolean): String? = when {
+    !intent.isSteer -> null
+    unread -> "Steer · waiting to be read"
+    else -> "Steer"
+}
 
 /** What the footer under a user message shows (RN `renderMessageEntry.tsx:527-585`). */
 data class ThreadUserMessageFooter(
@@ -100,18 +107,27 @@ internal fun ThreadUserMessageRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             footer.intentBadge?.let { badge ->
-                Icon(Icons.Rounded.SubdirectoryArrowRight, null, tint = colors.foregroundTertiary, modifier = Modifier.size(12.dp))
+                Icon(
+                    Icons.Rounded.SubdirectoryArrowRight, null, tint = colors.foregroundTertiary,
+                    modifier = Modifier.size(12.dp),
+                )
                 Text(badge, style = FooterStyle, color = colors.foregroundMuted)
                 Text("·", style = FooterStyle, color = colors.foregroundMuted)
             }
-            Text(if (footer.pending) "Pending" else item.timestampLabel, style = FooterStyle, color = colors.foregroundMuted)
+            Text(
+                if (footer.pending) "Pending" else item.timestampLabel,
+                style = FooterStyle, color = colors.foregroundMuted,
+            )
             footer.onEditPending?.let { edit -> ReplyActionButton(Icons.Outlined.Edit, "Edit message", edit) }
             if (item.body.isNotBlank()) {
                 ReplyActionButton(Icons.Outlined.ContentCopy, "Copy message") { onCopy(item.body) }
             }
         }
         footer.waitReason?.let { reason ->
-            Text(reason, style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted, modifier = Modifier.padding(end = 2.dp))
+            Text(
+                reason, style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted,
+                modifier = Modifier.padding(end = 2.dp),
+            )
         }
         footer.onRetry?.let { retry -> TextButton(onClick = retry) { Text("Retry", color = colors.foreground) } }
     }
@@ -128,7 +144,8 @@ data class ThreadAssistantFooter(
 
 /**
  * Assistant reply: prose (selectable), attachments, and the footer only under the turn's last settled reply
- * (RN `renderMessageEntry.tsx:85-93,600-683`). Streaming text is read in a leaf so the row does not recompose per token.
+ * (RN `renderMessageEntry.tsx:85-93,600-683`). Streaming text is read in a leaf so the row does not recompose
+ * per token.
  */
 @Composable
 internal fun ThreadAssistantMessageRow(

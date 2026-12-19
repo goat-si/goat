@@ -93,6 +93,7 @@ data class OutboxMessageItem(
     val status: OutboxStatus,
     val errorReason: String? = null,
     val createdRelativeLabel: String = "now",
+    val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
 )
 
 data class ThreadFeedItem(
