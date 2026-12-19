@@ -109,19 +109,37 @@ struct ThreadMediaActions: View {
 /// Presents the share sheet or an error over whatever is on screen, the media viewer included.
 @MainActor
 enum ThreadMediaSharePresenter {
-    static func share(_ file: URL) {
+    static func share(_ file: URL, completion: @escaping @MainActor (Bool) -> Void = { _ in }) {
         #if canImport(UIKit)
         guard let top = topController() else {
             // Nothing to present on: the copy is not needed.
             ThreadMediaShare.discard(file)
+            completion(false)
             return
         }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        sheet.completionWithItemsHandler = { _, _, _, _ in ThreadMediaShare.discard(file) }
+        sheet.completionWithItemsHandler = { _, completed, _, error in
+            Task { @MainActor in
+                ThreadMediaShare.discard(file)
+                completion(completed && error == nil)
+            }
+        }
         sheet.popoverPresentationController?.sourceView = top.view
         sheet.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.minY + 60, width: 1, height: 1)
         top.present(sheet, animated: true)
+        #else
+        ThreadMediaShare.discard(file)
+        completion(false)
         #endif
+    }
+
+    static func shareResult(
+        _ file: URL,
+        present: @MainActor (URL, @escaping @MainActor (Bool) -> Void) -> Void = { share($0, completion: $1) }
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            present(file) { continuation.resume(returning: $0) }
+        }
     }
 
     static func alert(title: String, message: String) {
