@@ -1,6 +1,6 @@
 import Foundation
 
-extension LiveGoatCoreClient {
+extension LiveGoatCoreClient: SentAttachmentLoading {
     /// Fetch a sent attachment from its directly paired owner using a host-minted capability.
     public func loadSentAttachment(thread: GoatThreadRef, attachment: ThreadMessageAttachment) async throws -> Data {
         try Task.checkCancellation()
@@ -65,6 +65,10 @@ extension LiveGoatCoreClient {
               !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
         let parts = path.dropFirst("/api/assets/".count).split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty, parts[0].count <= 128, !parts[1].isEmpty else { return false }
-        return parts.allSatisfy { $0 != "." && $0 != ".." && !$0.lowercased().contains("%2f") && !$0.lowercased().contains("%5c") }
+        return parts.allSatisfy { part in
+            guard let decoded = String(part).removingPercentEncoding, decoded != ".", decoded != ".." else { return false }
+            return !decoded.contains("/") && !decoded.contains("\\")
+                && decoded.rangeOfCharacter(from: .controlCharacters) == nil
+        }
     }
 }

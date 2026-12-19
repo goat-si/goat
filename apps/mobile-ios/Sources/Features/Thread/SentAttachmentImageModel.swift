@@ -33,7 +33,7 @@ final class SentAttachmentImageModel {
             state = Task.isCancelled ? .idle : .loaded(data)
         } catch {
             guard current == generation else { return }
-            state = Task.isCancelled || error is CancellationError ? .idle : .failed
+            state = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled ? .idle : .failed
         }
     }
 }

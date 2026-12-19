@@ -113,6 +113,7 @@ public enum NewTaskDestinations {
     ) -> NewTaskFlowStore {
         let navigator = workspace.navigator
         let client = workspace.client
+        SentAttachmentDestination.register(into: registry, workspace: workspace)
         let flow = NewTaskFlowStore(client: client, store: store)
         let models = NewTaskDraftModelCache(flow: flow)
         let open: @MainActor (GoatRoute) -> Void = { [weak navigator] route in
