@@ -163,6 +163,7 @@ extension ThreadDetailViewModel {
 
     /// `requestedAt` is the `beginSnapshotRequest()` number taken when the fetch started; 0 means older than any queue.
     func applyLoadedDetail(_ detail: ThreadDetailSnapshot, requestedAt: UInt64 = 0) {
+        feedUpdateGeneration &+= 1
         var merged = Self.deduplicatedMessages(detail.messages)
         // Drop confirmed entries that the server snapshot now contains; retain any not yet visible in a stale load.
         let serverIDs = Set(merged.map(\.id))

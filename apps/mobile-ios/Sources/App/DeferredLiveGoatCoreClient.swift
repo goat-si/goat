@@ -12,7 +12,7 @@ final class DeferredLiveGoatCoreClient: GoatCoreClientProtocol, LiveReconnectLif
     }
 
     func handleSceneDidBecomeActive() {
-        (bootstrap?.existingLiveClientIfInitialized() as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
+        (resolvedClientIfReady() as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
     }
 
     private func resolve() -> any GoatCoreClientProtocol {
@@ -87,7 +87,7 @@ final class DeferredLiveGoatCoreClient: GoatCoreClientProtocol, LiveReconnectLif
         try await resolve().loadWorkspaceMedia(threadID: threadID, path: path)
     }
 
-    var canLoadWorkspaceMedia: Bool { resolve().canLoadWorkspaceMedia }
+    var canLoadWorkspaceMedia: Bool { resolvedClientIfReady()?.canLoadWorkspaceMedia ?? false }
 
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         try await resolve().loadThreadDetail(threadID: threadID, machineID: machineID)

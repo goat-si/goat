@@ -323,7 +323,17 @@ final class CutoverMachineHydrationTests: XCTestCase {
                 accessGroup: identity.keychainAccessGroup
             )
         }
+        let completedState = CutoverMigrationState.completed(
+            KeychainCutoverReport(
+                migratedKeys: [LegacyExpoSecureStoreKeys.penMachinesIndex],
+                preservedExistingNativeKeys: [],
+                postponedKeys: [],
+                skippedNotPresentCount: 0,
+                protectedDataReady: true
+            )
+        )
         let result3 = CutoverMachineHydrator.hydrateIfNeeded(
+            cutoverState: completedState,
             store: migratedStore,
             localCatalogMetadataProvider: SQLiteHotShellCatalogMetadataProvider(conversationsDatabasePath: convPath)
         )
@@ -335,6 +345,7 @@ final class CutoverMachineHydrationTests: XCTestCase {
         lockedBackend.simulateInteractionNotAllowed = true
         let lockedStore = NativePairedMachineStore(backend: lockedBackend, accessGroup: identity.keychainAccessGroup)
         let lockedResult = CutoverMachineHydrator.hydrateIfNeeded(
+            cutoverState: completedState,
             store: lockedStore,
             localCatalogMetadataProvider: SQLiteHotShellCatalogMetadataProvider(conversationsDatabasePath: convPath)
         )
@@ -356,6 +367,7 @@ final class CutoverMachineHydrationTests: XCTestCase {
         }
         let corruptStore = NativePairedMachineStore(backend: corruptBackend, accessGroup: identity.keychainAccessGroup)
         let corruptResult = CutoverMachineHydrator.hydrateIfNeeded(
+            cutoverState: completedState,
             store: corruptStore,
             localCatalogMetadataProvider: SQLiteHotShellCatalogMetadataProvider(conversationsDatabasePath: corruptConvPath)
         )

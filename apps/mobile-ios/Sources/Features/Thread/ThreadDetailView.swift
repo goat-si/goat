@@ -14,6 +14,10 @@ public struct ThreadDetailView: View {
     @State private var chrome: ThreadChromeViewModel
     @State private var floating = ThreadFloatingControlModel()
     @State private var floatingWidth: CGFloat = 0
+    /// The open find bar's height with its top inset, kept above the band when the feed is short (P16N-02).
+    @State private var findBarHeight: CGFloat = 0
+    /// The composer's open '@' or '/' menu height (ComposerPopoverHeightKey).
+    @State private var composerPopoverHeight: CGFloat = 0
     @State private var scrolledMessageID: String?
     @State private var windowMetrics: ThreadWindowMetrics?
     private let destinations: ThreadChromeDestinations
@@ -38,8 +42,16 @@ public struct ThreadDetailView: View {
         ))
     }
 
+    /// A screen whose header model is supplied (tests open Find on it before it is shown).
+    init(viewModel: ThreadDetailViewModel, destinations: ThreadChromeDestinations, chrome: ThreadChromeViewModel) {
+        self.viewModel = viewModel
+        self.destinations = destinations
+        self.liveSurfaces = .current
+        _chrome = State(initialValue: chrome)
+    }
+
     public var body: some View {
-        ThreadComposerColumn {
+        ThreadComposerColumn(pendingTopReserve: bandReserve) {
             feedBody
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
@@ -62,7 +74,10 @@ public struct ThreadDetailView: View {
                             availableWidth: Double(floatingWidth), control: floatingState, stopping: backgroundStopping
                         ),
                         onOpenStatus: openBackgroundWork,
-                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) }
+                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) },
+                        lift: ThreadFloatingControlLogic.popoverLift(
+                            popoverHeight: composerPopoverHeight, composerHidden: viewModel.isComposerSlotHidden
+                        )
                     )
                     .threadFeedTapExcluded()
                 }
@@ -113,6 +128,7 @@ public struct ThreadDetailView: View {
                 if hidden { viewModel.requestComposerBlur() }
             }
         }
+        .onPreferenceChange(ComposerPopoverHeightKey.self) { composerPopoverHeight = $0 }
         // RN mounts the Git action toast on the screen, before and outside the thread's content, under the header
         // (ThreadRouteScreen.tsx:1220-1224). Over the column, not the feed: an overlay on the feed's scroll view
         // left its text and buttons out of the accessibility tree.
@@ -279,6 +295,16 @@ public struct ThreadDetailView: View {
     }
 
     /// The background status (RN `ThreadDetailScreen.tsx:885-912`), shown only while its sheet can open.
+    /// The band's room above a pending card (P16N-02), from the same state and status the band draws.
+    private var bandReserve: CGFloat {
+        let background = backgroundStatus
+        let capsuleStatus = background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil }
+        return ThreadFloatingControlLogic.pendingTopReserve(
+            ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background), hasStatus: capsuleStatus != nil,
+            findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight
+        )
+    }
+
     private var backgroundStatus: FloatingWorkingStatus? {
         let pending = !ThreadPendingRequests.approvals(in: viewModel.messages).isEmpty
             || !ThreadPendingRequests.questions(in: viewModel.messages).isEmpty
@@ -421,6 +447,7 @@ public struct ThreadDetailView: View {
             .threadFeedTapExcluded()
             .padding(.horizontal, 12)
             .padding(.top, 8)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { findBarHeight = $0 }
         }
     }
 

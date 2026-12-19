@@ -32,6 +32,7 @@ struct LiveThreadCardMetadata: Sendable {
     let sideChatOfThreadID: String?
     let latestAnswerExcerpt: String?
     let activeRunStartedAt: Date?
+    let engine: LiveThreadEngineConfig?
 }
 
 /// Decodes real `goat2-contracts` `HostFrame` subscription frames (`phone_hello`, `projects`,
@@ -236,6 +237,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 let scoped = HostScopedThreadID.format(environmentID: targetEnv, threadID: threadID)
                 _ = lock.withLock { cardsByEnv[environmentID]?.removeValue(forKey: scoped) }
                 threadList.removeLifecycle(forScopedID: scoped)
+                catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
                 onWorkspaceChanged?()
             }
 
@@ -333,7 +335,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     currentBranch: entry.metadata.currentBranch,
                     sideChatOfThreadID: entry.metadata.sideChatOfThreadID,
                     latestAnswerExcerpt: entry.metadata.latestAnswerExcerpt,
-                    activeRunStartedAt: entry.metadata.activeRunStartedAt
+                    activeRunStartedAt: entry.metadata.activeRunStartedAt,
+                    engine: entry.metadata.engine
                 )
                 envCards[key] = CardEntry(summary: updated, updatedMs: entry.updatedMs, metadata: nextMeta)
             }
@@ -549,7 +552,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             currentBranch: currentBranch,
             sideChatOfThreadID: sideChatOf,
             latestAnswerExcerpt: latestAnswerExcerpt,
-            activeRunStartedAt: activeRunStartedAt
+            activeRunStartedAt: activeRunStartedAt,
+            engine: LiveThreadEngineConfig.parse(from: obj)
         )
         return (scopedID, CardEntry(summary: summary, updatedMs: parsedUpdatedMs ?? 0, metadata: meta))
     }

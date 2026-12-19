@@ -20,6 +20,11 @@ public protocol GoatBotFullServicing: Sendable {
     func loadHome(botID: String) async throws -> GoatBotHomeSnapshot
     func setRoutineEnabled(botID: String, routineID: String, enabled: Bool) async throws -> GoatBotRoutine
     func runRoutineNow(botID: String, routineID: String) async throws
+    /// RN scheduledTasks.upsert with checkInRoutineInput (MobileBotCheckInForm.tsx:76-115): creates or updates the bot's
+    /// one check-in, keyed by its thread.
+    func upsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws
+    /// RN scheduledTasks.delete (MobileBotRoutines.tsx:269-284).
+    func deleteRoutine(botID: String, routineID: String) async throws
 }
 
 // MARK: - Preview service
@@ -54,9 +59,11 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
 
     private func home(_ botID: String) -> GoatBotHomeSnapshot {
         if let stored = homes[botID] { return stored }
+        // The demo's hosts report routine create, edit and delete, and the phone holds settings:write.
+        let access = GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: botID)
         let fresh = rosterMembers[botID].map {
-            GoatBotHomeSnapshot(botID: botID, machineLabel: $0.machineName, routines: [], channels: .ready([]))
-        } ?? GoatBotFullFixtures.home(botID: botID)
+            GoatBotHomeSnapshot(botID: botID, machineLabel: $0.machineName, routines: [], channels: .ready([]), routineAccess: access)
+        } ?? GoatBotFullFixtures.home(botID: botID, routineAccess: access)
         homes[botID] = fresh
         return fresh
     }
@@ -208,15 +215,41 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
         }
         var routines = current.routines
         routines[index].enabled = enabled
-        homes[botID] = GoatBotHomeSnapshot(
-            botID: botID,
-            machineLabel: current.machineLabel,
-            routines: routines,
-            channels: current.channels
-        )
+        store(current, routines: routines)
         return routines[index]
     }
 
     public func runRoutineNow(botID: String, routineID: String) async throws {}
+
+    public func upsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws {
+        let current = home(botID)
+        let id = GoatBotCheckIn.routineID(botThreadID: botThreadID)
+        let checkIn = GoatBotRoutine(
+            id: id,
+            title: GoatBotCheckIn.title,
+            prompt: GoatBotCheckIn.prompt,
+            schedule: .daily(weekdays: GoatBotCheckIn.normalized(weekdays), timeOfDay: timeOfDay),
+            enabled: true
+        )
+        store(current, routines: current.routines.filter { $0.id != id } + [checkIn])
+    }
+
+    public func deleteRoutine(botID: String, routineID: String) async throws {
+        let current = home(botID)
+        guard current.routines.contains(where: { $0.id == routineID }) else {
+            throw GoatBotServiceError.failed("Routine not found")
+        }
+        store(current, routines: current.routines.filter { $0.id != routineID })
+    }
+
+    private func store(_ current: GoatBotHomeSnapshot, routines: [GoatBotRoutine]) {
+        homes[current.botID] = GoatBotHomeSnapshot(
+            botID: current.botID,
+            machineLabel: current.machineLabel,
+            routines: routines,
+            channels: current.channels,
+            routineAccess: current.routineAccess
+        )
+    }
 }
 

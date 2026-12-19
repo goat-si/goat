@@ -73,6 +73,22 @@ final class PairingAppSchemeTests: XCTestCase {
         XCTAssertEqual(pen.pairCalls, ["goat2://pair?pen=\(token)"])
     }
 
+    /// P15A-01: RN classifies `goat2://pair` with no pen as an incomplete link (`pairingClipboard.ts` step 5,
+    /// `pairingErrorCopy.ts:41-44`); this build's own scheme says the same. Another build's scheme stays "Not a GOAT code".
+    func testOwnSchemePairLinkWithoutPenIsIncomplete() async {
+        let incomplete = PairingCopy.rejectedInput(.unrecognized(.missingPenParam))
+        for raw in ["goat2-native://pair", "goat2-native://pair?pen=", " goat2-native://pair?x=1 "] {
+            let pen = SpyPenPairingService()
+            let vm = await makeVM(identity: .preview, pen: pen)
+            await vm.handleScan(raw)
+            XCTAssertEqual(vm.penError, incomplete, raw)
+            XCTAssertEqual(pen.pairCalls, [], raw)
+        }
+        let other = await makeVM(identity: .preview, pen: SpyPenPairingService())
+        await other.handleScan("goat2-native-dev://pair")
+        XCTAssertEqual(other.penError, PairingCopy.rejectedInput(.unrecognized(.notGoatQR)))
+    }
+
     func testOwnSchemeLinkPairsFromScanPasteAndBothFields() async {
         let variants: [(GoatAppIdentity, String)] = [(.preview, "goat2"), (.dev, "goat2-dev")]
         for (identity, penScheme) in variants {

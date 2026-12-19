@@ -55,11 +55,13 @@ extension CutoverGatedGoatCoreClient: GoatCoreNewTaskFleetClient {
     public var servesPendingNewThreadCreations: Bool { underlying.servesPendingNewThreadCreations }
 
     public var projectsManagerClient: (any ProjectsManagerClient)? {
-        CutoverGatedProjectsManagerClient(gatedClient: self)
+        guard cutoverGate.allowsClientStartupSync else { return nil }
+        return CutoverGatedProjectsManagerClient(gatedClient: self)
     }
 
     public func fleetTarget(environmentId: String) -> NewTaskFleetTarget? {
-        (underlying as? any GoatCoreNewTaskFleetClient)?.fleetTarget(environmentId: environmentId)
+        guard cutoverGate.allowsClientStartupSync else { return nil }
+        return (underlying as? any GoatCoreNewTaskFleetClient)?.fleetTarget(environmentId: environmentId)
     }
 
     public func uploadDraftAttachment(
@@ -106,7 +108,13 @@ private final class CutoverGatedProjectsManagerClient: ProjectsManagerClient, Se
 
     private func requireUnderlying(_ operation: String) async throws -> any ProjectsManagerClient {
         try await gatedClient.ensureCutoverAllowed(operation: operation)
-        guard let inner = gatedClient.underlying.projectsManagerClient else {
+        let resolved: (any ProjectsManagerClient)?
+        if let deferred = gatedClient.underlying as? DeferredLiveGoatCoreClient {
+            resolved = deferred.resolveProjectsManagerClientPostCutover()
+        } else {
+            resolved = gatedClient.underlying.projectsManagerClient
+        }
+        guard let inner = resolved else {
             throw GoatCoreError.coreBindingNotAttached(operation: operation)
         }
         return inner
