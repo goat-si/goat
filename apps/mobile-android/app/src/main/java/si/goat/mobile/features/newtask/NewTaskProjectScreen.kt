@@ -85,10 +85,22 @@ fun NewTaskProjectScreen(
         projectScopeSelectionTarget(it, preferredEnvironmentId, connectedIds).environmentId
     }
     val visibleRows = filterProjectPickerRows(rows, search)
-    val canAddProject = catalog.hasReadyEnvironment && navigator.canOpen(GoatRouteName.AddProject)
     val addProject = GoatRoute.AddProject(
         chooser.addProjectEnvironmentId?.let { GoatRouteParams(mapOf("environmentId" to it)) } ?: GoatRouteParams.None,
     )
+    // RN addProject (NewTaskRouteScreen.tsx:336-351): a phone adds projects only on machines it is paired with, so on
+    // a fleet machine (the draft's, or the one being chosen on) Add project says where to do it instead.
+    val fleetLabel = newTaskAddProjectFleetLabel(catalog, chooser, draftBelow?.environmentId ?: route.params["draftId"]?.let { store.get(it).project?.environmentId })
+    val onAddProject: (() -> Unit)? = when {
+        fleetLabel != null -> ({
+            alert = NewTaskAlert(
+                "Add the project on $fleetLabel from a computer",
+                "This phone adds projects only on machines it is paired with. Add it on $fleetLabel from GOAT on a computer, or pair this phone with $fleetLabel.",
+            )
+        })
+        catalog.hasReadyEnvironment && navigator.canOpen(GoatRouteName.AddProject) -> ({ navigator.push(addProject) })
+        else -> null
+    }
 
     fun selectProject(project: NewTaskProject) {
         if (draftBelow != null) {
@@ -108,11 +120,7 @@ fun NewTaskProjectScreen(
             title = "Choose project",
             subtitle = chooser.subtitle,
             onBack = { navigator.goBack() },
-            actions = if (canAddProject) {
-                listOf(NewTaskHeaderAction(Icons.Rounded.Add, "Add project") { navigator.push(addProject) })
-            } else {
-                emptyList()
-            },
+            actions = listOfNotNull(onAddProject?.let { NewTaskHeaderAction(Icons.Rounded.Add, "Add project", it) }),
             below = {
                 GoatSearchField(query = search, placeholder = "Search projects", onQueryChange = { search = it }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             },
@@ -143,7 +151,7 @@ fun NewTaskProjectScreen(
             }
             when {
                 rows.isEmpty() -> item("empty") {
-                    ProjectEmptyCard(catalog, startTarget?.label, navigator, addProject.takeIf { canAddProject })
+                    ProjectEmptyCard(catalog, startTarget?.label, navigator, onAddProject)
                 }
                 visibleRows.isEmpty() -> item("no-match") {
                     EmptyMessage("No matching projects", "Try a project name, folder or machine.")
@@ -188,7 +196,7 @@ fun NewTaskProjectScreen(
 }
 
 @Composable
-private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, navigator: GoatNavigator, addProject: GoatRoute?) {
+private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, navigator: GoatNavigator, onAddProject: (() -> Unit)?) {
     val colors = GoatTheme.colors
     val empty = deriveProjectEmptyState(catalog)
     val onMachine = startMachine != null && !empty.loading
@@ -203,16 +211,16 @@ private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, nav
             detail = if (onMachine) "Start with No project or a folder path, or add a project." else empty.detail,
         )
         // RN Android: Add new project with a ready machine, else the hub entry (NewTaskRouteScreen.tsx:575-590).
-        val (label, target) = if (catalog.hasReadyEnvironment) {
-            "Add new project" to addProject
+        val (label, action) = if (catalog.hasReadyEnvironment) {
+            "Add new project" to onAddProject
         } else {
             val hasHub = catalog.environments.isNotEmpty()
             (if (hasHub) "Change hub" else "Connect hub") to
-                GoatRoute.ConnectionsNew().takeIf { navigator.canOpen(GoatRouteName.ConnectionsNew) }
+                GoatRoute.ConnectionsNew().takeIf { navigator.canOpen(GoatRouteName.ConnectionsNew) }?.let { route -> { navigator.navigate(route); Unit } }
         }
-        if (target != null) {
+        if (action != null) {
             Button(
-                onClick = { navigator.navigate(target) },
+                onClick = action,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
             ) { Text(label) }
         }

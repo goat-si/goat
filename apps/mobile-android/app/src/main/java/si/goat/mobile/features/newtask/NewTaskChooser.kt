@@ -47,6 +47,11 @@ fun projectChooserScope(catalog: NewTaskCatalog, route: GoatRoute.NewTaskProject
     )
 }
 
+/** RN addProject's fleetLabel (NewTaskRouteScreen.tsx:338): the draft's fleet machine, else the fleet machine being chosen on. */
+fun newTaskAddProjectFleetLabel(catalog: NewTaskCatalog, chooser: ProjectChooserScope, draftEnvironmentId: String?): String? =
+    catalog.environment(draftEnvironmentId)?.takeIf { it.fleet != null }?.label
+        ?: chooser.choosingOn?.takeIf { it.fleet != null }?.label
+
 /**
  * The draft a chosen project opens (RN selectProject, NewTaskRouteScreen.tsx:432-470): with a `draftId` the saved
  * draft takes the project over and keeps its text (RN retargetSavedNewTaskDraft); a draft that is gone gives way to
