@@ -17,7 +17,11 @@ actor GatedLibraryClient: GoatLibraryClientProtocol {
 
     func requestCount() -> Int { waiting.count }
 
-    func release(_ index: Int, with projects: [LibraryProject]) {
+    func release(_ index: Int, with projects: [LibraryProject], file: StaticString = #filePath, line: UInt = #line) {
+        guard waiting.indices.contains(index) else {
+            XCTFail("Project load \(index) was never requested (\(waiting.count) arrived)", file: file, line: line)
+            return
+        }
         waiting[index].resume(returning: projects)
     }
 
@@ -44,10 +48,10 @@ actor GatedLibraryClient: GoatLibraryClientProtocol {
         throw HostMemoryLocalError.readUnavailable
     }
 
-    func waitForRequests(_ count: Int) async {
-        for _ in 0..<2_000 where waiting.count < count {
-            await Task.yield()
-        }
+    /// Waits by wall time for the model's project loads to reach the client; fails the test with XCTFail on timeout.
+    @discardableResult
+    func waitForRequests(_ count: Int, file: StaticString = #filePath, line: UInt = #line) async -> Bool {
+        await waitUntilPolled("\(count) project load request(s)", file: file, line: line) { self.waiting.count >= count }
     }
 }
 
@@ -133,9 +137,9 @@ final class LibraryTabModelTests: XCTestCase {
         let client = GatedLibraryClient()
         let model = LibraryTabModel(store: InMemoryLibraryMachineStore())
         let older = Task { await model.loadProjects(machineID: "a", client: client) }
-        await client.waitForRequests(1)
+        guard await client.waitForRequests(1) else { return }
         let newer = Task { await model.loadProjects(machineID: "b", client: client) }
-        await client.waitForRequests(2)
+        guard await client.waitForRequests(2) else { return }
         let projectB = LibraryProject(id: "pb", machineID: "b", title: "B", workspaceRoot: "/b", activeThreadCount: 0)
         await client.release(1, with: [projectB])
         await newer.value
@@ -151,12 +155,12 @@ final class LibraryTabModelTests: XCTestCase {
         let client = GatedLibraryClient()
         let model = LibraryTabModel(store: InMemoryLibraryMachineStore())
         let first = Task { await model.loadProjects(machineID: "a", client: client) }
-        await client.waitForRequests(1)
+        guard await client.waitForRequests(1) else { return }
         let projectA = LibraryProject(id: "pa", machineID: "a", title: "A", workspaceRoot: "/a", activeThreadCount: 2)
         await client.release(0, with: [projectA])
         await first.value
         let second = Task { await model.loadProjects(machineID: "a", client: client) }
-        await client.waitForRequests(2)
+        guard await client.waitForRequests(2) else { return }
         second.cancel()
         await client.release(1, with: [])
         await second.value

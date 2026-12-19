@@ -93,9 +93,14 @@ final class ThreadsTabSnapshotTests: XCTestCase {
         shots.append(("terminals-roster", AnyView(ThreadsTabView(workspace: terminalsWorkspace, destinations: destinations, viewModel: terminalsVM))))
 
         let scopedVM = viewModel(expanded: false)
-        let scopedWorkspace = await loadedWorkspace(PreviewGoatCoreClient(), vm: scopedVM)
+        let scopedClient = PreviewGoatCoreClient()
+        let scopedWorkspace = await loadedWorkspace(scopedClient, vm: scopedVM)
+        // The tab attaches the shared Machines sheet pick before any filter change (ThreadsTabView.makeViewModel).
+        scopedVM.fleetUI = scopedWorkspace.fleetUI
         scopedVM.selectMachine("cc-linux-01")
         scopedVM.selectProject("pen-node")
+        // The machine and project picks change the page scope; load that page as the tab does after a pick.
+        await ThreadListFixtures.loadHostPage(scopedVM, scopedClient)
         shots.append(("empty-scope", AnyView(ThreadsTabView(workspace: scopedWorkspace, destinations: destinations, viewModel: scopedVM))))
 
         let hubClient = PreviewGoatCoreClient(snapshot: emptySnapshot(machines: []), page2Threads: [], messagesByThreadID: [:])

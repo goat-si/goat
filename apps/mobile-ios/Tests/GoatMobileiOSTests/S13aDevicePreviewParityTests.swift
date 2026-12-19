@@ -88,11 +88,7 @@ final class S13aDevicePreviewWireTests: XCTestCase {
 @MainActor
 final class S13aDevicePreviewLiveInputTests: XCTestCase {
     private func waitUntil(_ what: String, _ condition: () -> Bool) async {
-        for _ in 0..<20_000 {
-            if condition() { return }
-            await Task.yield()
-        }
-        XCTFail("Timed out waiting for: \(what)")
+        await waitUntilPolled(what, condition)
     }
 
     private func live(key: String = DevicePreviewFixtures.simKey) async -> (DevicePreviewViewModel, PreviewDevicePreviewClient) {
@@ -141,11 +137,7 @@ final class S13aDevicePreviewLiveInputTests: XCTestCase {
         let size = CGSize(width: 300, height: 300)
         await client.holdNextSend()
         XCTAssertTrue(model.pointer(.begin, at: CGPoint(x: 150, y: 150), in: size))
-        var held = await client.isSendHeld
-        for _ in 0..<20_000 where !held {
-            await Task.yield()
-            held = await client.isSendHeld
-        }
+        await waitUntilPolled("send held") { await client.isSendHeld }
         for y in stride(from: 140.0, through: 100.0, by: -10.0) {
             XCTAssertTrue(model.pointer(.move, at: CGPoint(x: 150, y: y), in: size))
         }

@@ -99,18 +99,7 @@ public struct SettingsAccountPage: View {
                             .foregroundStyle(palette.danger.color)
                     }
                     ForEach(web.rows) { row in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.origin).font(.caption.weight(.semibold)).foregroundStyle(palette.foreground.color).lineLimit(1)
-                                Text(row.detail).font(.caption).foregroundStyle(palette.foregroundMuted.color)
-                                Text(row.timeLabel).font(.caption).foregroundStyle(palette.foregroundMuted.color)
-                            }
-                            Spacer()
-                            Button(row.revokeLabel) { Task { await model.revokeWebSession(row.id) } }
-                                .font(.caption)
-                                .foregroundStyle(palette.danger.color)
-                                .accessibilityLabel(row.revokeAccessibility)
-                        }
+                        SettingsWebSessionRowView(row: row) { Task { await model.revokeWebSession(row.id) } }
                     }
                     }
                     .listRowBackground(palette.groupedCard.color)
@@ -126,17 +115,7 @@ public struct SettingsAccountPage: View {
                     if let error = mesh.error { Text(error).font(.caption).foregroundStyle(palette.danger.color) }
                     if let notice = mesh.notice { Text(notice).font(.caption).foregroundStyle(palette.foreground.color) }
                     ForEach(mesh.rows) { row in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.name).font(.caption.weight(.medium)).foregroundStyle(palette.foreground.color)
-                                Text(row.detail).font(.caption).foregroundStyle(palette.foregroundMuted.color)
-                            }
-                            Spacer()
-                            Button(row.revokeLabel) { model.requestRevokeMesh(row.id) }
-                                .font(.caption)
-                                .foregroundStyle(palette.danger.color)
-                                .accessibilityLabel("Revoke \(row.name)")
-                        }
+                        SettingsMeshDeviceRowView(row: row) { model.requestRevokeMesh(row.id) }
                     }
                     }
                     .listRowBackground(palette.groupedCard.color)
@@ -228,5 +207,50 @@ public struct SettingsAccountPage: View {
     }
     private var meshPresented: Binding<Bool> {
         Binding(get: { model.meshDevices?.confirm != nil }, set: { if !$0 { model.cancelMeshRevoke() } })
+    }
+}
+
+// RN: ActiveWebSessionsSection.tsx:335-341. One signed-in web session with its Revoke button.
+struct SettingsWebSessionRowView: View {
+    @Environment(\.goatPalette) private var palette
+    let row: SettingsWebSessionRow
+    let revoke: () -> Void
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.origin).font(.caption.weight(.semibold)).foregroundStyle(palette.foreground.color).lineLimit(1)
+                Text(row.detail).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                Text(row.timeLabel).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            Spacer()
+            Button(row.revokeLabel, action: revoke)
+                .font(.caption)
+                .foregroundStyle(palette.danger.color)
+                .accessibilityLabel(row.revokeAccessibility)
+        }
+        // Only the Revoke button revokes; a tap on the session text does nothing, as in RN.
+        .buttonStyle(.borderless)
+    }
+}
+
+// RN: MeshDevicesRevokeSection.tsx:202-212. One mesh device with its Revoke button.
+struct SettingsMeshDeviceRowView: View {
+    @Environment(\.goatPalette) private var palette
+    let row: SettingsMeshDeviceRow
+    let revoke: () -> Void
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.name).font(.caption.weight(.medium)).foregroundStyle(palette.foreground.color)
+                Text(row.detail).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            Spacer()
+            Button(row.revokeLabel, action: revoke)
+                .font(.caption)
+                .foregroundStyle(palette.danger.color)
+                .accessibilityLabel("Revoke \(row.name)")
+        }
+        // Only the Revoke button starts the revoke confirmation, as in RN.
+        .buttonStyle(.borderless)
     }
 }

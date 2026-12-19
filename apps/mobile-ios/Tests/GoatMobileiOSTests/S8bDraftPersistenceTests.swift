@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -92,6 +93,70 @@ final class S8bDraftPersistenceTests: XCTestCase {
         store.flush()
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "not json")
         XCTAssertNotNil(store.lastWriteError)
+    }
+
+    /// P8B1-12: leaving the thread composer flushes a pending debounced write immediately.
+    @MainActor
+    func testComposerDisappearFlushesPendingDebouncedWriteImmediately() {
+        let scheduler = ManualDraftScheduler()
+        let store = ComposerDraftStore(fileURL: fileURL, scheduler: scheduler.schedule)
+        let vm = makeVM(store)
+        vm.draftText = "typed right before popping"
+        XCTAssertEqual(scheduler.pendingCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+
+        ComposerDraftLifecycle.handleComposerDisappear(store: store)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path), "Disappear hook must write without waiting for debounce")
+        let restarted = ComposerDraftStore(fileURL: fileURL, scheduler: ManualDraftScheduler().schedule)
+        XCTAssertEqual(makeVM(restarted).draftText, "typed right before popping")
+    }
+
+    /// P8B1-12: app-root scenePhase leaving .active flushes a pending write even after the thread VM is gone.
+    @MainActor
+    func testAppRootScenePhaseLeavingActiveFlushesPendingWriteAfterLeavingThread() {
+        let idleStore = ComposerDraftStore(
+            fileURL: directory.appendingPathComponent("idle/drafts.json"),
+            scheduler: ManualDraftScheduler().schedule
+        )
+        ComposerDraftLifecycle.handleScenePhaseChange(.background, store: idleStore)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: directory.appendingPathComponent("idle/drafts.json").path),
+            "Backgrounding with no pending draft write should not touch disk"
+        )
+
+        let scheduler = ManualDraftScheduler()
+        let store = ComposerDraftStore(fileURL: fileURL, scheduler: scheduler.schedule)
+        do {
+            let vm = makeVM(store)
+            vm.draftText = "unsaved before background"
+        }
+        XCTAssertEqual(scheduler.pendingCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+
+        ComposerDraftLifecycle.handleScenePhaseChange(.inactive, store: store)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path), "Leaving .active must flush pending writes without waiting")
+        let restarted = ComposerDraftStore(fileURL: fileURL, scheduler: ManualDraftScheduler().schedule)
+        XCTAssertEqual(makeVM(restarted).draftText, "unsaved before background")
+    }
+
+    /// P8B1-12: willResignActive flushes a pending write without waiting for the 200 ms debounce.
+    @MainActor
+    func testWillResignActiveObserverFlushesPendingWriteWithoutWaiting() {
+        let scheduler = ManualDraftScheduler()
+        let store = ComposerDraftStore(fileURL: fileURL, scheduler: scheduler.schedule)
+        let center = NotificationCenter()
+        let observer = ComposerDraftLifecycleObserver(store: store, notificationCenter: center)
+        withExtendedLifetime(observer) {
+            let vm = makeVM(store)
+            vm.draftText = "resigning active"
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+
+            center.post(name: ComposerDraftLifecycle.willResignActiveNotificationName, object: nil)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path), "willResignActive must flush pending writes immediately")
+            let restarted = ComposerDraftStore(fileURL: fileURL, scheduler: ManualDraftScheduler().schedule)
+            XCTAssertEqual(makeVM(restarted).draftText, "resigning active")
+        }
     }
 }
 

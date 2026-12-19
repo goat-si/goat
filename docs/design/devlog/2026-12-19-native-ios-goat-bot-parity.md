@@ -107,3 +107,26 @@ continuation of an earlier send (a timer, then a result, then a reload already i
 `WorkspaceViewModel.refresh`) acted on a later send of the same request. Without a workspace event stream the hold
 needs a reload whose result is tied to the send that started it, which belongs with P8A1-03 in its own pull request.
 Here the card frees when the send returns, as on the trunk.
+
+## Pass 8 walk findings and pass 10 Inbox rows (branch `goat2_nt_ios_s2_pass8b`)
+
+From the keeper's walk of the Preview demo (trunk 4f0819c573 with #6664) and iOS parity pass 10:
+- Demo members open in GOAT Bot: the Bots Preview roster and the GOAT Bot Preview service listed different bots, so a
+  member tap (which names the member's machine) read "This bot isn't available." Over the Preview workspace client
+  the GOAT Bot Preview service lists the demo main chat, then the roster's own members with their ids and machines.
+  The demo roster gains rows in each status state (working with a start time, owned asks, a latest answer, waiting).
+- @ lists threads newest first from `ThreadSummary.updatedAt` (RN `useGoatBotTriggerSources.ts:93-102`).
+- The GOAT Bot composer and its / and @ menu stay above the keyboard. Measured: the screen could not be shorter than
+  header 56 + chat tabs 44 + briefing 308 + composer 58 = 466 pt against about 440 pt left above an iPhone keyboard.
+  `ThreadComposerColumn` did not fit this screen (its pending height is fixed from the last pass, so a composer that
+  grows with the 220 pt @ menu cannot push it smaller); the screen uses its own stack where only the header, chat tabs
+  and composer keep their height, the feed gives way first, then the briefing and the approvals share what is left.
+  Deviation: RN keeps the header and chat tabs in the native navigation bar, so its briefing never has to give way.
+  Verified on GOAT Dev iPhone by the gate relay at 64627fe2db (before the keyboard, keyboard open, /, @, Back with @
+  open).
+- P10O1-03: the Inbox machine pill names a selected machine that left the list (`MachinePillSelection.name`).
+- P10CD-04: the Grouped / Focus toggle carries labels, the selected trait and identifiers; Phone Use cannot read
+  traits, so this is not device-verified.
+- Inbox tab bar accessibility: not reproduced on GOAT Dev iPhone in any expanded state; handed to the shell lane
+  (sightings were on iPhone 17e).
+

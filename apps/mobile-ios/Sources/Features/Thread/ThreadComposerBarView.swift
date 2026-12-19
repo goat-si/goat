@@ -24,11 +24,15 @@ public struct ThreadComposerBarView: View {
     @State private var isPhotoPickerPresented: Bool = false
     @State private var isCameraPresented: Bool = false
     @State private var cameraRefusal: ComposerCameraRefusal?
+    @State private var attachmentLimitAlert: ComposerAlert?
     @State private var measuredEditorHeight: CGFloat = 0
     @State private var cursorUTF16: Int = 0
     @State private var cursorRequest: Int?
     @State private var voice: VoiceInputViewModel
     @State private var wrappedCompactLatchLength: Int?
+    #if !os(iOS)
+    @FocusState private var isMacEditorFocused: Bool
+    #endif
 
     public init(
         viewModel: ThreadDetailViewModel,
@@ -127,8 +131,13 @@ public struct ThreadComposerBarView: View {
             viewModel.consumeOpenedSideChat()
         }
         .onAppear { viewModel.canOpenSideChat = onOpenSideChat != nil }
+        .onDisappear {
+            ComposerDraftLifecycle.handleComposerDisappear(store: viewModel.draftStore)
+        }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { viewModel.flushDraft() }
+            if let store = viewModel.draftStore {
+                ComposerDraftLifecycle.handleScenePhaseChange(phase, store: store)
+            }
         }
         .onChange(of: viewModel.draftText) { _, newDraft in
             updateWrapLatch(draftLength: newDraft.count, editorHeight: measuredEditorHeight)
@@ -139,42 +148,19 @@ public struct ThreadComposerBarView: View {
                 isPhotoPickerPresented: $isPhotoPickerPresented,
                 isCameraPresented: $isCameraPresented,
                 isFileImporterPresented: $isFileImporterPresented,
-                cameraRefusal: $cameraRefusal
+                cameraRefusal: $cameraRefusal,
+                attachmentLimitAlert: $attachmentLimitAlert
             )
         )
     }
 
-    /// The caret for @ detection: the UITextView selection on iOS, the end of the draft for the macOS TextField.
-    private var mentionCursor: Int {
+    /// The caret for `@` and `/` detection: the UITextView selection on iOS, the end of the draft for macOS TextField.
+    private var composerCursor: Int {
         #if os(iOS)
         min(cursorUTF16, (viewModel.draftText as NSString).length)
         #else
         (viewModel.draftText as NSString).length
         #endif
-    }
-
-    private var slashContext: ComposerSlashContext {
-        viewModel.slashContext(
-            canOpenStatus: onOpenStatus != nil,
-            canOpenBoard: onOpenBoard != nil,
-            offersFork: onFork != nil,
-            canClear: onClear != nil && viewModel.connection.phase == .connected
-        )
-    }
-
-    private var slashSuggestions: [ComposerSlashCommand] {
-        viewModel.slashSuggestions(slashContext)
-    }
-
-    private func pickSlashCommand(id: String) {
-        guard let command = slashSuggestions.first(where: { "slash:\($0.name)" == id }) else { return }
-        switch viewModel.applySlashCommand(command) {
-        case .openStatus?: onOpenStatus?()
-        case .openBoard?: onOpenBoard?()
-        case .fork?: onFork?()
-        case .clear?: onClear?()
-        default: break
-        }
     }
 
     private var attachmentMenuItems: [ComposerAttachmentMenuModel.Item] {
@@ -197,7 +183,12 @@ public struct ThreadComposerBarView: View {
     private func handleAttachmentAction(_ action: ComposerAttachmentAction) {
         switch action {
         case .photoLibrary:
-            isPhotoPickerPresented = true
+            switch ComposerAttachmentMenuModel.photoLibraryPresentation(staged: viewModel.stagedAttachments.count) {
+            case .present:
+                isPhotoPickerPresented = true
+            case .atLimit(let alert):
+                attachmentLimitAlert = alert
+            }
         case .takePhoto:
             Task {
                 if let refusal = await ComposerAttachmentPickers.cameraRefusalBeforePresenting() {
@@ -222,16 +213,22 @@ public struct ThreadComposerBarView: View {
 
     private var composerStack: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ComposerMentionMenu(viewModel: viewModel, cursorUTF16: mentionCursor) { text, cursor in
+            ComposerMentionMenu(viewModel: viewModel, cursorUTF16: composerCursor) { text, cursor in
                 viewModel.draftText = text
                 cursorUTF16 = cursor
                 cursorRequest = cursor
             }
 
-            if !slashSuggestions.isEmpty {
-                ComposerAutocompletePanel(items: slashSuggestions.map(ThreadDetailViewModel.autocompleteItem(for:))) { item in
-                    pickSlashCommand(id: item.id)
-                }
+            ComposerSlashMenu(
+                viewModel: viewModel,
+                cursorUTF16: composerCursor,
+                onOpenStatus: onOpenStatus,
+                onOpenBoard: onOpenBoard,
+                onFork: onFork,
+                onClear: onClear
+            ) { cursor in
+                cursorUTF16 = cursor
+                cursorRequest = cursor
             }
 
             if let error = viewModel.sendErrorMessage ?? viewModel.draftPersistenceError {
@@ -323,6 +320,8 @@ public struct ThreadComposerBarView: View {
             onSelectionChange: { cursorUTF16 = $0 },
             cursorRequest: cursorRequest,
             onCursorApplied: { cursorRequest = nil },
+            focusRequest: viewModel.composerFocusRequest,
+            onFocusApplied: { viewModel.consumeComposerFocusRequest(id: $0) },
             onSubmit: { alternate in
                 guard viewModel.canSendDraft else { return }
                 send(alternate ? .alternate : .primary)
@@ -349,6 +348,12 @@ public struct ThreadComposerBarView: View {
         .tint(palette.focus.color)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .focused($isMacEditorFocused)
+        .onChange(of: viewModel.composerFocusRequest) { _, request in
+            guard let request else { return }
+            isMacEditorFocused = true
+            viewModel.consumeComposerFocusRequest(id: request.id)
+        }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
         } action: { _, newHeight in
@@ -398,8 +403,7 @@ public struct ThreadComposerBarView: View {
                     phaseAfter: voice.state.phase,
                     canSend: viewModel.canSendDraft
                 ) else { return }
-                await viewModel.sendDraft(action: .primary)
-                onMessageSent()
+                if await viewModel.sendDraft(action: .primary) { onMessageSent() }
             }
         } label: {
             actionCircle(
@@ -414,8 +418,8 @@ public struct ThreadComposerBarView: View {
 
     private func send(_ action: ComposerSendAction) {
         Task {
-            await viewModel.sendDraft(action: action)
-            onMessageSent()
+            // RN follows the end and closes the keyboard only after a send went out (ThreadDetailScreen.tsx:1295-1333).
+            if await viewModel.sendDraft(action: action) { onMessageSent() }
         }
     }
 
@@ -429,7 +433,7 @@ public struct ThreadComposerBarView: View {
 
     private func modelPickerTrigger(iconOnly: Bool) -> some View {
         Button {
-            viewModel.isModelPickerPresented = true
+            ComposerPickerNavigation.open(for: viewModel, navigator: navigator)
         } label: {
             ComposerRailPhraseView(phrase: railPhrase, iconOnly: iconOnly)
         }

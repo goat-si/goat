@@ -41,6 +41,8 @@ public struct ThreadChromeDestinations {
     /// Opens another thread on this thread's machine, e.g. the side chat a /side or /btw command started
     /// (RN `useSideChatCommand.ts` opens `{ environmentId: thread.environmentId, threadId }` with `useOpenLinkedThread`).
     public var openThread: ((_ threadId: String) -> Void)?
+    /// The floating working control's segments (device, browser, agents, queue).
+    public var floating = ThreadFloatingControlDestinations()
 
     public init(
         openReview: (() -> Void)? = nil,

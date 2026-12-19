@@ -84,21 +84,29 @@ final class S1FilesInspectorTests: XCTestCase {
         XCTAssertFalse(workspace.isFilesInspectorPresented)
     }
 
-    /// RN `minimumSecondaryColumnWidth: 320` (`createWorkspaceStackNavigator.ios.tsx:378`, `lib/layout.ts:308-320`):
-    /// the sidebar steps aside while the inspector would leave the page under 320 points.
+    /// RN `minimumSecondaryColumnWidth: 320` (`createWorkspaceStackNavigator.ios.tsx:378`, `lib/layout.ts:305-319`):
+    /// the sidebar steps aside while the inspector would leave the page under 320 points. RN's sidebar is its list
+    /// column, 32% of the window between 280 and 380 points (`lib/layout.ts:24-25,193-216`), not a measured width.
     func testTheSidebarStepsAsideWhenThePageWouldBeTooNarrow() async throws {
+        XCTAssertEqual(WorkspaceInspectorLayout.listPaneWidth(viewportWidth: 820), 280)
+        XCTAssertEqual(WorkspaceInspectorLayout.listPaneWidth(viewportWidth: 1032), 330)
+        XCTAssertEqual(WorkspaceInspectorLayout.listPaneWidth(viewportWidth: 1100), 352)
+        XCTAssertEqual(WorkspaceInspectorLayout.listPaneWidth(viewportWidth: 1376), 380)
+
         let portrait = await padWorkspace(width: 1032)
-        portrait.padSidebarWidth = 320
         XCTAssertFalse(portrait.inspectorSuppressesSidebar, "No inspector, no change")
         try XCTUnwrap(portrait.threadChromeDestinations(for: ref).openFiles)()
-        XCTAssertTrue(portrait.inspectorSuppressesSidebar, "1032 - 320 - 413 leaves 299")
+        XCTAssertTrue(portrait.inspectorSuppressesSidebar, "1032 - 330 - 413 leaves 289")
         portrait.isFilesInspectorPresented = false
         XCTAssertFalse(portrait.inspectorSuppressesSidebar, "Closing the inspector brings the sidebar back")
 
+        let between = await padWorkspace(width: 1100)
+        try XCTUnwrap(between.threadChromeDestinations(for: ref).openFiles)()
+        XCTAssertTrue(between.inspectorSuppressesSidebar, "1100 - 352 - 440 leaves 308")
+
         let landscape = await padWorkspace(width: 1376)
-        landscape.padSidebarWidth = 320
         try XCTUnwrap(landscape.threadChromeDestinations(for: ref).openFiles)()
-        XCTAssertFalse(landscape.inspectorSuppressesSidebar, "1376 - 320 - 550 leaves 506")
+        XCTAssertFalse(landscape.inspectorSuppressesSidebar, "1376 - 380 - 550 leaves 446")
     }
 
     /// The split view writes back the suppressed `.detailOnly`; that must not become the person's choice, or the
@@ -109,5 +117,93 @@ final class S1FilesInspectorTests: XCTestCase {
         XCTAssertEqual(WorkspaceSidebarChoice.afterWrite(.detailOnly, preferred: .all, suppressed: true), .all)
         XCTAssertEqual(WorkspaceSidebarChoice.afterWrite(.detailOnly, preferred: .all, suppressed: false), .detailOnly,
                        "The sidebar button still hides it when nothing suppresses it")
+    }
+
+    /// RN `togglePrimarySidebar` (`AdaptiveWorkspaceLayout.tsx:401-411`): while the inspector suppresses the
+    /// sidebar, Toggle sidebar closes the inspector and shows the sidebar.
+    func testToggleSidebarWhileTheInspectorSuppressesItClosesTheInspectorAndShowsTheSidebar() async throws {
+        let workspace = await padWorkspace(width: 1032)
+        try XCTUnwrap(workspace.threadChromeDestinations(for: ref).openFiles)()
+        XCTAssertTrue(workspace.inspectorSuppressesSidebar)
+
+        for preferred in [NavigationSplitViewVisibility.all, .detailOnly] {
+            workspace.isFilesInspectorPresented = true
+            let next = workspace.toggledPadSidebar(from: preferred)
+            XCTAssertFalse(workspace.isFilesInspectorPresented, "The inspector closes")
+            XCTAssertEqual(WorkspaceSidebarChoice.shown(preferred: next, suppressed: workspace.inspectorSuppressesSidebar), .all,
+                           "The sidebar shows")
+        }
+
+        XCTAssertEqual(workspace.toggledPadSidebar(from: .all), .detailOnly, "Nothing suppresses it: the button hides it")
+        XCTAssertEqual(workspace.toggledPadSidebar(from: .detailOnly), .all)
+    }
+
+    /// RN `ProjectFiles` is `ThreadFilesTreeScreen` without a thread, so it draws its own browser and no column
+    /// (`ThreadFilesRouteScreen.tsx:366`). A file it opens is RN `NewTaskFile`, the file screen, which keeps the
+    /// project's navigator in the column (`Stack.tsx:874-877`, `ThreadFilesRouteScreen.tsx:530-532,722-749`).
+    func testProjectFilesHasNoColumnButAProjectFileKeepsTheNavigatorBesideIt() async throws {
+        let workspace = await padWorkspace()
+        workspace.navigator.registry.register(.projectFiles) { _ in Text("Project files") }
+        let route = GoatRoute.projectFiles(environmentId: "mac-studio", projectId: "proj-goat", cwd: "/srv/goat", projectName: "goat")
+        workspace.navigator.selectDetail(route)
+        XCTAssertNil(workspace.filesInspector, "The project tree is the page itself")
+
+        // FilesBrowserView opens a project's file as ThreadFile with the project's context.
+        let context = GoatFilesContext(environmentId: "mac-studio", projectId: "proj-goat", cwd: "/srv/goat", projectName: "goat")
+        workspace.navigator.navigate(.threadFile(context, path: "README.md"))
+        XCTAssertEqual(workspace.filesInspector, WorkspaceFilesInspectorContent(context: context, selectedPath: "README.md"))
+        XCTAssertTrue(workspace.isFilesInspectorPresented)
+
+        workspace.selectInspectorFile("Package.swift")
+        XCTAssertEqual(workspace.navigator.path, [route, .threadFile(context, path: "Package.swift")],
+                       "A file picked in the column replaces the focused file")
+    }
+
+    /// RN `ThreadFilesTreeScreen` with the column and a thread draws the thread with the tree in the column
+    /// (`ThreadFilesRouteScreen.tsx:366,455-476`), and a file picked there replaces the Files page (`:421-423`).
+    func testThreadFilesWithTheColumnShowsTheThreadAndAPickedFileReplacesIt() async throws {
+        let workspace = await padWorkspace()
+        let context = GoatFilesContext(ref)
+        workspace.navigator.navigate(.threadFiles(context))
+        XCTAssertEqual(workspace.threadFilesPageThread(context), ref, "The page is the thread")
+        XCTAssertEqual(workspace.filesInspector, WorkspaceFilesInspectorContent(context: context, selectedPath: nil))
+
+        workspace.selectInspectorFile("README.md")
+        XCTAssertEqual(workspace.navigator.path, [.thread(.existing(ref)), .threadFile(context, path: "README.md")],
+                       "The file replaces the Files page")
+
+        let narrow = await padWorkspace(width: 700)
+        XCTAssertNil(narrow.threadFilesPageThread(context), "Without the column the page is the Files browser")
+        let project = GoatFilesContext(environmentId: "mac-studio", projectId: "proj-goat", cwd: "/srv/goat")
+        XCTAssertNil(workspace.threadFilesPageThread(project), "Without a thread the page is the Files browser")
+    }
+
+    /// RN `FileHeader` with the files inspector (`ThreadFilesHeaders.tsx:96-118`): `sidebar.right` shows or hides
+    /// the navigator, and Return to chat brings back the file's thread, or the empty detail without one
+    /// (`ThreadFilesRouteScreen.tsx:867-878`).
+    func testAFileInSplitViewOffersReturnToChatAndTheNavigatorToggle() async throws {
+        let workspace = await padWorkspace()
+        let context = GoatFilesContext(ref)
+        try XCTUnwrap(workspace.threadChromeDestinations(for: ref).openFiles)()
+        workspace.selectInspectorFile("README.md")
+        let controls = try XCTUnwrap(workspace.fileInspectorControls(for: context))
+        XCTAssertTrue(controls.isNavigatorVisible)
+
+        controls.toggleNavigator()
+        XCTAssertFalse(workspace.isFilesInspectorPresented, "Hide file navigator closes the column")
+        XCTAssertEqual(workspace.fileInspectorControls(for: context)?.isNavigatorVisible, false)
+        controls.toggleNavigator()
+        XCTAssertTrue(workspace.isFilesInspectorPresented, "Show file navigator opens it again")
+
+        controls.returnToThread()
+        XCTAssertEqual(workspace.navigator.path, [.thread(.existing(ref))], "Return to chat shows the thread")
+
+        let project = GoatFilesContext(environmentId: "mac-studio", projectId: "proj-goat", cwd: "/srv/goat")
+        workspace.navigator.navigate(.threadFile(project, path: "README.md"))
+        try XCTUnwrap(workspace.fileInspectorControls(for: project)).returnToThread()
+        XCTAssertEqual(workspace.navigator.path, [], "Without a thread RN returns to the empty detail")
+
+        let narrow = await padWorkspace(width: 700)
+        XCTAssertNil(narrow.fileInspectorControls(for: context), "Without the column the file keeps its usual chrome")
     }
 }

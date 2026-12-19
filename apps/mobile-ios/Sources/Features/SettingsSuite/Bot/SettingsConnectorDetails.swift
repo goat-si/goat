@@ -51,6 +51,8 @@ struct SettingsConnectorDetails: View {
                             }
                         }
                     }
+                    // The button shares the row with the label: only the button opens the page.
+                    .buttonStyle(.borderless)
                 }
             }
         }
@@ -66,6 +68,8 @@ struct SettingsConnectorDetails: View {
                         Spacer()
                         Button("Revoke") { Task { await model.perform(.revokeGrant(id: grant.id)) } }.disabled(model.busy)
                     }
+                    // A tap on the grant text must not revoke it.
+                    .buttonStyle(.borderless)
                 }
             }
         }
@@ -85,7 +89,7 @@ struct SettingsConnectorDetails: View {
     }
 }
 
-private struct SettingsConnectorItem: View {
+struct SettingsConnectorItem: View {
     @Bindable var model: SettingsBotConnectorsModel
     let connector: SettingsBotConnector
     let bot: SettingsConnectorBot?
@@ -138,6 +142,9 @@ private struct SettingsConnectorItem: View {
                 }.disabled(model.busy || secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        // One List row holds several actions. A default-styled button makes the whole row its hit area,
+        // so one tap would run every action in the row (pass-10 P10T2-07).
+        .buttonStyle(.borderless)
     }
     private var status: String {
         switch connector.onboardingState {
@@ -152,7 +159,7 @@ private struct SettingsConnectorItem: View {
     }
 }
 
-private struct SettingsConnectorApprovalRow: View {
+struct SettingsConnectorApprovalRow: View {
     @Bindable var model: SettingsBotConnectorsModel
     let approval: SettingsConnectorApproval
     var body: some View {
@@ -183,6 +190,8 @@ private struct SettingsConnectorApprovalRow: View {
                 Button(approveLabel) { Task { await decide(true) } }
             }.disabled(model.busy)
         }
+        // Deny and Approve share one List row: each keeps its own hit area (pass-10 P10T2-07).
+        .buttonStyle(.borderless)
     }
     private var approveLabel: String {
         if case .draft = approval.details { return "Approve & send" }

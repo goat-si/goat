@@ -306,9 +306,10 @@ final class S12PullRequestsTests: XCTestCase {
         let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
         GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
 
-        XCTAssertFalse(
+        // S8c registers the New thread draft, so Work on PR and the AI helpers that open a draft are reachable.
+        XCTAssertTrue(
             PullRequestThreadNavigationHelper.canDrawDraft(navigator: workspace.navigator),
-            "Draft threads are unregistered on trunk; Work on PR / AI helpers must gate on canDraw(.thread(.draft))"
+            "Work on PR / AI helpers gate on canDraw(.thread(.draft)), which S8c registers"
         )
         XCTAssertTrue(
             PullRequestThreadNavigationHelper.canDrawExisting(

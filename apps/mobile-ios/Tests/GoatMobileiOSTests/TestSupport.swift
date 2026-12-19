@@ -181,8 +181,12 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         return next
     }
 
+    /// Machines asked to reconnect, in order.
+    private(set) var reconnectedMachineIDs: [String] = []
+
     func reconnectMachine(id: String) async throws -> MachineSummary {
-        try await inner.reconnectMachine(id: id)
+        reconnectedMachineIDs.append(id)
+        return try await inner.reconnectMachine(id: id)
     }
 
     func removeMachine(id: String) async throws -> WorkspaceSnapshot {
@@ -249,8 +253,16 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     var dismissedDecisionIDs: [String] { lock.withLock { _dismissedDecisionIDs } }
 
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
+        if let error = lock.withLock({ _detailLoadError }) { throw error }
         if let frozen = frozenThreadDetail { return frozen }
         return try await inner.loadThreadDetail(threadID: threadID, machineID: machineID)
+    }
+
+    private var _detailLoadError: (any Error)?
+    /// Makes every `loadThreadDetail` throw this error (a cancelled request, a real failure).
+    var detailLoadError: (any Error)? {
+        get { lock.withLock { _detailLoadError } }
+        set { lock.withLock { _detailLoadError = newValue } }
     }
 
     private var _frozenThreadDetail: ThreadDetailSnapshot?
@@ -493,8 +505,27 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         try await inner.fileKind(scope: scope, path: path)
     }
 
+    func loadFileContent(scope: FilesScope, path: String) async throws -> GoatFileContent {
+        try await inner.loadFileContent(scope: scope, path: path)
+    }
+
+    /// Makes `fileAssetURL` fail while the other file calls succeed.
+    var failsAssetURL = false
+    /// Holds `fileAssetURL` until `releaseAssetURL()`.
+    var holdsAssetURL = false
+    private var heldAssetURLs: [CheckedContinuation<Void, Never>] = []
+    var hasHeldAssetURL: Bool { !heldAssetURLs.isEmpty }
+
+    func releaseAssetURL() {
+        let held = heldAssetURLs
+        heldAssetURLs = []
+        held.forEach { $0.resume() }
+    }
+
     func fileAssetURL(scope: FilesScope, path: String) async throws -> URL {
-        try await inner.fileAssetURL(scope: scope, path: path)
+        if holdsAssetURL { await withCheckedContinuation { heldAssetURLs.append($0) } }
+        if failsAssetURL { throw GoatCoreError.rpcFailure(message: "asset URL unavailable") }
+        return try await inner.fileAssetURL(scope: scope, path: path)
     }
 
     func canReadFiles(scope: FilesScope) async throws -> Bool {

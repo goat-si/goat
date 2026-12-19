@@ -340,10 +340,11 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         let botsVM = BotsViewModel(pinStore: UserDefaultsBotPinStore(defaults: defaults), computerID: "mac-studio")
         let sections = botsVM.sections(for: bots)
         XCTAssertEqual(sections.pinned.map(\.id), ["bot-main", "bot-review", "bot-ci-shared"])
-        XCTAssertTrue(sections.unpinned.isEmpty, "Roster order stays put; needs-you does not reorder rows")
+        XCTAssertEqual(sections.unpinned.map(\.id), ["bot-builder", "bot-triage", "bot-scribe", "bot-watch"],
+                       "Roster order stays put; needs-you does not reorder rows")
         botsVM.unpin(botID: "bot-review", in: bots)
         XCTAssertEqual(botsVM.sections(for: bots).pinned.map(\.id), ["bot-main", "bot-ci-shared"])
-        XCTAssertEqual(botsVM.sections(for: bots).unpinned.map(\.id), ["bot-review"])
+        XCTAssertEqual(botsVM.sections(for: bots).unpinned.map(\.id), ["bot-review", "bot-builder", "bot-triage", "bot-scribe", "bot-watch"])
         botsVM.unpin(botID: "bot-main", in: bots)
         XCTAssertEqual(botsVM.sections(for: bots).pinned.first?.id, "bot-main")
 

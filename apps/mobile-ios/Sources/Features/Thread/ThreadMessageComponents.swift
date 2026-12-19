@@ -106,6 +106,8 @@ public struct ThreadMessageCardView: View {
     public let canReadResponse: Bool
     public let onResolveApproval: (String, InboxDecisionAction) -> Void
     public let onAnswerAsk: (String, String) -> Void
+    /// Retries a queued message by its outbox id (RN offers Retry under a failed upload); nil hides Retry.
+    public let onRetryQueued: ((String) -> Void)?
 
     public init(
         message: ThreadMessageItem,
@@ -115,7 +117,8 @@ public struct ThreadMessageCardView: View {
         showsAssistantMeta: Bool = true,
         canReadResponse: Bool = false,
         onResolveApproval: @escaping (String, InboxDecisionAction) -> Void,
-        onAnswerAsk: @escaping (String, String) -> Void
+        onAnswerAsk: @escaping (String, String) -> Void,
+        onRetryQueued: ((String) -> Void)? = nil
     ) {
         self.message = message
         self.streamingTail = streamingTail
@@ -125,6 +128,7 @@ public struct ThreadMessageCardView: View {
         self.canReadResponse = canReadResponse
         self.onResolveApproval = onResolveApproval
         self.onAnswerAsk = onAnswerAsk
+        self.onRetryQueued = onRetryQueued
     }
 
     public var body: some View {
@@ -159,6 +163,9 @@ public struct ThreadMessageCardView: View {
                 copyText: message.body,
                 timestampLabel: ThreadMessageTimestamp.label(for: message)
             )
+            if case .queued(let entry) = message.localTime {
+                QueuedMessageWaitReasonView(entry: entry, onRetry: onRetryQueued.map { retry in { retry(entry.id) } })
+            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }

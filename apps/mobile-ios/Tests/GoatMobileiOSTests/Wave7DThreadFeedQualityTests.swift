@@ -654,7 +654,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         XCTAssertEqual(vm.messages.last?.role, .user)
 
         client.resumePausedCall()
-        await sendTask.value
+        _ = await sendTask.value
 
         // Confirmed message replaces optimistic message cleanly with zero duplicates
         XCTAssertEqual(vm.messages.count, initialCount + 1)
@@ -894,7 +894,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         XCTAssertEqual(vm.scrollState.unreadWhileDetachedCount, 0, "User's own optimistic send must not inflate unread count")
 
         client.resumePausedCall()
-        await sendTask.value
+        _ = await sendTask.value
         XCTAssertTrue(vm.messages.contains(where: { $0.id == "msg-survives-refresh" }))
 
         // Now fail a send while detached -> zero phantom unread count left behind
@@ -1012,7 +1012,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
         // Confirm send while explicit load is still suspended
         client.resumePausedCall()
-        await sendTask.value
+        _ = await sendTask.value
 
         // Now let explicit load finish: MUST transition to .loaded with confirmed message visible (never stranded in .loading!)
         client.resumePausedLoad()

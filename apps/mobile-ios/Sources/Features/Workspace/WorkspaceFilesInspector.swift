@@ -23,6 +23,15 @@ public struct WorkspaceInspectorLayout: Equatable, Sendable {
         let ideal = min(max((width * 0.4).rounded(), minWidth), maxWidth)
         return WorkspaceInspectorLayout(supported: true, idealWidth: ideal, maxWidth: maxWidth)
     }
+
+    /// RN's iPad list column: 32% of the window between 280 and 380 points (`lib/layout.ts:24-25,193-216`), which
+    /// RN gives the split view as its preferred primary column width (`createWorkspaceStackNavigator.ios.tsx:314,377`).
+    static let listPaneMinWidth: CGFloat = 280
+    static let listPaneMaxWidth: CGFloat = 380
+
+    static func listPaneWidth(viewportWidth: CGFloat) -> CGFloat {
+        min(max((max(0, viewportWidth) * 0.32).rounded(), listPaneMinWidth), listPaneMaxWidth)
+    }
 }
 
 /// What the files inspector shows: the files tree, and the file open beside it (RN `ThreadFileNavigatorPane`).
@@ -53,7 +62,9 @@ extension WorkspaceViewModel {
 
     /// The tree the workspace page on top asks for. A thread shows its files once its header's Files asked for them
     /// (RN keys `inspectorSelection` by thread, `ThreadRouteScreen.tsx:690-706`); the Files and File screens always
-    /// keep the navigator beside them, with the open file selected (`ThreadFilesRouteScreen.tsx:741-749`).
+    /// keep the navigator beside them, with the open file selected (`ThreadFilesRouteScreen.tsx:741-749`). Project
+    /// Files has no thread, so RN draws its own browser there without the column (`ThreadFilesRouteScreen.tsx:366`);
+    /// a project file it opens (RN `NewTaskFile`, the same file screen) does keep the column.
     public var filesInspector: WorkspaceFilesInspectorContent? {
         guard inspectorLayout.supported, let top = navigator.path.last else { return nil }
         switch top {
@@ -75,11 +86,23 @@ extension WorkspaceViewModel {
         set { filesInspectorPreferredVisible = newValue }
     }
 
-    /// RN hides the sidebar while the inspector would leave the page under 320 points (UIKit
-    /// `minimumSecondaryColumnWidth: 320`, `createWorkspaceStackNavigator.ios.tsx:378`; `lib/layout.ts:308-320`).
+    /// RN hides the sidebar while the inspector would leave the page under 320 points next to RN's list column (UIKit
+    /// `minimumSecondaryColumnWidth: 320`, `createWorkspaceStackNavigator.ios.tsx:378`; `lib/layout.ts:305-319`).
     public var inspectorSuppressesSidebar: Bool {
         guard isFilesInspectorPresented else { return false }
-        return inspectorViewportWidth - padSidebarWidth - inspectorLayout.idealWidth < WorkspaceInspectorLayout.minMainWidth
+        let sidebar = WorkspaceInspectorLayout.listPaneWidth(viewportWidth: inspectorViewportWidth)
+        return inspectorViewportWidth - sidebar - inspectorLayout.idealWidth < WorkspaceInspectorLayout.minMainWidth
+    }
+
+    /// The detail bar's Toggle sidebar: the person's sidebar choice after the tap. While the inspector suppresses the
+    /// sidebar, the button closes the inspector and shows the sidebar (RN `togglePrimarySidebar`,
+    /// `AdaptiveWorkspaceLayout.tsx:401-411`); otherwise it flips the choice.
+    func toggledPadSidebar(from preferred: NavigationSplitViewVisibility) -> NavigationSplitViewVisibility {
+        if inspectorSuppressesSidebar {
+            filesInspectorPreferredVisible = false
+            return .all
+        }
+        return preferred == .detailOnly ? .all : .detailOnly
     }
 
     /// The thread header's Files with a column (RN `handleOpenFilesInspector` and `ThreadHeader.tsx:145-152`):
@@ -103,11 +126,54 @@ extension WorkspaceViewModel {
     public func selectInspectorFile(_ path: String) {
         guard let content = filesInspector else { return }
         let route = GoatRoute.threadFile(content.context, path: path)
-        if case .threadFile = navigator.path.last, navigator.canOpen(.threadFile) {
+        let replacesTop: Bool
+        switch navigator.path.last {
+        case .threadFile: replacesTop = true
+        // RN replaces the Files page that shows the thread beside the column (`ThreadFilesRouteScreen.tsx:421-423`).
+        case .threadFiles(let context): replacesTop = threadFilesPageThread(context) != nil
+        default: replacesTop = false
+        }
+        if replacesTop, navigator.canOpen(.threadFile) {
             navigator.path[navigator.path.count - 1] = route
         } else {
             navigator.navigate(route)
         }
+    }
+
+    /// The thread a `ThreadFiles` page draws in place of its own browser, or nil when it draws the browser. With the
+    /// column and a thread, RN's Files page is the thread with the tree in the column (`ThreadFilesRouteScreen.tsx:
+    /// 366,455-476`).
+    func threadFilesPageThread(_ context: GoatFilesContext) -> GoatThreadRef? {
+        guard inspectorLayout.supported, let threadId = context.threadId else { return nil }
+        return GoatThreadRef(environmentId: context.environmentId, threadId: threadId)
+    }
+
+    /// The file screen's split-view controls, or nil without the column (RN `FileHeader`,
+    /// `ThreadFilesHeaders.tsx:96-118`): `sidebar.right` shows or hides the navigator (RN `toggleAuxiliaryPane`), and
+    /// Return to chat replaces the file with its thread, or with the empty detail when it has none
+    /// (`ThreadFilesRouteScreen.tsx:867-878`). A file opened over its own thread goes back to that page.
+    func fileInspectorControls(for context: GoatFilesContext) -> FileInspectorControls? {
+        guard inspectorLayout.supported else { return nil }
+        return FileInspectorControls(
+            isNavigatorVisible: isFilesInspectorPresented,
+            toggleNavigator: { [weak self] in
+                guard let self else { return }
+                self.filesInspectorPreferredVisible = !self.isFilesInspectorPresented
+            },
+            returnToThread: { [weak self] in
+                guard let self, !self.navigator.path.isEmpty else { return }
+                guard let threadId = context.threadId else {
+                    self.navigator.path.removeAll()
+                    return
+                }
+                let thread = GoatRoute.thread(.existing(GoatThreadRef(environmentId: context.environmentId, threadId: threadId)))
+                if self.navigator.path.dropLast().last == thread {
+                    self.navigator.path.removeLast()
+                } else {
+                    self.navigator.path[self.navigator.path.count - 1] = thread
+                }
+            }
+        )
     }
 
     /// The thread chrome's destinations (the client for the Git bridge and View PR routing), with the files inspector
@@ -164,5 +230,22 @@ private struct WorkspaceFilesInspectorModifier: ViewModifier {
     /// column keeps the column beside it (RN `ThreadFilesRouteScreen.tsx:741-749`).
     private var shown: Binding<Bool> {
         Binding(get: { workspace.isFilesInspectorPresented }, set: { _ in })
+    }
+}
+
+/// The `ThreadFiles` page (RN `ThreadFilesTreeScreen`): with the files column and a thread it is the thread, with
+/// the tree in the column, which it reveals when it opens (`ThreadFilesRouteScreen.tsx:445-450,455-476`);
+/// otherwise the Files lane's browser.
+struct WorkspaceThreadFilesScreen: View {
+    let context: GoatFilesContext
+    let workspace: WorkspaceViewModel
+
+    var body: some View {
+        if let ref = workspace.threadFilesPageThread(context) {
+            GoatRouteView(route: .thread(.existing(ref)))
+                .onAppear { workspace.filesInspectorPreferredVisible = true }
+        } else {
+            FilesRouteScreen(context: context, client: workspace.client)
+        }
     }
 }

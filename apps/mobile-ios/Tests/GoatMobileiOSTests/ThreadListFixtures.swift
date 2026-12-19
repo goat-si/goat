@@ -20,6 +20,7 @@ enum ThreadListFixtures {
         return ThreadsViewModel(
             preferences: ThreadListPreferencesStore(defaults: defaults),
             tabFilter: ThreadsTabFilterStore(),
+            appPreferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
             effects: ThreadsPlatformEffects(copy: { copied?($0) }, lightImpact: {}),
             now: { now }
         )

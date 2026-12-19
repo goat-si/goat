@@ -98,18 +98,33 @@ public final class GitConfirmViewModel {
         guard canContinueOnDefaultBranch, let confirmAction else { return nil }
         isBusy = true
         defer { isBusy = false }
-        feedbackStore.dismiss(for: thread)
+        let stackedAction = ThreadGitStackedAction(confirmAction)
+        let token = feedbackStore.beginRunning(
+            label: ThreadGitActionFeedbackStore.runningLabel(for: stackedAction),
+            for: thread
+        )
 
-        let request = ThreadGitActionRequest(action: ThreadGitStackedAction(confirmAction))
+        let request = ThreadGitActionRequest(action: stackedAction)
         do {
             let outcome = try await client.runThreadGitAction(thread: thread, input: request)
             status = outcome.updatedStatus
+            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            feedbackStore.recordSuccess(
+                title: title.isEmpty ? "Source control updated" : title,
+                prUrl: outcome.prURL,
+                for: thread,
+                actionToken: token
+            )
             return outcome
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return nil
         } catch {
             feedbackStore.recordFailure(
                 title: "Git action failed",
                 description: error.localizedDescription,
-                for: thread
+                for: thread,
+                actionToken: token
             )
             return nil
         }
@@ -121,20 +136,34 @@ public final class GitConfirmViewModel {
         guard canContinueOnFeatureBranch, let confirmAction else { return nil }
         isBusy = true
         defer { isBusy = false }
-        feedbackStore.dismiss(for: thread)
-
         let stackedAction = ThreadGitStackedAction(confirmAction)
+        let token = feedbackStore.beginRunning(
+            label: ThreadGitActionFeedbackStore.runningLabel(for: stackedAction),
+            for: thread
+        )
+
         if includesCommit {
             let request = ThreadGitActionRequest(action: stackedAction, featureBranch: true)
             do {
                 let outcome = try await client.runThreadGitAction(thread: thread, input: request)
                 status = outcome.updatedStatus
+                let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                feedbackStore.recordSuccess(
+                    title: title.isEmpty ? "Source control updated" : title,
+                    prUrl: outcome.prURL,
+                    for: thread,
+                    actionToken: token
+                )
                 return outcome
+            } catch is CancellationError {
+                feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+                return nil
             } catch {
                 feedbackStore.recordFailure(
                     title: "Git action failed",
                     description: error.localizedDescription,
-                    for: thread
+                    for: thread,
+                    actionToken: token
                 )
                 return nil
             }
@@ -151,12 +180,23 @@ public final class GitConfirmViewModel {
                 input: ThreadGitActionRequest(action: stackedAction)
             )
             status = outcome.updatedStatus
+            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            feedbackStore.recordSuccess(
+                title: title.isEmpty ? "Source control updated" : title,
+                prUrl: outcome.prURL,
+                for: thread,
+                actionToken: token
+            )
             return outcome
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return nil
         } catch {
             feedbackStore.recordFailure(
                 title: "Git action failed",
                 description: error.localizedDescription,
-                for: thread
+                for: thread,
+                actionToken: token
             )
             return nil
         }

@@ -6,13 +6,22 @@ public struct ThreadsTabView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable public var workspace: WorkspaceViewModel
     private let destinationsOverride: ThreadsTabDestinations?
-    @State private var viewModel = ThreadsViewModel()
+    @State private var viewModel: ThreadsViewModel
     @State private var scrollOffset = ThreadsScrollOffsetHandle()
     @State private var scrollTarget: CGFloat?
 
     public init(workspace: WorkspaceViewModel, destinations: ThreadsTabDestinations? = nil) {
         self.workspace = workspace
         self.destinationsOverride = destinations
+        self._viewModel = State(initialValue: Self.makeViewModel(for: workspace))
+    }
+
+    /// The tab's view model, attached to the shared Machines sheet pick before its first host fetch (a cold start
+    /// with a persisted pick must not read the stale list preference first).
+    static func makeViewModel(for workspace: WorkspaceViewModel) -> ThreadsViewModel {
+        let viewModel = ThreadsViewModel()
+        viewModel.fleetUI = workspace.fleetUI
+        return viewModel
     }
 
     /// Starts on a prepared view model (previews and snapshot evidence of states reached by gestures).
@@ -77,6 +86,7 @@ public struct ThreadsTabView: View {
         .task(id: viewModel.rowDataKey(threads: threads)) {
             await viewModel.refreshRowData(threads: threads, client: workspace.client)
         }
+        .onChange(of: viewModel.pageWindowScope) { _, _ in viewModel.syncPageWindow() }
         .onChange(of: [workspace.navigator.presentations.count, workspace.navigator.path.count], initial: true) { _, depth in
             viewModel.noteNavigation(presentations: depth[0], pathDepth: depth[1])
         }
@@ -248,6 +258,7 @@ public struct ThreadsTabView: View {
             pullRequest: ThreadRowPullRequest.resolve(for: row.thread, links: viewModel.linkedPullRequests[row.thread.id] ?? [],
                                                       canOpen: destinations.canOpenRoute),
             onOpenPullRequest: destinations.openRoute,
+            showsMachineLabel: machines.count > 1,
             onOpen: { open(row.thread) },
             onAction: { action in
                 Task {

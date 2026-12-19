@@ -187,11 +187,8 @@ public struct ThreadFeedScrollView: View {
         })
         .environment(\.threadMcpAppFeed, detail.feed)
         .environment(\.threadMcpAppFeedGeneration, viewModel.feedUpdateGeneration)
-        // Use template puts RN's prompt in the draft (ThreadDetailScreen.tsx:1372-1381); focusing the composer needs a
-        // composer-lane hook.
-        .environment(\.threadUseArtifactTemplate, { [viewModel] template in
-            viewModel.draftText = template.appending(to: viewModel.draftText)
-        })
+        // Use template (RN ThreadDetailScreen.tsx:1372-1381).
+        .environment(\.threadUseArtifactTemplate, Self.useTemplateAction(for: viewModel))
     }
 
     /// Holds the toggled row in place while the opened or closed rows lay out (RN pauses end-following for
@@ -408,6 +405,9 @@ public struct ThreadFeedRowView: View {
                 },
                 onAnswerAsk: { decisionID, answer in
                     Task { await viewModel.answerInlineAsk(decisionID: decisionID, answer: answer) }
+                },
+                onRetryQueued: { outboxID in
+                    Task { await viewModel.retryOutboxEntry(id: outboxID) }
                 }
             )
             if model.showsAssistantMeta, let checkpoint = model.checkpoint {
@@ -440,3 +440,13 @@ public struct ThreadFeedRowView: View {
 
 }
 
+
+extension ThreadFeedScrollView {
+    /// What a feed template card's Use template does: RN's prompt in the draft, then the composer takes focus with
+    /// the cursor at the end (ComposerFocusHook).
+    static func useTemplateAction(for viewModel: ThreadDetailViewModel) -> @MainActor (ThreadArtifactTemplate) -> Void {
+        { [viewModel] template in
+            viewModel.applyArtifactTemplate(template)
+        }
+    }
+}

@@ -392,14 +392,17 @@ final class S12PullRequestsPass8Tests: XCTestCase {
 
         let keychainRef = GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain")
         let keychainStatus = try await client.loadThreadGitStatus(thread: keychainRef)
-        XCTAssertEqual(keychainStatus.projectId, "proj-goat")
-        XCTAssertEqual(keychainStatus.pr?.projectId, "proj-goat")
+        // The fixtures use the thread records' project ids (P10T1-10).
+        let goatProjectID = PreviewGoatCoreFixtures.goatProjectID
+        let nightlyProjectID = PreviewGoatCoreFixtures.unrecordedProjectID
+        XCTAssertEqual(keychainStatus.projectId, goatProjectID)
+        XCTAssertEqual(keychainStatus.pr?.projectId, goatProjectID)
         let keychainRoute = try XCTUnwrap(ThreadGitPullRequestRouting.route(thread: keychainRef, status: keychainStatus))
         XCTAssertEqual(
             keychainRoute,
             .pullRequest(
                 environmentId: "mac-studio",
-                projectId: "proj-goat",
+                projectId: goatProjectID,
                 repository: "goat-si/goat",
                 number: 6528,
                 host: "github.com",
@@ -409,7 +412,7 @@ final class S12PullRequestsPass8Tests: XCTestCase {
         )
         XCTAssertTrue(ThreadGitPullRequestRouting.canOpen(route: keychainRoute, navigator: nav))
         let keychainChrome = try await client.loadThreadChrome(threadID: "thr-keychain")
-        XCTAssertEqual(keychainChrome.projectId, "proj-goat")
+        XCTAssertEqual(keychainChrome.projectId, goatProjectID)
         XCTAssertNotNil(
             ThreadChromeDestinations.routed(through: nav, thread: keychainRef, client: client)
                 .resolved(projectId: keychainChrome.projectId)
@@ -418,14 +421,14 @@ final class S12PullRequestsPass8Tests: XCTestCase {
 
         let nightlyRef = GoatThreadRef(environmentId: "cc-linux-01", threadId: "thr-ci-nightly")
         let nightlyStatus = try await client.loadThreadGitStatus(thread: nightlyRef)
-        XCTAssertEqual(nightlyStatus.projectId, "proj-pen")
-        XCTAssertEqual(nightlyStatus.pr?.projectId, "proj-pen")
+        XCTAssertEqual(nightlyStatus.projectId, nightlyProjectID)
+        XCTAssertEqual(nightlyStatus.pr?.projectId, nightlyProjectID)
         let nightlyRoute = try XCTUnwrap(ThreadGitPullRequestRouting.route(thread: nightlyRef, status: nightlyStatus))
         XCTAssertEqual(
             nightlyRoute,
             .pullRequest(
                 environmentId: "cc-linux-01",
-                projectId: "proj-pen",
+                projectId: nightlyProjectID,
                 repository: "goat-si/pen",
                 number: 6540,
                 host: "github.com",
@@ -435,7 +438,7 @@ final class S12PullRequestsPass8Tests: XCTestCase {
         )
         XCTAssertTrue(ThreadGitPullRequestRouting.canOpen(route: nightlyRoute, navigator: nav))
         let nightlyChrome = try await client.loadThreadChrome(threadID: "thr-ci-nightly")
-        XCTAssertEqual(nightlyChrome.projectId, "proj-pen")
+        XCTAssertEqual(nightlyChrome.projectId, nightlyProjectID)
         XCTAssertNotNil(
             ThreadChromeDestinations.routed(through: nav, thread: nightlyRef, client: client)
                 .resolved(projectId: nightlyChrome.projectId)

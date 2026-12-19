@@ -31,7 +31,7 @@ extension ThreadChromeDestinations {
                 return actions.openChangeRequest?(url) ?? false
             } : nil
         }
-        return ThreadChromeDestinations(
+        var destinations = ThreadChromeDestinations(
             openReview: when(.threadReview(ref)),
             openGitOverview: when(.gitOverview(ref)),
             // RN `openFiles`: the files inspector when the layout has one (iPad split view), else push Files
@@ -60,5 +60,15 @@ extension ThreadChromeDestinations {
                 navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: ref.environmentId, threadId: threadId))))
             } : nil
         )
+        // RN floating control (ThreadDetailScreen.tsx:1632-1665). The live surfaces are checked by name, as their
+        // own actions do (LiveSurfaceActions): drawing them claims a launch focus.
+        let live = LiveSurfaceActions(thread: ref, navigator: navigator)
+        destinations.floating = ThreadFloatingControlDestinations(
+            openDevicePreview: live.canOpenDevicePreview ? { live.openDevicePreview() } : nil,
+            openBrowserPreview: live.canOpenBrowserPreview ? { live.openBrowserPreview() } : nil,
+            openAgents: when(.threadAgents(ref)),
+            openQueue: when(.threadQueue(ref))
+        )
+        return destinations
     }
 }

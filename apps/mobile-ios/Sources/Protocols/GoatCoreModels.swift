@@ -206,6 +206,9 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let previewText: String
     /// When the thread last changed (`FfiThreadSummary.updated_at_ms`); the row formats it. Nil when unknown.
     public let updatedAt: Date?
+    /// The thread's provider driver (RN `runtime.providerInstanceId ?? modelSelection.instanceId` resolved to its driver,
+    /// e.g. "codex"); nil when the client does not send it. `FfiThreadSummary` has no provider yet.
+    public let providerID: String?
     /// The host status (`FfiThreadSummary.status`).
     public let status: ThreadListStatus
     /// The host project id (`FfiThreadSummary.project_id`).
@@ -259,7 +262,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         projectID: String = "",
         projectTitle: String? = nil,
         projectWorkspaceRoot: String? = nil,
-        updatedAt: Date? = nil
+        updatedAt: Date? = nil,
+        providerID: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -268,6 +272,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.machineName = machineName
         self.previewText = previewText
         self.updatedAt = updatedAt
+        self.providerID = providerID
         self.status = status ?? ThreadListStatus(runState: runState)
         self.projectID = projectID
         self.projectTitle = projectTitle

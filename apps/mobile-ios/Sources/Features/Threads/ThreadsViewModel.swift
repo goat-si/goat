@@ -46,6 +46,8 @@ public struct ThreadsPlatformEffects: Sendable {
 public final class ThreadsViewModel {
     public let preferences: ThreadListPreferencesStore
     public let tabFilter: ThreadsTabFilterStore
+    /// The device's preferences document (`goat.preferences`); Threads reads Show GOAT Bot threads from it.
+    @ObservationIgnored public let appPreferences: SettingsPreferences
     @ObservationIgnored let effects: ThreadsPlatformEffects
     @ObservationIgnored let now: @MainActor () -> Date
 
@@ -56,8 +58,30 @@ public final class ThreadsViewModel {
 
     public private(set) var lifecycle: ThreadListLifecycleSnapshot = .empty
     public private(set) var priorityHolds: [String: Bool] = [:]
-    /// RN `limit`: ordinary rows the list shows (10, then 20 more per Show more).
-    public internal(set) var pageLimit = ThreadListPartition.previewCount
+    /// RN `budget` (`usePagedThreadList.ts:79-83`): the window and the machine and project scope it grew in.
+    struct PageWindow: Equatable {
+        var scope: String
+        var limit: Int
+    }
+
+    var pageWindow = PageWindow(scope: "", limit: ThreadListPartition.previewCount)
+
+    /// RN `scope`: the machine (the shared Machines sheet pick when attached) and the project.
+    var pageWindowScope: String { "\(selectedMachineID ?? "*")|\(selectedProjectName ?? "*")" }
+
+    /// RN `limit`: ordinary rows the list shows (10, then 20 more per Show more). A window grown in another scope
+    /// reads as 10, however the scope changed (filter row, Machines sheet, reset).
+    public internal(set) var pageLimit: Int {
+        get { pageWindow.scope == pageWindowScope ? pageWindow.limit : ThreadListPartition.previewCount }
+        set { pageWindow = PageWindow(scope: pageWindowScope, limit: newValue) }
+    }
+
+    /// RN resets the budget in the render that sees a new scope (`if (scope !== budget.scope) reset()`); the tab calls
+    /// this when the scope changes so going back to an earlier scope starts at 10 rows too.
+    func syncPageWindow() {
+        guard pageWindow.scope != pageWindowScope else { return }
+        pageWindow = PageWindow(scope: pageWindowScope, limit: ThreadListPartition.previewCount)
+    }
     /// The host page the list is built from (R7-07).
     public let pager = ThreadListPager()
     /// Bumped to ask the host again for the same page (Load failed · Retry, pull to refresh).
@@ -95,11 +119,13 @@ public final class ThreadsViewModel {
     public init(
         preferences: ThreadListPreferencesStore? = nil,
         tabFilter: ThreadsTabFilterStore? = nil,
+        appPreferences: SettingsPreferences? = nil,
         effects: ThreadsPlatformEffects = .system,
         now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.preferences = preferences ?? ThreadListPreferencesStore()
         self.tabFilter = tabFilter ?? .shared
+        self.appPreferences = appPreferences ?? .app
         self.effects = effects
         self.now = now
     }
@@ -123,13 +149,10 @@ public final class ThreadsViewModel {
     }
 
     public func selectProject(_ project: String?) {
-        // RN resets the window when the project or machine changes (`usePagedThreadList.ts:79-83`).
-        if project != preferences.projectKey { pageLimit = ThreadListPartition.previewCount }
         preferences.projectKey = project
     }
 
     public func selectMachine(_ machineID: String?) {
-        if machineID != selectedMachineID { pageLimit = ThreadListPartition.previewCount }
         fleetUI?.recordPick(machineID, from: .threads)
         preferences.environmentId = machineID
     }
@@ -175,7 +198,11 @@ public final class ThreadsViewModel {
     /// The chosen project's label; a key no listed thread carries reads as its own label unless it is an id.
     public func selectedProjectLabel(in options: [ThreadProjectOption]) -> String? {
         guard let key = selectedProjectName else { return nil }
-        return options.first { $0.key == key }?.label ?? ThreadProjectLabel.folderLabel(nil, key) ?? "Project"
+        if let option = options.first(where: { $0.key == key }) { return option.label }
+        // A key no listed thread carries is `<machine>:<project id>` (or an older project name); only the project part
+        // can name it, and a UUID never prints (`folderPlacement.ts:58-71`).
+        let project = key.split(separator: ":").last.map(String.init) ?? key
+        return ThreadProjectLabel.folderLabel(nil, project) ?? "Project"
     }
 
     // MARK: Search (RN ThreadsTabHeader.tsx:40-118)
@@ -215,6 +242,7 @@ public final class ThreadsViewModel {
         input.preferences = preferences.shelves
         input.selectedThreadID = selectedThreadID
         input.priorityHolds = priorityHolds
+        input.hidesGoatBotThreads = !appPreferences.document.resolvedShowGoatBotThreads
         input.pageLimit = pageLimit
         input.now = now()
         return ThreadListPartition.build(input)

@@ -166,11 +166,13 @@ public final class GitOverviewViewModel {
             status = try await client.loadThreadGitStatus(thread: thread)
             loadErrorMessage = nil
             allowsLoadRetry = true
+        } catch is CancellationError {
+            return
         } catch {
             if status == nil {
                 loadErrorMessage = error.localizedDescription
                 allowsLoadRetry = !ThreadGitPullRequestRouting.isUnattachedClientError(error)
-            } else {
+            } else if !feedbackStore.isRunning(for: thread) {
                 feedbackStore.recordFailure(
                     title: "Could not refresh git status",
                     description: error.localizedDescription,
@@ -243,16 +245,30 @@ public final class GitOverviewViewModel {
         guard canWriteSourceControl, !isBusy else { return nil }
         isBusy = true
         defer { isBusy = false }
-        feedbackStore.dismiss(for: thread)
+        let token = feedbackStore.beginRunning(
+            label: ThreadGitActionFeedbackStore.runningLabel(for: input.action),
+            for: thread
+        )
         do {
             let outcome = try await client.runThreadGitAction(thread: thread, input: input)
             status = outcome.updatedStatus
+            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            feedbackStore.recordSuccess(
+                title: title.isEmpty ? "Source control updated" : title,
+                prUrl: outcome.prURL,
+                for: thread,
+                actionToken: token
+            )
             return outcome
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return nil
         } catch {
             feedbackStore.recordFailure(
                 title: failureTitle(for: input.action),
                 description: error.localizedDescription,
-                for: thread
+                for: thread,
+                actionToken: token
             )
             return nil
         }
@@ -263,16 +279,27 @@ public final class GitOverviewViewModel {
         guard let row = pullLatestRow, !row.disabled else { return nil }
         isBusy = true
         defer { isBusy = false }
-        feedbackStore.dismiss(for: thread)
+        let token = feedbackStore.beginRunning(label: "Pulling latest changes", for: thread)
         do {
             let outcome = try await client.pullThreadGitBranch(thread: thread)
             status = outcome.updatedStatus
+            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            feedbackStore.recordSuccess(
+                title: title.isEmpty ? "Pulled latest" : title,
+                prUrl: outcome.prURL,
+                for: thread,
+                actionToken: token
+            )
             return outcome
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return nil
         } catch {
             feedbackStore.recordFailure(
                 title: "Pull failed",
                 description: error.localizedDescription,
-                for: thread
+                for: thread,
+                actionToken: token
             )
             return nil
         }

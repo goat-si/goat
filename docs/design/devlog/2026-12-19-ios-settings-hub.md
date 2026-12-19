@@ -17,3 +17,10 @@ Lane s9 owns Settings in `apps/mobile-ios`: `Features/SettingsSuite`, `Settings`
 ## Status
 - Roadmap and audit done (plan audit round 2 PASS).
 - NOT RUN: everything below this line is still to do (PR1, PR2, PR3).
+
+## Pass-10 P0: one tap in a Settings row ran every button in it (P10T2-06, P10T2-07, P10T2-10)
+- Cause: in a SwiftUI `List`, a row whose buttons use the default style treats the whole cell as one button. A tap anywhere in the row runs every enabled button in it. Connector approvals ran Deny and Approve together, a Channels connection card ran Test ping, Reconnect, Make link code, Unlink and a routing update, the Proactive Bot time row saved when the field was tapped, and the Discord token row cleared the token. The same pattern let a tap on a standing grant, a legacy Slack user, an Account web session or a mesh device name run its Revoke or Unlink.
+- Fix: those rows use `.buttonStyle(.borderless)`, so each control keeps its own hit area and a tap on row text runs nothing. RN runs only the pressed control (`MobileBotChannelsParts.tsx:163-449`, `ActiveWebSessionsSection.tsx:335-341`, `MeshDevicesRevokeSection.tsx:202-212`). Rows with one full-width button keep the default style.
+- Proof: `SettingsRowButtonIsolationTests` hosts each real row in a `List` on the iOS Simulator, drives its cell as UIKit does for a finger tap (highlight, select, primary action) and records client calls. A trailing one-button sentinel row proves the tap reaches SwiftUI. All 7 tests failed before the fix and pass after it.
+- Other Settings pages checked for the same pattern: Machines, Archive and Legal have none (Legal already sets a style). Usage has one non-destructive case (Manage usage shares its row with the label), left for the next regular pull request.
+- Follow-up (review P2): the borderless buttons are about 20 pt tall in the connector card, below the 44 pt RN uses. The tests drive the cell and do not touch a control at its coordinates.

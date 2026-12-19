@@ -1,0 +1,156 @@
+import SwiftUI
+
+/// The thread's entry points behind the floating working control (RN `ThreadDetailScreen.tsx:1632-1665`). Each one
+/// exists only while its route can open, so a segment never shows a dead button.
+public struct ThreadFloatingControlDestinations {
+    public var openDevicePreview: (() -> Void)?
+    public var openBrowserPreview: (() -> Void)?
+    public var openAgents: (() -> Void)?
+    /// `ThreadQueue` belongs to the composer lane; nil until it registers the route.
+    public var openQueue: (() -> Void)?
+
+    public init(
+        openDevicePreview: (() -> Void)? = nil,
+        openBrowserPreview: (() -> Void)? = nil,
+        openAgents: (() -> Void)? = nil,
+        openQueue: (() -> Void)? = nil
+    ) {
+        self.openDevicePreview = openDevicePreview
+        self.openBrowserPreview = openBrowserPreview
+        self.openAgents = openAgents
+        self.openQueue = openQueue
+    }
+}
+
+/// What the thread knows for the floating control at one moment.
+public struct ThreadFloatingControlInput: Equatable, Sendable {
+    public var isDraft = false
+    /// RN `contentPresentationKind === "ready"`: the thread loaded and its feed has rows.
+    public var isReady = false
+    /// RN `endFollowEnabled`.
+    public var followsEnd = true
+    public var devicePreviewCount = 0
+    public var browserTabCount = 0
+    public var agents: AgentPillSegment?
+    public var queuedCount = 0
+    public var canOpenDevicePreview = false
+    public var canOpenBrowserPreview = false
+    public var canOpenAgents = false
+    public var canOpenQueue = false
+
+    public init() {}
+}
+
+public enum ThreadFloatingControlLogic {
+    /// RN `floating-working-control.tsx:214-291` with the thread's gates (`ThreadDetailScreen.tsx:812-813`,
+    /// `:1640-1665`): each segment shows only when its count is above zero and its screen can open. Stop comes only
+    /// from a stop or background status (`floating-working-control.tsx:96-99`), which this lane does not render yet.
+    public static func state(_ input: ThreadFloatingControlInput) -> FloatingControlState {
+        FloatingControlState(
+            devicePreviewCount: input.canOpenDevicePreview ? input.devicePreviewCount : 0,
+            // RN `serverBrowserEnabled` and `goat2Enabled` are both off for a draft (`ThreadDetailScreen.tsx:347-353`).
+            browserTabCount: input.canOpenBrowserPreview && !input.isDraft ? input.browserTabCount : 0,
+            agents: input.canOpenAgents ? input.agents : nil,
+            queuedCount: input.canOpenQueue ? input.queuedCount : 0,
+            stop: nil,
+            showsScrollToEnd: !input.isDraft && input.isReady && !input.followsEnd
+        )
+    }
+
+    /// RN `useThreadServerBrowserTabCount` (`state/preview.ts:205-226`): only agent-owned tabs count.
+    public static func browserTabCount(_ tabs: [RemoteBrowserTab]) -> Int {
+        tabs.filter { $0.owner == .agent }.count
+    }
+
+    /// RN `threadDevicePreviewCountAtom` (`state/device.ts:16-30`): sessions that belong to the thread; an unread
+    /// or failed device state counts none.
+    public static func devicePreviewCount(_ snapshot: DeviceServiceSnapshot?, threadId: String) -> Int {
+        snapshot?.sessions.filter { $0.threadId == threadId }.count ?? 0
+    }
+
+    /// RN `FLOATING_WORKING_CONTROL_COVERAGE`: 44 pt control, 8 pt gaps, 6 pt composer inset
+    /// (`floating-working-control.tsx:39-72`). The feed always reserves it above the composer.
+    public static let coverage: CGFloat = 44 + 8 - 6 + 8
+    /// RN `CONTROL_OVERLAY_OFFSET - CONTROL_HEIGHT`: the capsule sits this far above the composer's top edge.
+    public static let bottomGap: CGFloat = 44 + 8 - 6 - 44
+}
+
+/// The live counts and agents roster behind the control. Each read fails closed to "nothing to show", as RN's
+/// atoms do (`AsyncResult.getOrElse(() => null)`).
+@MainActor @Observable
+public final class ThreadFloatingControlModel {
+    public private(set) var devicePreviewCount = 0
+    public private(set) var browserTabCount = 0
+    public private(set) var agents: AgentPillSegment?
+
+    /// RN's device state is reactive; the device service has no snapshot stream, so the count is read again at
+    /// this interval while the thread is on screen.
+    static let devicePollInterval: Duration = .seconds(5)
+
+    public init() {}
+
+    func receiveAgents(_ roster: ThreadAgentRoster?) {
+        agents = roster.flatMap { resolveAgentPillSegment(deriveAgentTurnRoster(runs: $0.runs, agents: $0.agents)) }
+    }
+
+    func receiveTabs(_ tabs: [RemoteBrowserTab]) {
+        browserTabCount = ThreadFloatingControlLogic.browserTabCount(tabs)
+    }
+
+    func receiveDevices(_ snapshot: DeviceServiceSnapshot?, threadId: String) {
+        devicePreviewCount = ThreadFloatingControlLogic.devicePreviewCount(snapshot, threadId: threadId)
+    }
+
+    /// Reads every source until the task is cancelled (the thread leaves the screen).
+    public func run(environmentID: String, threadID: String, client: any GoatCoreClientProtocol, live: LiveSurfaceClients) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.followAgents(environmentID: environmentID, threadID: threadID, client: client) }
+            if let browser = live.browser {
+                group.addTask { await self.followTabs(threadID: threadID, service: browser) }
+            }
+            if let device = live.device {
+                group.addTask { await self.pollDevices(threadID: threadID, client: device) }
+            }
+        }
+    }
+
+    private func followAgents(environmentID: String, threadID: String, client: any GoatCoreClientProtocol) async {
+        do {
+            for try await roster in client.subscribeThreadAgents(environmentID: environmentID, threadID: threadID) {
+                receiveAgents(roster)
+            }
+        } catch {
+            receiveAgents(nil)
+        }
+    }
+
+    private func followTabs(threadID: String, service: any RemoteBrowserServiceProtocol) async {
+        if let tabs = try? await service.listTabs(threadId: threadID) { receiveTabs(tabs) }
+        for await tabs in service.tabUpdates(threadId: threadID) {
+            receiveTabs(tabs)
+        }
+    }
+
+    private func pollDevices(threadID: String, client: any DevicePreviewClientProtocol) async {
+        while !Task.isCancelled {
+            receiveDevices(try? await client.loadSnapshot(threadId: threadID), threadId: threadID)
+            try? await Task.sleep(for: Self.devicePollInterval)
+        }
+    }
+}
+
+/// The floating working control over the composer: 12B's capsule and scroll-to-end circle, centered, its bottom
+/// `bottomGap` above the composer's top edge (RN `top: -CONTROL_OVERLAY_OFFSET`).
+struct ThreadFloatingControlBand: View {
+    let state: FloatingControlState
+    let actions: FloatingControlActions
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        // RN reserves the band whether or not a control shows, so the feed's resting floor never moves.
+        SubagentFloatingCapsuleView(state: state, actions: actions)
+            .padding(.bottom, ThreadFloatingControlLogic.bottomGap)
+            .frame(maxWidth: .infinity, minHeight: ThreadFloatingControlLogic.coverage, alignment: .bottom)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: state)
+    }
+}

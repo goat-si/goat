@@ -304,7 +304,7 @@ public final class FileMediaActionsModel {
         guard await currentReadAccess(), !Task.isCancelled else { return }
         do {
             let data = try await loadData()
-            guard !Task.isCancelled, await currentReadAccess() else { return }
+            guard !Task.isCancelled, await currentReadAccess(), !Task.isCancelled else { return }
             guard !data.isEmpty else { throw FileMediaActionsError.imageLoadFailed }
             try platform.copyImageData(data, source.mimeType)
         } catch {
@@ -322,7 +322,7 @@ public final class FileMediaActionsModel {
         var tempDir: URL?
         do {
             let data = try await loadData()
-            guard !Task.isCancelled, await currentReadAccess() else { return }
+            guard !Task.isCancelled, await currentReadAccess(), !Task.isCancelled else { return }
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("goat-share-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

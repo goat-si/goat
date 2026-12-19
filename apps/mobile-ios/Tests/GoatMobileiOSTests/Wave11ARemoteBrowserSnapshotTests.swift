@@ -33,18 +33,12 @@ final class Wave11ARemoteBrowserSnapshotTests: XCTestCase {
             let service = PreviewRemoteBrowserService()
             let viewModel = RemoteBrowserViewModel(service: service, threadId: "thr-remote-browser")
             await viewModel.load()
-            for _ in 0..<100_000 {
-                if viewModel.frame != nil { break }
-                await Task.yield()
-            }
+            await waitUntilPolled("first browser frame") { viewModel.frame != nil }
             XCTAssertNotNil(viewModel.frame, "first frame for \(name)")
             if controlling { _ = await viewModel.takeControl() }
             if name.hasSuffix("curtain"), let tab = viewModel.activeTabId {
                 await service.pushUnavailable(tabId: tab, reason: "private")
-                for _ in 0..<100_000 {
-                    if viewModel.unavailableReason != nil { break }
-                    await Task.yield()
-                }
+                await waitUntilPolled("browser unavailable") { viewModel.unavailableReason != nil }
                 XCTAssertEqual(viewModel.unavailableReason, .privacyCurtain)
             }
             let view = RemoteBrowserScreenView(viewModel: viewModel, onClose: {}, managesLifecycle: false)

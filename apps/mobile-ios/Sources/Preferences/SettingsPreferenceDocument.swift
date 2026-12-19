@@ -12,6 +12,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     /// Legacy dual-write (project-grouping.logic.ts:23-29). False means separate when the mode key is absent.
     public var projectGroupingEnabled: Bool?
     public var useLastProjectForNewThreads: Bool?
+    /// RN lastThreadProject (mobile-preferences.ts:171): the last non-scratch project a thread was opened in.
+    public var lastThreadProject: SettingsThreadProjectRef?
     public var showGoatBotThreads: Bool?
     public var workingShelfEnabled: Bool?
     public var goatBotLocalAlerts: Bool?
@@ -105,6 +107,10 @@ extension SettingsPreferenceDocument {
         projectGroupingMode = (object["projectGroupingMode"] as? String).flatMap(ProjectGroupingMode.init(rawValue:))
         projectGroupingEnabled = object["projectGroupingEnabled"] as? Bool
         useLastProjectForNewThreads = object["useLastProjectForNewThreads"] as? Bool
+        if let last = object["lastThreadProject"] as? [String: Any],
+           let environmentId = last["environmentId"] as? String, let projectId = last["projectId"] as? String {
+            lastThreadProject = SettingsThreadProjectRef(environmentId: environmentId, projectId: projectId)
+        }
         showGoatBotThreads = object["showGoatBotThreads"] as? Bool
         workingShelfEnabled = object["workingShelfEnabled"] as? Bool
         goatBotLocalAlerts = object["goatBotLocalAlerts"] as? Bool
@@ -137,6 +143,7 @@ extension SettingsPreferenceDocument {
         put("projectGroupingMode", projectGroupingMode?.rawValue)
         put("projectGroupingEnabled", projectGroupingEnabled)
         put("useLastProjectForNewThreads", useLastProjectForNewThreads)
+        put("lastThreadProject", lastThreadProject.map { ["environmentId": $0.environmentId, "projectId": $0.projectId] })
         put("showGoatBotThreads", showGoatBotThreads)
         put("workingShelfEnabled", workingShelfEnabled)
         put("goatBotLocalAlerts", goatBotLocalAlerts)
@@ -191,3 +198,14 @@ extension SettingsPreferenceDocument {
     }
 }
 
+
+/// RN ThreadProject (mobile-preferences.ts): a project on one machine.
+public struct SettingsThreadProjectRef: Equatable, Sendable {
+    public var environmentId: String
+    public var projectId: String
+
+    public init(environmentId: String, projectId: String) {
+        self.environmentId = environmentId
+        self.projectId = projectId
+    }
+}

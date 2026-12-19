@@ -12,6 +12,7 @@ public struct ComposerModelPickerSheet: View {
     private let currentConfig: ComposerConfiguration
     private let traits: [String: ComposerModelTraits]
     private let extras: ComposerPickerExtras
+    private let canUpdateRuntime: Bool
     @State private var session: ComposerPickerSession
     @AppStorage("goat.composer.favoriteModelIDs") private var storedFavorites: String = ""
 
@@ -25,6 +26,7 @@ public struct ComposerModelPickerSheet: View {
         traits: [String: ComposerModelTraits] = [:],
         extras: ComposerPickerExtras = ComposerPickerExtras(),
         initialStage: ComposerPickerStage = .effort,
+        canUpdateRuntime: Bool = true,
         onChange: @escaping (ComposerConfiguration) -> Void
     ) {
         self.models = models
@@ -32,13 +34,15 @@ public struct ComposerModelPickerSheet: View {
         self.currentConfig = currentConfig
         self.traits = traits
         self.extras = extras
+        self.canUpdateRuntime = canUpdateRuntime
         self._session = State(
             initialValue: ComposerPickerSession(
                 models: models,
                 config: currentConfig,
                 traits: traits,
                 extras: extras,
-                stage: initialStage
+                stage: initialStage,
+                canUpdateRuntime: canUpdateRuntime
             )
         )
     }
@@ -86,7 +90,13 @@ public struct ComposerModelPickerSheet: View {
     }
 
     private func reconcile() {
-        session.reconcile(models: models, config: currentConfig, traits: traits, extras: extras)
+        session.reconcile(
+            models: models,
+            config: currentConfig,
+            traits: traits,
+            extras: extras,
+            canUpdateRuntime: canUpdateRuntime
+        )
     }
 
     private func restoreFavorites() {

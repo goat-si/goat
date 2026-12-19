@@ -70,3 +70,30 @@ navigator every other lane mounts its screens through. Truth is the React Native
 - Not done:
   - P3A-08 (fleet subtitle): the native workspace snapshot carries no relayed-fleet counts.
   - P3A-12 for the Library machine chip: that chip is in `LibraryTabView.swift` (lane S5).
+
+## Files inspector follow-up, pass-10 rows (trunk d4f7bd0934, branch `goat2_nt_ios_s1_inspector_followup`)
+
+- P10O2-03: Toggle sidebar closes the files inspector and shows the sidebar while the inspector suppresses
+  the sidebar (RN `AdaptiveWorkspaceLayout.tsx:401-411`). Test `S1FilesInspectorTests`.
+- P10O2-05: `goatRouteDestinations` keys each screen by its route, so a second file picked from the
+  column draws its own screen. Hosted test `S1RouteIdentityTests` (real `NavigationStack`).
+- P10O2-06, disproved: RN `ProjectFiles` has no thread, so it draws its own browser and no column
+  (`ThreadFilesRouteScreen.tsx:366`). A project file (RN `NewTaskFile`, the file screen) keeps the
+  column, which native already did. Pinned by a test.
+- Found while reading RN: `ThreadFiles` with the column is the thread with the tree in the column, and a
+  picked file replaces the page (`ThreadFilesRouteScreen.tsx:366,421-423,445-476`). Native drew a
+  second tree. Fixed with `WorkspaceThreadFilesScreen`.
+- P10T1-03: thread screens get a board service from `GoatThreadBoardProviding`; the Preview client has
+  one, the live client has no board transport yet.
+- #6669 known gap closed: the inspector is applied to the `NavigationSplitView`, so a file pushed in
+  the detail column keeps the column beside it (checked on GOAT Dev iPad).
+- With the inspector at the split-view level the measured sidebar width (window minus detail width)
+  stopped meaning anything, and the sidebar stayed squeezed beside the column. The rule now uses RN's
+  list column width (32% of the window, 280-380 points, `lib/layout.ts:24-25,193-216`), which the split
+  view also gets as its column width (`createWorkspaceStackNavigator.ios.tsx:314,373-377`).
+- P10O2-04: the shell passes the Files lane's `FileInspectorControls` (#6666) to file screens when it
+  has the column: Return to chat and Show/Hide file navigator.
+- P10CD-03: not reproduced. iPhone 17e and GOAT Dev iPhone (both iOS 27.3; this Mac has no 27.0
+  runtime), Inbox, codesign approval expanded: Phone Use listed the four dock buttons in both states.
+  On iPhone 17e it reported 56 elements both collapsed and expanded, which points at the bridge's
+  element limit seen earlier on Inbox.

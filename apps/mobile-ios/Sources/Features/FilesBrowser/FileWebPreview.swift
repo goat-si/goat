@@ -22,11 +22,8 @@ struct FileWebPreview: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let linkedPDF {
-                FilePdfPreview(url: linkedPDF)
-                Button("Back to document") { self.linkedPDF = nil }.padding()
-            } else {
+        ZStack {
+            VStack(spacing: 0) {
                 if progress > 0 && progress < 1 { ProgressView(value: progress) }
                 if let error {
                     VStack(alignment: .leading) {
@@ -37,6 +34,15 @@ struct FileWebPreview: View {
                 }
                 FileWebView(url: url, fixtureHTML: fixtureHTML, progress: $progress, error: $error, linkedPDF: $linkedPDF, openURL: openURL)
                     .id(generation)
+            }
+            .opacity(linkedPDF == nil ? 1 : 0)
+            .allowsHitTesting(linkedPDF == nil)
+            .accessibilityHidden(linkedPDF != nil)
+            if let linkedPDF {
+                VStack(spacing: 0) {
+                    FilePdfPreview(url: linkedPDF)
+                    Button("Back to document") { self.linkedPDF = nil }.padding()
+                }
             }
         }
     }

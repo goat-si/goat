@@ -116,7 +116,7 @@ final class GoatNavigationTests: XCTestCase {
     func testUnregisteredRouteIsRefusedAndReported() {
         let (navigator, recorder) = makeNavigator()
         XCTAssertFalse(navigator.navigate(.goatBot()))
-        XCTAssertFalse(navigator.navigate(.pair))
+        XCTAssertFalse(navigator.navigate(.pair(.none)))
         XCTAssertFalse(navigator.selectSettingsTab())
         XCTAssertEqual(recorder.unregistered, [.goatBot, .pair, .settings])
         XCTAssertEqual(navigator.path, [])
@@ -287,7 +287,7 @@ final class GoatNavigationTests: XCTestCase {
         XCTAssertEqual(parse("goat2://settings/usage"), .settingsPage(GoatRoute.settingsPageRoute(.settingsUsage)!))
         XCTAssertEqual(parse("goat2://settings/environments/mac-studio"), .settingsPage(.settingsEnvironmentDetail(environmentId: "mac-studio")))
         XCTAssertEqual(parse("goat2://settings/legal"), .route(.settingsLegal))
-        XCTAssertEqual(parse("goat2://pair"), .route(.pair))
+        XCTAssertEqual(parse("goat2://pair"), .route(.pair(GoatRouteParams(["intent": "add-server"]))))
         XCTAssertEqual(parse("goat2://new/project?defaultMachine=1"), .route(.newTaskProject(defaultMachine: true)))
         if case .draft(let draft, nil) = parse("goat2://new/draft?environmentId=mac-studio&projectId=p1&draftId=d7&branch=main") {
             XCTAssertEqual(draft.environmentId, "mac-studio")

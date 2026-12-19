@@ -115,7 +115,7 @@ The 9 `GoatCoreClientProtocol` methods added in `apps/mobile-ios/Sources/Protoco
 
 ---
 
-## 2026-12-19 Pass 9 Follow-up (`goat2_nt_ios_s10_pass9`, from trunk `ca7a619aecf8`)
+## 2026-12-19 Pass 9 Follow-up (`goat2_nt_ios_s10_pass9`, PR #6672, from trunk `ca7a619aecf8`)
 
 | Row | Severity | Commit | Summary |
 |---|---|---|---|
@@ -130,4 +130,16 @@ The 9 `GoatCoreClientProtocol` methods added in `apps/mobile-ios/Sources/Protoco
 - Generic `arm64` iOS Simulator `xcodebuild` (`ARCHS=arm64 ONLY_ACTIVE_ARCH=YES SWIFT_TREAT_WARNINGS_AS_ERRORS=YES CODE_SIGNING_ALLOWED=NO`): **`** BUILD SUCCEEDED **`** (0 warnings).
 - Headless Light & Dark snapshots on `GOAT Dev iPhone` (`ThreadReviewSnapshotTests`, `ThreadGitSnapshotTests`, simulator shut down after): **2/2 passed**, 20 PNGs.
 - `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: **`0 finding(s)`**.
+- `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).
+
+---
+
+## 2026-12-19 Per-Thread Git Action Progress (`goat2_nt_ios_s10_git_progress`, PR #6676, merged trunk `be027a74434`)
+
+Split part (a) with S6 (Thread Chrome), commits `4fc3cdeb97`, `66ce98c770`, `acd8f5e727`:
+- Added `ThreadGitActionProgress` (`.idle`, `.running(label:startedAt:lastOutputLine:)`, `.success(title:description:prUrl:)`, `.failure(ThreadGitActionFailureMessage)`) and store-wide monotonic token-guarded 5 s success auto-dismiss on `ThreadGitActionFeedbackStore` (never reusing tokens across `clearAll()`, preserving all existing failure APIs for `ThreadGitActionFailureBanner`).
+- Wired `ThreadGitChromeBridge.actions` (`pullBranch`, `runGitAction`), `GitOverviewViewModel` (including `refresh()` cancel & active-action guards), `GitBranchesViewModel` (`createBranch`, `createWorktree`, `checkoutBranch`, `loadMore()` cancel & active-action guards), `GitCommitViewModel`, `GitConfirmViewModel`, and `ThreadReviewViewModel` through `beginRunning` -> `recordSuccess` / `recordFailure` / `dismissIfCurrent`.
+- Added red-first unit tests in `ThreadGitActionProgressTests.swift` (5 tests, zero sleeps) covering running/success/5 s auto-dismiss, elapsed formatting, superseded action stale-token rejection, `clearAll()` token non-collision, failure-after-success timer cancellation, `CancellationError` handling, `GitOverviewViewModel.refresh()`, `GitBranchesViewModel`, and `ThreadGitChromeBridge`.
+- Independent review: fresh `antigravity / gemini-4-neon` (`xhigh`) — Round 1 (`4fc3cdeb97`, 3 P1s fixed in `66ce98c770`) + Round 2 (0 P1s; `!$0.isCurrent` test typo fixed in `acd8f5e727`).
+- Verification (post-merge `be027a74434`): re-verified `swift build --build-tests -Xswiftc -warnings-as-errors`, `swift test -j 4`, generic `arm64` iOS Simulator `xcodebuild` (`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`), 10 headless Git Light & Dark PNGs on `GOAT Dev iPhone`, and `check-discipline.ts`.
 - `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).

@@ -15,6 +15,9 @@ public enum GoatDeepLink: Equatable, Sendable {
     /// `new/draft[/<screen>]`: a Thread draft becomes the workspace page and the linked draft screen opens
     /// above it (`restoreDraftLinkState`, `appLinking.ts:120-141`).
     case draft(GoatThreadDraft, then: GoatRoute?)
+    /// `goat2://new?prompt=...` (and `repo`, `pr`, `provider`, `model`): RN's prompt-link resolver takes it before
+    /// the NewTaskProject route (`usePromptLinkResolver.ts`, `prompt-link-model.ts:3-17`).
+    case promptLink(Result<NewThreadLink, PromptLinkError>)
     /// Any other linked route opens on top with its presentation (React Navigation's navigate action).
     case route(GoatRoute)
 
@@ -29,6 +32,11 @@ public enum GoatDeepLink: Equatable, Sendable {
         let host = components?.host ?? ""
         let path = components?.path ?? ""
         let rawPath = host.isEmpty ? path : host + path
+        let trimmedPath = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let queryNames = Set((components?.queryItems ?? []).map(\.name))
+        if trimmedPath == "new", !queryNames.isDisjoint(with: PromptLinksResolver.promptLinkParamKeys) {
+            return .promptLink(PromptLinksResolver.parseNewThreadLink(query: components?.percentEncodedQuery ?? ""))
+        }
         let query = Dictionary(
             (components?.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } },
             uniquingKeysWith: { first, _ in first }
@@ -103,6 +111,8 @@ extension GoatNavigator {
     /// Applies a parsed link. Tab and Settings links reset the stack like RN's link actions do.
     @discardableResult
     public func open(_ link: GoatDeepLink) -> Bool {
+        // A pairing link while a pairing form is open refills that form (lane S1b, `AddEnvironmentNavigation.swift`).
+        if deliverPairingLink(link) { return true }
         switch link {
         case .tab(let tab):
             presentations = []
@@ -121,6 +131,8 @@ extension GoatNavigator {
             guard selectDetail(.thread(.draft(draft))) else { return false }
             if let screen { return navigate(screen) }
             return true
+        case .promptLink(let link):
+            return openPromptLink(link)
         case .route(let route):
             return navigate(route)
         }

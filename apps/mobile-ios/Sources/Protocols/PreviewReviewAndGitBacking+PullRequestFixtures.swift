@@ -29,11 +29,11 @@ extension PreviewReviewAndGitBacking {
                 url: "https://github.com/goat-si/goat/pull/6528",
                 title: "feat(mobile-ios): Pull request routes, inline review and guide",
                 repository: "goat-si/goat",
-                projectId: "proj-goat"
+                projectId: PreviewGoatCoreFixtures.goatProjectID
             ),
             sourceControlProviderKind: .github,
             worktreePath: "/Users/dev/goat/worktrees/goat2-nt-ios-s12",
-            projectId: "proj-goat",
+            projectId: PreviewGoatCoreFixtures.goatProjectID,
             repository: "goat-si/goat",
             linkedPullRequests: [
                 ThreadGitLinkedPullRequest(
@@ -51,7 +51,7 @@ extension PreviewReviewAndGitBacking {
                     source: "branch",
                     stackSize: 3,
                     depth: 0,
-                    projectId: "proj-goat"
+                    projectId: PreviewGoatCoreFixtures.goatProjectID
                 ),
             ],
             capabilities: ThreadGitCapabilities()
@@ -78,11 +78,11 @@ extension PreviewReviewAndGitBacking {
                 url: "https://github.com/goat-si/pen/pull/6540",
                 title: "WIP: Stream cursor reconnection backoff on slow cellular links",
                 repository: "goat-si/pen",
-                projectId: "proj-pen"
+                projectId: PreviewGoatCoreFixtures.unrecordedProjectID
             ),
             sourceControlProviderKind: .github,
             worktreePath: "/Users/dev/pen/worktrees/feat-cellular-backoff",
-            projectId: "proj-pen",
+            projectId: PreviewGoatCoreFixtures.unrecordedProjectID,
             repository: "goat-si/pen",
             linkedPullRequests: [
                 ThreadGitLinkedPullRequest(
@@ -100,7 +100,7 @@ extension PreviewReviewAndGitBacking {
                     source: "branch",
                     stackSize: 2,
                     depth: 0,
-                    projectId: "proj-pen"
+                    projectId: PreviewGoatCoreFixtures.unrecordedProjectID
                 ),
                 ThreadGitLinkedPullRequest(
                     repository: "goat-si/pen",
@@ -117,7 +117,7 @@ extension PreviewReviewAndGitBacking {
                     source: "stack",
                     stackSize: 2,
                     depth: 1,
-                    projectId: "proj-pen"
+                    projectId: PreviewGoatCoreFixtures.unrecordedProjectID
                 ),
             ],
             capabilities: ThreadGitCapabilities()

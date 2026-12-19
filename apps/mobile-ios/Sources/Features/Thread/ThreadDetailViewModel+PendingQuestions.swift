@@ -62,6 +62,7 @@ extension ThreadDetailViewModel {
         guard !isDecisionBusy(decisionID), let ask = openQuestion(decisionID), ask.canRespond else { return false }
         // Every required question needs its answer; an optional one may be left out (RN `buildPendingUserInputAnswers`).
         guard ask.questions.allSatisfy({ !$0.required || answers[$0.id] != nil }) else { return false }
+        requestKeyboardDismissal()
         return await runDecision(decisionID) {
             try await self.client.answerDecision(decisionID: decisionID, answers: answers)
         } failed: { error in
@@ -73,6 +74,7 @@ extension ThreadDetailViewModel {
     @discardableResult
     public func dismissPendingQuestion(decisionID: String) async -> Bool {
         guard !isDecisionBusy(decisionID), let ask = openQuestion(decisionID), ask.dismissible else { return false }
+        requestKeyboardDismissal()
         return await runDecision(decisionID) {
             try await self.client.dismissDecisionQuestion(decisionID: decisionID)
             self.pendingQuestionDrafts.removeValue(forKey: decisionID)

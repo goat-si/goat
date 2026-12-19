@@ -4,6 +4,7 @@ import Foundation
 extension ThreadDetailViewModel {
     public func resolveInlineApproval(decisionID: String, action: InboxDecisionAction) async {
         guard !isDecisionBusy(decisionID) else { return }
+        requestKeyboardDismissal()
         sendErrorMessage = nil
         // Fail closed if approval metadata is missing or already resolved.
         guard let matchingApproval = messages.compactMap(\.inlineApproval).first(where: { $0.decisionID == decisionID }),
@@ -39,6 +40,7 @@ extension ThreadDetailViewModel {
         guard !isDecisionBusy(decisionID) else { return }
         let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        requestKeyboardDismissal()
         sendErrorMessage = nil
 
         // Fail closed if ask metadata is missing or already answered.

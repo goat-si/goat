@@ -57,6 +57,9 @@ struct ComposerTextEditor: UIViewRepresentable {
     /// A caret to apply after a programmatic insert (an @ mention); cleared through onCursorApplied.
     var cursorRequest: Int?
     var onCursorApplied: () -> Void = {}
+    /// A one-shot request to take focus and move the caret (e.g. after "Use template"); cleared through onFocusApplied.
+    var focusRequest: ComposerFocusRequest? = nil
+    var onFocusApplied: (UInt64) -> Void = { _ in }
     let onSubmit: (_ alternate: Bool) -> Void
 
     static let font = UIFont.systemFont(ofSize: 16)
@@ -91,6 +94,19 @@ struct ComposerTextEditor: UIViewRepresentable {
             view.selectedRange = NSRange(location: min(max(request, 0), length), length: 0)
             DispatchQueue.main.async { onCursorApplied() }
         }
+        if let request = focusRequest, context.coordinator.lastAppliedFocusRequestID != request.id {
+            context.coordinator.lastAppliedFocusRequestID = request.id
+            if !view.isFirstResponder {
+                view.becomeFirstResponder()
+            }
+            if view.markedTextRange == nil,
+               let offset = ComposerFocusSelectionResolver.utf16Offset(for: request.selection, text: view.text) {
+                view.selectedRange = NSRange(location: offset, length: 0)
+                onSelectionChange(offset)
+            }
+            let requestID = request.id
+            DispatchQueue.main.async { onFocusApplied(requestID) }
+        }
         view.textColor = textColor
         view.tintColor = tintColor
         view.placeholderLabel.text = placeholder
@@ -120,6 +136,7 @@ struct ComposerTextEditor: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerTextEditor
+        var lastAppliedFocusRequestID: UInt64?
         init(_ parent: ComposerTextEditor) { self.parent = parent }
 
         func textViewDidChange(_ textView: UITextView) {

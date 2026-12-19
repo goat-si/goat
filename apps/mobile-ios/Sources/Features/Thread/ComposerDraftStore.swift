@@ -53,18 +53,25 @@ public final class ComposerDraftStore: @unchecked Sendable {
 
     private let fileURL: URL
     private let scheduler: Scheduler
+    let notificationCenter: NotificationCenter
     private let lock = NSLock()
     private var drafts: [String: ComposerDraftRecord] = [:]
     private var writeScheduled = false
+    private var needsWriteRetry = false
     private var _lastWriteError: String?
     private var _attachmentError: String?
     /// Attachment ids an in-flight send or a queued outbox entry still reads, per key (counted); never pruned.
     private var pinnedAttachmentIDs: [String: [String: Int]] = [:]
     public let hydrationFailed: Bool
 
-    public init(fileURL: URL, scheduler: @escaping Scheduler = ComposerDraftStore.dispatchScheduler) {
+    public init(
+        fileURL: URL,
+        scheduler: @escaping Scheduler = ComposerDraftStore.dispatchScheduler,
+        notificationCenter: NotificationCenter = .default
+    ) {
         self.fileURL = fileURL
         self.scheduler = scheduler
+        self.notificationCenter = notificationCenter
         var failed = false
         if FileManager.default.fileExists(atPath: fileURL.path) {
             do {
@@ -94,9 +101,21 @@ public final class ComposerDraftStore: @unchecked Sendable {
 
     /// Posted (object: the store) whenever lastWriteError may have changed, from any thread.
     public static let errorDidChangeNotification = Notification.Name("ComposerDraftStoreErrorDidChange")
+    /// Posted (object: the store, userInfo: `[draftKeyUserInfoKey: key]`) when an external surface
+    /// (such as Terminal's "Attach output") appends to a thread's draft.
+    public static let draftDidChangeNotification = Notification.Name("ComposerDraftStoreDraftDidChange")
+    public static let draftKeyUserInfoKey = "draftKey"
 
     private func postErrorChange() {
-        NotificationCenter.default.post(name: Self.errorDidChangeNotification, object: self)
+        notificationCenter.post(name: Self.errorDidChangeNotification, object: self)
+    }
+
+    func postDraftChange(for key: String) {
+        notificationCenter.post(
+            name: Self.draftDidChangeNotification,
+            object: self,
+            userInfo: [Self.draftKeyUserInfoKey: key]
+        )
     }
 
     public func draft(for key: String) -> ComposerDraftRecord? {
@@ -115,9 +134,11 @@ public final class ComposerDraftStore: @unchecked Sendable {
     ) {
         let shouldSchedule = lock.withLock { () -> Bool in
             if text.isEmpty && attachments.isEmpty {
-                // Saved attachment bytes stay: a send clears the draft before dispatch or the outbox reads them.
-                // They are pruned when this thread saves its next draft.
-                guard drafts.removeValue(forKey: key) != nil else { return false }
+                let removed = drafts.removeValue(forKey: key) != nil
+                if pruneUnlisted {
+                    pruneAttachmentDirectories(key: key, keeping: [])
+                }
+                guard removed else { return false }
             } else {
                 let previous = drafts[key]?.attachments ?? []
                 _attachmentError = nil
@@ -138,6 +159,59 @@ public final class ComposerDraftStore: @unchecked Sendable {
             scheduler(Self.debounceSeconds) { [weak self] in self?.flush() }
         }
         postErrorChange()
+    }
+
+    /// Writes a durable UTF-8 file attachment and appends it to `key`'s draft without disturbing existing text.
+    func appendDurableTextAttachment(
+        id: String,
+        fileName: String,
+        mimeType: String,
+        data: Data,
+        for key: String,
+        now: Date
+    ) throws -> ComposerAttachmentItem {
+        let (item, shouldSchedule) = try lock.withLock { () -> (ComposerAttachmentItem, Bool) in
+            let existing = drafts[key]
+            let existingAttachments = existing?.attachments ?? []
+            guard existingAttachments.count < ComposerAttachmentMenuModel.maxAttachments else {
+                throw ComposerTerminalOutputError.attachmentLimitReached(max: ComposerAttachmentMenuModel.maxAttachments)
+            }
+            let directory = keyDirectory(key).appendingPathComponent(safeComponent(id), isDirectory: true)
+            let target = directory.appendingPathComponent(fileName)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try data.write(to: target, options: .atomic)
+            } catch {
+                throw ComposerTerminalOutputError.writeFailed(error.localizedDescription)
+            }
+            let item = ComposerAttachmentItem(
+                id: id,
+                fileName: fileName,
+                mimeType: mimeType,
+                sizeLabel: StorageCacheBreakdown.formatBytes(Int64(data.count)),
+                localURI: target.absoluteString
+            )
+            var updated = existingAttachments
+            updated.append(ComposerDraftRecord.Attachment(item, localURI: target.absoluteString))
+            drafts[key] = ComposerDraftRecord(
+                text: existing?.text ?? "",
+                attachments: updated,
+                updatedAt: now
+            )
+            let schedule: Bool
+            if !writeScheduled {
+                writeScheduled = true
+                schedule = true
+            } else {
+                schedule = false
+            }
+            return (item, schedule)
+        }
+        if shouldSchedule {
+            scheduler(Self.debounceSeconds) { [weak self] in self?.flush() }
+        }
+        postDraftChange(for: key)
+        return item
     }
 
     private var attachmentsRoot: URL {
@@ -193,6 +267,15 @@ public final class ComposerDraftStore: @unchecked Sendable {
         for entry in entries where !keep.contains(entry) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(entry))
         }
+        removeEmptyKeyDirectory(key)
+    }
+
+    /// Caller holds the lock.
+    private func removeEmptyKeyDirectory(_ key: String) {
+        let directory = keyDirectory(key)
+        if let remaining = try? FileManager.default.contentsOfDirectory(atPath: directory.path), remaining.isEmpty {
+            try? FileManager.default.removeItem(at: directory)
+        }
     }
 
     /// Keeps these attachments' saved copies while a send or an outbox entry reads them (RN defers attachment cleanup
@@ -207,12 +290,32 @@ public final class ComposerDraftStore: @unchecked Sendable {
     public func unpinAttachments(_ ids: [String], for key: String) {
         guard !ids.isEmpty else { return }
         lock.withLock {
+            var released: [String] = []
             for id in ids {
                 guard let count = pinnedAttachmentIDs[key]?[id] else { continue }
-                pinnedAttachmentIDs[key]?[id] = count > 1 ? count - 1 : nil
+                if count > 1 {
+                    pinnedAttachmentIDs[key]?[id] = count - 1
+                } else {
+                    pinnedAttachmentIDs[key]?[id] = nil
+                    released.append(id)
+                }
             }
             if pinnedAttachmentIDs[key]?.isEmpty == true { pinnedAttachmentIDs[key] = nil }
+            guard !released.isEmpty else { return }
+            let draftIDs = Set((drafts[key]?.attachments ?? []).map(\.id))
+            let directory = keyDirectory(key)
+            for id in released where !draftIDs.contains(id) {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(safeComponent(id)))
+            }
+            removeEmptyKeyDirectory(key)
         }
+    }
+
+    /// Flushes only when a debounced write is pending or a previous write failed (RN `use-composer-drafts.ts:1009-1025`).
+    public func flushIfPending() {
+        let shouldFlush = lock.withLock { writeScheduled || needsWriteRetry }
+        guard shouldFlush else { return }
+        flush()
     }
 
     /// Writes the current map now (debounce fire, app leaving the foreground, tests).
@@ -220,6 +323,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
         lock.withLock {
             writeScheduled = false
             guard !hydrationFailed else {
+                needsWriteRetry = false
                 _lastWriteError = "Composer drafts were not saved because the existing drafts file could not be read."
                 return
             }
@@ -229,8 +333,10 @@ public final class ComposerDraftStore: @unchecked Sendable {
                 encoder.dateEncodingStrategy = .iso8601
                 encoder.outputFormatting = [.sortedKeys]
                 try encoder.encode(FileShape(version: Self.schemaVersion, drafts: drafts)).write(to: fileURL, options: .atomic)
+                needsWriteRetry = false
                 _lastWriteError = nil
             } catch {
+                needsWriteRetry = true
                 _lastWriteError = "Composer drafts could not be saved: \(error.localizedDescription)"
             }
         }

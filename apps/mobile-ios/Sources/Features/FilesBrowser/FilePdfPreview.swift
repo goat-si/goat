@@ -6,7 +6,7 @@ struct FilePdfPreview: View {
     var fixture = false
     @State private var pdf: PDFDocument?
     @State private var error: String?
-    @State private var revision = 0
+    @Environment(\.openURL) private var openURL
 
     static func document(from data: Data) -> PDFDocument? {
         guard data.starts(with: Data("%PDF-".utf8)) else { return nil }
@@ -15,15 +15,14 @@ struct FilePdfPreview: View {
 
     var body: some View {
         Group {
-            if let pdf { FilePdfView(document: pdf) }
+            if let pdf { FilePdfView(document: pdf, openURL: openURL) }
             else if let error {
                 VStack {
-                    Text("Preview failed").bold()
+                    Text("Could not load PDF").bold()
                     Text(error)
-                    Button("Retry") { revision += 1 }
                 }.padding()
-            } else { ProgressView("Preparing preview…") }
-        }.task(id: revision) { await load() }
+            } else { ProgressView("Loading PDF…") }
+        }.task { await load() }
     }
 
     @MainActor private func load() async {
@@ -51,24 +50,39 @@ struct FilePdfPreview: View {
     }
 }
 
-@MainActor private struct FilePdfView {
+@MainActor struct FilePdfView {
     let document: PDFDocument
-    func makePDFView() -> PDFView {
+    let openURL: OpenURLAction
+
+    func makeCoordinator() -> Coordinator { Coordinator(openURL: openURL) }
+
+    func makePDFView(coordinator: Coordinator) -> PDFView {
         let view = PDFView()
         view.autoScales = true
+        view.delegate = coordinator
         view.document = document
         return view
+    }
+
+    @MainActor final class Coordinator: NSObject, @preconcurrency PDFViewDelegate {
+        var openURL: OpenURLAction
+        init(openURL: OpenURLAction) { self.openURL = openURL }
+
+        func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
+            guard url.scheme?.lowercased() == "https", FileNavigationPolicy.allowsExternal(url.absoluteString) else { return }
+            openURL(url)
+        }
     }
 }
 
 #if canImport(UIKit)
 extension FilePdfView: UIViewRepresentable {
-    func makeUIView(context: Context) -> PDFView { makePDFView() }
-    func updateUIView(_ view: PDFView, context: Context) { view.document = document }
+    func makeUIView(context: Context) -> PDFView { makePDFView(coordinator: context.coordinator) }
+    func updateUIView(_ view: PDFView, context: Context) { context.coordinator.openURL = openURL; view.document = document }
 }
 #elseif canImport(AppKit)
 extension FilePdfView: NSViewRepresentable {
-    func makeNSView(context: Context) -> PDFView { makePDFView() }
-    func updateNSView(_ view: PDFView, context: Context) { view.document = document }
+    func makeNSView(context: Context) -> PDFView { makePDFView(coordinator: context.coordinator) }
+    func updateNSView(_ view: PDFView, context: Context) { context.coordinator.openURL = openURL; view.document = document }
 }
 #endif

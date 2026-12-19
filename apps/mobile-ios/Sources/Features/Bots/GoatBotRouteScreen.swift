@@ -42,16 +42,15 @@ public struct GoatBotRouteScreen: View {
         model.requestedMachineID = rosterEnvironmentId
     }
 
-    /// What the composer's @ can mention: the workspace's machines and its live threads in list order, each thread's
-    /// machine named by id (RN useGoatBotTriggerSources.ts:65-103). Archived threads are left out. RN also sorts by
-    /// `updatedAt` and drops deleted and subagent threads; ThreadSummary carries none of those values yet, so the
-    /// workspace's order stands.
+    /// What the composer's @ can mention: the workspace's machines and its live threads newest first, each thread's
+    /// machine named by id (RN useGoatBotTriggerSources.ts:65-103). Archived threads are left out. RN also drops
+    /// deleted and subagent threads; ThreadSummary carries neither flag yet.
     static func triggerSources(_ snapshot: WorkspaceSnapshot?) -> GoatBotTriggerSources? {
         guard let snapshot else { return nil }
         let names = Dictionary(snapshot.machines.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         return GoatBotTriggerSources(
             machines: snapshot.machines.map { GoatBotTriggerMachine(id: $0.id, label: $0.name) },
-            threads: snapshot.threads.filter { !$0.isArchived }.map { thread in
+            threads: newestFirst(snapshot.threads.filter { !$0.isArchived }).map { thread in
                 GoatBotTriggerThread(
                     id: thread.id,
                     title: thread.title,
@@ -62,8 +61,18 @@ public struct GoatBotRouteScreen: View {
         )
     }
 
+    /// RN sorts the @ threads by `updatedAt`, newest first, an unknown time last (useGoatBotTriggerSources.ts:93-102);
+    /// equal times keep the workspace's order.
+    private static func newestFirst(_ threads: [ThreadSummary]) -> [ThreadSummary] {
+        threads.enumerated().sorted { left, right in
+            let leftAt = left.element.updatedAt ?? .distantPast
+            let rightAt = right.element.updatedAt ?? .distantPast
+            return leftAt != rightAt ? leftAt > rightAt : left.offset < right.offset
+        }.map(\.element)
+    }
+
     static func service(for client: any GoatCoreClientProtocol) -> any GoatBotFullServicing {
-        client is PreviewGoatCoreClient ? PreviewGoatBotFullService() : ClientGoatBotFullService(client: client)
+        client is PreviewGoatCoreClient ? PreviewGoatBotFullService(workspaceClient: client) : ClientGoatBotFullService(client: client)
     }
 
     /// Whether the client can serve GOAT Bot at all: the preview client, or one that provides the bot calls.

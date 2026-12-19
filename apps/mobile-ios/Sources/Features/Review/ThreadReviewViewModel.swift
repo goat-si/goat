@@ -489,17 +489,25 @@ public final class ThreadReviewViewModel {
             }
             isRunningGitAction = true
             defer { isRunningGitAction = false }
+            let token = feedbackStore.beginRunning(label: "Pulling latest changes", for: thread)
             do {
                 let outcome = try await client.pullThreadGitBranch(thread: thread)
                 gitStatus = outcome.updatedStatus
-                feedbackStore.dismiss(for: thread)
+                let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                feedbackStore.recordSuccess(
+                    title: title.isEmpty ? "Pulled latest" : title,
+                    prUrl: outcome.prURL,
+                    for: thread,
+                    actionToken: token
+                )
             } catch is CancellationError {
-                return
+                feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             } catch {
                 feedbackStore.recordFailure(
                     title: "Pull failed",
                     description: error.localizedDescription,
-                    for: thread
+                    for: thread,
+                    actionToken: token
                 )
             }
         case .runAction:
@@ -514,20 +522,31 @@ public final class ThreadReviewViewModel {
             }
             isRunningGitAction = true
             defer { isRunningGitAction = false }
+            let token = feedbackStore.beginRunning(
+                label: ThreadGitActionFeedbackStore.runningLabel(for: action),
+                for: thread
+            )
             do {
                 let outcome = try await client.runThreadGitAction(
                     thread: thread,
                     input: ThreadGitActionRequest(action: action)
                 )
                 gitStatus = outcome.updatedStatus
-                feedbackStore.dismiss(for: thread)
+                let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                feedbackStore.recordSuccess(
+                    title: title.isEmpty ? "Source control updated" : title,
+                    prUrl: outcome.prURL,
+                    for: thread,
+                    actionToken: token
+                )
             } catch is CancellationError {
-                return
+                feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             } catch {
                 feedbackStore.recordFailure(
                     title: "\(quick.label) failed",
                     description: error.localizedDescription,
-                    for: thread
+                    for: thread,
+                    actionToken: token
                 )
             }
         }
