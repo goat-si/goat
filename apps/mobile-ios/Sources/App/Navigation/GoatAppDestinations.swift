@@ -19,9 +19,7 @@ public enum GoatAppDestinations {
         LiveSurfaceDestinations.register(into: registry, navigator: workspace.navigator, clients: .current)
         // The one app-wide preference document (RN keeps one settings store); the app root reads its appearance.
         let settingsPreferences = SettingsPreferences.app
-        // The preview demo launch shows an account with one web session for device walks; production has no account
-        // call yet, so it passes none and Account stays hidden (SettingsPageContext.accountService).
-        var accountService: (any SettingsAccountServing)?
+        var accountService: (any SettingsAccountServing)? = LiveSettingsAccountService.make(workspace.client)
         #if DEBUG
         if GoatPreviewDemoLaunch.isRequested() { accountService = SettingsAccountPreviewFixtures.demoService() }
         #endif

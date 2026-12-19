@@ -219,7 +219,11 @@ public final class GoatBotFullViewModel {
 
     /// The named bot on the named machine; a bot whose machine is unknown never stands in for a named machine.
     private func isRequested(_ candidate: GoatBotFullBot, id: String) -> Bool {
-        candidate.id == id && (requestedMachineID == nil || candidate.machineID == requestedMachineID)
+        guard requestedMachineID == nil || candidate.machineID == requestedMachineID else { return false }
+        if candidate.id == id { return true }
+        guard let machine = requestedMachineID,
+              let scoped = HostScopedThreadID.parse(candidate.id), scoped.environmentID == machine else { return false }
+        return scoped.threadID == id
     }
 
     /// Opens this bot (two machines can list the same id; the roster's machine picks between them).
@@ -376,6 +380,7 @@ public final class GoatBotFullViewModel {
     /// Applies one host feed operation (goatBotNativeRowMapper.ts:538-548 / feed reducer exact-end rule).
     func apply(_ event: GoatBotStreamEvent) {
         switch event {
+        case .snapshot(let snapshot): apply(snapshot: snapshot)
         case .insertRow(let row):
             if rowIndexByID[row.id] != nil {
                 resync()

@@ -37,7 +37,20 @@ struct SettingsBotHomePage: View {
                         SettingsBotModelsHost(makeModel: { models(id) }).id(id)
                     }
                 } else {
-                    Text(snapshot.targets.isEmpty ? "Pair a machine to choose where GOAT Bot runs." : "Update GOAT on your computer to choose where GOAT Bot runs.")
+                    let alternatives = SettingsBotHomeModel.offlineSwitchTargets(snapshot)
+                    if alternatives.isEmpty {
+                        Text(snapshot.targets.isEmpty ? "Pair a machine to choose where GOAT Bot runs." : "Update GOAT on your computer to choose where GOAT Bot runs.")
+                    } else {
+                        Section("Switch computer") {
+                            Text("The current computer is offline. Choose where this device's GOAT Bot should answer.")
+                            ForEach(alternatives) { target in
+                                Button(target.label) {
+                                    preferences.switchGoatBotComputer(to: target.id, homeSupported: snapshot.supported)
+                                    Task { await model.refresh() }
+                                }
+                            }
+                        }
+                    }
                 }
                 if let id = snapshot.resolvedProactiveTargetID, let proactive = model.proactive {
                     SettingsBotProactiveHost(makeModel: { proactive(id) }).id(id)

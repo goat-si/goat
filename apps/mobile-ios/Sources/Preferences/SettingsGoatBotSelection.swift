@@ -30,12 +30,14 @@ public struct SettingsGoatBotRef: Equatable, Sendable {
 public struct GoatBotDeviceSelection: Equatable, Sendable {
     public let botEnvironmentID: String?
     public let pickedEnvironmentID: String?
+    public let botRef: SettingsGoatBotRef?
 
     public static let none = GoatBotDeviceSelection(botEnvironmentID: nil, pickedEnvironmentID: nil)
 
-    public init(botEnvironmentID: String?, pickedEnvironmentID: String?) {
+    public init(botEnvironmentID: String?, pickedEnvironmentID: String?, botRef: SettingsGoatBotRef? = nil) {
         self.botEnvironmentID = botEnvironmentID
         self.pickedEnvironmentID = pickedEnvironmentID
+        self.botRef = botRef
     }
 
     /// The computer that owns GOAT Bot on hosts without Home claims: the saved bot's, else the picked one.
@@ -54,7 +56,7 @@ extension SettingsPreferenceDocument {
     public var goatBotSelection: GoatBotDeviceSelection {
         let botEnvironmentID = goatBotRef?.environmentId
         guard let picked = goatBotEnvironmentId, picked != botEnvironmentID else {
-            return GoatBotDeviceSelection(botEnvironmentID: botEnvironmentID, pickedEnvironmentID: nil)
+            return GoatBotDeviceSelection(botEnvironmentID: botEnvironmentID, pickedEnvironmentID: nil, botRef: goatBotRef)
         }
         return GoatBotDeviceSelection(botEnvironmentID: nil, pickedEnvironmentID: picked)
     }

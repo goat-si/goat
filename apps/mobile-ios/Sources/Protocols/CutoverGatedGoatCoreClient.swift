@@ -6,6 +6,7 @@ import Foundation
 public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable {
     let underlying: any GoatCoreClientProtocol
     public let cutoverGate: BootstrapCutoverGate
+    let mobileAccount = MobileAccountSlot()
 
     public init(underlying: any GoatCoreClientProtocol, cutoverGate: BootstrapCutoverGate) {
         self.underlying = underlying
