@@ -91,11 +91,13 @@ extension GoatBotFullViewModel {
 
     // MARK: - Home: routines and channels
 
-    public func reloadHome() {
+    /// Reads the bot's Home again. In place, it keeps the list on screen while it reads and keeps it on a failed read, the
+    /// way RN's routine list follows its subscription after a save (MobileBotCheckInForm.tsx:96-106).
+    public func reloadHome(inPlace: Bool = false) {
         guard let bot else { return }
         homeTask?.cancel()
         let captured = homeGeneration
-        homePhase = .loading
+        if !inPlace { homePhase = .loading }
         routineEdit.deletedSinceLoad = []
         homeTask = Task { [weak self] in
             guard let self else { return }
@@ -109,7 +111,7 @@ extension GoatBotFullViewModel {
                 self.routineEdit.access = home.routineAccess
                 self.homePhase = .loaded
             } catch {
-                guard captured == self.homeGeneration, !(error is CancellationError), !Task.isCancelled else { return }
+                guard captured == self.homeGeneration, !(error is CancellationError), !Task.isCancelled, !inPlace else { return }
                 self.homePhase = .failed
             }
         }

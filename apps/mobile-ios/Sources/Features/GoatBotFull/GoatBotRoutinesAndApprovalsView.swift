@@ -176,7 +176,7 @@ struct GoatBotRoutinesContent: View {
         } else {
             switch viewModel.homePhase {
             case .failed:
-                Button(action: viewModel.reloadHome) {
+                Button { viewModel.reloadHome() } label: {
                     Text(GoatBotRoutineCopy.loadFailed)
                         .font(.subheadline)
                         .foregroundStyle(palette.danger.color)

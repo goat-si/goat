@@ -85,7 +85,7 @@ extension GoatBotFullViewModel {
             } else {
                 routineEdit.checkIn.pending = nil
             }
-            reloadHome()
+            reloadHome(inPlace: true)
         } catch {
             guard captured == homeGeneration, routineEdit.checkIn.pending == request else { return }
             routineEdit.checkIn.pending = nil
