@@ -8,6 +8,7 @@ Standalone pure Jetpack Compose + Material 3 Android client for GOAT 2 Native (M
 |---|---|---|---|---|
 | `preview` (default) | `si.goat.goat2.native` | `goat2-native` | `release` | Side-by-side internal beta preview |
 | `dev` | `si.goat.goat2.native.dev` | `goat2-native-dev` | `dev` | Local development against dev relay |
+| `devCutover` | `si.goat.goat2.mobile.dev` | `goat2-dev` | `dev` | In-place cutover over RN Dev (`si.goat.goat2.mobile.dev`; supply RN `debug.keystore` via `-PgoatAndroidDevCutoverKeystoreFile`) |
 | `production` | `si.goat.goat2.mobile` | `goat2` | `release` | M5 cutover (Play App Signing continuity) |
 
 ## Commands
