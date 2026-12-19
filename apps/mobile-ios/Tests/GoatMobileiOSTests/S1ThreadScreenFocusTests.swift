@@ -109,14 +109,20 @@ final class S1ThreadScreenFocusTests: XCTestCase {
         for _ in 0..<8 { await Task.yield() }
     }
 
-    /// The preview host answers after a short delay; wait up to five seconds for the visit to land.
-    private func previewVisits(_ client: PreviewGoatCoreClient, waitingForAny: Bool) async -> [String] {
+    private func recordedVisits(_ client: PreviewGoatCoreClient) -> [String] {
         let state = PreviewThreadListState.state(for: client)
+        return state.lock.withLock { state.visits.map(\.threadID) }
+    }
+
+    /// The visits recorded after `baseline`. The preview host answers after a short delay, so this waits up to five
+    /// seconds for one (or half a second to see none). The preview list state is keyed by the client's object identity,
+    /// which a new client can reuse in the same test process, so tests compare against a baseline.
+    private func newVisits(_ client: PreviewGoatCoreClient, after baseline: Int, waitingForAny: Bool) async -> [String] {
         let deadline = Date().addingTimeInterval(waitingForAny ? 5 : 0.5)
         while true {
-            let visits = state.lock.withLock { state.visits.map(\.threadID) }
+            let visits = Array(recordedVisits(client).dropFirst(baseline))
             if (waitingForAny && !visits.isEmpty) || Date() > deadline { return visits }
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            try? await Task.sleep(nanoseconds: 20_000_000) // discipline-allow: test-fixed-sleep bounded poll for the preview host's reply
         }
     }
 
@@ -230,8 +236,9 @@ final class S1ThreadScreenFocusTests: XCTestCase {
         let viewModel = ThreadDetailViewModel(threadID: "thr-ci-nightly", client: client)
         await viewModel.load()
         let focus = ThreadScreenFocusState(clock: ManualFocusClock(), claims: ThreadFocusSurfaceClaims())
+        let baseline = recordedVisits(client).count
         focus.gain(viewModel: viewModel, isDraft: false, landAtLatest: {})
-        let visited = await previewVisits(client, waitingForAny: true)
+        let visited = await newVisits(client, after: baseline, waitingForAny: true)
         XCTAssertEqual(visited, ["thr-ci-nightly"])
     }
 
@@ -240,8 +247,9 @@ final class S1ThreadScreenFocusTests: XCTestCase {
         let viewModel = ThreadDetailViewModel(threadID: "thr-ci-nightly", client: client)
         await viewModel.load()
         let focus = ThreadScreenFocusState(clock: ManualFocusClock(), claims: ThreadFocusSurfaceClaims())
+        let baseline = recordedVisits(client).count
         focus.gain(viewModel: viewModel, isDraft: true, landAtLatest: {})
-        let visited = await previewVisits(client, waitingForAny: false)
+        let visited = await newVisits(client, after: baseline, waitingForAny: false)
         XCTAssertTrue(visited.isEmpty)
     }
 
