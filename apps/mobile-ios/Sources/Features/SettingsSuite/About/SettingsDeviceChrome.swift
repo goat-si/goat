@@ -108,7 +108,8 @@ struct SettingsDeviceList: View {
         case .choice(let selected):
             Button { perform(row.id) } label: {
                 HStack {
-                    Text(row.title).font(.body).foregroundStyle(palette.foreground.color)
+                    // RN SettingsChoiceRow draws the description under the label (Alerts from agents).
+                    copy(row, destructive: false)
                     Spacer()
                     if selected {
                         Image(systemName: "checkmark")
