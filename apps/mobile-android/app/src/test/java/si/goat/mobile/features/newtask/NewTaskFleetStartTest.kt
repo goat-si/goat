@@ -142,5 +142,22 @@ class NewTaskFleetStartTest {
         assertEquals(listOf(file), store.get("r1").attachments)
         assertEquals(false, store.get("r1").submitting)
     }
+
+    @Test
+    fun previewFleetStartIncludesTheFirstMessageInTheCreatedThread() = runTest(UnconfinedTestDispatcher()) {
+        val preview = PreviewGoatCoreClient()
+        val localStore = NewTaskFlowStore()
+        val controller = NewTaskDraftController(preview, localStore, this)
+        val project = preview.newTaskCatalog.value.project(NewTaskProjectRef(FleetClient.STUDIO, "goat"))!!
+        controller.ensureLoaded("r-fleet", project)
+        controller.setText("r-fleet", "Ship the first fleet message")
+
+        val outcome = controller.start("r-fleet", project) as NewTaskStartOutcome.Started
+        val detail = preview.observeThread(outcome.thread.threadId).value
+        assertTrue(
+            "Expected preview fleet thread to include first message, got ${detail?.items}",
+            detail?.items?.any { it.body.contains("Ship the first fleet message") } == true,
+        )
+    }
 }
 
