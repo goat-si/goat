@@ -24,10 +24,23 @@ import {
   type ScheduledTaskSetEnabledInput,
   type ScheduledTaskUpsertInput,
   type ScheduledTaskWebhookEndpoint,
+  ScheduledTaskGetWebhookDeliveryInput,
+  ScheduledTaskListWebhookDeliveriesInput,
+  ScheduledTaskListWebhookDeliveriesResult,
+  ScheduledTaskReplayWebhookDeliveryInput,
+  ScheduledTaskTestWebhookInput,
+  ScheduledTaskWebhookDelivery,
+  ScheduledTaskWebhookDeliveryOutcome,
+  ScheduledTaskWebhookDeliverySummary,
+  ScheduledTaskWebhookQueuedDeliveryResult,
+  type ScheduledTaskGetWebhookDeliveryResult,
+  type ScheduledTaskListWebhookDeliveriesResult as ScheduledTaskListWebhookDeliveriesResultType,
+  type ScheduledTaskWebhookQueuedDeliveryResult as ScheduledTaskWebhookQueuedDeliveryResultType,
 } from "@goat2/contracts";
 import type {
   ScheduledTaskLastRun,
   ScheduledTaskSchedule as Goat2ScheduledTaskSchedule,
+  ScheduledTaskWebhookDelivery as Goat2ScheduledTaskWebhookDelivery,
   ScheduledTaskView,
 } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
@@ -70,6 +83,11 @@ const decodeWebhookFilterOption = Schema.decodeUnknownOption(ScheduledTaskWebhoo
 const decodeWebhookUnavailableReasonOption = Schema.decodeUnknownOption(
   ScheduledTaskWebhookUrlUnavailableReason,
 );
+const decodeWebhookDeliverySummary = Schema.decodeUnknownSync(ScheduledTaskWebhookDeliverySummary);
+const decodeWebhookDelivery = Schema.decodeUnknownSync(ScheduledTaskWebhookDelivery);
+const decodeWebhookDeliveryList = Schema.decodeUnknownSync(ScheduledTaskListWebhookDeliveriesResult);
+const decodeQueuedWebhookDelivery = Schema.decodeUnknownSync(ScheduledTaskWebhookQueuedDeliveryResult);
+const decodeKnownWebhookOutcome = Schema.decodeUnknownOption(ScheduledTaskWebhookDeliveryOutcome);
 
 const scheduledTaskListeners = new WeakMap<Wire, Set<ScheduledTasksListener>>();
 const latestTasksByWire = new WeakMap<Wire, ReadonlyArray<ScheduledTaskType>>();
@@ -182,6 +200,7 @@ function mapSchedule(schedule: Goat2ScheduledTaskSchedule): V1ScheduledTaskSched
         prefix: schedule.signature.prefix ?? "",
         ...(schedule.signature.required === true ? { required: true as const } : {}),
         ...(schedule.signature.secretSet ? { secretSet: true } : {}),
+        ...(typeof schedule.signature.scheme === "string" ? { scheme: schedule.signature.scheme } : {}),
       }
     : null;
   const filters = schedule.filters
@@ -233,6 +252,41 @@ function mapWebhookEndpoint(view: ScheduledTaskView): ScheduledTaskWebhookEndpoi
   };
 }
 
+function webhookCaptureMode(view: ScheduledTaskView): boolean | undefined {
+  if (typeof view.captureMode === "boolean") return view.captureMode;
+  return view.schedule.type === "webhook" && typeof view.schedule.captureMode === "boolean"
+    ? view.schedule.captureMode
+    : undefined;
+}
+
+function mapWebhookDeliverySummary(row: Goat2ScheduledTaskWebhookDelivery) {
+  return {
+    id: row.id,
+    taskId: row.taskId,
+    receivedAt: row.receivedAt,
+    method: row.method,
+    contentType: row.contentType ?? null,
+    bodyBytes: Number.isFinite(row.bodyBytes) ? Math.max(0, Math.floor(row.bodyBytes)) : row.bodyBytes,
+    outcome: row.outcome,
+    signatureVerified: row.signatureVerified,
+    ...(typeof row.pendingWindow === "boolean" ? { pendingWindow: row.pendingWindow } : {}),
+    ...(typeof row.firingAccepted === "boolean" ? { firingAccepted: row.firingAccepted } : {}),
+    missingFields: row.missingFields ?? [],
+    error: row.error ?? null,
+  };
+}
+
+function mapWebhookDelivery(row: Goat2ScheduledTaskWebhookDelivery) {
+  return {
+    ...mapWebhookDeliverySummary(row),
+    query: row.query ?? "",
+    headers: row.headers ?? {},
+    body: row.body ?? "",
+    bodyTruncated: row.bodyTruncated ?? false,
+    renderedPrompt: row.renderedPrompt ?? null,
+  };
+}
+
 export function adaptGoat2ScheduledTaskView(view: ScheduledTaskView): ScheduledTaskType {
   const id = ScheduledTaskId.make(view.scheduledTaskId.trim() || "scheduled-task");
   const title = view.title.trim() || view.scheduledTaskId.trim() || "Routine";
@@ -252,6 +306,8 @@ export function adaptGoat2ScheduledTaskView(view: ScheduledTaskView): ScheduledT
   const anchorTimestamp = lastRunAt ?? nextRunAt ?? FALLBACK_ISO;
   const lastRun = mapLastRun(view.lastRun);
   const webhook = mapWebhookEndpoint(view);
+  const captureMode = webhookCaptureMode(view);
+  const webhookPath = view.webhookPath?.trim();
   const recentRuns = view.recentRuns.map((run) => ({
     firingId: CommandId.make(run.firingId.trim() || "firing"),
     ...(run.threadId && run.threadId.trim().length > 0
@@ -291,6 +347,9 @@ export function adaptGoat2ScheduledTaskView(view: ScheduledTaskView): ScheduledT
     lastRunError: view.lastRunError,
     runCount: Math.max(0, Math.floor(view.runCount)),
     ...(webhook !== undefined ? { webhook } : {}),
+    ...(typeof view.webhookAuth === "string" ? { webhookAuth: view.webhookAuth } : {}),
+    ...(webhookPath ? { webhookPath } : {}),
+    ...(captureMode !== undefined ? { captureMode } : {}),
     ...(view.recentRunsIncomplete ? { recentRunsIncomplete: true as const } : {}),
     ...(recentRuns.length > 0 ? { recentRuns } : {}),
   });
@@ -504,6 +563,203 @@ function rejectDesktopOnlyScheduledTaskMutation(taskId?: ScheduledTaskId) {
   );
 }
 
+function scheduledTaskFailure(error: unknown, taskId: ScheduledTaskId, fallback: string) {
+  return error instanceof ScheduledTaskError
+    ? error
+    : new ScheduledTaskError({
+        taskId,
+        message: wireDetail(error, fallback),
+        cause: error,
+      });
+}
+
+/**
+ * `acceptAnyOutcome` is not a host frame field. Absent or false drops outcomes this
+ * contract's closed list does not name, matching the server's behavior for older clients.
+ */
+export function listGoat2WebhookDeliveries(
+  wire: Wire,
+  input: ScheduledTaskListWebhookDeliveriesInput,
+): Effect.Effect<ScheduledTaskListWebhookDeliveriesResultType, ScheduledTaskError> {
+  return wire
+    .command({
+      type: "list_webhook_deliveries",
+      scheduledTaskId: input.id,
+    })
+    .pipe(
+      Effect.flatMap((value) => {
+        const rows = value?.webhookDeliveries;
+        if (!rows) {
+          return Effect.fail(
+            new ScheduledTaskError({
+              taskId: input.id,
+              message: "Host did not return webhook deliveries.",
+            }),
+          );
+        }
+        const acceptAny = input.acceptAnyOutcome === true;
+        return Effect.try({
+          try: () =>
+            decodeWebhookDeliveryList({
+              deliveries: rows
+                .filter((row) => acceptAny || Option.isSome(decodeKnownWebhookOutcome(row.outcome)))
+                .map(mapWebhookDeliverySummary),
+            }),
+          catch: (cause) =>
+            new ScheduledTaskError({
+              taskId: input.id,
+              message: wireDetail(cause, "Could not decode webhook deliveries."),
+              cause,
+            }),
+        });
+      }),
+      Effect.mapError((error) =>
+        scheduledTaskFailure(error, input.id, "Could not load webhook deliveries."),
+      ),
+    );
+}
+
+export function getGoat2WebhookDelivery(
+  wire: Wire,
+  input: ScheduledTaskGetWebhookDeliveryInput,
+): Effect.Effect<ScheduledTaskGetWebhookDeliveryResult, ScheduledTaskError> {
+  return wire
+    .command({
+      type: "list_webhook_deliveries",
+      scheduledTaskId: input.id,
+      deliveryId: input.deliveryId,
+    })
+    .pipe(
+      Effect.flatMap((value) => {
+        const rows = value?.webhookDeliveries;
+        const row =
+          rows?.find((entry) => entry.id === input.deliveryId) ??
+          (rows?.length === 1 ? rows[0] : undefined);
+        if (!row) {
+          return Effect.fail(
+            new ScheduledTaskError({
+              taskId: input.id,
+              message: "Host did not return the webhook delivery.",
+            }),
+          );
+        }
+        return Effect.try({
+          try: () => ({ delivery: decodeWebhookDelivery(mapWebhookDelivery(row)) }),
+          catch: (cause) =>
+            new ScheduledTaskError({
+              taskId: input.id,
+              message: wireDetail(cause, "Could not decode the webhook delivery."),
+              cause,
+            }),
+        });
+      }),
+      Effect.mapError((error) =>
+        scheduledTaskFailure(error, input.id, "Could not load the webhook delivery."),
+      ),
+    );
+}
+
+export function rotateGoat2WebhookToken(
+  wire: Wire,
+  input: ScheduledTaskRotateWebhookTokenInput,
+): Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError> {
+  return wire
+    .command({
+      type: "rotate_webhook_token",
+      scheduledTaskId: input.id,
+    })
+    .pipe(
+      Effect.flatMap((value) => {
+        const view = value?.scheduledTask;
+        if (!view) {
+          return Effect.fail(
+            new ScheduledTaskError({
+              taskId: input.id,
+              message: "Host did not return the updated scheduled task.",
+            }),
+          );
+        }
+        return Effect.try({
+          try: () => adaptGoat2ScheduledTaskView(view),
+          catch: (cause) =>
+            new ScheduledTaskError({
+              taskId: input.id,
+              message: wireDetail(cause, "Could not decode the updated scheduled task."),
+              cause,
+            }),
+        });
+      }),
+      Effect.tap((task) => Effect.sync(() => publishUpdatedScheduledTask(wire, task))),
+      Effect.map((task): ScheduledTaskMutationResult => ({ task })),
+      Effect.mapError((error) =>
+        scheduledTaskFailure(error, input.id, "Could not rotate the webhook token."),
+      ),
+    );
+}
+
+function queuedWebhookDelivery(
+  wire: Wire,
+  taskId: ScheduledTaskId,
+  body:
+    | { type: "test_webhook_task"; scheduledTaskId: string; body?: string }
+    | { type: "replay_webhook_delivery"; scheduledTaskId: string; deliveryId: string },
+  missing: string,
+  fallback: string,
+): Effect.Effect<ScheduledTaskWebhookQueuedDeliveryResultType, ScheduledTaskError> {
+  return wire.command(body).pipe(
+    Effect.flatMap((value) => {
+      const deliveryId = value?.webhookDeliveryId;
+      if (!deliveryId) {
+        return Effect.fail(new ScheduledTaskError({ taskId, message: missing }));
+      }
+      return Effect.try({
+        try: () => decodeQueuedWebhookDelivery({ deliveryId }),
+        catch: (cause) =>
+          new ScheduledTaskError({
+            taskId,
+            message: wireDetail(cause, "Could not decode the webhook delivery id."),
+            cause,
+          }),
+      });
+    }),
+    Effect.mapError((error) => scheduledTaskFailure(error, taskId, fallback)),
+  );
+}
+
+export function testGoat2Webhook(
+  wire: Wire,
+  input: ScheduledTaskTestWebhookInput,
+): Effect.Effect<ScheduledTaskWebhookQueuedDeliveryResultType, ScheduledTaskError> {
+  return queuedWebhookDelivery(
+    wire,
+    input.id,
+    {
+      type: "test_webhook_task",
+      scheduledTaskId: input.id,
+      ...(input.body !== undefined ? { body: input.body } : {}),
+    },
+    "Host did not return a webhook delivery id.",
+    "Could not test the webhook.",
+  );
+}
+
+export function replayGoat2WebhookDelivery(
+  wire: Wire,
+  input: ScheduledTaskReplayWebhookDeliveryInput,
+): Effect.Effect<ScheduledTaskWebhookQueuedDeliveryResultType, ScheduledTaskError> {
+  return queuedWebhookDelivery(
+    wire,
+    input.id,
+    {
+      type: "replay_webhook_delivery",
+      scheduledTaskId: input.id,
+      deliveryId: input.deliveryId,
+    },
+    "Host did not return a webhook delivery id.",
+    "Could not replay the webhook delivery.",
+  );
+}
+
 export const registerGoat2ScheduledTaskMethods = () => ({
   [WS_METHODS.scheduledTasksList]: (wire: Wire, input: unknown) =>
     listGoat2ScheduledTasks(wire, input as ScheduledTaskListInput | undefined),
@@ -517,8 +773,14 @@ export const registerGoat2ScheduledTaskMethods = () => ({
     rejectDesktopOnlyScheduledTaskMutation((input as Partial<ScheduledTaskUpsertInput>)?.id),
   [WS_METHODS.scheduledTasksDelete]: (_wire: Wire, input: unknown) =>
     rejectDesktopOnlyScheduledTaskMutation((input as Partial<ScheduledTaskDeleteInput>)?.id),
-  [WS_METHODS.scheduledTasksRotateWebhookToken]: (_wire: Wire, input: unknown) =>
-    rejectDesktopOnlyScheduledTaskMutation(
-      (input as Partial<ScheduledTaskRotateWebhookTokenInput>)?.id,
-    ),
+  [WS_METHODS.scheduledTasksRotateWebhookToken]: (wire: Wire, input: unknown) =>
+    rotateGoat2WebhookToken(wire, input as ScheduledTaskRotateWebhookTokenInput),
+  [WS_METHODS.scheduledTasksListWebhookDeliveries]: (wire: Wire, input: unknown) =>
+    listGoat2WebhookDeliveries(wire, input as ScheduledTaskListWebhookDeliveriesInput),
+  [WS_METHODS.scheduledTasksGetWebhookDelivery]: (wire: Wire, input: unknown) =>
+    getGoat2WebhookDelivery(wire, input as ScheduledTaskGetWebhookDeliveryInput),
+  [WS_METHODS.scheduledTasksTestWebhook]: (wire: Wire, input: unknown) =>
+    testGoat2Webhook(wire, input as ScheduledTaskTestWebhookInput),
+  [WS_METHODS.scheduledTasksReplayWebhookDelivery]: (wire: Wire, input: unknown) =>
+    replayGoat2WebhookDelivery(wire, input as ScheduledTaskReplayWebhookDeliveryInput),
 });

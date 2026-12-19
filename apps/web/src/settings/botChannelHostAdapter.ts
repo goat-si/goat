@@ -1,23 +1,28 @@
-// Host adapter for Settings > Channels (unified Slack, Discord, and Telegram): drives the
-// `bot_channel` command (one tagged `BotChannelOp` per call) behind `host_status.botChannels`.
-// Write-only credentials go out only on `configure_byob` / `complete_oauth` and never come back.
+// Host adapter for Settings > Channels (Slack, Discord, Telegram, and loopback sidecar slots):
+// drives the `bot_channel` command (one tagged `BotChannelOp` per call). Messenger connections
+// follow `host_status.botChannels`. Sidecar slots follow `host_status.sidecars` and are never
+// connections. Write-only credentials, including the sidecar bearer token, go out on the command
+// and never come back.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type {
-  BotChannelOp,
-  BotChannelResult,
-  ChannelAuthMode,
-  ChannelBotBinding,
-  ChannelConnectionConfig,
-  ChannelCredentialsInput,
-  ChannelLinkCodeView,
-  ChannelLinkedUserView,
-  ChannelOAuthStartResult,
-  ChannelPingView,
-  ChannelPlatform,
-  ChannelScope,
-  ChannelScopeOption,
-  RuntimeMode,
-} from "@goat2/contracts-rs";
+import type { ChannelCredentialsInput, RuntimeMode } from "@goat2/contracts-rs";
+import {
+  redactBotChannelSecrets,
+  toMessengerBotChannelResult,
+  type BotChannelOp,
+  type BotChannelResult,
+  type ChannelAuthMode,
+  type ChannelBotBinding,
+  type ChannelConnectionConfig,
+  type ChannelLinkCodeView,
+  type ChannelLinkedUserView,
+  type ChannelOAuthStartResult,
+  type ChannelPingView,
+  type ChannelPlatform,
+  type ChannelScope,
+  type ChannelScopeOption,
+  type SidecarSlotInput,
+  type SidecarSlotView,
+} from "@goat2/client/bot-channels";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { CommandResult } from "../host/wire.ts";
@@ -88,6 +93,13 @@ export interface BotChannelHostPort {
   issueLinkCode(platform: ChannelPlatform, connectionId: string): Promise<ChannelLinkCodeView>;
   unlinkUser(platform: ChannelPlatform, connectionId: string, externalUserId: string): Promise<BotChannelConnectionSnapshot>;
   listScopes(platform: ChannelPlatform, connectionId: string): Promise<readonly ChannelScopeOption[]>;
+  /** True when `host_status.sidecars` is set. A sidecar slot is not a messenger connection. */
+  sidecarsAvailable(): Promise<boolean>;
+  listSidecarSlots(): Promise<readonly SidecarSlotView[]>;
+  upsertSidecarSlot(slot: SidecarSlotInput): Promise<SidecarSlotView>;
+  reconnectSidecarSlot(slotId: string): Promise<SidecarSlotView>;
+  stopAndRestartSidecarSlot(slotId: string): Promise<SidecarSlotView>;
+  removeSidecarSlot(slotId: string): Promise<{ readonly connectionId: string }>;
 }
 
 const CAPABILITY_PROBE_TIMEOUT_MS = 1_500;
@@ -166,6 +178,34 @@ export function probeBotChannelsSupport(client: HostClient): Promise<boolean> {
   });
 }
 
+/** Resolves with the host's `sidecars` flag (false when absent, as older hosts send). */
+export function probeSidecarsSupport(client: HostClient): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let stop: (() => void) | null = null;
+    const finish = (supported: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stop?.();
+      stop = null;
+      resolve(supported);
+    };
+    const timer = setTimeout(() => finish(false), CAPABILITY_PROBE_TIMEOUT_MS);
+    try {
+      stop = client.watchHostStatus((status) => {
+        if (status !== null) finish(status.sidecars === true);
+      });
+      if (settled) {
+        stop();
+        stop = null;
+      }
+    } catch {
+      finish(false);
+    }
+  });
+}
+
 class BotChannelCommandError extends Error {
   readonly unavailable: boolean;
   constructor(message: string, unavailable: boolean) {
@@ -174,18 +214,30 @@ class BotChannelCommandError extends Error {
   }
 }
 
+/** Strips channel secrets and, when known, the bearer token just submitted. Never log that token. */
+function redactSidecarError(raw: string, secret?: string): string {
+  let next = redactBotChannelSecrets(raw).replace(/\bbearer\s+\S+/gi, "Bearer [redacted]");
+  if (secret !== undefined && secret.length > 0) next = next.split(secret).join("[redacted]");
+  return next;
+}
+
 function resultOf(result: CommandResult): BotChannelResult {
   if (!result.ok) {
     const reason = result.error?.reason ?? "";
     const unavailable =
       reason === "not_available" || reason === "not_connected" || reason === "bad_frame" || reason === "unsupported";
-    throw new BotChannelCommandError(result.error?.message || webT("settings.channels.host.requestFailed"), unavailable);
+    const message = redactSidecarError(result.error?.message || webT("settings.channels.host.requestFailed"));
+    throw new BotChannelCommandError(message, unavailable);
   }
   const value = result.value?.botChannel;
   if (value === undefined) {
     throw new BotChannelCommandError(webT("settings.channels.host.noAnswer"), true);
   }
-  return value;
+  const narrowed = toMessengerBotChannelResult(value);
+  if (narrowed === null) {
+    throw new BotChannelCommandError(webT("settings.channels.host.unexpectedReply"), true);
+  }
+  return narrowed;
 }
 
 function expectConnection(result: BotChannelResult): BotChannelConnectionSnapshot {
@@ -312,6 +364,42 @@ export function createBotChannelHostPort(client: HostClient): BotChannelHostPort
       if (result.kind !== "scopes") throw new Error(webT("settings.channels.host.unexpectedReply"));
       return result.scopes;
     },
+    async sidecarsAvailable() {
+      if (client.getSnapshot().connection !== "open") return false;
+      return probeSidecarsSupport(client);
+    },
+    async listSidecarSlots() {
+      const result = await send({ op: "list_sidecar_slots" });
+      if (result.kind !== "sidecar_slots") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      return result.slots;
+    },
+    async upsertSidecarSlot(slot) {
+      try {
+        const result = await send({ op: "upsert_sidecar_slot", slot });
+        if (result.kind !== "sidecar_slot") throw new Error(webT("settings.channels.host.unexpectedReply"));
+        return result.slot;
+      } catch (error: unknown) {
+        const raw = error instanceof Error ? error.message : webT("settings.channels.host.requestFailed");
+        const message = redactSidecarError(raw, slot.bearerToken);
+        if (error instanceof BotChannelCommandError) throw new BotChannelCommandError(message, error.unavailable);
+        throw new Error(message);
+      }
+    },
+    async reconnectSidecarSlot(slotId) {
+      const result = await send({ op: "reconnect_sidecar_slot", slotId });
+      if (result.kind !== "sidecar_slot") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      return result.slot;
+    },
+    async stopAndRestartSidecarSlot(slotId) {
+      const result = await send({ op: "stop_and_restart_sidecar_slot", slotId });
+      if (result.kind !== "sidecar_slot") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      return result.slot;
+    },
+    async removeSidecarSlot(slotId) {
+      const result = await send({ op: "remove_sidecar_slot", slotId });
+      if (result.kind !== "removed") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      return { connectionId: result.connectionId };
+    },
   };
 }
 
@@ -321,15 +409,35 @@ function connectionOf(client: HostClient | null): () => string {
   return () => client?.getSnapshot().connection ?? "closed";
 }
 
+export type SidecarSlotsHostState =
+  | { readonly kind: "hidden" }
+  | { readonly kind: "ready"; readonly slots: readonly SidecarSlotView[] }
+  | { readonly kind: "error"; readonly message: string };
+
 export interface UseBotChannelsHostResult {
   readonly state: BotChannelHostState | null;
   readonly port: BotChannelHostPort | null;
   readonly upsertConnection: (connection: ChannelConnectionConfig) => void;
   readonly removeFromState: (connectionId: string) => void;
+  readonly sidecars: SidecarSlotsHostState;
+  readonly upsertSidecarSlot: (slot: SidecarSlotView) => void;
+  readonly removeSidecarSlot: (slotId: string) => void;
   readonly retry: () => void;
 }
 
 const TRANSITIONAL_REFRESH_MS = 2_000;
+
+/** A sidecar slot that is on but not settled yet (starting, reconnecting, stopping, or not reported). */
+function hasTransitionalSidecar(slots: readonly SidecarSlotView[]): boolean {
+  return slots.some(
+    (slot) =>
+      slot.settings.enabled &&
+      (slot.summary === undefined ||
+        slot.summary.state === "starting" ||
+        slot.summary.state === "disconnected" ||
+        slot.summary.state === "stopping"),
+  );
+}
 
 function hasTransitionalConnection(state: BotChannelHostState): boolean {
   return (
@@ -347,6 +455,7 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
   const connection = useSyncExternalStore(client ? client.subscribe : NO_SUBSCRIBE, connectionOf(client));
   const port = override !== undefined ? override : client ? createBotChannelHostPort(client) : null;
   const [state, setState] = useState<BotChannelHostState | null>(null);
+  const [sidecars, setSidecars] = useState<SidecarSlotsHostState>({ kind: "hidden" });
   const [attempt, setAttempt] = useState(0);
   const mutationEpochRef = useRef(0);
 
@@ -355,20 +464,44 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
     const loader = override !== undefined ? override : client ? createBotChannelHostPort(client) : null;
     if (!loader) {
       setState({ kind: "unavailable" });
+      setSidecars((current) => (current.kind === "hidden" ? current : { kind: "hidden" }));
       return;
     }
     if (override === undefined && connection !== "open") {
       setState({ kind: "disconnected" });
+      setSidecars((current) => (current.kind === "hidden" ? current : { kind: "hidden" }));
       return;
     }
     let live = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let sidecarsSettling = false;
     const runLoad = async () => {
+      sidecarsSettling = false;
       const epochAtStart = mutationEpochRef.current;
       const next = await loader.load();
       if (!live || mutationEpochRef.current !== epochAtStart) return;
       setState(next);
-      if (hasTransitionalConnection(next)) {
+      if (typeof loader.sidecarsAvailable === "function" && typeof loader.listSidecarSlots === "function") {
+        try {
+          const available = await loader.sidecarsAvailable();
+          if (!live || mutationEpochRef.current !== epochAtStart) return;
+          if (!available) {
+            setSidecars((current) => (current.kind === "hidden" ? current : { kind: "hidden" }));
+          } else {
+            const slots = await loader.listSidecarSlots();
+            if (!live || mutationEpochRef.current !== epochAtStart) return;
+            setSidecars({ kind: "ready", slots });
+            sidecarsSettling = hasTransitionalSidecar(slots);
+          }
+        } catch (error: unknown) {
+          if (!live || mutationEpochRef.current !== epochAtStart) return;
+          const message = redactSidecarError(
+            error instanceof Error ? error.message : webT("settings.channels.host.loadFailed"),
+          );
+          setSidecars({ kind: "error", message });
+        }
+      }
+      if (hasTransitionalConnection(next) || sidecarsSettling) {
         timer = setTimeout(() => {
           timer = null;
           if (live) void runLoad();
@@ -406,6 +539,25 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
           kind: "ready",
           connections: current.connections.filter((c) => c.connectionId !== connectionId),
         };
+      });
+    },
+    sidecars,
+    upsertSidecarSlot: (updated) => {
+      mutationEpochRef.current += 1;
+      setSidecars((current) => {
+        const slots = current.kind === "ready" ? current.slots : [];
+        const idx = slots.findIndex((slot) => slot.settings.slotId === updated.settings.slotId);
+        const next = idx < 0 ? [...slots, updated] : slots.map((slot, index) => (index === idx ? updated : slot));
+        return { kind: "ready", slots: next };
+      });
+      // The slot starts in the background: load again until it settles.
+      setAttempt((n) => n + 1);
+    },
+    removeSidecarSlot: (slotId) => {
+      mutationEpochRef.current += 1;
+      setSidecars((current) => {
+        if (current.kind !== "ready") return current;
+        return { kind: "ready", slots: current.slots.filter((slot) => slot.settings.slotId !== slotId) };
       });
     },
     retry: () => setAttempt((n) => n + 1),

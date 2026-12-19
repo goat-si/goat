@@ -184,6 +184,15 @@ pub(super) fn select_project_setup(
     project_root: &Path,
     worktree: &Path,
 ) -> std::io::Result<Option<(ProjectScriptSpec, bool)>> {
+    // Auto-bootstrapped managed bare repos are fail-closed: repository actions stay disabled.
+    if crate::worktree::managed_repo::is_managed_repo_or_linked_worktree(data_dir, project_root)
+        || crate::worktree::managed_repo::is_managed_repo_or_linked_worktree(data_dir, worktree)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            RepositoryActionRefusal::Disabled,
+        ));
+    }
     let project = project_for_repository_policy(data_dir, project_root)?;
     if let Some(project) = project {
         if !project.scripts.is_empty() {
@@ -250,6 +259,14 @@ pub fn with_repository_action_spawn<T>(
     let _guard = REPOSITORY_ACTION_POLICY_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    if crate::worktree::managed_repo::is_managed_repo_or_linked_worktree(data_dir, project_root)
+        || crate::worktree::managed_repo::is_managed_repo_or_linked_worktree(data_dir, worktree)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            RepositoryActionRefusal::Disabled,
+        ));
+    }
     if project_for_repository_policy(data_dir, project_root)?
         .is_some_and(|p| p.scripts.is_empty() && p.repository_actions_enabled == Some(false))
     {

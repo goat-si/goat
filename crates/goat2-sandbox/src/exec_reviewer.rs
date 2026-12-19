@@ -1,0 +1,202 @@
+//! Automated exec reviewer input sanitization and anti-auto-escalation tracker.
+//!
+//! Security invariants:
+//! 1. **Transcript stripping**: Raw user conversation transcripts / message history fields
+//!    (across camelCase, snake_case, kebab-case, or mixed case) are recursively stripped before
+//!    any payload reaches an automated exec reviewer, AND [`ReviewerExecMetadata`] provides a
+//!    strictly structured metadata-only builder that cannot carry conversation transcripts.
+//! 2. **No automatic escalation after repeated rejections**: [`AUTO_ESCALATE_ON_REJECT`] is
+//!    permanently `false`. Repeated rejections (including 3+ rejections) NEVER auto-promote an
+//!    execution to `Allow`, `AlwaysAllow`, `FullAccess`, or unsandboxed mode.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::permission_ceiling::{ExecApprovalError, PermissionCeiling};
+
+/// Permanently disabled: repeated reviewer rejections MUST NEVER auto-promote or auto-escalate.
+pub const AUTO_ESCALATE_ON_REJECT: bool = false;
+
+/// Maximum JSON recursion depth accepted when sanitizing automated reviewer inputs.
+const MAX_REVIEWER_JSON_DEPTH: usize = 64;
+
+/// Maximum tracked `(thread_id, command_key)` pairs in [`ExecRejectionTracker`].
+pub const DEFAULT_MAX_REJECTION_TRACKER_KEYS: usize = 4096;
+
+/// Canonicalized (lowercase, stripped of `_`, `-`, whitespace) field names carrying raw user
+/// conversation transcripts or prompt history that MUST be stripped from reviewer inputs.
+const STRIPPED_TRANSCRIPT_CANONICAL_KEYS: &[&str] = &[
+    "messages",
+    "messagehistory",
+    "transcript",
+    "transcripts",
+    "conversation",
+    "conversationhistory",
+    "usermessages",
+    "userprompt",
+    "userinput",
+    "chathistory",
+    "chatlog",
+    "chatlogs",
+    "prompthistory",
+    "prompt",
+    "rawprompt",
+    "rawuserprompt",
+    "systemprompt",
+    "threadevents",
+    "sessionhistory",
+    "contextmessages",
+    "dialogue",
+    "turns",
+    "history",
+];
+
+fn normalize_field_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| !matches!(c, '_' | '-' | ' ' | '\t'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Returns `true` when `key` identifies a raw conversation transcript or prompt history field
+/// (normalizing camelCase, snake_case, and kebab-case uniformly).
+pub fn is_raw_transcript_field_key(key: &str) -> bool {
+    let normalized = normalize_field_key(key);
+    STRIPPED_TRANSCRIPT_CANONICAL_KEYS.contains(&normalized.as_str())
+}
+
+/// Allowlist-only structured metadata sent to an automated exec reviewer (structurally incapable
+/// of carrying raw user conversation transcripts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewerExecMetadata {
+    pub command_argv: Vec<String>,
+    pub canonical_cwd: PathBuf,
+    pub sandbox_mode: String,
+    pub network_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    pub ceiling: PermissionCeiling,
+}
+
+/// Sanitized automated exec reviewer input with all raw conversation transcript fields removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SanitizedReviewerInput {
+    pub payload: Value,
+    pub stripped_transcript_fields: usize,
+}
+
+/// Recursively strip all raw user conversation transcript fields from an automated exec reviewer
+/// input payload, failing closed on excessive nesting (`> 64`) or non-object top-level inputs.
+pub fn sanitize_reviewer_payload(raw: &Value) -> Result<SanitizedReviewerInput, ExecApprovalError> {
+    if !raw.is_object() {
+        return Err(ExecApprovalError::ReviewerPayloadInvalid(
+            "automated exec reviewer payload must be a JSON object".into(),
+        ));
+    }
+    let mut stripped = 0usize;
+    let payload = strip_transcripts_depth(raw, 0, &mut stripped)?;
+    Ok(SanitizedReviewerInput {
+        payload,
+        stripped_transcript_fields: stripped,
+    })
+}
+
+fn strip_transcripts_depth(
+    value: &Value,
+    depth: usize,
+    stripped: &mut usize,
+) -> Result<Value, ExecApprovalError> {
+    if depth > MAX_REVIEWER_JSON_DEPTH {
+        return Err(ExecApprovalError::ReviewerPayloadInvalid(format!(
+            "reviewer payload exceeds maximum nesting depth ({MAX_REVIEWER_JSON_DEPTH})"
+        )));
+    }
+    match value {
+        Value::Object(map) => {
+            let mut clean = Map::with_capacity(map.len());
+            for (k, v) in map {
+                if is_raw_transcript_field_key(k) {
+                    *stripped = stripped.saturating_add(1);
+                    continue;
+                }
+                clean.insert(k.clone(), strip_transcripts_depth(v, depth + 1, stripped)?);
+            }
+            Ok(Value::Object(clean))
+        }
+        Value::Array(items) => {
+            let mut clean = Vec::with_capacity(items.len());
+            for item in items {
+                clean.push(strip_transcripts_depth(item, depth + 1, stripped)?);
+            }
+            Ok(Value::Array(clean))
+        }
+        other => Ok(other.clone()),
+    }
+}
+
+/// Outcome returned by [`ExecRejectionTracker`] after an automated or policy rejection.
+///
+/// Structurally omits any auto-allow / auto-promote / auto-escalate variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum ReviewerDecision {
+    RequireExplicitHumanApproval { rejection_count: u32 },
+}
+
+/// Bounded tracker counting rejections per `(thread_id, command_key)` without ever escalating or
+/// auto-promoting after repeated rejections (3-reject auto-promote is structurally impossible).
+#[derive(Debug, Default)]
+pub struct ExecRejectionTracker {
+    counts: HashMap<(String, String), u32>,
+    max_keys: usize,
+}
+
+impl ExecRejectionTracker {
+    pub fn new() -> Self {
+        Self::with_capacity(DEFAULT_MAX_REJECTION_TRACKER_KEYS)
+    }
+
+    pub fn with_capacity(max_keys: usize) -> Self {
+        Self {
+            counts: HashMap::new(),
+            max_keys: max_keys.max(1),
+        }
+    }
+
+    /// Record a rejection and return the mandatory non-escalating decision.
+    pub fn record_rejection(&mut self, thread_id: &str, command_key: &str) -> ReviewerDecision {
+        let key = (thread_id.to_owned(), command_key.to_owned());
+        let count = if let Some(entry) = self.counts.get_mut(&key) {
+            *entry = entry.saturating_add(1);
+            *entry
+        } else {
+            if self.counts.len() >= self.max_keys
+                && let Some(evict_key) = self.counts.keys().next().cloned()
+            {
+                self.counts.remove(&evict_key);
+            }
+            self.counts.insert(key, 1);
+            1
+        };
+        // Explicit compile-time invariant: automatic escalation after repeated rejections is permanently off.
+        const { assert!(!AUTO_ESCALATE_ON_REJECT) };
+        ReviewerDecision::RequireExplicitHumanApproval {
+            rejection_count: count,
+        }
+    }
+
+    /// Current rejection count recorded for `(thread_id, command_key)`.
+    pub fn rejection_count(&self, thread_id: &str, command_key: &str) -> u32 {
+        self.counts
+            .get(&(thread_id.to_owned(), command_key.to_owned()))
+            .copied()
+            .unwrap_or(0)
+    }
+}

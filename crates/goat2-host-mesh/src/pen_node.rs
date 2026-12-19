@@ -583,6 +583,14 @@ pub async fn bundled_version(binary: &Path) -> Option<String> {
 mod switch;
 pub use switch::*;
 
+#[path = "pen_node_owner.rs"]
+mod owner;
+pub use owner::*;
+
+#[cfg(test)]
+#[path = "pen_node_owner_tests.rs"]
+mod owner_tests;
+
 #[cfg(test)]
 #[path = "pen_node_tests.rs"]
 mod tests;

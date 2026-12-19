@@ -23,6 +23,7 @@ use crate::discord::{
     DiscordConfigureByobRequest, DiscordManagerError, DiscordRestClient,
     DiscordUpdateRoutingRequest, InMemoryDiscordLeaseBackend,
 };
+use crate::sidecar_bridge::{SidecarAppEventSink, SidecarBridge};
 use crate::slack::lease::InMemoryControlLeaseBackend;
 use crate::slack::{
     SLACK_OWNER_ACCOUNT_ID, SlackChannelManager, SlackConfigureRequest, SlackCredentialsUpdate,
@@ -115,6 +116,8 @@ pub struct UnifiedBotChannelsManager {
     data_dir: PathBuf,
     holder_id: String,
     supervisor: UnifiedChannelSupervisor,
+    /// Loopback sidecar slots; `None` when their state could not open (ops then say so).
+    sidecars: Option<Arc<SidecarBridge>>,
 }
 
 impl UnifiedBotChannelsManager {
@@ -181,6 +184,13 @@ impl UnifiedBotChannelsManager {
     ) -> Self {
         let holder_id = format!("host-{}", uuid::Uuid::new_v4());
         let slack_api_base = SLACK_API_BASE_URL.to_owned();
+        let sidecars = match SidecarBridge::open(&data_dir) {
+            Ok(bridge) => Some(bridge),
+            Err(err) => {
+                tracing::warn!(%err, "sidecar slots did not open");
+                None
+            }
+        };
         let supervisor = UnifiedChannelSupervisor::new(
             slack.clone(),
             slack_oauth.clone(),
@@ -204,6 +214,7 @@ impl UnifiedBotChannelsManager {
             data_dir,
             holder_id,
             supervisor,
+            sidecars,
         }
     }
 
@@ -247,6 +258,21 @@ impl UnifiedBotChannelsManager {
     pub fn supervisor(&self) -> &UnifiedChannelSupervisor {
         &self.supervisor
     }
+    /// The loopback sidecar slots, when their state opened.
+    pub fn sidecars(&self) -> Option<&Arc<SidecarBridge>> {
+        self.sidecars.as_ref()
+    }
+    /// Installs the consumer of gated non-message sidecar events.
+    pub fn set_sidecar_app_event_sink(&self, sink: Arc<dyn SidecarAppEventSink>) {
+        if let Some(bridge) = &self.sidecars {
+            bridge.set_app_event_sink(sink);
+        }
+    }
+    fn sidecar_bridge(&self) -> Result<&Arc<SidecarBridge>, UnifiedChannelError> {
+        self.sidecars.as_ref().ok_or_else(|| {
+            UnifiedChannelError::NotAvailable("Sidecar slots are not available on this host".into())
+        })
+    }
     pub fn has_managed_connections(&self) -> bool {
         self.supervisor.has_managed_connections()
     }
@@ -264,10 +290,16 @@ impl UnifiedBotChannelsManager {
         )
     }
     pub fn start(&self, sink: Arc<dyn UnifiedChannelInboundSink>) {
-        self.supervisor.start(sink);
+        self.supervisor.start(sink.clone());
+        if let Some(bridge) = &self.sidecars {
+            bridge.start(sink);
+        }
     }
     pub async fn shutdown(&self) {
         self.supervisor.shutdown().await;
+        if let Some(bridge) = &self.sidecars {
+            bridge.shutdown().await;
+        }
     }
 
     pub async fn handle_op(
@@ -276,6 +308,9 @@ impl UnifiedBotChannelsManager {
         ctx: ChannelOpContext,
     ) -> Result<BotChannelResult, UnifiedChannelError> {
         use BotChannelOp::*;
+        if op_platform(&op) == Some(ChannelPlatform::Sidecar) {
+            return Err(sidecar_connection_op_error());
+        }
         match op {
             ListConnections { platform } => self.list_connections(platform),
             GetConnection {
@@ -337,6 +372,15 @@ impl UnifiedBotChannelsManager {
                 platform,
                 connection_id,
             } => self.list_scopes(platform, &connection_id, &ctx).await,
+            ListSidecarSlots => Ok(self.sidecar_bridge()?.list_slots()),
+            UpsertSidecarSlot { slot } => self.sidecar_bridge()?.upsert_slot(slot).await,
+            ReconnectSidecarSlot { slot_id } => {
+                self.sidecar_bridge()?.reconnect_slot(&slot_id).await
+            }
+            StopAndRestartSidecarSlot { slot_id } => {
+                self.sidecar_bridge()?.stop_and_restart_slot(&slot_id).await
+            }
+            RemoveSidecarSlot { slot_id } => self.sidecar_bridge()?.remove_slot(&slot_id).await,
         }
     }
 
@@ -454,6 +498,7 @@ impl UnifiedBotChannelsManager {
     ) -> Result<BotChannelResult, UnifiedChannelError> {
         let nf = || UnifiedChannelError::NotFound(cid.to_owned());
         let (connection, linked_users) = match plat {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => self.slack_connection_with_links(cid)?,
             ChannelPlatform::Discord => self
                 .discord
@@ -498,6 +543,7 @@ impl UnifiedBotChannelsManager {
             default_oauth_hint(plat)
         };
         let oauth_start = match plat {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack | ChannelPlatform::Discord => {
                 let init = self
                     .bridge_http
@@ -602,6 +648,7 @@ impl UnifiedBotChannelsManager {
         }
 
         let ack_state = match p.platform {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack | ChannelPlatform::Discord => p.state.clone(),
             ChannelPlatform::Telegram => p
                 .bridge_nonce
@@ -802,6 +849,7 @@ impl UnifiedBotChannelsManager {
     ) -> Result<(ChannelConnectionConfig, Vec<ChannelLinkedUserView>), UnifiedChannelError> {
         let nf = || UnifiedChannelError::NotFound(cid.to_owned());
         match plat {
+            ChannelPlatform::Sidecar => Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => self.slack_connection_with_links(cid),
             ChannelPlatform::Discord => self
                 .discord
@@ -838,6 +886,7 @@ impl UnifiedBotChannelsManager {
             ));
         };
         let cid = match platform {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => {
                 let cid = non_empty(connection_id.as_deref())
                     .map(str::to_owned)
@@ -962,6 +1011,7 @@ impl UnifiedBotChannelsManager {
             ));
         };
         match platform {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => {
                 let upd = self
                     .slack
@@ -1033,6 +1083,7 @@ impl UnifiedBotChannelsManager {
         cid: &str,
     ) -> Result<BotChannelResult, UnifiedChannelError> {
         let (ping, connection) = match plat {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => self.ping_slack(cid).await?,
             ChannelPlatform::Discord => {
                 self.discord.test_ping(cid).await.map_err(map_discord_err)?
@@ -1057,6 +1108,7 @@ impl UnifiedBotChannelsManager {
     ) -> Result<BotChannelResult, UnifiedChannelError> {
         let holder = self.holder(ctx);
         match plat {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => {
                 let cfg = self
                     .slack
@@ -1111,6 +1163,7 @@ impl UnifiedBotChannelsManager {
         let (holder, active_seq) = (self.holder(ctx), self.supervisor.active_lease(plat, cid));
         self.supervisor.stop_connection(plat, cid).await;
         match plat {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => {
                 if let Some(b) = &ctx.slack_bridge {
                     b.stop_bridge(cid, "disconnected").await;
@@ -1144,6 +1197,7 @@ impl UnifiedBotChannelsManager {
         let (holder, active_seq) = (self.holder(ctx), self.supervisor.active_lease(plat, cid));
         self.supervisor.stop_connection(plat, cid).await;
         let res = match plat {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => {
                 let oauth = self.slack_oauth.load(cid).ok().flatten();
                 if let Some(b) = &ctx.slack_bridge {
@@ -1239,6 +1293,7 @@ impl UnifiedBotChannelsManager {
     ) -> Result<BotChannelResult, UnifiedChannelError> {
         let now = now_ms();
         let link_code = match plat {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => {
                 let i = self
                     .slack
@@ -1269,6 +1324,7 @@ impl UnifiedBotChannelsManager {
         uid: &str,
     ) -> Result<BotChannelResult, UnifiedChannelError> {
         match plat {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => {
                 let team = self
                     .slack
@@ -1302,6 +1358,7 @@ impl UnifiedBotChannelsManager {
         ctx: &ChannelOpContext,
     ) -> Result<BotChannelResult, UnifiedChannelError> {
         let scopes = match plat {
+            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => {
                 if let Some(b) = &ctx.slack_bridge {
                     b.list_channels(cid).await?
@@ -1594,8 +1651,42 @@ fn is_remote_web_origin(raw: &str) -> bool {
     }
 }
 
+/// The platform a connection op names (`list_connections` may name any platform, sidecar included:
+/// a sidecar has no connections, so it lists none).
+fn op_platform(op: &BotChannelOp) -> Option<ChannelPlatform> {
+    use BotChannelOp::*;
+    match op {
+        ListConnections { .. }
+        | ListSidecarSlots
+        | UpsertSidecarSlot { .. }
+        | ReconnectSidecarSlot { .. }
+        | StopAndRestartSidecarSlot { .. }
+        | RemoveSidecarSlot { .. } => None,
+        GetConnection { platform, .. }
+        | StartOAuth { platform, .. }
+        | CompleteOAuth { platform, .. }
+        | ConfigureByob { platform, .. }
+        | UpdateRouting { platform, .. }
+        | TestPing { platform, .. }
+        | Reconnect { platform, .. }
+        | Disconnect { platform, .. }
+        | RemoveConnection { platform, .. }
+        | IssueLinkCode { platform, .. }
+        | UnlinkUser { platform, .. }
+        | ListScopes { platform, .. } => Some(*platform),
+    }
+}
+
+/// A connection op that names the sidecar platform: sidecar slots have their own ops.
+fn sidecar_connection_op_error() -> UnifiedChannelError {
+    UnifiedChannelError::InvalidRequest(
+        "Sidecar slots have no connections; use the sidecar slot operations".into(),
+    )
+}
+
 fn default_oauth_hint(p: ChannelPlatform) -> &'static str {
     match p {
+        ChannelPlatform::Sidecar => "sidecar",
         ChannelPlatform::Slack => "slack-oauth",
         ChannelPlatform::Discord => "discord-oauth",
         ChannelPlatform::Telegram => "telegram-managed",
@@ -1603,6 +1694,7 @@ fn default_oauth_hint(p: ChannelPlatform) -> &'static str {
 }
 fn format_callback_label(c: &ChannelConnectionConfig) -> String {
     let p = match c.platform {
+        ChannelPlatform::Sidecar => "Sidecar",
         ChannelPlatform::Slack => "Slack",
         ChannelPlatform::Discord => "Discord",
         ChannelPlatform::Telegram => "Telegram",

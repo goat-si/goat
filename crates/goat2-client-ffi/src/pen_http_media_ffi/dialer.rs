@@ -64,9 +64,10 @@ struct LiveDial {
 
 #[derive(Default)]
 struct Tables {
-    contexts: HashMap<String, Vec<Weak<DialContext>>>,
+    contexts: HashMap<String, (u64, Vec<Weak<DialContext>>)>,
     live: HashMap<u64, LiveDial>,
     next: u64,
+    next_touch: u64,
 }
 
 pub(super) struct DialShared {
@@ -104,23 +105,34 @@ impl DialShared {
     }
 
     /// Makes `ctx` the newest context of `key` (the caller keeps it alive while it may need a dial).
+    /// Aggressively prunes dead weak entries without ever evicting a live context needed by an
+    /// admitted dial (total live keys are bounded by `MAX_RUNNING_OPS` + media proxy route cap).
     pub(super) fn remember(&self, key: String, ctx: &Arc<DialContext>) {
         let mut t = lock(&self.tables);
-        if t.contexts.len() > COLLECT_AFTER_KEYS {
-            t.contexts.retain(|_, list| {
+        if t.contexts.len() >= COLLECT_AFTER_KEYS {
+            t.contexts.retain(|_, (_, list)| {
                 list.retain(|w| w.strong_count() > 0);
                 !list.is_empty()
             });
         }
-        let list = t.contexts.entry(key).or_default();
+        t.next_touch = t.next_touch.wrapping_add(1);
+        let touch = t.next_touch;
+        let (entry_touch, list) = t.contexts.entry(key).or_insert_with(|| (touch, Vec::new()));
+        *entry_touch = touch;
         list.retain(|w| w.strong_count() > 0 && !std::ptr::eq(w.as_ptr(), Arc::as_ptr(ctx)));
         list.push(Arc::downgrade(ctx));
+    }
+
+    pub(super) fn clear(&self) {
+        let mut t = lock(&self.tables);
+        t.contexts.clear();
     }
 
     fn lookup(&self, key: &str) -> Option<Arc<DialContext>> {
         lock(&self.tables)
             .contexts
             .get(key)?
+            .1
             .iter()
             .rev()
             .find_map(Weak::upgrade)
@@ -136,7 +148,7 @@ impl DialShared {
             }
         }
         let generation = commit();
-        t.contexts.retain(|_, list| {
+        t.contexts.retain(|_, (_, list)| {
             list.retain(|w| {
                 w.upgrade()
                     .is_some_and(|c| c.owner.as_deref() != Some(owner))
@@ -154,7 +166,7 @@ impl DialShared {
         lock(&self.tables)
             .contexts
             .values()
-            .flatten()
+            .flat_map(|(_, list)| list.iter())
             .filter_map(Weak::upgrade)
             .filter(|c| c.owner.as_deref() == Some(owner))
             .count()
@@ -472,5 +484,51 @@ mod tests {
         assert!(s.lookup(&context_key(&t, Some(("acct", 2)))).is_none());
         assert!(s.lookup(&context_key(&t, Some(("other", 1)))).is_none());
         assert!(s.lookup(&context_key(&t, None)).is_none());
+    }
+
+    #[test]
+    fn dial_contexts_prune_dead_keys_preserve_live_dials_and_cap_per_key() {
+        let s = shared();
+        // Live contexts needed by admitted dials are NEVER evicted when dead keys are pruned.
+        let mut live = Vec::new();
+        for i in 0..32 {
+            let c = ctx(None);
+            s.remember(format!("live-k-{i}"), &c);
+            live.push(c);
+        }
+        for i in 0..200 {
+            let dead = ctx(None);
+            s.remember(format!("dead-k-{i}"), &dead);
+        }
+        // Trigger one more remember so dead weak keys are swept.
+        let trigger = ctx(None);
+        s.remember("live-trigger".into(), &trigger);
+        // Dead weak keys must be pruned periodically so map size stays bounded by live + COLLECT_AFTER_KEYS.
+        assert!(
+            lock(&s.tables).contexts.len() <= 33 + COLLECT_AFTER_KEYS,
+            "dead weak keys must be pruned"
+        );
+        for i in 0..32 {
+            assert!(
+                s.lookup(&format!("live-k-{i}")).is_some(),
+                "live dial context {i} must not be evicted"
+            );
+        }
+
+        // Multiple live contexts on the same key must all survive until dropped, then be pruned.
+        let mut same_key = Vec::new();
+        for _ in 0..24 {
+            let c = ctx(None);
+            s.remember("same-key".into(), &c);
+            same_key.push(c);
+        }
+        let oldest = same_key.remove(0);
+        drop(same_key);
+        assert!(
+            s.lookup("same-key").is_some(),
+            "oldest live context on same key must remain discoverable after newer contexts drop"
+        );
+        drop(oldest);
+        assert!(s.lookup("same-key").is_none());
     }
 }

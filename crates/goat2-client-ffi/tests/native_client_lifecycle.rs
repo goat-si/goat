@@ -578,3 +578,1409 @@ fn visible_delta_preserves_utf16_offsets_empty_is_final_metadata_and_130_thread_
         "buffered chunk + empty is_final within 48ms must finish markdown"
     );
 }
+
+#[test]
+fn reentrant_shutdown_from_supervisor_listener_does_not_deadlock() {
+    use goat2_client_ffi::supervisor_ffi::{
+        FfiSupervisorChangeSignal, FfiSupervisorListenerError, SupervisorChangeListener,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct ReentrantShutdownListener {
+        handle: Arc<NativeClientHandle>,
+        entered: AtomicBool,
+    }
+    impl SupervisorChangeListener for ReentrantShutdownListener {
+        fn on_changes_available(
+            &self,
+            _signal: FfiSupervisorChangeSignal,
+        ) -> Result<(), FfiSupervisorListenerError> {
+            if !self.entered.swap(true, Ordering::SeqCst) {
+                // Re-entrantly invoke lifecycle method from inside foreign callback fired during
+                // shutdown()/quiesce() — must NEVER deadlock on MegazordInner.lifecycle!
+                let _ = self.handle.will_resign_active(501);
+            }
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let listener = Arc::new(ReentrantShutdownListener {
+        handle: Arc::clone(&handle),
+        entered: AtomicBool::new(false),
+    });
+    let _sub = handle
+        .supervisor()
+        .subscribe(Arc::clone(&listener) as Arc<dyn SupervisorChangeListener>)
+        .expect("subscribe supervisor");
+
+    // Seed a connected host so shutdown() -> supervisor lifecycle transition emits an event and
+    // synchronously wakes our foreign listener.
+    let _ = handle.attach_socket("env-reent".into(), "sock-reent".into(), 100);
+    let _ = handle.supervisor().drain_events(0);
+
+    let (tx, rx) = mpsc::channel();
+    let h = Arc::clone(&handle);
+    std::thread::spawn(move || {
+        let res = h.will_resign_active(500);
+        let _ = tx.send(res);
+    });
+
+    let res = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("reentrant lifecycle callback during will_resign_active must NOT deadlock");
+    assert!(res.is_ok());
+    assert!(listener.entered.load(Ordering::SeqCst));
+}
+
+#[test]
+fn background_time_expiring_does_not_block_behind_quiesce_lifecycle_lock() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let conv_path = dir.path().join("conversations.sqlite");
+
+    // Open conversations.sqlite via active write.
+    let attach = handle
+        .attach_socket("env-bg".into(), "sock-bg".into(), 100)
+        .expect("attach");
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "env-bg".into(),
+                thread_id: "thr-bg".into(),
+            },
+            105,
+        )
+        .expect("surface");
+    let frame = serde_json::json!({
+        "type": "text_append",
+        "threadId": "thr-bg",
+        "itemId": "item-bg",
+        "offset": 0,
+        "text": "open sqlite before quiesce",
+        "isFinal": true
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(
+            "env-bg".into(),
+            "sock-bg".into(),
+            attach.attachment_epoch,
+            frame,
+            110,
+        )
+        .expect("ingest");
+    assert!(handle.conversation_cache().open_connection_count() > 0);
+
+    // Hold an external SQLite write transaction so a concurrent write blocks inside SQLite,
+    // causing quiesce_and_close(1500, ...) to drain for up to 1500ms.
+    let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("begin immediate");
+
+    let h_writer = Arc::clone(&handle);
+    let writer_started = Arc::new(AtomicBool::new(false));
+    let ws = Arc::clone(&writer_started);
+    let writer_thread = std::thread::spawn(move || {
+        ws.store(true, Ordering::Release);
+        let cache_gen = h_writer.conversation_cache().generation();
+        let _ = h_writer.conversation_cache().write(
+            cache_gen,
+            goat2_client_ffi::CacheWriteClass::Essential,
+            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
+                scope: "env-bg::thr-bg".into(),
+                seq: 99,
+                payload: b"{\"blocked\":true}".to_vec(),
+            },
+        );
+    });
+    while !writer_started.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().active_transaction_count() > 0
+        }),
+        "writer thread never entered active SQLite transaction"
+    );
+
+    // Start a long-deadline quiesce on Thread A (1500ms) and wait deterministically until it
+    // enters `Draining` before firing iOS BGTask expiration on Thread B.
+    let (q_tx, q_rx) = mpsc::channel();
+    let h_quiesce = Arc::clone(&handle);
+    std::thread::spawn(move || {
+        let rep = h_quiesce.quiesce_and_close(1_500, 200);
+        let _ = q_tx.send(rep);
+    });
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().phase() == CachePhase::Draining
+        }),
+        "quiesce_and_close never entered Draining phase"
+    );
+
+    // Fire iOS BGTask expiration on Thread B: must NOT stall behind Thread A's 1500ms quiesce!
+    let exp_start = Instant::now();
+    let exp_res = handle.background_time_expiring(250);
+    let exp_elapsed = exp_start.elapsed();
+
+    let _ = blocker.execute_batch("ROLLBACK;");
+    let _ = writer_thread.join();
+    let _ = q_rx.recv_timeout(Duration::from_secs(5));
+
+    assert!(
+        exp_res.is_ok(),
+        "background_time_expiring failed: {exp_res:?}"
+    );
+    assert!(
+        exp_elapsed < Duration::from_millis(500),
+        "background_time_expiring stalled for {exp_elapsed:?} behind quiesce lifecycle mutex (0xdead10cc risk!)"
+    );
+}
+
+#[test]
+fn ingest_from_tokio_worker_offloads_sqlite_writes_without_stalling_runtime() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let conv_path = dir.path().join("conversations.sqlite");
+    let shell_path = dir.path().join("shell-store.sqlite");
+
+    // Seed both DBs so WAL files exist.
+    let attach = handle
+        .attach_socket("env-off".into(), "sock-off".into(), 100)
+        .expect("attach");
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "env-off".into(),
+                thread_id: "thr-off".into(),
+            },
+            105,
+        )
+        .expect("surface");
+    let seed = serde_json::json!({
+        "type": "text_append",
+        "threadId": "thr-off",
+        "itemId": "item-seed",
+        "offset": 0,
+        "text": "seed",
+        "isFinal": true,
+        "title": "Offload Test"
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(
+            "env-off".into(),
+            "sock-off".into(),
+            attach.attachment_epoch,
+            seed,
+            110,
+        )
+        .expect("seed ingest");
+
+    // Lock BOTH SQLite databases from external connections so any synchronous write on the Tokio
+    // worker thread would stall for at least SQLite's 50ms busy timeout per DB (>= 100ms total).
+    let lock_conv = rusqlite::Connection::open(&conv_path).expect("open conv");
+    let lock_shell = rusqlite::Connection::open(&shell_path).expect("open shell");
+    lock_conv
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock conv");
+    lock_shell
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock shell");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+
+    let h = Arc::clone(&handle);
+    let epoch = attach.attachment_epoch;
+    let elapsed = rt.block_on(async move {
+        let start = Instant::now();
+        let frame = serde_json::json!({
+            "type": "text_append",
+            "threadId": "thr-off",
+            "itemId": "item-offloaded",
+            "offset": 0,
+            "text": "must not block tokio worker",
+            "isFinal": true,
+            "title": "Offload Updated"
+        })
+        .to_string();
+        h.ingest_raw_frame("env-off".into(), "sock-off".into(), epoch, frame, 120)
+            .expect("ingest inside tokio worker");
+        start.elapsed()
+    });
+
+    let _ = lock_conv.execute_batch("ROLLBACK;");
+    let _ = lock_shell.execute_batch("ROLLBACK;");
+
+    assert!(
+        elapsed < Duration::from_millis(45),
+        "ingest inside Tokio worker blocked for {elapsed:?} instead of offloading SQLite writes!"
+    );
+    let _ = handle.shutdown(200);
+}
+
+#[test]
+fn background_quiesce_pumps_close_socket_and_pauses_failback_until_resume() {
+    use goat2_client_ffi::supervisor_ffi::{
+        FfiSupervisorCommand, FfiSupervisorConnectionKind, FfiSupervisorConnectionStatus,
+        FfiSupervisorDrainState, FfiSupervisorHostInput, FfiSupervisorHostRole,
+        FfiSupervisorPeerReachability, FfiSupervisorRouteCandidate, FfiSupervisorRouteKind,
+        FfiSupervisorRoutePreference,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+
+    // Register a host and start a pending dial (`DialSocket`), then calling `quiesce_and_close`
+    // must pause failback, transition Supervisor to Background (pausing reconnects & emitting
+    // `CloseSocket`), and pump the emitted `CloseSocket` command so none remain unpumped.
+    handle
+        .supervisor()
+        .apply_catalog_snapshot(vec![FfiSupervisorHostInput {
+            environment_id: "env-q".into(),
+            display_name: "Machine Q".into(),
+            role: FfiSupervisorHostRole::Linked,
+            connection_kind: FfiSupervisorConnectionKind::Pen,
+            is_hub: false,
+            enabled: true,
+            reachability: FfiSupervisorPeerReachability::Reachable,
+            server_version: Some("0.2.0".into()),
+            drain_state: FfiSupervisorDrainState::Active,
+            route_preference: FfiSupervisorRoutePreference::Auto,
+            direct_addresses: vec![],
+            last_seen_ms: Some(100),
+        }])
+        .expect("apply catalog snapshot");
+    let dialed = handle
+        .supervisor()
+        .request_connect(
+            "env-q".into(),
+            vec![FfiSupervisorRouteCandidate {
+                route_id: "r1".into(),
+                route_kind: FfiSupervisorRouteKind::PenRelay,
+                endpoint: "wss://relay.goat.si".into(),
+                rtt_estimate_ms: Some(50),
+            }],
+            105,
+        )
+        .expect("request connect");
+    assert_eq!(dialed.len(), 1);
+    let cmds = handle
+        .pump_supervisor_commands(105)
+        .expect("pump initial dial");
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, FfiSupervisorCommand::DialSocket { .. })),
+        "expected pending dial before background quiesce: {cmds:?}"
+    );
+
+    assert!(!handle.pen_transport().is_failback_paused());
+    let q = handle.quiesce_and_close(20, 200).expect("quiesce");
+    assert!(q.safe_to_suspend);
+    assert!(
+        handle.pen_transport().is_failback_paused(),
+        "background quiesce must pause Pen failback loops"
+    );
+    assert_eq!(
+        handle
+            .supervisor()
+            .connection_status("env-q".into())
+            .expect("status"),
+        FfiSupervisorConnectionStatus::Suspended,
+        "background quiesce must suspend supervisor reconnect loops"
+    );
+
+    // CloseSocket emitted by Background transition must ALREADY have been pumped during quiesce.
+    let leftover = handle.supervisor().take_commands().expect("take commands");
+    assert!(
+        !leftover
+            .iter()
+            .any(|c| matches!(c, FfiSupervisorCommand::CloseSocket { .. })),
+        "CloseSocket commands must be pumped during background quiesce, found leftover: {leftover:?}"
+    );
+
+    // Resuming foreground writes must unpause failback.
+    let _ = handle.resume_writes(300).expect("resume_writes");
+    assert!(
+        !handle.pen_transport().is_failback_paused(),
+        "resume_writes must unpause Pen failback loops"
+    );
+}
+
+#[test]
+fn reentrant_shutdown_from_wake_listener_during_shutdown_does_not_deadlock() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct ReentrantWakeShutdown {
+        handle: Arc<NativeClientHandle>,
+        entered: AtomicBool,
+    }
+    impl NativeClientWakeListener for ReentrantWakeShutdown {
+        fn on_native_changes_available(
+            &self,
+            _signal: FfiNativeWakeSignal,
+        ) -> Result<(), FfiNativeListenerError> {
+            if !self.entered.swap(true, Ordering::SeqCst) {
+                let _ = self.handle.shutdown(999);
+            }
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let listener = Arc::new(ReentrantWakeShutdown {
+        handle: Arc::clone(&handle),
+        entered: AtomicBool::new(false),
+    });
+    let _sub = handle
+        .subscribe_wake(Arc::clone(&listener) as Arc<dyn NativeClientWakeListener>)
+        .expect("subscribe wake");
+
+    // Open a managed socket to a non-responding local TCP port so `handle.shutdown()` ->
+    // `pen.shutdown()` fires `InternalPenSocketBridge::on_close` -> `deliver_wake` synchronously.
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = tcp.local_addr().expect("addr");
+    let keys = goat2_client_ffi::pen_new_identity().expect("keys");
+    let remote = goat2_client_ffi::pen_new_identity().expect("remote");
+    let mut cfg = default_native_client_config(
+        dir.path()
+            .join("reent_pen.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    cfg.pen_transport.allow_loopback_direct = true;
+    cfg.pen_transport.enforce_relay_allowlist = false;
+    let handle2 = NativeClientHandle::new(cfg).expect("handle2");
+    let listener2 = Arc::new(ReentrantWakeShutdown {
+        handle: Arc::clone(&handle2),
+        entered: AtomicBool::new(false),
+    });
+    let _sub2 = handle2
+        .subscribe_wake(Arc::clone(&listener2) as Arc<dyn NativeClientWakeListener>)
+        .expect("subscribe wake2");
+    handle2
+        .open_managed_socket(
+            "env-reent-pen".into(),
+            goat2_client_ffi::PenOpenOptions {
+                socket_id: "sock-reent-pen".into(),
+                generation: 1,
+                node_id: remote.node_id,
+                remote_noise_pub_b64: remote.noise_pub_b64,
+                local_noise_key_b64: keys.noise_key_b64,
+                local_sign_key_b64: keys.sign_key_b64,
+                relays: vec![format!("http://{addr}")],
+                fallback_relays: Vec::new(),
+                direct: Vec::new(),
+                service: "goat2".into(),
+                ws_path: "/ws".into(),
+                timeout_ms: 10_000,
+            },
+            100,
+        )
+        .expect("open_managed_socket");
+
+    let (tx, rx) = mpsc::channel();
+    let h2 = Arc::clone(&handle2);
+    std::thread::spawn(move || {
+        let res = h2.shutdown(900);
+        let _ = tx.send(res);
+    });
+    let res = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("reentrant shutdown from wake callback during pen.shutdown() must NOT deadlock");
+    assert!(res.is_ok());
+    assert!(listener2.entered.load(Ordering::SeqCst));
+    drop(tcp);
+}
+
+#[test]
+fn reentrant_resume_during_quiesce_returns_unsafe_and_preserves_resumed_state() {
+    use goat2_client_ffi::supervisor_ffi::{
+        FfiSupervisorChangeSignal, FfiSupervisorListenerError, SupervisorChangeListener,
+    };
+
+    struct ResumeOnceListener {
+        handle: Arc<NativeClientHandle>,
+        fired: AtomicBool,
+    }
+    impl SupervisorChangeListener for ResumeOnceListener {
+        fn on_changes_available(
+            &self,
+            _signal: FfiSupervisorChangeSignal,
+        ) -> Result<(), FfiSupervisorListenerError> {
+            if !self.fired.swap(true, Ordering::SeqCst) {
+                let _ = self.handle.resume_writes(30);
+            }
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let _ = handle.attach_socket("env-r".into(), "sock-r".into(), 10);
+    let _ = handle.supervisor().drain_events(0);
+
+    let listener = Arc::new(ResumeOnceListener {
+        handle: Arc::clone(&handle),
+        fired: AtomicBool::new(false),
+    });
+    let _sub = handle
+        .supervisor()
+        .subscribe(Arc::clone(&listener) as Arc<dyn SupervisorChangeListener>)
+        .expect("subscribe");
+
+    let q = handle.quiesce_and_close(20, 20).expect("quiesce");
+    assert!(listener.fired.load(Ordering::SeqCst));
+    assert!(
+        !q.safe_to_suspend,
+        "quiesce superseded by re-entrant resume_writes must NEVER return safe_to_suspend=true: {q:?}"
+    );
+    assert!(
+        !handle.pen_transport().is_failback_paused(),
+        "re-entrant resume_writes must leave failback unpaused"
+    );
+    assert!(
+        matches!(
+            handle.conversation_cache().phase(),
+            CachePhase::Active | CachePhase::Resuming
+        ),
+        "conversations cache must remain active/resuming after re-entrant resume"
+    );
+    assert!(
+        matches!(
+            handle.shell_cache().phase(),
+            CachePhase::Active | CachePhase::Resuming
+        ),
+        "shell cache must remain active/resuming after re-entrant resume"
+    );
+}
+
+#[test]
+fn background_time_expiring_with_long_busy_timeout_bounds_wait_and_returns_unsafe() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_path = dir.path().join("conversations.sqlite");
+    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+    cfg.conversation_cache = default_conversation_cache_config();
+    cfg.conversation_cache.busy_timeout_ms = 1_000;
+    cfg.shell_cache = default_cache_shell_config();
+    let handle = NativeClientHandle::new(cfg).expect("handle");
+
+    let attach = handle
+        .attach_socket("env-bt".into(), "sock-bt".into(), 100)
+        .expect("attach");
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "env-bt".into(),
+                thread_id: "thr-bt".into(),
+            },
+            105,
+        )
+        .expect("surface");
+    let seed = serde_json::json!({
+        "type": "text_append",
+        "threadId": "thr-bt",
+        "itemId": "item-bt",
+        "offset": 0,
+        "text": "seed",
+        "isFinal": true
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(
+            "env-bt".into(),
+            "sock-bt".into(),
+            attach.attachment_epoch,
+            seed,
+            110,
+        )
+        .expect("seed");
+
+    let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock conv");
+
+    let h_writer = Arc::clone(&handle);
+    let writer = std::thread::spawn(move || {
+        let g = h_writer.conversation_cache().generation();
+        let _ = h_writer.conversation_cache().write(
+            g,
+            goat2_client_ffi::CacheWriteClass::Essential,
+            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
+                scope: "env-bt::thr-bt".into(),
+                seq: 7,
+                payload: b"{\"stuck\":true}".to_vec(),
+            },
+        );
+    });
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().active_transaction_count() > 0
+        }),
+        "writer never entered active transaction"
+    );
+
+    let start = Instant::now();
+    let rep = handle
+        .background_time_expiring(200)
+        .expect("background_time_expiring");
+    let elapsed = start.elapsed();
+
+    let _ = blocker.execute_batch("ROLLBACK;");
+    let _ = writer.join();
+
+    assert!(
+        elapsed < Duration::from_millis(350),
+        "background_time_expiring must bound wait instead of blocking for 1000ms busy_timeout (took {elapsed:?})"
+    );
+    assert!(
+        !rep.safe_to_suspend,
+        "unfinished drain under external SQLite lock must honestly return safe_to_suspend=false"
+    );
+}
+
+#[test]
+fn delayed_offloaded_baseline_never_regresses_newer_sync_baseline() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let shell_path = dir.path().join("shell-store.sqlite");
+
+    let attach = handle
+        .attach_socket("env-ord".into(), "sock-ord".into(), 100)
+        .expect("attach");
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "env-ord".into(),
+                thread_id: "thr-ord".into(),
+            },
+            105,
+        )
+        .expect("surface");
+
+    // Seed seq 1 so both SQLite DBs exist.
+    let f1 = serde_json::json!({
+        "type": "text_append",
+        "threadId": "thr-ord",
+        "itemId": "item-ord",
+        "offset": 0,
+        "text": "v1",
+        "isFinal": true,
+        "title": "v1"
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(
+            "env-ord".into(),
+            "sock-ord".into(),
+            attach.attachment_epoch,
+            f1,
+            110,
+        )
+        .expect("seed seq 1");
+
+    // Lock shell-store.sqlite so the offloaded DB worker blocks on dirty card flush before
+    // processing Tokio's queued conversation baseline (seq 2).
+    let lock_shell = rusqlite::Connection::open(&shell_path).expect("open shell");
+    lock_shell
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock shell");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("rt");
+    let h = Arc::clone(&handle);
+    let epoch = attach.attachment_epoch;
+    rt.block_on(async move {
+        let f2 = serde_json::json!({
+            "type": "text_append",
+            "threadId": "thr-ord",
+            "itemId": "item-ord",
+            "offset": 2,
+            "text": "v2-stale",
+            "isFinal": true,
+            "title": "v2"
+        })
+        .to_string();
+        h.ingest_raw_frame("env-ord".into(), "sock-ord".into(), epoch, f2, 120)
+            .expect("tokio seq 2");
+    });
+
+    // Now synchronously ingest a newer frame (seq 3) outside Tokio.
+    let f3 = serde_json::json!({
+        "type": "text_append",
+        "threadId": "thr-ord",
+        "itemId": "item-ord",
+        "offset": 10,
+        "text": "v3-newest",
+        "isFinal": true,
+        "title": "v3"
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(
+            "env-ord".into(),
+            "sock-ord".into(),
+            attach.attachment_epoch,
+            f3,
+            130,
+        )
+        .expect("sync seq 3");
+
+    // Release shell lock and deterministically drain the offloaded DB worker via quiesce + resume.
+    let _ = lock_shell.execute_batch("ROLLBACK;");
+    let _ = handle
+        .quiesce_and_close(500, 140)
+        .expect("drain offloaded worker");
+    let _ = handle.resume_writes(150).expect("resume after drain");
+
+    let g = handle.conversation_cache().generation();
+    let scope = "env-ord:thr-ord".to_owned();
+    let loaded = handle
+        .conversation_cache()
+        .load_scope(g, goat2_client_ffi::CacheReadClass::Required, scope)
+        .expect("load scope")
+        .expect("baseline present");
+    let text = String::from_utf8_lossy(&loaded.baseline);
+    assert!(
+        loaded.baseline_seq >= 3 && text.contains("v3-newest"),
+        "delayed offloaded seq 2 must NEVER regress stored baseline from v3-newest (seq={}): {text}",
+        loaded.baseline_seq
+    );
+    let _ = handle.shutdown(200);
+}
+
+#[test]
+fn background_time_expiring_during_blocked_shutdown_reports_unsafe_until_closed() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_path = dir.path().join("conversations.sqlite");
+    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+    cfg.conversation_cache = default_conversation_cache_config();
+    cfg.conversation_cache.busy_timeout_ms = 1_000;
+    cfg.shell_cache = default_cache_shell_config();
+    let handle = NativeClientHandle::new(cfg).expect("handle");
+
+    let attach = handle
+        .attach_socket("env-sd".into(), "sock-sd".into(), 100)
+        .expect("attach");
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "env-sd".into(),
+                thread_id: "thr-sd".into(),
+            },
+            105,
+        )
+        .expect("surface");
+    let seed = serde_json::json!({
+        "type": "text_append",
+        "threadId": "thr-sd",
+        "itemId": "item-sd",
+        "offset": 0,
+        "text": "seed",
+        "isFinal": true
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(
+            "env-sd".into(),
+            "sock-sd".into(),
+            attach.attachment_epoch,
+            seed,
+            110,
+        )
+        .expect("seed");
+
+    let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock conv");
+
+    let h_writer = Arc::clone(&handle);
+    let writer = std::thread::spawn(move || {
+        let g = h_writer.conversation_cache().generation();
+        let _ = h_writer.conversation_cache().write(
+            g,
+            goat2_client_ffi::CacheWriteClass::Essential,
+            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
+                scope: "env-sd::thr-sd".into(),
+                seq: 11,
+                payload: b"{\"blocking_shutdown\":true}".to_vec(),
+            },
+        );
+    });
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().active_transaction_count() > 0
+        }),
+        "writer never entered active transaction before shutdown"
+    );
+
+    let (sd_tx, sd_rx) = mpsc::channel();
+    let h_sd = Arc::clone(&handle);
+    std::thread::spawn(move || {
+        let _ = sd_tx.send(h_sd.shutdown(200));
+    });
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().phase() == CachePhase::Closed
+        }),
+        "conversation_cache never transitioned to Closed during shutdown"
+    );
+
+    let exp_start = Instant::now();
+    let exp = handle
+        .background_time_expiring(250)
+        .expect("background_time_expiring");
+    let exp_elapsed = exp_start.elapsed();
+
+    let _ = blocker.execute_batch("ROLLBACK;");
+    let _ = writer.join();
+    let _ = sd_rx.recv_timeout(Duration::from_secs(5));
+
+    assert!(
+        exp_elapsed < Duration::from_millis(350),
+        "background_time_expiring during blocked shutdown took too long: {exp_elapsed:?}"
+    );
+    assert!(
+        !exp.safe_to_suspend,
+        "background_time_expiring while shutdown still drains blocked SQLite MUST NOT return safe_to_suspend=true: {exp:?}"
+    );
+    assert!(
+        exp.total_open_connections_after > 0 || exp.total_active_transactions_after > 0,
+        "open/active SQLite state must remain observable during shutdown drain: {exp:?}"
+    );
+}
+
+#[test]
+fn background_time_expiring_does_not_block_behind_first_open_under_exclusive_lock() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_path = dir.path().join("conversations.sqlite");
+    // Pre-create and hold BEGIN EXCLUSIVE before NativeClientHandle ever opens the file.
+    let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
+    blocker
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
+        )
+        .expect("begin exclusive");
+
+    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+    cfg.conversation_cache = default_conversation_cache_config();
+    cfg.conversation_cache.busy_timeout_ms = 1_000;
+    cfg.shell_cache = default_cache_shell_config();
+    let handle = NativeClientHandle::new(cfg).expect("handle");
+
+    let h_writer = Arc::clone(&handle);
+    let writer = std::thread::spawn(move || {
+        let g = h_writer.conversation_cache().generation();
+        let _ = h_writer.conversation_cache().write(
+            g,
+            goat2_client_ffi::CacheWriteClass::Essential,
+            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
+                scope: "env-ex::thr-ex".into(),
+                seq: 1,
+                payload: b"{\"open_blocked\":true}".to_vec(),
+            },
+        );
+    });
+
+    // Wait deterministically until cache_for() increments opening_count and enters ClientCache::open.
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().open_connection_count() > 0
+        }),
+        "writer never entered blocked ClientCache::open"
+    );
+
+    let exp_start = Instant::now();
+    let exp = handle
+        .background_time_expiring(250)
+        .expect("background_time_expiring");
+    let exp_elapsed = exp_start.elapsed();
+
+    let _ = blocker.execute_batch("ROLLBACK;");
+    let _ = writer.join();
+
+    assert!(
+        exp_elapsed < Duration::from_millis(350),
+        "background_time_expiring must NOT block behind first ClientCache::open busy_timeout (took {exp_elapsed:?})"
+    );
+    assert!(
+        !exp.safe_to_suspend,
+        "in-flight SQLite open must keep safe_to_suspend=false: {exp:?}"
+    );
+    let _ = handle.shutdown(300);
+}
+
+#[test]
+fn quiesce_shares_single_deadline_across_db_worker_and_pool_drain() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_path = dir.path().join("conversations.sqlite");
+    let shell_path = dir.path().join("shell-store.sqlite");
+    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+    cfg.conversation_cache = default_conversation_cache_config();
+    cfg.shell_cache = default_cache_shell_config();
+    cfg.shell_cache.busy_timeout_ms = 1_000;
+    let handle = NativeClientHandle::new(cfg).expect("handle");
+
+    let attach = handle
+        .attach_socket("env-dl".into(), "sock-dl".into(), 100)
+        .expect("attach");
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "env-dl".into(),
+                thread_id: "thr-dl".into(),
+            },
+            105,
+        )
+        .expect("surface");
+    let seed = serde_json::json!({
+        "type": "text_append",
+        "threadId": "thr-dl",
+        "itemId": "item-dl",
+        "offset": 0,
+        "text": "seed",
+        "isFinal": true,
+        "title": "seed"
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(
+            "env-dl".into(),
+            "sock-dl".into(),
+            attach.attachment_epoch,
+            seed,
+            110,
+        )
+        .expect("seed");
+
+    let lock_shell = rusqlite::Connection::open(&shell_path).expect("open shell");
+    lock_shell
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock shell");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("rt");
+    let h = Arc::clone(&handle);
+    let epoch = attach.attachment_epoch;
+    rt.block_on(async move {
+        let f2 = serde_json::json!({
+            "type": "text_append",
+            "threadId": "thr-dl",
+            "itemId": "item-dl",
+            "offset": 4,
+            "text": "blocked-worker",
+            "isFinal": true,
+            "title": "blocked-worker"
+        })
+        .to_string();
+        h.ingest_raw_frame("env-dl".into(), "sock-dl".into(), epoch, f2, 120)
+            .expect("tokio ingest");
+    });
+
+    // Wait deterministically until the offloaded DB worker enters the blocked shell SQLite tx.
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.shell_cache().active_transaction_count() > 0
+        }),
+        "offloaded DB worker never entered blocked shell SQLite transaction"
+    );
+
+    let start = Instant::now();
+    let rep = handle.quiesce_and_close(150, 200).expect("quiesce");
+    let elapsed = start.elapsed();
+
+    let _ = lock_shell.execute_batch("ROLLBACK;");
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "quiesce(150) must share ONE deadline across db_worker + pool drains (took {elapsed:?}, expected ~200ms not 350ms+)"
+    );
+    assert!(
+        !rep.safe_to_suspend,
+        "unfinished blocked worker drain must return safe_to_suspend=false"
+    );
+    let _ = handle.shutdown(300);
+}
+
+#[test]
+fn reentrant_resume_during_shutdown_never_resurrects_supervisor_or_failback() {
+    use goat2_client_ffi::supervisor_ffi::{
+        FfiSupervisorChangeSignal, FfiSupervisorCommand, FfiSupervisorListenerError,
+        SupervisorChangeListener,
+    };
+
+    struct ResumeDuringShutdownListener {
+        handle: Arc<NativeClientHandle>,
+        fired: AtomicBool,
+    }
+    impl SupervisorChangeListener for ResumeDuringShutdownListener {
+        fn on_changes_available(
+            &self,
+            _signal: FfiSupervisorChangeSignal,
+        ) -> Result<(), FfiSupervisorListenerError> {
+            if !self.fired.swap(true, Ordering::SeqCst) {
+                let _ = self.handle.resume_writes(300);
+            }
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let _ = handle.attach_socket("env-rs".into(), "sock-rs".into(), 10);
+    let _ = handle.supervisor().drain_events(0);
+    let _ = handle.supervisor().take_commands();
+
+    let listener = Arc::new(ResumeDuringShutdownListener {
+        handle: Arc::clone(&handle),
+        fired: AtomicBool::new(false),
+    });
+    let _sub = handle
+        .supervisor()
+        .subscribe(Arc::clone(&listener) as Arc<dyn SupervisorChangeListener>)
+        .expect("subscribe");
+
+    let _ = handle.shutdown(200).expect("shutdown");
+    assert!(listener.fired.load(Ordering::SeqCst));
+    assert_eq!(handle.conversation_cache().phase(), CachePhase::Closed);
+    assert_eq!(handle.shell_cache().phase(), CachePhase::Closed);
+    assert!(
+        handle.pen_transport().is_failback_paused(),
+        "re-entrant resume_writes during shutdown must NOT unpause Pen failback"
+    );
+    let cmds = handle.supervisor().take_commands().expect("take commands");
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, FfiSupervisorCommand::UnfreezeSubscriptions)),
+        "re-entrant resume_writes during shutdown must NOT emit UnfreezeSubscriptions: {cmds:?}"
+    );
+}
+
+#[test]
+fn background_time_expiring_does_not_block_behind_shell_first_open_under_exclusive_lock() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_path = dir.path().join("conversations.sqlite");
+    let shell_path = dir.path().join("shell-store.sqlite");
+    let blocker = rusqlite::Connection::open(&shell_path).expect("open external shell");
+    blocker
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
+        )
+        .expect("begin exclusive");
+
+    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+    cfg.conversation_cache = default_conversation_cache_config();
+    cfg.shell_cache = default_cache_shell_config();
+    cfg.shell_cache.busy_timeout_ms = 1_000;
+    let handle = NativeClientHandle::new(cfg).expect("handle");
+
+    let h_writer = Arc::clone(&handle);
+    let writer = std::thread::spawn(move || {
+        let g = h_writer.shell_cache().generation();
+        let _ = h_writer.shell_cache().cards_delete(
+            g,
+            goat2_client_ffi::CacheWriteClass::Essential,
+            "env-shell".into(),
+            "missing-card".into(),
+        );
+    });
+    // Wait deterministically until CountedSiblingConn::open opens the writer FD under BEGIN EXCLUSIVE.
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.shell_cache().open_connection_count() > 0
+        }),
+        "shell writer never entered blocked CountedSiblingConn::open"
+    );
+
+    let start = Instant::now();
+    let rep = handle
+        .background_time_expiring(250)
+        .expect("background_time_expiring");
+    let elapsed = start.elapsed();
+
+    let _ = blocker.execute_batch("ROLLBACK;");
+    let _ = writer.join();
+
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "background_time_expiring must NOT block behind shell writer open busy_timeout (took {elapsed:?})"
+    );
+    assert!(
+        !rep.safe_to_suspend,
+        "timed-out shell open drain must conservatively return safe_to_suspend=false: {rep:?}"
+    );
+    assert_eq!(rep.shell_store.phase, CachePhase::Draining);
+    let _ = handle.shutdown(300);
+}
+
+#[test]
+fn background_time_expiring_does_not_block_behind_conversation_reopen_under_exclusive_lock() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_path = dir.path().join("conversations.sqlite");
+    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+    cfg.conversation_cache = default_conversation_cache_config();
+    cfg.conversation_cache.busy_timeout_ms = 1_000;
+    cfg.shell_cache = default_cache_shell_config();
+    let handle = NativeClientHandle::new(cfg).expect("handle");
+
+    // Seed conversations.sqlite, quiesce to close all handles, then resume so next write triggers
+    // a core-mutex writer reopen inside goat2-client-cache.
+    let g1 = handle.conversation_cache().generation();
+    handle
+        .conversation_cache()
+        .write(
+            g1,
+            goat2_client_ffi::CacheWriteClass::Essential,
+            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
+                scope: "env-reopen::thr".into(),
+                seq: 1,
+                payload: b"{\"v\":1}".to_vec(),
+            },
+        )
+        .expect("seed write");
+    let q = handle.quiesce_and_close(200, 150).expect("quiesce");
+    assert!(q.safe_to_suspend);
+    let _ = handle.resume_writes(200).expect("resume");
+
+    let blocker = rusqlite::Connection::open(&conv_path).expect("open external conv");
+    blocker
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+        .expect("begin exclusive");
+
+    let h_writer = Arc::clone(&handle);
+    let writer = std::thread::spawn(move || {
+        let g = h_writer.conversation_cache().generation();
+        let _ = h_writer.conversation_cache().write(
+            g,
+            goat2_client_ffi::CacheWriteClass::Essential,
+            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
+                scope: "env-reopen::thr".into(),
+                seq: 2,
+                payload: b"{\"v\":2}".to_vec(),
+            },
+        );
+    });
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().open_connection_count() > 0
+        }),
+        "conversation reopen writer never opened FD under BEGIN EXCLUSIVE"
+    );
+
+    let start = Instant::now();
+    let rep = handle
+        .background_time_expiring(250)
+        .expect("background_time_expiring");
+    let elapsed = start.elapsed();
+
+    let _ = blocker.execute_batch("ROLLBACK;");
+    drop(blocker);
+    let _ = writer.join();
+
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "background_time_expiring must NOT block behind conversation reopen busy_timeout (took {elapsed:?})"
+    );
+    assert!(
+        !rep.safe_to_suspend,
+        "timed-out conversation reopen drain must conservatively return safe_to_suspend=false: {rep:?}"
+    );
+    assert_eq!(rep.conversations.phase, CachePhase::Draining);
+    let _ = handle.shutdown(300);
+}
+
+#[test]
+fn background_time_expiring_recovers_to_safe_after_initial_open_during_shutdown_finishes() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_path = dir.path().join("conversations.sqlite");
+    let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
+    blocker
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
+        )
+        .expect("begin exclusive");
+
+    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+    cfg.conversation_cache = default_conversation_cache_config();
+    cfg.conversation_cache.busy_timeout_ms = 1_000;
+    cfg.shell_cache = default_cache_shell_config();
+    let handle = NativeClientHandle::new(cfg).expect("handle");
+
+    let h_writer = Arc::clone(&handle);
+    let writer = std::thread::spawn(move || {
+        let g = h_writer.conversation_cache().generation();
+        let _ = h_writer.conversation_cache().write(
+            g,
+            goat2_client_ffi::CacheWriteClass::Essential,
+            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
+                scope: "env-sd2::thr".into(),
+                seq: 1,
+                payload: b"{\"v\":1}".to_vec(),
+            },
+        );
+    });
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().open_connection_count() > 0
+        }),
+        "writer never entered blocked initial open before shutdown"
+    );
+
+    // Shutdown while initial open is blocked returns unsafe (`opening_count == 1`).
+    let sd = handle.shutdown(200).expect("shutdown");
+    assert!(!sd.safe_to_suspend);
+
+    // Release external lock and join writer so its extra handle closes cleanly.
+    let _ = blocker.execute_batch("ROLLBACK;");
+    drop(blocker);
+    let _ = writer.join();
+
+    // A fresh expiration now sees Closed/Closed with 0 open connections & 0 tx and recovers to safe.
+    let exp = handle
+        .background_time_expiring(300)
+        .expect("background_time_expiring after shutdown completes");
+    assert!(
+        exp.safe_to_suspend,
+        "after blocked initial open closes post-shutdown, fresh expiration must return safe_to_suspend=true: {exp:?}"
+    );
+    assert_eq!(exp.conversations.phase, CachePhase::Closed);
+    assert_eq!(exp.shell_store.phase, CachePhase::Closed);
+    assert_eq!(exp.total_open_connections_after, 0);
+    assert_eq!(exp.total_active_transactions_after, 0);
+}
+
+#[test]
+fn background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_exclusive_lock() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    // Part A: Shell first open blocked under BEGIN EXCLUSIVE + concurrent `shell_cache().phase()`
+    // AND preceding `will_resign_active()` — expiration must still return in ~50ms (< 300ms)!
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("conversations.sqlite");
+        let shell_path = dir.path().join("shell-store.sqlite");
+        let blocker = rusqlite::Connection::open(&shell_path).expect("open shell");
+        blocker
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
+            )
+            .expect("begin exclusive");
+
+        let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+        cfg.conversation_cache = default_conversation_cache_config();
+        cfg.shell_cache = default_cache_shell_config();
+        cfg.shell_cache.busy_timeout_ms = 1_000;
+        let handle = NativeClientHandle::new(cfg).expect("handle");
+
+        let h_writer = Arc::clone(&handle);
+        let writer = std::thread::spawn(move || {
+            let g = h_writer.shell_cache().generation();
+            let _ = h_writer.shell_cache().cards_delete(
+                g,
+                goat2_client_ffi::CacheWriteClass::Essential,
+                "env-r4".into(),
+                "missing".into(),
+            );
+        });
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                handle.shell_cache().open_connection_count() > 0
+            }),
+            "shell writer never entered blocked CountedSiblingConn::open"
+        );
+
+        // Preceding `will_resign_active` AND concurrent `phase()` must NOT hold facade or
+        // lifecycle mutexes across the blocked core open!
+        let (resign_tx, resign_rx) = mpsc::channel();
+        let h_resign = Arc::clone(&handle);
+        let resign_t = std::thread::spawn(move || {
+            let _ = resign_tx.send(());
+            let _ = h_resign.will_resign_active(210);
+        });
+        let (phase_tx, phase_rx) = mpsc::channel();
+        let h_phase = Arc::clone(&handle);
+        let phase_t = std::thread::spawn(move || {
+            let _ = phase_tx.send(());
+            let _ = h_phase.shell_cache().phase();
+        });
+        resign_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("resign thread started");
+        phase_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("phase thread started");
+        for _ in 0..64 {
+            std::thread::yield_now();
+        }
+
+        let start = Instant::now();
+        let rep = handle
+            .background_time_expiring(250)
+            .expect("background_time_expiring");
+        let elapsed = start.elapsed();
+
+        let _ = blocker.execute_batch("ROLLBACK;");
+        drop(blocker);
+        let _ = writer.join();
+        let _ = resign_t.join();
+        let _ = phase_t.join();
+
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "shell concurrent phase()+will_resign_active() stalled expiration for {elapsed:?}!"
+        );
+        assert!(!rep.safe_to_suspend);
+        assert_eq!(rep.shell_store.phase, CachePhase::Draining);
+        let _ = handle.shutdown(300);
+    }
+
+    // Part B: Conversation reopen blocked under BEGIN EXCLUSIVE + concurrent `conversation_cache().phase()`
+    // AND preceding `will_resign_active()` — expiration must still return in ~50ms (< 300ms)!
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("conversations.sqlite");
+        let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+        cfg.conversation_cache = default_conversation_cache_config();
+        cfg.conversation_cache.busy_timeout_ms = 1_000;
+        cfg.shell_cache = default_cache_shell_config();
+        let handle = NativeClientHandle::new(cfg).expect("handle");
+
+        let g1 = handle.conversation_cache().generation();
+        handle
+            .conversation_cache()
+            .write(
+                g1,
+                goat2_client_ffi::CacheWriteClass::Essential,
+                goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
+                    scope: "env-r4c::thr".into(),
+                    seq: 1,
+                    payload: b"{\"v\":1}".to_vec(),
+                },
+            )
+            .expect("seed");
+        assert!(
+            handle
+                .quiesce_and_close(200, 150)
+                .expect("q")
+                .safe_to_suspend
+        );
+        let _ = handle.resume_writes(200).expect("resume");
+
+        let blocker = rusqlite::Connection::open(&conv_path).expect("open conv");
+        blocker
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .expect("begin exclusive");
+
+        let h_writer = Arc::clone(&handle);
+        let writer = std::thread::spawn(move || {
+            let g = h_writer.conversation_cache().generation();
+            let _ = h_writer.conversation_cache().write(
+                g,
+                goat2_client_ffi::CacheWriteClass::Essential,
+                goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
+                    scope: "env-r4c::thr".into(),
+                    seq: 2,
+                    payload: b"{\"v\":2}".to_vec(),
+                },
+            );
+        });
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                handle.conversation_cache().open_connection_count() > 0
+            }),
+            "conversation reopen writer never opened FD under BEGIN EXCLUSIVE"
+        );
+
+        let (resign_tx, resign_rx) = mpsc::channel();
+        let h_resign = Arc::clone(&handle);
+        let resign_t = std::thread::spawn(move || {
+            let _ = resign_tx.send(());
+            let _ = h_resign.will_resign_active(210);
+        });
+        let (phase_tx, phase_rx) = mpsc::channel();
+        let h_phase = Arc::clone(&handle);
+        let phase_t = std::thread::spawn(move || {
+            let _ = phase_tx.send(());
+            let _ = h_phase.conversation_cache().phase();
+        });
+        resign_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("resign thread started");
+        phase_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("phase thread started");
+        for _ in 0..64 {
+            std::thread::yield_now();
+        }
+
+        let start = Instant::now();
+        let rep = handle
+            .background_time_expiring(250)
+            .expect("background_time_expiring");
+        let elapsed = start.elapsed();
+
+        let _ = blocker.execute_batch("ROLLBACK;");
+        drop(blocker);
+        let _ = writer.join();
+        let _ = resign_t.join();
+        let _ = phase_t.join();
+
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "conv concurrent phase()+will_resign_active() stalled expiration for {elapsed:?}!"
+        );
+        assert!(!rep.safe_to_suspend);
+        assert_eq!(rep.conversations.phase, CachePhase::Draining);
+        let _ = handle.shutdown(300);
+    }
+}
+
+fn wait_until(timeout: std::time::Duration, mut pred: impl FnMut() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while !pred() {
+        if start.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}

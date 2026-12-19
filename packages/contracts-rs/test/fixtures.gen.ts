@@ -2773,6 +2773,14 @@ export const client_frame__list_team_routines = {
   "type": "list_team_routines"
 } satisfies ClientFrame;
 
+export const client_frame__list_webhook_deliveries = {
+  "clientRequestId": "creq-wh-list-1",
+  "deliveryId": "whdel-1",
+  "reqId": "req-wh-list-1",
+  "scheduledTaskId": "sched_1",
+  "type": "list_webhook_deliveries"
+} satisfies ClientFrame;
+
 export const client_frame__live_view_close_tab = {
   "clientRequestId": "cr-close-1",
   "reqId": "req-close-1",
@@ -3950,6 +3958,14 @@ export const client_frame__reorder_queued = {
   "type": "reorder_queued"
 } satisfies ClientFrame;
 
+export const client_frame__replay_webhook_delivery = {
+  "clientRequestId": "creq-wh-replay-1",
+  "deliveryId": "whdel-1",
+  "reqId": "req-wh-replay-1",
+  "scheduledTaskId": "sched_1",
+  "type": "replay_webhook_delivery"
+} satisfies ClientFrame;
+
 export const client_frame__rescan_global_skills = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -4078,6 +4094,13 @@ export const client_frame__rotate_secret = {
   "reqId": "r",
   "type": "rotate_secret",
   "value": "fixture-placeholder-not-a-secret"
+} satisfies ClientFrame;
+
+export const client_frame__rotate_webhook_token = {
+  "clientRequestId": "creq-wh-rotate-1",
+  "reqId": "req-wh-rotate-1",
+  "scheduledTaskId": "sched_1",
+  "type": "rotate_webhook_token"
 } satisfies ClientFrame;
 
 export const client_frame__run_scheduled_task = {
@@ -4776,6 +4799,14 @@ export const client_frame__terminal_restart = {
   "rows": 30,
   "terminalId": "t7",
   "type": "terminal_restart"
+} satisfies ClientFrame;
+
+export const client_frame__test_webhook_task = {
+  "body": "{\"action\":\"opened\"}",
+  "clientRequestId": "creq-wh-test-1",
+  "reqId": "req-wh-test-1",
+  "scheduledTaskId": "sched_1",
+  "type": "test_webhook_task"
 } satisfies ClientFrame;
 
 export const client_frame__thread_pull_request = {

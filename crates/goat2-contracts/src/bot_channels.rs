@@ -1,4 +1,5 @@
-//! Unified multi-platform bot channel wire and persistence contracts (Slack, Discord, Telegram).
+//! Unified multi-platform bot channel wire and persistence contracts (Slack, Discord, Telegram,
+//! and loopback sidecar slots).
 //!
 //! Credentials (`app_token`, `bot_token`, `user_token`, `signing_secret`, `public_key`) and OAuth
 //! `handoff_code` values are write-only and never appear in [`ChannelConnectionConfig`] or any
@@ -11,6 +12,7 @@ use ts_rs::TS;
 use crate::ids::BotId;
 use crate::model::RuntimeMode;
 use crate::secret::SecretPlaintext;
+use crate::sidecar::{SIDECAR_CONVERSATION_THREAD_PREFIX, SidecarSlotInput, SidecarSlotView};
 
 /// Maximum number of channel-to-bot bindings permitted on one connection.
 pub const BOT_CHANNEL_BINDING_LIMIT: usize = 100;
@@ -27,20 +29,23 @@ pub const DISCORD_UNLINKED_THREAD_PREFIX: &str = "thr_discord_unlinked_";
 /// Thread ID prefix for unlinked Telegram senders (must stay isolated).
 pub const TELEGRAM_UNLINKED_THREAD_PREFIX: &str = "thr_telegram_unlinked_";
 
-/// Whether a thread answers an unlinked conversation, or any Discord or Telegram conversation:
-/// one such thread serves every sender of its conversation, so its prefix proves no identity.
+/// Whether a thread answers an unlinked conversation, or any Discord, Telegram or sidecar
+/// conversation: one such thread serves every sender of its conversation, so its prefix proves no
+/// identity.
 pub fn is_untrusted_channel_thread_id(id: &str) -> bool {
     is_unlinked_external_channel_thread_id(id)
         || id.starts_with(DISCORD_CONVERSATION_THREAD_PREFIX)
         || id.starts_with(TELEGRAM_CONVERSATION_THREAD_PREFIX)
+        || id.starts_with(SIDECAR_CONVERSATION_THREAD_PREFIX)
 }
 
 /// Returns `true` when `thread_id` belongs to an external bot-channel conversation
-/// (Slack, Discord, or Telegram).
+/// (Slack, Discord, Telegram, or a sidecar slot).
 pub fn is_external_channel_thread_id(thread_id: &str) -> bool {
     thread_id.starts_with(crate::SLACK_CONVERSATION_THREAD_PREFIX)
         || thread_id.starts_with(DISCORD_CONVERSATION_THREAD_PREFIX)
         || thread_id.starts_with(TELEGRAM_CONVERSATION_THREAD_PREFIX)
+        || thread_id.starts_with(SIDECAR_CONVERSATION_THREAD_PREFIX)
 }
 
 /// Returns `true` when `thread_id` is explicitly marked as an unlinked external-channel sender.
@@ -50,13 +55,15 @@ pub fn is_unlinked_external_channel_thread_id(thread_id: &str) -> bool {
         || thread_id.starts_with(TELEGRAM_UNLINKED_THREAD_PREFIX)
 }
 
-/// Supported external messaging platforms for GOAT Bot channels.
+/// Supported external messaging platforms for GOAT Bot channels. `Sidecar` names a loopback
+/// HTTP+SSE sidecar slot; it owns no connection and is managed with the `*_sidecar_slot` ops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ChannelPlatform {
     Slack,
     Discord,
     Telegram,
+    Sidecar,
 }
 
 /// How a bot channel connection authenticates with its upstream platform.
@@ -427,6 +434,16 @@ pub enum BotChannelOp {
         platform: ChannelPlatform,
         connection_id: String,
     },
+    /// Lists the loopback sidecar slots with their saved settings and live status.
+    ListSidecarSlots,
+    /// Creates or updates one sidecar slot. Carries the write-only bearer token, so it stays local.
+    UpsertSidecarSlot { slot: SidecarSlotInput },
+    /// Reopens the slot's event stream without telling the sidecar to shut down.
+    ReconnectSidecarSlot { slot_id: String },
+    /// Sends `POST /shutdown` to the sidecar, then starts the slot again.
+    StopAndRestartSidecarSlot { slot_id: String },
+    /// Stops the slot (`POST /shutdown`), deletes its settings and its bearer token.
+    RemoveSidecarSlot { slot_id: String },
 }
 
 /// Unified bot channel result returned in `CommandValue.bot_channel`.
@@ -466,6 +483,12 @@ pub enum BotChannelResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         remote_revoke_warning: Option<String>,
+    },
+    SidecarSlots {
+        slots: Vec<SidecarSlotView>,
+    },
+    SidecarSlot {
+        slot: SidecarSlotView,
     },
 }
 
@@ -570,7 +593,114 @@ mod tests {
     }
 
     #[test]
-    fn input_source_discord_and_telegram_roundtrip_and_are_human() {
+    fn sidecar_bot_channel_ops_and_results_roundtrip_wire_names() {
+        let slot = SidecarSlotInput {
+            slot_id: "relay-1".into(),
+            display_name: "Relay".into(),
+            base_url: "http://127.0.0.1:4100".into(),
+            enabled: true,
+            target_bot_id: None,
+            effective_runtime_mode: Some(RuntimeMode::ApprovalRequired),
+            allowed_sender_ids: Some(vec!["sender-1".into()]),
+            open_dm: Some(false),
+            allow_attachments: Some(false),
+            backpressure_policy: Some(crate::SidecarBackpressurePolicy::DropNewest),
+            events_path: None,
+            health_path: None,
+            outbound_path: None,
+            shutdown_path: None,
+            bearer_token: Some(SecretPlaintext::new("sidecar-test-token")),
+        };
+        let ops = [
+            (BotChannelOp::ListSidecarSlots, "list_sidecar_slots"),
+            (
+                BotChannelOp::UpsertSidecarSlot { slot },
+                "upsert_sidecar_slot",
+            ),
+            (
+                BotChannelOp::ReconnectSidecarSlot {
+                    slot_id: "relay-1".into(),
+                },
+                "reconnect_sidecar_slot",
+            ),
+            (
+                BotChannelOp::StopAndRestartSidecarSlot {
+                    slot_id: "relay-1".into(),
+                },
+                "stop_and_restart_sidecar_slot",
+            ),
+            (
+                BotChannelOp::RemoveSidecarSlot {
+                    slot_id: "relay-1".into(),
+                },
+                "remove_sidecar_slot",
+            ),
+        ];
+        for (op, wire_name) in ops {
+            let encoded = serde_json::to_value(&op).unwrap();
+            assert_eq!(encoded["op"], json!(wire_name));
+            if matches!(op, BotChannelOp::UpsertSidecarSlot { .. }) {
+                assert_eq!(encoded["slot"]["slotId"], json!("relay-1"));
+                assert_eq!(encoded["slot"]["bearerToken"], json!("sidecar-test-token"));
+                assert!(encoded["slot"].get("slot_id").is_none());
+            } else if !matches!(op, BotChannelOp::ListSidecarSlots) {
+                assert_eq!(encoded["slotId"], json!("relay-1"));
+            }
+            let decoded: BotChannelOp = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded, op);
+        }
+
+        let view = SidecarSlotView {
+            settings: crate::SidecarSlotSettings {
+                slot_id: "relay-1".into(),
+                display_name: "Relay".into(),
+                base_url: "http://127.0.0.1:4100".into(),
+                enabled: true,
+                target_bot_id: None,
+                effective_runtime_mode: RuntimeMode::ApprovalRequired,
+                allowed_sender_ids: Vec::new(),
+                open_dm: false,
+                allow_attachments: false,
+                backpressure_policy: crate::SidecarBackpressurePolicy::DropNewest,
+                has_bearer_token: true,
+                events_path: None,
+                health_path: None,
+                outbound_path: None,
+                shutdown_path: None,
+            },
+            summary: None,
+            pending_inbound: 0,
+            last_receipt: None,
+            owner_alert: Some("The sidecar refused the bearer token (HTTP 401).".into()),
+        };
+        let results = [
+            (
+                BotChannelResult::SidecarSlots {
+                    slots: vec![view.clone()],
+                },
+                "sidecar_slots",
+            ),
+            (BotChannelResult::SidecarSlot { slot: view }, "sidecar_slot"),
+        ];
+        for (result, wire_name) in results {
+            let encoded = serde_json::to_value(&result).unwrap();
+            assert_eq!(encoded["kind"], json!(wire_name));
+            if matches!(result, BotChannelResult::SidecarSlots { .. }) {
+                assert_eq!(encoded["slots"][0]["settings"]["slotId"], json!("relay-1"));
+                assert_eq!(
+                    encoded["slots"][0]["ownerAlert"],
+                    json!("The sidecar refused the bearer token (HTTP 401).")
+                );
+            } else {
+                assert_eq!(encoded["slot"]["settings"]["slotId"], json!("relay-1"));
+            }
+            let decoded: BotChannelResult = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded, result);
+        }
+    }
+
+    #[test]
+    fn input_source_external_channels_roundtrip_and_are_human() {
         let discord = InputSource::Discord {
             connection_id: "disc-1".into(),
             guild_id: Some("g1".into()),
@@ -586,10 +716,24 @@ mod tests {
             user_id: "99".into(),
             message_id: "55".into(),
         };
+        let sidecar = InputSource::Sidecar {
+            slot_id: "relay-1".into(),
+            sender_id: "sender-1".into(),
+            conversation_id: Some("conversation-1".into()),
+            event_key: "event-1".into(),
+        };
         assert!(discord.is_human());
         assert!(telegram.is_human());
-        for src in [discord, telegram] {
+        assert!(sidecar.is_human());
+        for src in [discord, telegram, sidecar] {
             let encoded = serde_json::to_value(&src).unwrap();
+            if matches!(src, InputSource::Sidecar { .. }) {
+                assert_eq!(encoded["kind"], json!("sidecar"));
+                assert_eq!(encoded["slotId"], json!("relay-1"));
+                assert_eq!(encoded["senderId"], json!("sender-1"));
+                assert_eq!(encoded["conversationId"], json!("conversation-1"));
+                assert_eq!(encoded["eventKey"], json!("event-1"));
+            }
             let decoded: InputSource = serde_json::from_value(encoded).unwrap();
             assert_eq!(decoded, src);
         }
@@ -600,7 +744,10 @@ mod tests {
         assert!(is_external_channel_thread_id("thr_slack_1"));
         assert!(is_external_channel_thread_id("thr_discord_1"));
         assert!(is_external_channel_thread_id("thr_telegram_1"));
+        assert!(is_external_channel_thread_id("thr_sidecar_relay_1"));
+        assert!(is_untrusted_channel_thread_id("thr_sidecar_relay_1"));
         assert!(!is_external_channel_thread_id("thr_worker_1"));
+        assert!(!is_untrusted_channel_thread_id("thr_worker_1"));
 
         assert!(is_unlinked_external_channel_thread_id(
             "thr_slack_unlinked_1"

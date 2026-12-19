@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use super::SidecarError;
 use super::config::SidecarSlotConfig;
-use super::slot::SidecarSlot;
+use super::slot::{SidecarCursorProvider, SidecarSlot};
 
 /// Hard upper bound on concurrently registered external bot sidecar slots per host.
 pub const MAX_SIDECAR_SLOTS: usize = 32;
@@ -68,6 +68,15 @@ impl SidecarRegistry {
         &self,
         config: SidecarSlotConfig,
     ) -> Result<(Arc<SidecarSlot>, mpsc::Receiver<SidecarEventEnvelope>), SidecarError> {
+        self.register_with_cursor(config, None)
+    }
+
+    /// Like [`SidecarRegistry::register`], resuming every SSE connect of the slot from `cursor`.
+    pub fn register_with_cursor(
+        &self,
+        config: SidecarSlotConfig,
+        cursor: Option<Arc<dyn SidecarCursorProvider>>,
+    ) -> Result<(Arc<SidecarSlot>, mpsc::Receiver<SidecarEventEnvelope>), SidecarError> {
         let validated = config.validate()?;
         let slot_id = validated.slot_id.clone();
 
@@ -84,7 +93,7 @@ impl SidecarRegistry {
             });
         }
 
-        let (slot, rx) = SidecarSlot::start(config)?;
+        let (slot, rx) = SidecarSlot::start_with_cursor(config, cursor)?;
         guard.slots.insert(slot_id, Arc::clone(&slot));
         Ok((slot, rx))
     }
@@ -130,6 +139,33 @@ impl SidecarRegistry {
             }
             None => Ok(false),
         }
+    }
+
+    /// Removes `slot_id` and stops its tasks without `POST /shutdown`; the sidecar keeps running.
+    /// Returns whether the slot was registered.
+    pub async fn unregister_and_halt(&self, slot_id: &str) -> bool {
+        let removed = {
+            let mut guard = self.inner.write().unwrap_or_else(|p| p.into_inner());
+            guard.slots.remove(slot_id)
+        };
+        match removed {
+            Some(slot) => {
+                slot.halt().await;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Closes the registry and halts every slot without `POST /shutdown` (host shutdown: the
+    /// sidecar processes are not the host's to stop).
+    pub async fn halt_all(&self) {
+        let drained: Vec<Arc<SidecarSlot>> = {
+            let mut guard = self.inner.write().unwrap_or_else(|p| p.into_inner());
+            guard.closed = true;
+            std::mem::take(&mut guard.slots).into_values().collect()
+        };
+        join_all(drained.iter().map(|slot| slot.halt())).await;
     }
 
     /// Unregisters and gracefully stops all slots concurrently, closing the registry

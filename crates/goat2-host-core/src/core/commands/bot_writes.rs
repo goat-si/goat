@@ -67,6 +67,7 @@ pub(super) fn protected(host: &Host, frame: &Command) -> Result<bool, CommandErr
             goat2_contracts::BotChannelOp::ListConnections { .. }
                 | goat2_contracts::BotChannelOp::GetConnection { .. }
                 | goat2_contracts::BotChannelOp::ListScopes { .. }
+                | goat2_contracts::BotChannelOp::ListSidecarSlots
         ),
         Command::SlackChannel { request, .. } => !matches!(
             request,

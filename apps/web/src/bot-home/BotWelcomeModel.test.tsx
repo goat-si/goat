@@ -5,7 +5,8 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider, ScopedProviderEntries } from "../providers/context.tsx";
 import type { HostProviderPort } from "../providers/hostProviderPort.ts";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { BotChat } from "../app/BotChat.tsx";
 import { observeFreshIdentity } from "../onboarding/freshIdentitySignal.ts";
 import { readWelcomeSettings, watchWelcomeSettings } from "../onboarding/welcomeSettings.ts";
@@ -26,6 +27,7 @@ vi.mock("../onboarding/welcomeSettings.ts", () => ({
 // Every harness card is the bot "main": drop the remembered pending choice between tests.
 afterEach(() => { window.localStorage.clear(); });
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("fresh main bot with no chosen model", () => {
   afterEach(() => { document.body.innerHTML = ""; });
   it("shows an empty model picker instead of the host seed", async () => {

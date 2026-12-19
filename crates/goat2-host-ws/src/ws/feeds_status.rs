@@ -451,6 +451,8 @@ pub(super) async fn host_status(
                         board_resolve: host.board().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
+                        // Labs (Phase 4a-1): the Pen implementation this process runs and why, for a local UI only.
+                        pen_impl: local.then(|| goat2_mesh::pen::impl_resolution().status()),
                         // C5-47: true when this host runs the real computer-use engine.
                         computer_use_apps: host.serves_computer_use_apps(),
                         // G37: true when this host answers zero-prompt list_desktop_apps.
@@ -479,6 +481,8 @@ pub(super) async fn host_status(
                         slack_channel: host.serves_slack_channel(),
                         // Unified multi-platform bot channels (default-off in Cycle 2).
                         bot_channels: host.serves_bot_channels(),
+                        // B-11: loopback sidecar slot ops of bot_channel.
+                        sidecars: host.serves_sidecars(),
                         // CQ remote @thread context resolution capability.
                         remote_thread_context: host.serves_remote_thread_context(),
                         // lane goat2_p7_host_events S2: stall notices and work_stall_wait.
@@ -500,6 +504,9 @@ pub(super) async fn host_status(
                         account_join_approvals: account_join_approvals.clone(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),
+                        // B-13: update_bot.fastRouting / cachePolicy are kept, cards carry cacheKeepWarm.
+                        bot_turn_economy: host.serves_bot_turn_economy(),
+                        bot_cache_keepwarm: host.serves_bot_cache_keepwarm(),
                         pool_owner: value.pool_owner.clone(),
                         pool_main: value.pool_main.clone(),
                         // W2-Pool Step 3: who answers for the Pool's main bot, the primary computer, failover.

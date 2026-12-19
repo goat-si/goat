@@ -7,9 +7,13 @@ import SwiftUI
 public struct SettingsMachinesPage: View {
     @Environment(\.goatPalette) private var palette
     @Bindable private var model: SettingsMachinesViewModel
+    private let fleet: SettingsFleetSheetPresenter?
+    private let fleetSheet: SettingsFleetSheetBuilder?
 
-    public init(model: SettingsMachinesViewModel) {
+    public init(model: SettingsMachinesViewModel, fleet: SettingsFleetSheetPresenter? = nil, fleetSheet: SettingsFleetSheetBuilder? = nil) {
         self.model = model
+        self.fleet = fleet
+        self.fleetSheet = fleetSheet
     }
 
     public var body: some View {
@@ -23,6 +27,8 @@ public struct SettingsMachinesPage: View {
                     .listRowBackground(Color.clear)
                 }
             }
+            // No empty section when neither row applies (SettingsEnvironmentsRouteScreen.tsx:164-198).
+            if model.showsPairing || model.retryMachineID != nil {
             Section {
                 if model.showsPairing {
                     Button(action: model.openPairing) {
@@ -39,6 +45,7 @@ public struct SettingsMachinesPage: View {
                     .buttonStyle(.plain)
                     .listRowBackground(palette.groupedCard.color)
                 }
+            }
             }
             if model.showsHubCard {
                 Section {
@@ -127,15 +134,33 @@ public struct SettingsMachinesPage: View {
         } message: {
             Text(model.routingSaveAlert?.message ?? "")
         }
+        .sheet(isPresented: fleetPresented, onDismiss: { fleet?.didDismiss() }) {
+            if let fleet, let fleetSheet {
+                fleetSheet { action in fleet.runAfterDismiss(action) }
+            }
+        }
         .task { await model.load() }
     }
 
+    /// RN MachinePill + "{online}/{total} online" (SettingsEnvironmentsRouteScreen.tsx:241-255): the pill's chevron
+    /// shows it opens the fleet sheet; without the sheet it is a plain summary.
     private var fleetSummary: some View {
-        HStack {
+        HStack(spacing: 6) {
             Text(model.hubLabel).font(.body).foregroundStyle(palette.foreground.color)
+            if model.fleetOpens {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
             Spacer()
             Text(model.onlineSummary).font(.caption).foregroundStyle(palette.foregroundMuted.color)
         }
+        .contentShape(Rectangle())
+    }
+
+    private var fleetPresented: Binding<Bool> {
+        Binding(get: { fleet?.isPresented ?? false }, set: { fleet?.isPresented = $0 })
     }
 
     private var routingAlertPresented: Binding<Bool> {

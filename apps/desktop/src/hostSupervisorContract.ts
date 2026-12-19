@@ -45,6 +45,10 @@ export interface HostState {
   readonly blockedBy: string | null;
   /** Redacted last stderr line or startup timeout explanation for the current/last spawn. */
   readonly lastError: string | null;
+  /** True during an intentional restart or attached-host replacement; suppresses false desktop-host-stopped alerts. */
+  readonly intentionalRestart?: boolean;
+  /** True during an intentional clean stop() shutdown; suppresses false desktop-host-stopped alerts. */
+  readonly intentionalStop?: boolean;
 }
 
 /** What "Restart GOAT host" did with an attached host. */
@@ -106,6 +110,8 @@ export interface HostSupervisorOptions {
   readonly output?: Writable;
   readonly log?: (line: string) => void;
   readonly onState?: (state: HostState) => void;
+  /** Fired only on unexpected host stops (suppressed during intentional restarts and clean shutdown). */
+  readonly onHostStopped?: (state: HostState) => void;
   readonly stopGraceMs?: number;
   readonly killWaitMs?: number;
   /** How often "Restart GOAT host … after the current runs finish" asks again (default 5 s). */

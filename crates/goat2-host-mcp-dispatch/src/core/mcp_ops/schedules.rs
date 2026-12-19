@@ -202,11 +202,63 @@ impl McpSurface {
         SurfaceResult::ok(out)
     }
 
+    /// Spend a webhook signature's `secretRef` (from `goat_handoff_create`) into the inline
+    /// secret the save registers with the gateway: the ref is used once, by this save, and the
+    /// value never reaches the model or the schedule database.
+    async fn spend_schedule_secret_ref(
+        &self,
+        caller: &Caller,
+        trigger: Option<&mut crate::mcp::schedule::ScheduleTriggerInput>,
+    ) -> Result<(), SurfaceResult> {
+        let Some(Some(sig)) = trigger
+            .and_then(|t| t.signature.as_mut())
+            .map(Option::as_mut)
+        else {
+            return Ok(());
+        };
+        let Some(secret_ref) = sig.secret_ref.take().filter(|r| !r.trim().is_empty()) else {
+            return Ok(());
+        };
+        let Some(secrets) = self.secret_requests() else {
+            return Err(err(
+                ErrorCode::Unavailable,
+                "secrets_unavailable",
+                "SecretRequests service is not available on this host.",
+            ));
+        };
+        let secret_ref = goat2_host_secrets::requests::SecretRef::new(secret_ref);
+        match secrets
+            .consume_provider_auth_secret_if(&secret_ref, &caller.thread_id, false, |val| {
+                let t = val.trim();
+                if t.is_empty() || t.encode_utf16().count() > 1024 {
+                    Err("the webhook signing secret is empty or longer than 1024 characters")
+                } else {
+                    Ok(t.to_owned())
+                }
+            })
+            .await
+        {
+            Ok(value) => {
+                sig.secret = Some(value);
+                sig.secret_set = Some(true);
+                Ok(())
+            }
+            Err(goat2_host_secrets::requests::UseError::Fill(msg)) => {
+                Err(err(ErrorCode::InvalidRequest, "invalid_secret_value", msg))
+            }
+            Err(goat2_host_secrets::requests::UseError::Secret(_)) => Err(err(
+                ErrorCode::InvalidRequest,
+                "invalid_secret_ref",
+                "signature.secretRef is unavailable, expired, or not this thread's.",
+            )),
+        }
+    }
+
     /// The [McpHost::schedule_create] effect.
     pub(super) async fn mcp_schedule_create(
         &self,
         caller: &Caller,
-        args: crate::mcp::schedule::ScheduleCreateArgs,
+        mut args: crate::mcp::schedule::ScheduleCreateArgs,
     ) -> SurfaceResult {
         if let Some(refused) = schedule_create_refusal(&args) {
             return refused;
@@ -277,6 +329,12 @@ impl McpSurface {
                 None,
             ),
         };
+        if let Err(refused) = self
+            .spend_schedule_secret_ref(caller, Some(&mut args.schedule))
+            .await
+        {
+            return refused;
+        }
         match self.schedule_create_as(args, target_project_id, bound_thread_id, creator) {
             Ok(view) => {
                 if caller.kind == ThreadKind::Bot {
@@ -292,7 +350,7 @@ impl McpSurface {
     pub(super) async fn mcp_schedule_update(
         &self,
         caller: &Caller,
-        args: crate::mcp::schedule::ScheduleUpdateArgs,
+        mut args: crate::mcp::schedule::ScheduleUpdateArgs,
     ) -> SurfaceResult {
         if let Some(refused) = schedule_update_refusal(&args) {
             return refused;
@@ -323,6 +381,12 @@ impl McpSurface {
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
         let caller_mode = normalize_runtime_mode(&card.engine.runtime_mode);
+        if let Err(refused) = self
+            .spend_schedule_secret_ref(caller, args.schedule.as_mut())
+            .await
+        {
+            return refused;
+        }
         self.schedule_update_as(
             args,
             Some(caller_project_id),

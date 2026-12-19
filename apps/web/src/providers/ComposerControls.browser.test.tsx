@@ -2,7 +2,8 @@
 // Ultracode top step, the picker's fixed 3-column silhouette across models, and monochrome slider colours in light and dark.
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { page } from "vitest/browser";
 import "../app.css";
 import "../index.css";
@@ -81,6 +82,7 @@ function expectMonochrome(css: string) {
 
 const OPUS_SELECTION: Selection = { instanceId: "claudeAgent", model: "claude-opus-5-5" };
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 for (const theme of ["light", "dark"] as const) {
   describe("composer controls v23 (" + theme + ")", () => {
     it("drags the popover slider once to Ultracode and back, committing one change per gesture", async () => {

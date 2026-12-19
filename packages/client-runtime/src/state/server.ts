@@ -1487,6 +1487,18 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    testScheduledTaskWebhook: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:scheduled-task:test-webhook",
+      tag: WS_METHODS.scheduledTasksTestWebhook,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    replayScheduledTaskWebhookDelivery: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:scheduled-task:replay-webhook-delivery",
+      tag: WS_METHODS.scheduledTasksReplayWebhookDelivery,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     // Waiting on an SSH host must not occupy the settings config lane.
     preflightSshHost: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:ssh:preflightSshHost",

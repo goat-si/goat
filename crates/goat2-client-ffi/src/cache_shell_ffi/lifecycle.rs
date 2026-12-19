@@ -107,21 +107,17 @@ fn map_lifecycle_outcome(outcome: LifecycleOutcome) -> CacheLifecycleOutcome {
 }
 
 impl CacheShellHandle {
-    fn phase_of(state: &HandleState) -> CachePhase {
-        if state.closed {
+    fn phase_of_snapshot(
+        closed: bool,
+        store: Option<Arc<SiblingShellStore>>,
+        idle: CachePhase,
+    ) -> CachePhase {
+        if closed {
             return CachePhase::Closed;
         }
-        match &state.store {
+        match store {
             Some(store) => store.phase().into(),
-            None => state.driver.idle_phase(),
-        }
-    }
-
-    fn transition(state: &HandleState, outcome: CacheLifecycleOutcome) -> CacheTransition {
-        CacheTransition {
-            generation: state.driver.generation,
-            outcome,
-            phase: Self::phase_of(state),
+            None => idle,
         }
     }
 
@@ -130,7 +126,11 @@ impl CacheShellHandle {
     }
 
     pub(crate) fn phase_impl(&self) -> CachePhase {
-        Self::phase_of(&lock(&self.state))
+        let (closed, store, idle) = {
+            let state = lock(&self.state);
+            (state.closed, state.store.clone(), state.driver.idle_phase())
+        };
+        Self::phase_of_snapshot(closed, store, idle)
     }
 
     pub(crate) fn open_connection_count_impl(&self) -> u32 {
@@ -148,17 +148,23 @@ impl CacheShellHandle {
     }
 
     pub(crate) fn stats_impl(&self) -> CacheShellStats {
-        let (store, phase, generation) = {
+        let (store, closed, idle, generation) = {
             let state = lock(&self.state);
             (
                 state.store.clone(),
-                Self::phase_of(&state),
+                state.closed,
+                state.driver.idle_phase(),
                 state.driver.generation,
             )
         };
         match store {
             Some(store) => {
                 let s = store.stats();
+                let phase = if closed {
+                    CachePhase::Closed
+                } else {
+                    s.phase.into()
+                };
                 CacheShellStats {
                     phase,
                     generation,
@@ -172,7 +178,7 @@ impl CacheShellHandle {
                 }
             }
             None => CacheShellStats {
-                phase,
+                phase: Self::phase_of_snapshot(closed, None, idle),
                 generation,
                 opened: false,
                 open_connections: 0,
@@ -221,43 +227,219 @@ impl CacheShellHandle {
         Ok(store)
     }
 
-    fn early_report(state: &HandleState, outcome: CacheQuiesceOutcome) -> CacheQuiesceReport {
-        let (open_conns, active_txs, close_failures) = match &state.store {
+    fn early_report_unlocked(&self, outcome: CacheQuiesceOutcome) -> CacheQuiesceReport {
+        let (store, generation, closed, idle) = {
+            let state = lock(&self.state);
+            (
+                state.store.clone(),
+                state.driver.generation,
+                state.closed,
+                state.driver.idle_phase(),
+            )
+        };
+        let (phase, open_conns, active_txs, close_failures) = match store {
             Some(store) => {
                 let s = store.stats();
-                (s.open_connections, s.active_transactions, s.close_failures)
+                let phase = if closed {
+                    CachePhase::Closed
+                } else {
+                    s.phase.into()
+                };
+                (
+                    phase,
+                    s.open_connections,
+                    s.active_transactions,
+                    s.close_failures,
+                )
             }
-            None => (0, 0, 0),
+            None => (Self::phase_of_snapshot(closed, None, idle), 0, 0, 0),
         };
         early_quiesce_report(
             outcome,
-            state.driver.generation,
-            Self::phase_of(state),
+            generation,
+            phase,
             open_conns,
             active_txs,
             close_failures,
         )
     }
 
-    pub(crate) fn pause_writes_impl(&self, generation: u64) -> CacheTransition {
+    /// Non-blocking step 1 of `will_resign_active`: updates in-memory driver under `self.state`
+    /// (~50ns) and returns inputs to run `store.pause_writes` completely unlocked.
+    pub(crate) fn begin_resign(&self) -> (Option<Arc<SiblingShellStore>>, u64, bool, bool) {
         let mut state = lock(&self.state);
-        if state.closed
-            || generation < state.driver.generation
-            || generation > MAX_SIBLING_GENERATION
-        {
-            return Self::transition(&state, CacheLifecycleOutcome::NoChange);
+        if state.closed {
+            return (None, state.driver.generation, true, false);
         }
-        let was_resigned = state.driver.resigned;
-        if generation > state.driver.generation {
-            state.driver.generation = generation;
-        }
+        let changed = !state.driver.resigned && !state.driver.backgrounded;
         state.driver.resign();
-        let outcome = match &state.store {
+        (state.store.clone(), state.driver.generation, false, changed)
+    }
+
+    /// Unlocked step 2 of `will_resign_active`: calls into `SiblingShellStore` without holding
+    /// `self.state` or `MegazordInner.lifecycle`.
+    pub(crate) fn finish_resign(
+        &self,
+        prep: (Option<Arc<SiblingShellStore>>, u64, bool, bool),
+    ) -> CacheTransition {
+        let (store, generation, closed, changed) = prep;
+        if closed {
+            return CacheTransition {
+                generation,
+                outcome: CacheLifecycleOutcome::NoChange,
+                phase: CachePhase::Closed,
+            };
+        }
+        let outcome = match store {
             Some(store) => map_lifecycle_outcome(store.pause_writes(generation)),
-            None if was_resigned || state.driver.backgrounded => CacheLifecycleOutcome::NoChange,
-            None => CacheLifecycleOutcome::Applied,
+            None if changed => CacheLifecycleOutcome::Applied,
+            None => CacheLifecycleOutcome::NoChange,
         };
-        Self::transition(&state, outcome)
+        CacheTransition {
+            generation,
+            outcome,
+            phase: self.phase_impl(),
+        }
+    }
+
+    /// Non-blocking step 1 of foreground/active resume: bumps `driver.generation` under
+    /// `self.state` (~50ns) and returns inputs to run `store.resume_writes` completely unlocked.
+    pub(crate) fn begin_resume_any(
+        &self,
+    ) -> (Option<Arc<SiblingShellStore>>, Option<u64>, u64, bool) {
+        let mut state = lock(&self.state);
+        if state.closed {
+            return (None, None, state.driver.generation, true);
+        }
+        let bumped = state
+            .driver
+            .enter_foreground()
+            .or_else(|| state.driver.become_active());
+        (state.store.clone(), bumped, state.driver.generation, false)
+    }
+
+    /// Unlocked step 2 of resume: calls `store.resume_writes` and `phase_impl` without holding
+    /// `self.state` or `MegazordInner.lifecycle`.
+    pub(crate) fn finish_resume(
+        &self,
+        prep: (Option<Arc<SiblingShellStore>>, Option<u64>, u64, bool),
+    ) -> CacheTransition {
+        let (store, bumped, generation, closed) = prep;
+        if closed {
+            return CacheTransition {
+                generation,
+                outcome: CacheLifecycleOutcome::NoChange,
+                phase: CachePhase::Closed,
+            };
+        }
+        let outcome = match (bumped, store) {
+            (None, _) => CacheLifecycleOutcome::NoChange,
+            (Some(_), None) => CacheLifecycleOutcome::Applied,
+            (Some(next_gen), Some(store)) => map_lifecycle_outcome(store.resume_writes(next_gen)),
+        };
+        CacheTransition {
+            generation,
+            outcome,
+            phase: self.phase_impl(),
+        }
+    }
+
+    pub(crate) fn pause_writes_impl(&self, generation: u64) -> CacheTransition {
+        let (store, cur_gen, rejected, changed) = {
+            let mut state = lock(&self.state);
+            if state.closed
+                || generation < state.driver.generation
+                || generation > MAX_SIBLING_GENERATION
+            {
+                (None, state.driver.generation, true, false)
+            } else {
+                let was_resigned = state.driver.resigned;
+                let was_bg = state.driver.backgrounded;
+                if generation > state.driver.generation {
+                    state.driver.generation = generation;
+                }
+                state.driver.resign();
+                (
+                    state.store.clone(),
+                    state.driver.generation,
+                    false,
+                    !(was_resigned || was_bg),
+                )
+            }
+        };
+        if rejected {
+            return CacheTransition {
+                generation: cur_gen,
+                outcome: CacheLifecycleOutcome::NoChange,
+                phase: self.phase_impl(),
+            };
+        }
+        let outcome = match store {
+            Some(store) => map_lifecycle_outcome(store.pause_writes(generation)),
+            None if changed => CacheLifecycleOutcome::Applied,
+            None => CacheLifecycleOutcome::NoChange,
+        };
+        CacheTransition {
+            generation: cur_gen,
+            outcome,
+            phase: self.phase_impl(),
+        }
+    }
+
+    /// Crate-internal step 1 of coordinated dual-SQLite quiesce: atomically marks the driver
+    /// backgrounded under lock (non-blocking) and snapshots `(store, generation, closed)`.
+    pub(crate) fn begin_background_quiesce(&self) -> (Option<Arc<SiblingShellStore>>, u64, bool) {
+        let mut state = lock(&self.state);
+        if state.closed {
+            let nothing_open = state.store.is_none();
+            return (state.store.clone(), state.driver.generation, nothing_open);
+        }
+        state.driver.background();
+        let nothing_open = state.store.is_none();
+        (state.store.clone(), state.driver.generation, nothing_open)
+    }
+
+    /// Crate-internal step 2 of coordinated dual-SQLite quiesce: runs the blocking drain unlocked.
+    pub(crate) fn finish_background_quiesce(
+        &self,
+        store: Option<Arc<SiblingShellStore>>,
+        generation: u64,
+        nothing_open: bool,
+        deadline_ms: u64,
+    ) -> CacheQuiesceReport {
+        if nothing_open && store.is_none() {
+            return self.early_report_unlocked(CacheQuiesceOutcome::NothingOpen);
+        }
+        let clamped = deadline_ms.min(MAX_DRAIN_BUDGET_MS);
+        self.run_quiesce(store, generation, clamped)
+    }
+
+    /// Crate-internal wait-free snapshot of an unfinished drain when the caller's bounded wait
+    /// budget expired (or thread spawn failed). Acquires ZERO mutexes (neither `self.state` nor
+    /// the core engine mutex).
+    pub(crate) fn unfinished_quiesce_report_for(
+        store: Option<&Arc<SiblingShellStore>>,
+        generation: u64,
+    ) -> CacheQuiesceReport {
+        let (open_conns, active_txs) = match store {
+            Some(s) => (s.open_connection_count(), s.active_transaction_count()),
+            None => (0, 0),
+        };
+        CacheQuiesceReport {
+            outcome: CacheQuiesceOutcome::Joined,
+            generation,
+            phase: CachePhase::Draining,
+            drained_writes: 0,
+            cancelled_writes: 0,
+            interrupted_reads: 0,
+            deadline_expired: true,
+            checkpoint: None,
+            resumed_during_drain: false,
+            open_connections_after: open_conns.max(1),
+            active_transactions_after: active_txs,
+            close_failures: 0,
+            elapsed_micros: 0,
+        }
     }
 
     pub(crate) fn quiesce_and_close_impl(
@@ -266,16 +448,12 @@ impl CacheShellHandle {
         deadline_ms: u64,
     ) -> CacheQuiesceReport {
         let clamped_deadline = deadline_ms.min(MAX_DRAIN_BUDGET_MS);
-        let (store, stale_or_closed) = {
+        let (store, early_outcome) = {
             let mut state = lock(&self.state);
             if state.closed {
-                return Self::early_report(&state, CacheQuiesceOutcome::NothingOpen);
-            }
-            if generation < state.driver.generation || generation > MAX_SIBLING_GENERATION {
-                (
-                    None,
-                    Some(Self::early_report(&state, CacheQuiesceOutcome::Stale)),
-                )
+                (None, Some(CacheQuiesceOutcome::NothingOpen))
+            } else if generation < state.driver.generation || generation > MAX_SIBLING_GENERATION {
+                (None, Some(CacheQuiesceOutcome::Stale))
             } else {
                 if generation > state.driver.generation {
                     state.driver.generation = generation;
@@ -284,77 +462,115 @@ impl CacheShellHandle {
                 (state.store.clone(), None)
             }
         };
-        if let Some(early) = stale_or_closed {
-            return early;
+        if let Some(outcome) = early_outcome {
+            return self.early_report_unlocked(outcome);
         }
         self.run_quiesce(store, generation, clamped_deadline)
     }
 
     pub(crate) fn resume_writes_impl(&self, generation: u64) -> CacheTransition {
-        let mut state = lock(&self.state);
-        if state.closed
-            || generation <= state.driver.generation
-            || generation > MAX_SIBLING_GENERATION
-        {
-            return Self::transition(&state, CacheLifecycleOutcome::NoChange);
+        let (store, cur_gen, rejected) = {
+            let mut state = lock(&self.state);
+            if state.closed
+                || generation <= state.driver.generation
+                || generation > MAX_SIBLING_GENERATION
+            {
+                (None, state.driver.generation, true)
+            } else {
+                state.driver.generation = generation;
+                state.driver.backgrounded = false;
+                state.driver.resigned = false;
+                (state.store.clone(), state.driver.generation, false)
+            }
+        };
+        if rejected {
+            return CacheTransition {
+                generation: cur_gen,
+                outcome: CacheLifecycleOutcome::NoChange,
+                phase: self.phase_impl(),
+            };
         }
-        state.driver.generation = generation;
-        state.driver.backgrounded = false;
-        state.driver.resigned = false;
-        let outcome = match &state.store {
+        let outcome = match store {
             Some(store) => map_lifecycle_outcome(store.resume_writes(generation)),
             None => CacheLifecycleOutcome::Applied,
         };
-        Self::transition(&state, outcome)
+        CacheTransition {
+            generation: cur_gen,
+            outcome,
+            phase: self.phase_impl(),
+        }
     }
 
     pub(crate) fn will_resign_active_impl(&self) -> CacheTransition {
-        let generation = lock(&self.state).driver.generation;
-        self.pause_writes_impl(generation)
+        let prep = self.begin_resign();
+        self.finish_resign(prep)
     }
 
     pub(crate) fn did_enter_background_impl(&self) -> CacheQuiesceReport {
-        let (store, generation) = {
+        let (store, generation, closed) = {
             let mut state = lock(&self.state);
             if state.closed {
-                return Self::early_report(&state, CacheQuiesceOutcome::NothingOpen);
+                (None, state.driver.generation, true)
+            } else {
+                state.driver.background();
+                (state.store.clone(), state.driver.generation, false)
             }
-            state.driver.background();
-            (state.store.clone(), state.driver.generation)
         };
+        if closed {
+            return self.early_report_unlocked(CacheQuiesceOutcome::NothingOpen);
+        }
         self.run_quiesce(store, generation, self.drain_budget_ms)
     }
 
     pub(crate) fn background_time_expiring_impl(&self) -> CacheQuiesceReport {
-        let (store, generation) = {
+        let (store, generation, early) = {
             let state = lock(&self.state);
             if state.closed {
-                return Self::early_report(&state, CacheQuiesceOutcome::NothingOpen);
+                (
+                    None,
+                    state.driver.generation,
+                    Some(CacheQuiesceOutcome::NothingOpen),
+                )
+            } else if !state.driver.backgrounded {
+                (
+                    None,
+                    state.driver.generation,
+                    Some(CacheQuiesceOutcome::Stale),
+                )
+            } else {
+                (state.store.clone(), state.driver.generation, None)
             }
-            if !state.driver.backgrounded {
-                return Self::early_report(&state, CacheQuiesceOutcome::Stale);
-            }
-            (state.store.clone(), state.driver.generation)
         };
+        if let Some(outcome) = early {
+            return self.early_report_unlocked(outcome);
+        }
         self.run_quiesce(store, generation, 0)
     }
 
     pub(crate) fn will_enter_foreground_impl(&self) -> CacheTransition {
-        let mut state = lock(&self.state);
-        if state.closed {
-            return Self::transition(&state, CacheLifecycleOutcome::NoChange);
-        }
-        let next = state.driver.enter_foreground();
-        Self::apply_resume(&state, next)
+        let prep = {
+            let mut state = lock(&self.state);
+            if state.closed {
+                (None, None, state.driver.generation, true)
+            } else {
+                let next = state.driver.enter_foreground();
+                (state.store.clone(), next, state.driver.generation, false)
+            }
+        };
+        self.finish_resume(prep)
     }
 
     pub(crate) fn did_become_active_impl(&self) -> CacheTransition {
-        let mut state = lock(&self.state);
-        if state.closed {
-            return Self::transition(&state, CacheLifecycleOutcome::NoChange);
-        }
-        let next = state.driver.become_active();
-        Self::apply_resume(&state, next)
+        let prep = {
+            let mut state = lock(&self.state);
+            if state.closed {
+                (None, None, state.driver.generation, true)
+            } else {
+                let next = state.driver.become_active();
+                (state.store.clone(), next, state.driver.generation, false)
+            }
+        };
+        self.finish_resume(prep)
     }
 
     pub(crate) fn trim_memory_impl(&self) -> Result<u32, CacheShellError> {
@@ -381,17 +597,6 @@ impl CacheShellHandle {
         self.run_quiesce(store, generation, self.drain_budget_ms)
     }
 
-    fn apply_resume(state: &HandleState, generation: Option<u64>) -> CacheTransition {
-        let outcome = match (generation, &state.store) {
-            (None, _) => CacheLifecycleOutcome::NoChange,
-            (Some(_), None) => CacheLifecycleOutcome::Applied,
-            (Some(generation), Some(store)) => {
-                map_lifecycle_outcome(store.resume_writes(generation))
-            }
-        };
-        Self::transition(state, outcome)
-    }
-
     fn run_quiesce(
         &self,
         store: Option<Arc<SiblingShellStore>>,
@@ -401,13 +606,10 @@ impl CacheShellHandle {
         match store {
             Some(store) => {
                 let report = store.quiesce_and_close(generation, deadline_ms);
-                let phase = Self::phase_of(&lock(&self.state));
+                let phase = self.phase_impl();
                 quiesce_report_from_crate(report, phase)
             }
-            None => {
-                let state = lock(&self.state);
-                Self::early_report(&state, CacheQuiesceOutcome::NothingOpen)
-            }
+            None => self.early_report_unlocked(CacheQuiesceOutcome::NothingOpen),
         }
     }
 }

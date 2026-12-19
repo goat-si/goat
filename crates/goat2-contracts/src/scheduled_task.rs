@@ -23,8 +23,24 @@ pub enum ScheduledTaskLastRunStatus {
     Failed,
 }
 
-/// Non-secret webhook signature verification metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+/// How a signed webhook proves its sender: the HMAC flavour a routine verifies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledTaskWebhookScheme {
+    /// HMAC-SHA256 over the raw body in `header` (with `prefix` and `encoding`), no timestamp.
+    Hmac,
+    /// GitHub `X-Hub-Signature-256: sha256=<hex>`.
+    Github,
+    /// Slack `X-Slack-Signature` + `X-Slack-Request-Timestamp`.
+    Slack,
+    /// Standard Webhooks / Svix: `webhook-id`, `webhook-timestamp`, `webhook-signature`
+    /// (or the `svix-*` names) and a `whsec_` base64 secret.
+    StandardWebhooks,
+}
+
+/// Webhook signature verification metadata. `scheme` and `secret` are write-only: a host reads
+/// them on create and update and never sends them back (the view carries `webhookAuth`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduledTaskWebhookSignature {
     #[schemars(length(min = 1, max = 256))]
@@ -45,6 +61,30 @@ pub struct ScheduledTaskWebhookSignature {
     #[ts(optional)]
     #[schemars(length(min = 1, max = 256))]
     pub secret_ref: Option<String>,
+    /// Write-only. Omitted: `hmac`.
+    #[serde(default, skip_serializing)]
+    #[ts(optional)]
+    pub scheme: Option<ScheduledTaskWebhookScheme>,
+    /// Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.
+    #[serde(default, skip_serializing)]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 1024))]
+    pub secret: Option<String>,
+}
+
+impl std::fmt::Debug for ScheduledTaskWebhookSignature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScheduledTaskWebhookSignature")
+            .field("header", &self.header)
+            .field("prefix", &self.prefix)
+            .field("encoding", &self.encoding)
+            .field("required", &self.required)
+            .field("secret_set", &self.secret_set)
+            .field("secret_ref", &self.secret_ref)
+            .field("scheme", &self.scheme)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// Deduplication and coalescing rules for webhook triggers.
@@ -129,6 +169,11 @@ pub enum ScheduledTaskSchedule {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         allow_checks_without_pull_request: Option<bool>,
+        /// Write-only: `true` stores the next request as a sample without running (0 LLM),
+        /// then turns itself off. The view reports it as `captureMode`.
+        #[serde(default, skip_serializing)]
+        #[ts(optional)]
+        capture_mode: Option<bool>,
     },
 }
 
@@ -188,6 +233,59 @@ pub struct ScheduledTaskView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub gate_timeout_ms: Option<u32>,
+    /// Webhook routines: `url_token` (no signature: the URL token in the path, a Bearer token or
+    /// `X-Webhook-Secret`), `hmac`, `github`, `slack` or `standard_webhooks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub webhook_auth: Option<String>,
+    /// Webhook routines: the path on this host that receives requests, `/v1/hooks/<id>/<token>`
+    /// (prepend this host's address). Carries the URL token, so only the owner's clients get it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub webhook_path: Option<String>,
+    /// Webhook routines: the next request is stored as a sample without a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub capture_mode: Option<bool>,
+}
+
+/// A recorded webhook request of a routine. The request fields (`query`, `headers`, `body`,
+/// `bodyTruncated`, `renderedPrompt`) come only when one delivery is asked for; credential
+/// headers and query values are redacted and the body is cut at 64 KiB.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTaskWebhookDelivery {
+    pub id: String,
+    pub task_id: String,
+    pub received_at: String,
+    pub method: String,
+    pub content_type: Option<String>,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub body_bytes: u64,
+    /// `pending`, `accepted`, `dispatch_failed`, `filtered`, `captured`, ... (open set).
+    pub outcome: String,
+    pub signature_verified: bool,
+    pub pending_window: Option<bool>,
+    pub firing_accepted: Option<bool>,
+    pub missing_fields: Vec<String>,
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub headers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub body_truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rendered_prompt: Option<String>,
 }
 
 /// Immediate outcome returned by `run_scheduled_task`.

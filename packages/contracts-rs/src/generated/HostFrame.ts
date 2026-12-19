@@ -52,6 +52,7 @@ import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { MeshHello } from "./MeshHello.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { NotificationDismissReason } from "./NotificationDismissReason.ts";
+import type { PenImplStatus } from "./PenImplStatus.ts";
 import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
 import type { PhoneAlertKind } from "./PhoneAlertKind.ts";
@@ -487,6 +488,11 @@ remoteBoard?: boolean,
  */
 lanConnections?: LanConnectionsStatus,
 /**
+ * The Pen implementation this host process runs and what decided it (Labs, Phase 4a-1): sent to a
+ * local UI only. Omitted by a host before this field and to phones.
+ */
+penImpl?: PenImplStatus,
+/**
  * True when this host runs the real computer-use engine.
  */
 computerUseApps?: boolean,
@@ -559,6 +565,12 @@ slackChannel?: boolean,
  */
 botChannels?: boolean,
 /**
+ * True when this host serves the loopback sidecar slot ops of `bot_channel`
+ * (`list_sidecar_slots`, `upsert_sidecar_slot`, `reconnect_sidecar_slot`,
+ * `stop_and_restart_sidecar_slot`, `remove_sidecar_slot`). Omitted when false.
+ */
+sidecars?: boolean,
+/**
  * True when this host resolves remote `@thread` composer context records
  * (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when
  * false, as a host before this field sends.
@@ -620,6 +632,18 @@ accountJoinApprovals?: Array<AccountJoinApprovalRequest>,
  * `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
  */
 botTools?: boolean,
+/**
+ * True when this host keeps `BotProfile.fastRouting` and `BotProfile.cachePolicy` from
+ * `update_bot` (B-13) and serves `ThreadCard.cacheKeepWarm`. The Fast Replies & Cache
+ * settings show only then: an older host drops the fields. Omitted when false.
+ */
+botTurnEconomy?: boolean,
+/**
+ * True when an engine of this host can send a cache-only keepwarm request and an
+ * expiry compaction (B-13 `EngineFactory::supports_cache_keepwarm`): the bot cache
+ * settings show only then. Omitted when false.
+ */
+botCacheKeepwarm?: boolean,
 /**
  * Applied auto Hub and its roster on the owner and secondaries. Clients must
  * check phase and bind actions to this generation and roster revision.

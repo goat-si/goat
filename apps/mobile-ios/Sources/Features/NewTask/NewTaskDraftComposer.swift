@@ -1,0 +1,308 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// Floating composer capsule for `NewTaskDraftScreen`, reusing `ComposerCapsuleStyle`, `ComposerCapsuleLayout`,
+/// `ComposerTextEditor`, `ComposerRailPhraseView`, `OpaqueComposerActionButtonStyle`, and `ComposerAttachmentMenu`.
+struct NewTaskDraftComposer: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Bindable var viewModel: NewTaskDraftViewModel
+    let onNavigate: (GoatRoute) -> Void
+
+    @State private var isPhotoPickerPresented = false
+    @State private var isCameraPresented = false
+    @State private var isFileImporterPresented = false
+    @State private var cameraRefusal: ComposerCameraRefusal?
+    @State private var measuredEditorHeight: CGFloat = 0
+    @State private var wrappedCompactLatchLength: Int?
+
+    private var capsuleStyle: ComposerCapsuleStyle {
+        ComposerCapsuleStyle.resolved(for: palette)
+    }
+
+    private var layoutMode: ComposerCapsuleLayoutMode {
+        ComposerCapsuleLayoutMode.resolve(
+            isMultilineDraft: viewModel.isMultilineDraft,
+            hasStagedAttachments: !viewModel.draftAttachments.isEmpty,
+            hasWrappedCompactLine: wrappedCompactLatchLength != nil
+        )
+    }
+
+    private var railPhrase: ComposerRailPhrase {
+        let config = viewModel.configuration ?? ComposerConfiguration()
+        let model = viewModel.availableModels.first { $0.id == config.modelID }
+        return ComposerRailPhrase(
+            config: config,
+            descriptors: model?.optionDescriptors ?? [],
+            supportsEffort: model?.supportsReasoningEffort ?? true,
+            providerLabel: model?.providerLabel
+        )
+    }
+
+    var body: some View {
+        let style = capsuleStyle
+        let isExpanded = layoutMode == .expandedTwoRow
+        let material = ComposerCapsuleMaterial.current(reduceTransparency: reduceTransparency)
+
+        ComposerGlassContainer(material: material) {
+            VStack(alignment: .leading, spacing: 0) {
+                if !viewModel.draftAttachments.isEmpty {
+                    NewTaskDraftAttachmentChips(
+                        attachments: viewModel.draftAttachments,
+                        isLocked: viewModel.isInteractionLocked,
+                        onRetry: { viewModel.retry(attachmentId: $0) },
+                        onRemove: { viewModel.removeAttachment(id: $0) }
+                    )
+                }
+
+                ComposerCapsuleLayout(
+                    isExpanded: isExpanded,
+                    hasStagedAttachments: !viewModel.draftAttachments.isEmpty
+                ) {
+                    leadingAttachmentSlot
+                    draftTextEditor
+                    modelRailButton(iconOnly: !isExpanded)
+                    sendButton
+                }
+            }
+            .padding(.vertical, ComposerCapsuleStyle.verticalPadding)
+            .modifier(ComposerCapsuleGlassBackground(style: style, material: material))
+            .animation(.snappy(duration: 0.18), value: layoutMode)
+        }
+        .onChange(of: viewModel.text) { _, nextText in
+            updateWrapLatch(draftLength: nextText.count, editorHeight: measuredEditorHeight)
+        }
+        .modifier(
+            NewTaskDraftAttachmentPickers(
+                viewModel: viewModel,
+                isPhotoPickerPresented: $isPhotoPickerPresented,
+                isCameraPresented: $isCameraPresented,
+                isFileImporterPresented: $isFileImporterPresented,
+                cameraRefusal: $cameraRefusal
+            )
+        )
+    }
+
+    @ViewBuilder
+    private var leadingAttachmentSlot: some View {
+        if viewModel.supportsAttachmentImport {
+            ComposerAttachmentMenu(
+                items: NewTaskDraftPresentation.draftAttachmentMenuItems(),
+                isLocked: viewModel.isInteractionLocked,
+                onSelect: handleAttachmentAction
+            )
+        } else {
+            // Preserves ComposerCapsuleLayout's 4-subview contract while aligning the editor to 14pt leading padding.
+            Color.clear
+                .frame(width: 12, height: ComposerCapsuleStyle.compactRowHeight)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private var draftTextEditor: some View {
+        #if os(iOS)
+        ComposerTextEditor(
+            text: $viewModel.text,
+            placeholder: "Ask anything",
+            textColor: UIColor(palette.foreground.color),
+            placeholderColor: UIColor(palette.iconMuted.color),
+            tintColor: UIColor(palette.focus.color),
+            enterBehavior: ComposerPreferences.load().enterBehavior,
+            onSubmit: { _ in
+                guard viewModel.canSend else { return }
+                Task { await viewModel.send() }
+            }
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(viewModel.isInteractionLocked)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { _, newHeight in
+            measuredEditorHeight = newHeight
+            updateWrapLatch(draftLength: viewModel.text.count, editorHeight: newHeight)
+        }
+        #else
+        TextField(
+            "",
+            text: $viewModel.text,
+            prompt: Text("Ask anything").foregroundStyle(palette.iconMuted.color),
+            axis: .vertical
+        )
+        .textFieldStyle(.plain)
+        .lineLimit(1...6)
+        .font(.system(size: 16, weight: .regular))
+        .foregroundStyle(palette.foreground.color)
+        .tint(palette.focus.color)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(viewModel.isInteractionLocked)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { _, newHeight in
+            measuredEditorHeight = newHeight
+            updateWrapLatch(draftLength: viewModel.text.count, editorHeight: newHeight)
+        }
+        .accessibilityLabel("Ask anything")
+        #endif
+    }
+
+    private func modelRailButton(iconOnly: Bool) -> some View {
+        Button {
+            onNavigate(.newTaskThreadSettings)
+        } label: {
+            ComposerRailPhraseView(phrase: railPhrase, iconOnly: iconOnly)
+        }
+        .buttonStyle(.plain)
+        .disabled(viewModel.isInteractionLocked)
+        .opacity(viewModel.isInteractionLocked ? 0.5 : 1)
+        .accessibilityLabel(railPhrase.accessibilityLabel)
+        .accessibilityHint("Opens model, effort and runtime settings")
+    }
+
+    private var sendButton: some View {
+        let style = capsuleStyle
+        let enabled = viewModel.canSend
+        let a11yLabel = NewTaskDraftPresentation.sendButtonAccessibilityLabel(
+            sendBlockReason: viewModel.sendBlockReason
+        )
+
+        return Button {
+            Task { await viewModel.send() }
+        } label: {
+            ZStack {
+                Circle()
+                    .fill((enabled ? style.sendEnabledBackground : style.sendDisabledBackground).color)
+                    .frame(
+                        width: ComposerCapsuleStyle.actionCircleSize,
+                        height: ComposerCapsuleStyle.actionCircleSize
+                    )
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle((enabled ? style.sendEnabledForeground : style.sendDisabledForeground).color)
+            }
+            .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(OpaqueComposerActionButtonStyle())
+        .disabled(!enabled)
+        .accessibilityLabel(a11yLabel)
+    }
+
+    private func handleAttachmentAction(_ action: ComposerAttachmentAction) {
+        switch action {
+        case .photoLibrary:
+            isPhotoPickerPresented = true
+        case .takePhoto:
+            Task {
+                if let refusal = await ComposerAttachmentPickers.cameraRefusalBeforePresenting() {
+                    cameraRefusal = refusal
+                } else {
+                    isCameraPresented = true
+                }
+            }
+        case .chooseFiles:
+            isFileImporterPresented = true
+        case .mediaStudio, .persistence:
+            break
+        }
+    }
+
+    private func updateWrapLatch(draftLength: Int, editorHeight: CGFloat) {
+        let next = ComposerCapsuleLayoutMode.updatedWrapLatch(
+            currentLatch: wrappedCompactLatchLength,
+            draftLength: draftLength,
+            measuredEditorHeight: editorHeight,
+            wasExpanded: layoutMode == .expandedTwoRow
+        )
+        if next != wrappedCompactLatchLength {
+            wrappedCompactLatchLength = next
+        }
+    }
+}
+
+private struct NewTaskDraftAttachmentPickers: ViewModifier {
+    @Bindable var viewModel: NewTaskDraftViewModel
+    @Binding var isPhotoPickerPresented: Bool
+    @Binding var isCameraPresented: Bool
+    @Binding var isFileImporterPresented: Bool
+    @Binding var cameraRefusal: ComposerCameraRefusal?
+    @State private var photoSelection: [PhotosPickerItem] = []
+
+    private var remainingSlots: Int {
+        max(0, viewModel.maxAttachments - viewModel.attachments.count)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .photosPicker(
+                isPresented: $isPhotoPickerPresented,
+                selection: $photoSelection,
+                maxSelectionCount: max(1, remainingSlots),
+                matching: .images
+            )
+            .onChange(of: photoSelection) { _, picked in
+                guard !picked.isEmpty else { return }
+                photoSelection = []
+                Task { await importPhotos(picked) }
+            }
+            .fileImporter(
+                isPresented: $isFileImporterPresented,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    viewModel.importPickedFileURLs(urls)
+                case .failure(let error):
+                    viewModel.alert = NewTaskDraftAlert(
+                        title: "Could not attach file",
+                        message: error.localizedDescription
+                    )
+                }
+            }
+            .alert(
+                cameraRefusal?.title ?? "",
+                isPresented: Binding(get: { cameraRefusal != nil }, set: { if !$0 { cameraRefusal = nil } }),
+                presenting: cameraRefusal
+            ) { refusal in
+                if refusal.offersSettings {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Open Settings") { ComposerAttachmentPickers.openSettings() }
+                } else {
+                    Button("OK", role: .cancel) {}
+                }
+            } message: { refusal in
+                Text(refusal.message)
+            }
+            #if os(iOS)
+            .fullScreenCover(isPresented: $isCameraPresented) {
+                ComposerCameraPicker { data in
+                    isCameraPresented = false
+                    guard let data else { return }
+                    viewModel.importPickedData(data, fileExtension: "jpg")
+                }
+                .ignoresSafeArea()
+            }
+            #endif
+    }
+
+    private func importPhotos(_ items: [PhotosPickerItem]) async {
+        for item in items {
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else { continue }
+                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                viewModel.importPickedData(data, fileExtension: ext)
+            } catch {
+                viewModel.alert = NewTaskDraftAlert(
+                    title: "Could not attach file",
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+}

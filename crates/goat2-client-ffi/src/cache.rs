@@ -26,7 +26,9 @@
 //! thread, never the main thread.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use goat2_client_cache::{CacheConfig, CacheWrite, ClientCache, LifecycleOutcome};
 
@@ -100,6 +102,9 @@ struct State {
     driver: Driver,
     /// Opened lazily by the first admitted operation while the app is not in the background.
     cache: Option<Arc<ClientCache>>,
+    /// Count of unlocked `ClientCache::open` calls currently in flight (keeps suspension checks
+    /// honest and prevents `begin_background_quiesce` from stalling behind `sqlite3_busy_timeout`).
+    opening_count: u32,
     closed: bool,
 }
 
@@ -109,6 +114,15 @@ pub struct ConversationCache {
     path: PathBuf,
     config: CacheConfig,
     drain_budget_ms: u64,
+    /// Single-flight mutex serializing slow-path `ClientCache::open` calls so concurrent callers
+    /// never open duplicate SQLite handles. NEVER acquired by lifecycle/quiesce/stats methods.
+    open_gate: Mutex<()>,
+    /// Notified whenever `State::opening_count` drops to 0 after an unlocked `ClientCache::open`
+    /// finishes (or closes its extra handle).
+    open_cv: Condvar,
+    /// Lock-free mirror of `State::opening_count` so timeout/expiration paths never need to lock
+    /// `self.state`.
+    opening_atomic: AtomicU32,
     state: Mutex<State>,
 }
 
@@ -118,14 +132,23 @@ fn lock(mutex: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 impl ConversationCache {
-    fn phase_of(state: &State) -> CachePhase {
-        if state.closed {
+    fn phase_of_snapshot(
+        closed: bool,
+        cache: Option<Arc<ClientCache>>,
+        idle: CachePhase,
+    ) -> CachePhase {
+        if closed {
             return CachePhase::Closed;
         }
-        match &state.cache {
+        match cache {
             Some(cache) => cache.phase().into(),
-            None => state.driver.idle_phase(),
+            None => idle,
         }
+    }
+
+    fn snapshot_phase_inputs(&self) -> (bool, Option<Arc<ClientCache>>, CachePhase) {
+        let state = lock(&self.state);
+        (state.closed, state.cache.clone(), state.driver.idle_phase())
     }
 
     /// The open cache for work stamped with `generation`, opening it when the app is out of the background. Refused
@@ -135,49 +158,206 @@ impl ConversationCache {
         generation: u64,
         admitted_while_resigning: bool,
     ) -> Result<Arc<ClientCache>, ConversationCacheError> {
+        // Fast path: already open or immediately refused under `self.state`.
+        {
+            let state = lock(&self.state);
+            if state.closed {
+                return Err(ConversationCacheError::Closed);
+            }
+            let current = state.driver.generation;
+            if generation != current {
+                return Err(ConversationCacheError::StaleGeneration {
+                    submitted: generation,
+                    current,
+                });
+            }
+            if let Some(cache) = &state.cache {
+                return Ok(cache.clone());
+            }
+            if state.driver.backgrounded {
+                return Err(ConversationCacheError::Suspended);
+            }
+            if state.driver.resigned && !admitted_while_resigning {
+                return Err(ConversationCacheError::Paused);
+            }
+        }
+
+        // Slow path: serialize first-open with `open_gate` (never acquired by lifecycle/quiesce)
+        // so concurrent callers never race to open duplicate SQLite handles, while keeping
+        // `self.state` unlocked across `ClientCache::open` so `background_time_expiring` never
+        // stalls behind `sqlite3_busy_timeout`.
+        let _open_gate = self
+            .open_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        {
+            let mut state = lock(&self.state);
+            if state.closed {
+                return Err(ConversationCacheError::Closed);
+            }
+            let current = state.driver.generation;
+            if generation != current {
+                return Err(ConversationCacheError::StaleGeneration {
+                    submitted: generation,
+                    current,
+                });
+            }
+            if let Some(cache) = &state.cache {
+                return Ok(cache.clone());
+            }
+            if state.driver.backgrounded {
+                return Err(ConversationCacheError::Suspended);
+            }
+            if state.driver.resigned && !admitted_while_resigning {
+                return Err(ConversationCacheError::Paused);
+            }
+            state.opening_count = state.opening_count.saturating_add(1);
+            self.opening_atomic.fetch_add(1, Ordering::SeqCst);
+        }
+
+        struct OpeningGuard<'a> {
+            state: &'a Mutex<State>,
+            atomic: &'a AtomicU32,
+            cv: &'a Condvar,
+        }
+        impl Drop for OpeningGuard<'_> {
+            fn drop(&mut self) {
+                let mut st = lock(self.state);
+                st.opening_count = st.opening_count.saturating_sub(1);
+                self.atomic.fetch_sub(1, Ordering::SeqCst);
+                if st.opening_count == 0 {
+                    self.cv.notify_all();
+                }
+            }
+        }
+        let _opening = OpeningGuard {
+            state: &self.state,
+            atomic: &self.opening_atomic,
+            cv: &self.open_cv,
+        };
+        let opened = ClientCache::open(&self.path, generation, self.config.clone())?;
+
+        enum InstallAction {
+            Use(Arc<ClientCache>),
+            CloseAndErr(ClientCache, ConversationCacheError),
+            CloseDuplicateAndUse(ClientCache, Arc<ClientCache>),
+        }
+
+        let action = {
+            let mut state = lock(&self.state);
+            if state.closed {
+                InstallAction::CloseAndErr(opened, ConversationCacheError::Closed)
+            } else if state.driver.generation != generation {
+                let current = state.driver.generation;
+                InstallAction::CloseAndErr(
+                    opened,
+                    ConversationCacheError::StaleGeneration {
+                        submitted: generation,
+                        current,
+                    },
+                )
+            } else if state.driver.backgrounded {
+                InstallAction::CloseAndErr(opened, ConversationCacheError::Suspended)
+            } else if let Some(existing) = &state.cache {
+                InstallAction::CloseDuplicateAndUse(opened, existing.clone())
+            } else {
+                if state.driver.resigned {
+                    opened.pause_writes(generation);
+                }
+                let cache = Arc::new(opened);
+                state.cache = Some(cache.clone());
+                InstallAction::Use(cache)
+            }
+        };
+
+        match action {
+            InstallAction::Use(cache) => Ok(cache),
+            InstallAction::CloseAndErr(extra, err) => {
+                let _ = extra.quiesce_and_close(generation, 0);
+                Err(err)
+            }
+            InstallAction::CloseDuplicateAndUse(extra, existing) => {
+                let _ = extra.quiesce_and_close(generation, 0);
+                Ok(existing)
+            }
+        }
+    }
+
+    /// Non-blocking step 1 of `will_resign_active`: updates in-memory driver state under
+    /// `self.state` (~50ns) and returns inputs to run `cache.pause_writes` completely unlocked.
+    pub(crate) fn begin_resign(&self) -> (Option<Arc<ClientCache>>, u64, bool, bool) {
         let mut state = lock(&self.state);
         if state.closed {
-            return Err(ConversationCacheError::Closed);
+            return (None, state.driver.generation, true, false);
         }
-        let current = state.driver.generation;
-        if generation != current {
-            return Err(ConversationCacheError::StaleGeneration {
-                submitted: generation,
-                current,
-            });
-        }
-        if let Some(cache) = &state.cache {
-            return Ok(cache.clone());
-        }
-        if state.driver.backgrounded {
-            return Err(ConversationCacheError::Suspended);
-        }
-        if state.driver.resigned && !admitted_while_resigning {
-            return Err(ConversationCacheError::Paused);
-        }
-        let cache = ClientCache::open(&self.path, generation, self.config.clone())?;
-        if state.driver.resigned {
-            cache.pause_writes(generation);
-        }
-        let cache = Arc::new(cache);
-        state.cache = Some(cache.clone());
-        Ok(cache)
+        let changed = !state.driver.resigned;
+        state.driver.resign();
+        (state.cache.clone(), state.driver.generation, false, changed)
     }
 
-    fn transition(state: &State, outcome: CacheLifecycleOutcome) -> CacheTransition {
+    /// Unlocked step 2 of `will_resign_active`: calls into `goat2-client-cache` without holding
+    /// `self.state` or `MegazordInner.lifecycle`.
+    pub(crate) fn finish_resign(
+        &self,
+        prep: (Option<Arc<ClientCache>>, u64, bool, bool),
+    ) -> CacheTransition {
+        let (cache, generation, closed, changed) = prep;
+        if closed {
+            return CacheTransition {
+                generation,
+                outcome: CacheLifecycleOutcome::NoChange,
+                phase: CachePhase::Closed,
+            };
+        }
+        let outcome = match cache {
+            Some(cache) => match cache.pause_writes(generation) {
+                LifecycleOutcome::Applied => CacheLifecycleOutcome::Applied,
+                LifecycleOutcome::NoChange
+                | LifecycleOutcome::Stale
+                | LifecycleOutcome::Deferred => CacheLifecycleOutcome::NoChange,
+            },
+            None if changed => CacheLifecycleOutcome::Applied,
+            None => CacheLifecycleOutcome::NoChange,
+        };
         CacheTransition {
-            generation: state.driver.generation,
+            generation,
             outcome,
-            phase: Self::phase_of(state),
+            phase: self.phase(),
         }
     }
 
-    /// A return (`generation` is the new one): the cache's epoch moves under the facade lock with the generation.
-    fn resume(state: &State, generation: Option<u64>) -> CacheTransition {
-        let outcome = match (generation, &state.cache) {
+    /// Non-blocking step 1 of foreground/active resume: bumps `driver.generation` under
+    /// `self.state` (~50ns) and returns inputs to run `cache.resume_writes` completely unlocked.
+    pub(crate) fn begin_resume_any(&self) -> (Option<Arc<ClientCache>>, Option<u64>, u64, bool) {
+        let mut state = lock(&self.state);
+        if state.closed {
+            return (None, None, state.driver.generation, true);
+        }
+        let bumped = state
+            .driver
+            .enter_foreground()
+            .or_else(|| state.driver.become_active());
+        (state.cache.clone(), bumped, state.driver.generation, false)
+    }
+
+    /// Unlocked step 2 of resume: calls `cache.resume_writes` and `phase` without holding
+    /// `self.state` or `MegazordInner.lifecycle`.
+    pub(crate) fn finish_resume(
+        &self,
+        prep: (Option<Arc<ClientCache>>, Option<u64>, u64, bool),
+    ) -> CacheTransition {
+        let (cache, bumped, generation, closed) = prep;
+        if closed {
+            return CacheTransition {
+                generation,
+                outcome: CacheLifecycleOutcome::NoChange,
+                phase: CachePhase::Closed,
+            };
+        }
+        let outcome = match (bumped, cache) {
             (None, _) => CacheLifecycleOutcome::NoChange,
             (Some(_), None) => CacheLifecycleOutcome::Applied,
-            (Some(generation), Some(cache)) => match cache.resume_writes(generation) {
+            (Some(next_gen), Some(cache)) => match cache.resume_writes(next_gen) {
                 LifecycleOutcome::Applied => CacheLifecycleOutcome::Applied,
                 LifecycleOutcome::Deferred => CacheLifecycleOutcome::Deferred,
                 LifecycleOutcome::NoChange | LifecycleOutcome::Stale => {
@@ -185,7 +365,11 @@ impl ConversationCache {
                 }
             },
         };
-        Self::transition(state, outcome)
+        CacheTransition {
+            generation,
+            outcome,
+            phase: self.phase(),
+        }
     }
 
     fn quiesce(
@@ -197,15 +381,60 @@ impl ConversationCache {
         match cache {
             Some(cache) => {
                 let report = cache.quiesce_and_close(generation, deadline_ms);
-                let phase = Self::phase_of(&lock(&self.state));
+                let phase = self.phase();
                 CacheQuiesceReport::from_crate(report, phase)
             }
             None => {
-                let state = lock(&self.state);
+                let mut state = lock(&self.state);
+                if state.opening_count > 0 && deadline_ms > 0 {
+                    let deadline = Instant::now() + Duration::from_millis(deadline_ms);
+                    while state.opening_count > 0 {
+                        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                            break;
+                        };
+                        let (guard, res) = self
+                            .open_cv
+                            .wait_timeout(state, rem)
+                            .unwrap_or_else(PoisonError::into_inner);
+                        state = guard;
+                        if res.timed_out() {
+                            break;
+                        }
+                    }
+                }
+                if state.opening_count > 0 {
+                    return CacheQuiesceReport {
+                        outcome: CacheQuiesceOutcome::Joined,
+                        generation: state.driver.generation,
+                        phase: CachePhase::Draining,
+                        drained_writes: 0,
+                        cancelled_writes: 0,
+                        interrupted_reads: 0,
+                        deadline_expired: true,
+                        checkpoint: None,
+                        resumed_during_drain: false,
+                        open_connections_after: state.opening_count,
+                        active_transactions_after: state.opening_count,
+                        close_failures: 0,
+                        elapsed_micros: 0,
+                    };
+                }
+                if let Some(opened_now) = state.cache.clone() {
+                    drop(state);
+                    let report = opened_now.quiesce_and_close(generation, deadline_ms);
+                    let phase = self.phase();
+                    return CacheQuiesceReport::from_crate(report, phase);
+                }
+                let (cur_gen, closed, idle) = (
+                    state.driver.generation,
+                    state.closed,
+                    state.driver.idle_phase(),
+                );
+                drop(state);
                 CacheQuiesceReport::untouched(
                     CacheQuiesceOutcome::NothingOpen,
-                    state.driver.generation,
-                    Self::phase_of(&state),
+                    cur_gen,
+                    Self::phase_of_snapshot(closed, None, idle),
                 )
             }
         }
@@ -224,24 +453,103 @@ impl ConversationCache {
         })
     }
 
-    /// Crate-internal coordinated quiesce with explicit bounded deadline (`M1-INT` dual-SQLite
-    /// `0xdead10cc` fanout). Marks the driver backgrounded under lock, then closes connections
-    /// within `deadline_ms.min(MAX_DRAIN_BUDGET_MS)` without holding the facade mutex.
-    pub(crate) fn quiesce_with_deadline(&self, deadline_ms: u64) -> CacheQuiesceReport {
-        let clamped = deadline_ms.min(MAX_DRAIN_BUDGET_MS);
-        let (cache, generation) = {
-            let mut state = lock(&self.state);
-            if state.closed {
-                return CacheQuiesceReport::untouched(
-                    CacheQuiesceOutcome::NothingOpen,
-                    state.driver.generation,
-                    CachePhase::Closed,
-                );
+    /// Crate-internal step 1 of coordinated dual-SQLite quiesce: atomically marks the driver
+    /// backgrounded under lock (non-blocking) and snapshots `(cache, generation, nothing_open)` so
+    /// concurrent `resume_writes` can never split pools and in-flight `shutdown`/`open` remains observable.
+    pub(crate) fn begin_background_quiesce(&self) -> (Option<Arc<ClientCache>>, u64, bool) {
+        let mut state = lock(&self.state);
+        if state.closed {
+            let nothing_open = state.cache.is_none() && state.opening_count == 0;
+            return (state.cache.clone(), state.driver.generation, nothing_open);
+        }
+        state.driver.background();
+        let nothing_open = state.cache.is_none() && state.opening_count == 0;
+        (state.cache.clone(), state.driver.generation, nothing_open)
+    }
+
+    /// Crate-internal step 2 of coordinated dual-SQLite quiesce: runs the blocking drain unlocked
+    /// using the snapshot captured by [`Self::begin_background_quiesce`].
+    pub(crate) fn finish_background_quiesce(
+        &self,
+        cache: Option<Arc<ClientCache>>,
+        generation: u64,
+        nothing_open: bool,
+        deadline_ms: u64,
+    ) -> CacheQuiesceReport {
+        if nothing_open && cache.is_none() {
+            let (opening, closed, cache_now, idle) = {
+                let state = lock(&self.state);
+                (
+                    state.opening_count,
+                    state.closed,
+                    state.cache.clone(),
+                    state.driver.idle_phase(),
+                )
+            };
+            if opening > 0 {
+                return CacheQuiesceReport {
+                    outcome: CacheQuiesceOutcome::Joined,
+                    generation,
+                    phase: CachePhase::Draining,
+                    drained_writes: 0,
+                    cancelled_writes: 0,
+                    interrupted_reads: 0,
+                    deadline_expired: true,
+                    checkpoint: None,
+                    resumed_during_drain: false,
+                    open_connections_after: opening,
+                    active_transactions_after: opening,
+                    close_failures: 0,
+                    elapsed_micros: 0,
+                };
             }
-            state.driver.background();
-            (state.cache.clone(), state.driver.generation)
+            return CacheQuiesceReport::untouched(
+                CacheQuiesceOutcome::NothingOpen,
+                generation,
+                Self::phase_of_snapshot(closed, cache_now, idle),
+            );
+        }
+        let clamped = deadline_ms.min(MAX_DRAIN_BUDGET_MS);
+        let mut rep = self.quiesce(cache, generation, clamped);
+        let opening = self.opening_atomic.load(Ordering::SeqCst);
+        if opening > 0 {
+            rep.open_connections_after = rep.open_connections_after.max(opening);
+            rep.active_transactions_after = rep.active_transactions_after.max(opening);
+            rep.phase = CachePhase::Draining;
+        }
+        rep
+    }
+
+    /// Crate-internal wait-free snapshot of an unfinished drain when the caller's bounded wait
+    /// budget expired (or thread spawn failed) while SQLite is stuck inside an external busy
+    /// timeout. Acquires ZERO mutexes (neither `self.state` nor the core engine mutex).
+    pub(crate) fn unfinished_quiesce_report_for(
+        &self,
+        cache: Option<&Arc<ClientCache>>,
+        generation: u64,
+    ) -> CacheQuiesceReport {
+        let opening = self.opening_atomic.load(Ordering::SeqCst);
+        let (open_conns, active_txs) = match cache {
+            Some(c) => (c.open_connection_count(), c.active_transaction_count()),
+            None => (0, 0),
         };
-        self.quiesce(cache, generation, clamped)
+        let open_conns = open_conns.max(opening).max(1);
+        let active_txs = active_txs.max(opening);
+        CacheQuiesceReport {
+            outcome: CacheQuiesceOutcome::Joined,
+            generation,
+            phase: CachePhase::Draining,
+            drained_writes: 0,
+            cancelled_writes: 0,
+            interrupted_reads: 0,
+            deadline_expired: true,
+            checkpoint: None,
+            resumed_during_drain: false,
+            open_connections_after: open_conns,
+            active_transactions_after: active_txs,
+            close_failures: 0,
+            elapsed_micros: 0,
+        }
     }
 }
 
@@ -266,9 +574,13 @@ impl ConversationCache {
             path: PathBuf::from(path),
             config: cache_config,
             drain_budget_ms: config.drain_budget_ms,
+            open_gate: Mutex::new(()),
+            open_cv: Condvar::new(),
+            opening_atomic: AtomicU32::new(0),
             state: Mutex::new(State {
                 driver: Driver::new(),
                 cache: None,
+                opening_count: 0,
                 closed: false,
             }),
         }))
@@ -284,37 +596,48 @@ impl ConversationCache {
     }
 
     pub fn phase(&self) -> CachePhase {
-        Self::phase_of(&lock(&self.state))
+        let (closed, cache, idle) = self.snapshot_phase_inputs();
+        Self::phase_of_snapshot(closed, cache, idle)
     }
 
     /// SQLite connections open now. 0 means no file handle and no file lock.
     pub fn open_connection_count(&self) -> u32 {
-        lock(&self.state)
+        let state = lock(&self.state);
+        state
             .cache
             .as_ref()
             .map_or(0, |cache| cache.open_connection_count())
+            .saturating_add(state.opening_count)
     }
 
     /// Transactions open (or waiting on another process's lock) now.
     pub fn active_transaction_count(&self) -> u32 {
-        lock(&self.state)
+        let state = lock(&self.state);
+        state
             .cache
             .as_ref()
             .map_or(0, |cache| cache.active_transaction_count())
+            .saturating_add(state.opening_count)
     }
 
     pub fn stats(&self) -> ConversationCacheStats {
-        let (cache, phase, generation) = {
+        let (cache, closed, idle, generation) = {
             let state = lock(&self.state);
             (
                 state.cache.clone(),
-                Self::phase_of(&state),
+                state.closed,
+                state.driver.idle_phase(),
                 state.driver.generation,
             )
         };
         match cache {
             Some(cache) => {
                 let stats = cache.stats();
+                let phase = if closed {
+                    CachePhase::Closed
+                } else {
+                    stats.phase.into()
+                };
                 ConversationCacheStats {
                     phase,
                     generation,
@@ -333,7 +656,7 @@ impl ConversationCache {
                 }
             }
             None => ConversationCacheStats {
-                phase,
+                phase: Self::phase_of_snapshot(closed, None, idle),
                 generation,
                 opened: false,
                 open_connections: 0,
@@ -437,24 +760,8 @@ impl ConversationCache {
 
     /// willResignActive / host pause: optional work is refused from now on; admitted work continues.
     pub fn will_resign_active(&self) -> CacheTransition {
-        let mut state = lock(&self.state);
-        if state.closed {
-            return Self::transition(&state, CacheLifecycleOutcome::NoChange);
-        }
-        let changed = !state.driver.resigned;
-        state.driver.resign();
-        let generation = state.driver.generation;
-        let outcome = match &state.cache {
-            Some(cache) => match cache.pause_writes(generation) {
-                LifecycleOutcome::Applied => CacheLifecycleOutcome::Applied,
-                LifecycleOutcome::NoChange
-                | LifecycleOutcome::Stale
-                | LifecycleOutcome::Deferred => CacheLifecycleOutcome::NoChange,
-            },
-            None if changed => CacheLifecycleOutcome::Applied,
-            None => CacheLifecycleOutcome::NoChange,
-        };
-        Self::transition(&state, outcome)
+        let prep = self.begin_resign();
+        self.finish_resign(prep)
     }
 
     /// didEnterBackground / process stop: lets admitted writes finish for `drain_budget_ms`, cancels the rest, and
@@ -463,14 +770,18 @@ impl ConversationCache {
         let (cache, generation) = {
             let mut state = lock(&self.state);
             if state.closed {
-                return CacheQuiesceReport::untouched(
-                    CacheQuiesceOutcome::NothingOpen,
-                    state.driver.generation,
-                    CachePhase::Closed,
-                );
+                if state.cache.is_none() && state.opening_count == 0 {
+                    return CacheQuiesceReport::untouched(
+                        CacheQuiesceOutcome::NothingOpen,
+                        state.driver.generation,
+                        CachePhase::Closed,
+                    );
+                }
+                (state.cache.clone(), state.driver.generation)
+            } else {
+                state.driver.background();
+                (state.cache.clone(), state.driver.generation)
             }
-            state.driver.background();
-            (state.cache.clone(), state.driver.generation)
         };
         self.quiesce(cache, generation, self.drain_budget_ms)
     }
@@ -478,69 +789,122 @@ impl ConversationCache {
     /// The background task's expiration handler: closes now (deadline 0), shortening and joining a running drain.
     /// Does nothing when the app is no longer in the background.
     pub fn background_time_expiring(&self) -> CacheQuiesceReport {
-        let (cache, generation) = {
+        let (cache, generation, stale_idle) = {
             let state = lock(&self.state);
-            if state.closed || !state.driver.backgrounded {
-                let outcome = if state.closed {
-                    CacheQuiesceOutcome::NothingOpen
-                } else {
-                    CacheQuiesceOutcome::Stale
-                };
-                return CacheQuiesceReport::untouched(
-                    outcome,
+            if state.closed {
+                if state.cache.is_none() && state.opening_count == 0 {
+                    return CacheQuiesceReport::untouched(
+                        CacheQuiesceOutcome::NothingOpen,
+                        state.driver.generation,
+                        CachePhase::Closed,
+                    );
+                }
+                (state.cache.clone(), state.driver.generation, None)
+            } else if !state.driver.backgrounded {
+                (
+                    state.cache.clone(),
                     state.driver.generation,
-                    Self::phase_of(&state),
-                );
+                    Some(state.driver.idle_phase()),
+                )
+            } else {
+                (state.cache.clone(), state.driver.generation, None)
             }
-            (state.cache.clone(), state.driver.generation)
         };
+        if let Some(idle) = stale_idle {
+            return CacheQuiesceReport::untouched(
+                CacheQuiesceOutcome::Stale,
+                generation,
+                Self::phase_of_snapshot(false, cache, idle),
+            );
+        }
         self.quiesce(cache, generation, 0)
     }
 
     /// willEnterForeground / process start: the next generation when the app was in the background.
     pub fn will_enter_foreground(&self) -> CacheTransition {
-        let mut state = lock(&self.state);
-        if state.closed {
-            return Self::transition(&state, CacheLifecycleOutcome::NoChange);
-        }
-        let generation = state.driver.enter_foreground();
-        Self::resume(&state, generation)
+        let prep = {
+            let mut state = lock(&self.state);
+            if state.closed {
+                (None, None, state.driver.generation, true)
+            } else {
+                let bumped = state.driver.enter_foreground();
+                (state.cache.clone(), bumped, state.driver.generation, false)
+            }
+        };
+        self.finish_resume(prep)
     }
 
     /// didBecomeActive / host resume: the next generation after a resign that never reached the background.
     pub fn did_become_active(&self) -> CacheTransition {
-        let mut state = lock(&self.state);
-        if state.closed {
-            return Self::transition(&state, CacheLifecycleOutcome::NoChange);
-        }
-        let generation = state.driver.become_active();
-        Self::resume(&state, generation)
+        let prep = {
+            let mut state = lock(&self.state);
+            if state.closed {
+                (None, None, state.driver.generation, true)
+            } else {
+                let bumped = state.driver.become_active();
+                (state.cache.clone(), bumped, state.driver.generation, false)
+            }
+        };
+        self.finish_resume(prep)
     }
 
     /// Closes every connection now (deadline 0) and refuses all later work.
     pub fn shutdown(&self) -> CacheQuiesceReport {
         let (cache, generation) = {
             let mut state = lock(&self.state);
-            if state.closed {
-                return CacheQuiesceReport::untouched(
-                    CacheQuiesceOutcome::NothingOpen,
-                    state.driver.generation,
-                    CachePhase::Closed,
-                );
-            }
             state.closed = true;
-            (state.cache.take(), state.driver.generation)
+            state.driver.background();
+            // Keep `state.cache` observable until shutdown completes so concurrent
+            // `open_connection_count()` / `background_time_expiring()` never report false 0s
+            // while an in-flight write or drain is still closing SQLite descriptors.
+            (state.cache.clone(), state.driver.generation)
         };
         match cache {
             Some(cache) => {
-                let report = cache.quiesce_and_close(generation, 0);
-                CacheQuiesceReport::from_crate(report, CachePhase::Closed)
+                let mut rep = CacheQuiesceReport::from_crate(
+                    cache.quiesce_and_close(generation, 0),
+                    CachePhase::Closed,
+                );
+                let mut state = lock(&self.state);
+                if state.opening_count > 0 {
+                    rep.open_connections_after =
+                        rep.open_connections_after.max(state.opening_count);
+                    rep.active_transactions_after =
+                        rep.active_transactions_after.max(state.opening_count);
+                } else if rep.open_connections_after == 0
+                    && rep.active_transactions_after == 0
+                    && cache.open_connection_count() == 0
+                    && cache.active_transaction_count() == 0
+                {
+                    state.cache = None;
+                }
+                rep
             }
-            None => CacheQuiesceReport::untouched(
-                CacheQuiesceOutcome::NothingOpen,
-                generation,
-                CachePhase::Closed,
-            ),
+            None => {
+                let state = lock(&self.state);
+                if state.opening_count > 0 {
+                    return CacheQuiesceReport {
+                        outcome: CacheQuiesceOutcome::Joined,
+                        generation,
+                        phase: CachePhase::Closed,
+                        drained_writes: 0,
+                        cancelled_writes: 0,
+                        interrupted_reads: 0,
+                        deadline_expired: true,
+                        checkpoint: None,
+                        resumed_during_drain: false,
+                        open_connections_after: state.opening_count,
+                        active_transactions_after: state.opening_count,
+                        close_failures: 0,
+                        elapsed_micros: 0,
+                    };
+                }
+                CacheQuiesceReport::untouched(
+                    CacheQuiesceOutcome::NothingOpen,
+                    generation,
+                    CachePhase::Closed,
+                )
+            }
         }
     }
 }

@@ -88,6 +88,10 @@ pub fn new_task_record(
 
     let mut schedule = req.schedule.validate_and_normalize()?;
     let is_webhook = schedule.is_webhook();
+    if is_webhook {
+        check_webhook_secret(&schedule, None, req.webhook_secret.as_deref())?;
+        refuse_webhook_team_routine(prompt)?;
+    }
 
     let (webhook_token, webhook_secret_digest, webhook_signature_secret_ref) = if is_webhook {
         let token = goat2_host_kit::util::new_token();
@@ -283,6 +287,40 @@ pub fn updated_task_record(
         }
     }
 
+    // `scheme` and `captureMode` never come back to clients (older decoders deny unknown fields),
+    // so a schedule a client sends back without them keeps the stored ones.
+    if schedule_replaced
+        && let (
+            StoredSchedule::Webhook {
+                signature: old_signature,
+                capture_mode: old_capture,
+                ..
+            },
+            StoredSchedule::Webhook {
+                signature: new_signature,
+                capture_mode: new_capture,
+                ..
+            },
+        ) = (&existing.schedule, &mut next_schedule)
+    {
+        if new_capture.is_none() {
+            *new_capture = *old_capture;
+        }
+        if let (Some(old), Some(new)) = (old_signature, new_signature.as_mut())
+            && new.scheme.is_none()
+        {
+            new.scheme = old.scheme.clone();
+        }
+    }
+    if next_schedule.is_webhook() {
+        refuse_webhook_team_routine(&next_prompt)?;
+        let new_secret = match &req.webhook_secret {
+            Some(Some(raw)) => Some(raw.as_str()),
+            _ => None,
+        };
+        check_webhook_secret(&next_schedule, Some(&existing.schedule), new_secret)?;
+    }
+
     if let Some(filters_override) = req.webhook_filters {
         match &mut next_schedule {
             StoredSchedule::Webhook { filters, .. } => {
@@ -418,6 +456,46 @@ pub fn updated_task_record(
     Ok(updated)
 }
 
+/// A team routine definition is not a webhook prompt: the webhook template would rewrite its
+/// step tokens before the team runner parses it, so the combination is refused on save.
+pub(crate) fn refuse_webhook_team_routine(prompt: &str) -> Result<(), ScheduleError> {
+    if is_team_routine_prompt(prompt) {
+        return Err(ScheduleError::InvalidRequest(
+            "team routines cannot use a webhook trigger yet; use an interval or fixed_time schedule".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// A signed webhook routine needs its signing secret: on create, and again whenever the way it
+/// authenticates changes (a new scheme verifies a differently encoded key). A Standard Webhooks
+/// secret must decode (`whsec_` + base64). Runs before anything is stored.
+pub(crate) fn check_webhook_secret(
+    next: &StoredSchedule,
+    existing: Option<&StoredSchedule>,
+    new_secret: Option<&str>,
+) -> Result<(), ScheduleError> {
+    let Some(signature) = next.webhook_signature() else {
+        return Ok(());
+    };
+    let new_secret = new_secret.filter(|s| !s.trim().is_empty());
+    let unchanged = existing.is_some_and(|old| old.webhook_auth() == next.webhook_auth());
+    if new_secret.is_none() && !unchanged {
+        return Err(ScheduleError::InvalidRequest(
+            "a signed webhook routine needs its signing secret (signature.secret or signature.secretRef) when the signature is set or its scheme changes".to_owned(),
+        ));
+    }
+    if signature.effective_scheme() == "standard_webhooks"
+        && let Some(raw) = new_secret
+        && goat2_host_gateway::gateway::webhooks::decode_standard_webhooks_secret(raw).is_err()
+    {
+        return Err(ScheduleError::InvalidRequest(
+            "a standard_webhooks secret must be base64, optionally prefixed whsec_".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Maps a [ScheduleError] to the WebSocket [crate::api::CommandError] envelope.
 pub fn schedule_command_error(error: ScheduleError) -> crate::api::CommandError {
     use crate::api::{Reason, command_error};
@@ -467,7 +545,9 @@ pub fn validate_ws_schedule(
             }
             Ok(())
         }
-        ScheduledTaskSchedule::Webhook { .. } => Ok(()),
+        ScheduledTaskSchedule::Webhook { signature, .. } => {
+            super::ws_webhooks::validate_signature(signature.as_ref())
+        }
     }
 }
 
@@ -484,6 +564,8 @@ pub fn strip_nonlocal_scheduled_task_fields(value: &mut goat2_contracts::Command
     fn strip_task(task: &mut goat2_contracts::ScheduledTaskView) {
         task.gate_script = None;
         task.gate_timeout_ms = None;
+        // The ingress path carries the routine's URL token: the local owner UI only.
+        task.webhook_path = None;
         if task.prompt.trim_start().starts_with("goat-team-routine/v1") {
             task.prompt = "[team routine definition available on desktop]".to_owned();
         }
@@ -656,12 +738,6 @@ pub fn validate_ws_create_fields(
         return Err(command_error(Reason::InvalidRequest, msg));
     }
     let stored_schedule: StoredSchedule = schedule.into();
-    if stored_schedule.is_webhook() {
-        return Err(command_error(
-            Reason::NotAvailable,
-            crate::unshipped::Unshipped::WebhookSchedule.message(),
-        ));
-    }
     let explicit_project_id = project_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -711,15 +787,5 @@ pub fn validate_ws_update_fields(
     {
         return Err(command_error(Reason::InvalidRequest, msg));
     }
-    let stored_schedule = schedule.map(StoredSchedule::from);
-    if stored_schedule
-        .as_ref()
-        .is_some_and(StoredSchedule::is_webhook)
-    {
-        return Err(command_error(
-            Reason::NotAvailable,
-            crate::unshipped::Unshipped::WebhookSchedule.message(),
-        ));
-    }
-    Ok(stored_schedule)
+    Ok(schedule.map(StoredSchedule::from))
 }

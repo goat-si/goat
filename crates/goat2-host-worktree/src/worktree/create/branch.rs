@@ -51,7 +51,7 @@ pub struct RepositoryPaths {
 }
 
 pub async fn repository_paths(git: &Git, cwd: &Path) -> Result<RepositoryPaths, GitCommandError> {
-    let out = git
+    match git
         .stdout(
             OP,
             cwd,
@@ -62,14 +62,28 @@ pub async fn repository_paths(git: &Git, cwd: &Path) -> Result<RepositoryPaths, 
                 "--git-common-dir",
             ],
         )
-        .await?;
-    let mut lines = out.lines();
-    let root = lines.next().unwrap_or_default();
-    let common = lines.next().unwrap_or_default();
-    Ok(RepositoryPaths {
-        worktree_root: PathBuf::from(root),
-        git_common_dir: PathBuf::from(common),
-    })
+        .await
+    {
+        Ok(out) => {
+            let mut lines = out.lines();
+            let root = lines.next().unwrap_or_default();
+            let common = lines.next().unwrap_or_default();
+            Ok(RepositoryPaths {
+                worktree_root: PathBuf::from(root),
+                git_common_dir: PathBuf::from(common),
+            })
+        }
+        Err(err) => {
+            if let Ok(Some(common)) = crate::worktree::managed_repo::probe_bare_repo(git, cwd).await
+            {
+                return Ok(RepositoryPaths {
+                    worktree_root: common.clone(),
+                    git_common_dir: common,
+                });
+            }
+            Err(err)
+        }
+    }
 }
 
 /// Remote names in git's order (`git remote`).

@@ -12,6 +12,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     /// Legacy dual-write (project-grouping.logic.ts:23-29). False means separate when the mode key is absent.
     public var projectGroupingEnabled: Bool?
     public var useLastProjectForNewThreads: Bool?
+    /// RN lastThreadProject (mobile-preferences.ts:171): the last non-scratch project a thread was opened in.
+    public var lastThreadProject: SettingsThreadProjectRef?
     public var showGoatBotThreads: Bool?
     public var workingShelfEnabled: Bool?
     public var goatBotLocalAlerts: Bool?
@@ -27,6 +29,7 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var terminalFontSize: Double?
     public var codeFontSize: Int?
     public var codeWordBreak: Bool?
+    public var pullRequestHideTestFiles: Bool?
     public var mathRenderingEnabled: Bool?
     public var microphones: [SettingsMicrophoneEntry]?
     public var toolCallVisibility: SettingsToolCallVisibility?
@@ -82,6 +85,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     }
     /// RN code word break is on only when stored true.
     public var resolvedCodeWordBreak: Bool { codeWordBreak == true }
+    /// RN Hide test files preference (`usePullRequestFileFilter.ts:11-12`).
+    public var resolvedPullRequestHideTestFiles: Bool { pullRequestHideTestFiles == true }
     /// RN mathRenderingEnabled !== false.
     public var resolvedMathRenderingEnabled: Bool { mathRenderingEnabled != false }
     /// RN tool call visibility defaults to showAll (ToolCallVisibilitySection.tsx).
@@ -102,6 +107,10 @@ extension SettingsPreferenceDocument {
         projectGroupingMode = (object["projectGroupingMode"] as? String).flatMap(ProjectGroupingMode.init(rawValue:))
         projectGroupingEnabled = object["projectGroupingEnabled"] as? Bool
         useLastProjectForNewThreads = object["useLastProjectForNewThreads"] as? Bool
+        if let last = object["lastThreadProject"] as? [String: Any],
+           let environmentId = last["environmentId"] as? String, let projectId = last["projectId"] as? String {
+            lastThreadProject = SettingsThreadProjectRef(environmentId: environmentId, projectId: projectId)
+        }
         showGoatBotThreads = object["showGoatBotThreads"] as? Bool
         workingShelfEnabled = object["workingShelfEnabled"] as? Bool
         goatBotLocalAlerts = object["goatBotLocalAlerts"] as? Bool
@@ -116,6 +125,7 @@ extension SettingsPreferenceDocument {
         terminalFontSize = Self.finiteNumber(object["terminalFontSize"])
         codeFontSize = Self.wholeNumber(object["codeFontSize"])
         codeWordBreak = object["codeWordBreak"] as? Bool
+        pullRequestHideTestFiles = object["pullRequestHideTestFiles"] as? Bool
         mathRenderingEnabled = object["mathRenderingEnabled"] as? Bool
         microphones = Self.microphoneEntries(object["microphones"])
         toolCallVisibility = (object["toolCallVisibility"] as? String).flatMap(SettingsToolCallVisibility.init(rawValue:))
@@ -133,6 +143,7 @@ extension SettingsPreferenceDocument {
         put("projectGroupingMode", projectGroupingMode?.rawValue)
         put("projectGroupingEnabled", projectGroupingEnabled)
         put("useLastProjectForNewThreads", useLastProjectForNewThreads)
+        put("lastThreadProject", lastThreadProject.map { ["environmentId": $0.environmentId, "projectId": $0.projectId] })
         put("showGoatBotThreads", showGoatBotThreads)
         put("workingShelfEnabled", workingShelfEnabled)
         put("goatBotLocalAlerts", goatBotLocalAlerts)
@@ -147,6 +158,7 @@ extension SettingsPreferenceDocument {
         put("terminalFontSize", terminalFontSize)
         put("codeFontSize", codeFontSize)
         put("codeWordBreak", codeWordBreak)
+        put("pullRequestHideTestFiles", pullRequestHideTestFiles)
         put("mathRenderingEnabled", mathRenderingEnabled)
         put("toolCallVisibility", toolCallVisibility?.rawValue)
         if let microphones {
@@ -186,3 +198,14 @@ extension SettingsPreferenceDocument {
     }
 }
 
+
+/// RN ThreadProject (mobile-preferences.ts): a project on one machine.
+public struct SettingsThreadProjectRef: Equatable, Sendable {
+    public var environmentId: String
+    public var projectId: String
+
+    public init(environmentId: String, projectId: String) {
+        self.environmentId = environmentId
+        self.projectId = projectId
+    }
+}

@@ -1,0 +1,68 @@
+package si.goat.mobile.features.settingssuite
+
+import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.M4CServiceError
+
+/**
+ * Notifications settings helpers, quiet window presets, and preview mutation handler.
+ * RN truth:
+ * - apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx:7-20
+ * - apps/mobile/src/features/settings/GoatBotLocalNotificationsSettings.tsx:19-112
+ * - apps/mobile/src/features/settings/HostNotificationSettingsSection.tsx:24-232
+ */
+data class SettingsQuietWindowPreset(
+    val start: String,
+    val end: String,
+) {
+    val label: String get() = "$start – $end"
+}
+
+object SettingsNotificationsModel {
+    const val ALLOW_LABEL = "Allow notifications"
+    const val ALLOW_SUBTITLE = "GOAT has not asked for notification permission on this device yet."
+    const val OPEN_SYSTEM_LABEL = "Open system notification settings"
+    const val OPEN_SYSTEM_SUBTITLE =
+        "Notifications are off in system settings. Enable them there and return here to refresh automatically."
+    const val SEND_TEST_LABEL = "Send test notification"
+    const val TEST_SENT_SUBTITLE = "Test notification sent."
+    const val TEST_FAILED_MESSAGE = "Could not send a test notification."
+    const val PERMISSION_FAILED_MESSAGE = "Could not request notification permission."
+    const val PERMISSION_DENIED_MESSAGE = "Allow notifications for GOAT in system settings."
+    const val QUIET_WINDOW_LABEL = "Quiet window"
+
+    /** RN HostNotificationSettingsSection.tsx:24-29. */
+    val QUIET_WINDOW_PRESETS: List<SettingsQuietWindowPreset> = listOf(
+        SettingsQuietWindowPreset("22:00", "08:00"),
+        SettingsQuietWindowPreset("23:00", "07:00"),
+        SettingsQuietWindowPreset("21:00", "07:00"),
+        SettingsQuietWindowPreset("00:00", "08:00"),
+    )
+
+    fun selectedQuietPresetIndex(start: String, end: String): Int {
+        val index = QUIET_WINDOW_PRESETS.indexOfFirst { it.start == start && it.end == end }
+        return if (index >= 0) index else 0
+    }
+
+    /** RN GoatBotLocalNotificationsSettings.tsx:28. */
+    fun botAlertsEnabled(prefs: SettingsNotificationPrefs): Boolean =
+        prefs.botAlertsOnDevice && prefs.permission == SettingsNotificationPermission.ENABLED
+
+    /** RN HostNotificationSettingsSection.tsx:68-70, 98-100: host block hides when disconnected. */
+    fun isHostConnected(snapshot: SettingsSuiteSnapshot): Boolean =
+        snapshot.environments.any { it.connected }
+}
+
+internal fun applyNotificationsPreviewMutation(
+    snapshot: SettingsSuiteSnapshot,
+    mutation: SettingsMutation,
+): M4CResult<SettingsSuiteSnapshot>? {
+    if (mutation is SettingsMutation.Choose && mutation.id == SettingsControlIds.NOTIFICATIONS_QUIET_PRESET) {
+        val preset = SettingsNotificationsModel.QUIET_WINDOW_PRESETS.getOrNull(mutation.index)
+            ?: return M4CResult.Failure(
+                M4CServiceError.ValidationFailed("Choice ${mutation.id} is outside the available options."),
+            )
+        val next = snapshot.notifications.copy(quietStart = preset.start, quietEnd = preset.end)
+        return M4CResult.Success(snapshot.copy(notifications = next))
+    }
+    return null
+}

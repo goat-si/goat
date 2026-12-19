@@ -1,7 +1,8 @@
 // Settings > Channels: unified Slack, Discord, and Telegram messaging connectors in one 720px stack.
 // Opening a platform (`?channel=slack|discord|telegram`) drills into its dedicated setup & management page.
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { ChannelConnectionConfig, ChannelConnectionStatus, ChannelPlatform } from "@goat2/contracts-rs";
+import type { ChannelConnectionConfig, ChannelPlatform as MessengerPlatform } from "@goat2/client/bot-channels";
+import type { ChannelConnectionStatus, ChannelPlatform } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { ChannelPlatformLogo } from "../bot-home/BotChromeChips.tsx";
@@ -20,6 +21,7 @@ import {
 } from "./ChannelCommonParts.tsx";
 import { DiscordSettingsPage } from "./DiscordSettingsPage.tsx";
 import { SETTINGS_CHANNELS_PATH, parseSettingsChannel } from "./SettingsMode.tsx";
+import { SidecarSlotsSection } from "./SidecarSlotsSection.tsx";
 import { SlackSettingsPage } from "./SlackSettingsPage.tsx";
 import { TelegramSettingsPage } from "./TelegramSettingsPage.tsx";
 import { CARD_STYLE, SECONDARY_BUTTON, StatusPill } from "./projects/styles.tsx";
@@ -34,7 +36,7 @@ import type { SlackBotOption, SlackChannelOption } from "./slackSettingsModel.ts
 export { SETTINGS_CHANNELS_PATH };
 
 interface PlatformRowSpec {
-  readonly id: ChannelPlatform;
+  readonly id: MessengerPlatform;
   readonly nameKey: WebTranslationKey;
   readonly descriptionKey: WebTranslationKey;
 }
@@ -95,7 +97,7 @@ function aggregateStatus(connections: readonly ChannelConnectionConfig[]): Chann
 }
 
 function connectionSummaryText(
-  platform: ChannelPlatform,
+  platform: MessengerPlatform,
   connections: readonly ChannelConnectionConfig[],
   webT: (key: WebTranslationKey, vars?: Readonly<Record<string, string | number>>) => string,
 ): string {
@@ -372,6 +374,8 @@ export function ChannelsSettingsMain({
   const botState = botChannels.state;
   const botReady = botState?.kind === "ready";
   const allConnections = botReady ? botState.connections : [];
+  const sidecarHost = botChannels.sidecars;
+  const sidecarPort = botChannels.port;
   const slackState = slack.state;
   const legacySlackConfig = slackState?.kind === "ready" ? slackState.config : null;
 
@@ -496,6 +500,15 @@ export function ChannelsSettingsMain({
           );
         })}
       </section>
+      {sidecarHost.kind !== "hidden" && sidecarPort !== null ? (
+        <SidecarSlotsSection
+          slots={sidecarHost.kind === "ready" ? sidecarHost.slots : []}
+          errorMessage={sidecarHost.kind === "error" ? sidecarHost.message : undefined}
+          port={sidecarPort}
+          onUpsert={botChannels.upsertSidecarSlot}
+          onRemove={botChannels.removeSidecarSlot}
+        />
+      ) : null}
     </>
   );
 
@@ -548,7 +561,7 @@ function ChannelRowCard({
   summary,
   action,
 }: {
-  readonly id: ChannelPlatform;
+  readonly id: MessengerPlatform;
   readonly name: string;
   readonly description: string;
   readonly pill: ReactNode;

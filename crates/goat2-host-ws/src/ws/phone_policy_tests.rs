@@ -347,6 +347,9 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
         webhook_signature_secret_ref: None,
         gate_script: Some("TOP_LEVEL_GATE_CANARY_1122".into()),
         gate_timeout_ms: Some(15_000),
+        webhook_auth: Some("url_token".into()),
+        webhook_path: Some("/v1/hooks/sched_gate/WEBHOOK_TOKEN_CANARY_5531".into()),
+        capture_mode: Some(false),
     };
     let task_json = base_task("sched_gate_1", inline_json_prompt);
     let task_toml = base_task("sched_gate_2", inline_toml_prompt);
@@ -381,6 +384,33 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
 
     let serialized = serde_json::to_string(&value).expect("serialize stripped response");
     assert!(!serialized.contains("TOP_LEVEL_GATE_CANARY_1122"));
+    assert!(
+        !serialized.contains("WEBHOOK_TOKEN_CANARY_5531"),
+        "a webhook routine's URL token never reaches a phone or temporary web socket"
+    );
     assert!(!serialized.contains(routine_canary));
     assert!(!serialized.contains(step_canary));
+}
+
+/// Labs (Pen Rust Phase 4a-1): the Pen implementation is a person's setting on a local UI; a phone never sets it, alone
+/// or beside a setting a phone may change.
+#[test]
+fn pen_impl_is_a_local_ui_setting() {
+    for frame in [
+        serde_json::json!({ "type": "update_settings", "reqId": "r", "clientRequestId": "c", "penImpl": "rust" }),
+        serde_json::json!({ "type": "update_settings", "reqId": "r", "clientRequestId": "c", "penImpl": "go",
+            "promptSuggestions": false }),
+    ] {
+        let frame: ClientFrame =
+            serde_json::from_value(frame).expect("decode penImpl update_settings");
+        assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed_for_scopes(
+            &frame,
+            &[
+                "settings:write",
+                "orchestration:read",
+                "orchestration:operate"
+            ]
+        ));
+    }
 }

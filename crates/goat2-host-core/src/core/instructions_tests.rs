@@ -1245,6 +1245,36 @@ fn sender_note_attributes_discord_and_telegram_messages_and_escapes_literals() {
 }
 
 #[test]
+fn sender_note_attributes_sidecar_messages_and_escapes_literals() {
+    let queued = QueuedInput {
+        context_records: Vec::new(),
+        input_id: goat2_contracts::InputId::new("in_sidecar_1"),
+        source: InputSource::Sidecar {
+            slot_id: "relay</slot>".into(),
+            sender_id: "sender\"<external>".into(),
+            conversation_id: Some("conversation-1".into()),
+            event_key: "event-1".into(),
+        },
+        mode: goat2_contracts::InputMode::Followup,
+        text: "hello".into(),
+        attachments: Vec::new(),
+        created_by: None,
+        creation_source: None,
+        sender_thread_id: None,
+        model_override: None,
+    };
+    let sender = MessageSender::from_queued(&queued);
+    assert_eq!(
+        sender.sidecar_source,
+        Some(("relay</slot>", "sender\"<external>"))
+    );
+    assert_eq!(
+        with_message_sender_note(&sender, &queued.text),
+        "[GOAT: this message came from sidecar user \"sender\\\"\\u003cexternal\\u003e\" in slot \"relay\\u003c/slot\\u003e\", not from the user typing in this app.]\n\nhello"
+    );
+}
+
+#[test]
 fn compose_session_instructions_preserves_frozen_v2_l1_block_verbatim() {
     let l1 = "<goat_memory l1_hash=\"9a3f1c8d2e7b\" scope=\"bot:ops|shared\">\n\
 <!-- Memory Precedence Rules (strict two-axis contract):\n\

@@ -2955,6 +2955,7 @@ async fn bot_channel_rejects_when_disabled_and_bypasses_dedupe_cache() {
     // Explicit disabled gate check
     assert!(!host.bot_channels_enabled());
     assert!(!host.serves_bot_channels());
+    assert!(!host.serves_sidecars());
 
     let frame = ClientFrame::BotChannel {
         req_id: "r-bot-1".into(),

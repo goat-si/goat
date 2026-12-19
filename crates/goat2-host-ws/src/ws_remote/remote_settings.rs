@@ -1006,6 +1006,10 @@ pub(crate) async fn execute_peer_settings_frame(
                 if !host.bot_channels_enabled() {
                     return Err(goat2_host_core::core::commands::bot_channels_disabled_error());
                 }
+                // A relayed sidecar bearer token is refused even if the sender did not check.
+                if let Some(refusal) = goat2_host_peer::remote_settings::credential_refusal(&own) {
+                    return Err(command_error(Reason::InvalidRequest, refusal));
+                }
                 run_filtered(host, &filter, own).await
             }
             own @ ClientFrame::UpsertMcpServer { .. } => {

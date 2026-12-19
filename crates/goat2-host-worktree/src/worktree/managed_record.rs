@@ -392,6 +392,12 @@ fn write_unlocked(data: &Path, records: &Records) -> io::Result<()> {
 pub fn insert(data: &Path, path: &Path, root: &Path, thread: &str) -> io::Result<()> {
     let id = identity(path)?;
     let path = std::fs::canonicalize(path)?;
+    // P1-5: for worktrees belonging to a managed bare repository (including children launched
+    // from another managed linked worktree), persist the verified common bare repo as the durable
+    // ownership root so removing a parent checkout never strands inventory or recovery.
+    let durable_root = super::managed_repo::managed_common_bare_root(data, root)
+        .or_else(|| super::managed_repo::managed_common_bare_root(data, &path))
+        .unwrap_or_else(|| root.to_path_buf());
     let _guard = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -402,7 +408,7 @@ pub fn insert(data: &Path, path: &Path, root: &Path, thread: &str) -> io::Result
     file.records.retain(|r| owns(r, &r.worktree_path));
     file.records.push(ManagedRecord {
         worktree_path: path,
-        main_checkout: std::fs::canonicalize(root)?,
+        main_checkout: std::fs::canonicalize(&durable_root)?,
         thread_id: thread.to_owned(),
         created_at: super::snapshot::now_ms(),
         identity: Some(id),

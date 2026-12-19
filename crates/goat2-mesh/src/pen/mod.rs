@@ -25,8 +25,8 @@ pub use dial::{
 pub use home::{NodeError, PenChannel, PenNode, parse_founder_node_id_from_mesh_json};
 pub use impl_select::{
     IMPL_CHECK_LINE, IMPL_MISMATCH_GO, IMPL_UNVERIFIED_CODE, IMPL_YIELD_LINE, ImplSelection,
-    PEN_IMPL_ENV, PenImpl, impl_selection, marked_rust, refused_unverified, report_rust_daemon,
-    rust_binary_missing, rust_daemon_reported,
+    PEN_IMPL_ENV, PenImpl, ResolvedImpl, impl_resolution, impl_selection, init_impl_selection,
+    marked_rust, refused_unverified, report_rust_daemon, rust_binary_missing, rust_daemon_reported,
 };
 pub use invite::{
     InviteSecret, PAIR_QR_MAX_DIRECT, PAIR_QR_VERSION, PAIR_QR_VERSION_DIRECT, PairQrError,

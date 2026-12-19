@@ -110,6 +110,9 @@ struct Upload {
     client_request_id: String,
     #[serde(rename = "madeBy", default, skip_serializing_if = "Option::is_none")]
     made_by: Option<ThreadId>,
+    /// Pen-authenticated peer node_id that staged this upload via `/mesh/rpc`; never set by HTTP/WS clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peer_owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discarded_at: Option<u64>,
     /// What the client asked for (trimmed by the contract), to tell a replay from a conflict.
@@ -134,14 +137,10 @@ struct Upload {
     /// line references.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sent_at: Option<u64>,
-    /// The input (its clientRequestId) whose send set `sent_at`, while that mark is still only
-    /// that input's: a send refused before its line was written undoes its own marks with it
-    /// ([AttachmentUploads::undo_sent]). Cleared when another input names the upload too, so the
-    /// mark then stays for good (never cleared under a line that may name it).
+    /// The input (its clientRequestId) whose send set `sent_at` (cleared once shared by another input).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sent_by_request: Option<String>,
-    /// Swept unsent after [PENDING_ATTACHMENT_MAX_AGE_MS]: the bytes are gone, the key and its
-    /// answer stay, so a resend still replays (an expired URL) or conflicts.
+    /// Swept unsent after [PENDING_ATTACHMENT_MAX_AGE_MS]: bytes gone, key and answer retained for replay/conflict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     swept_at: Option<u64>,
     /// A draft upload: the thread it is bound to for good, once the input that bound it is in

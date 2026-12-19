@@ -23,10 +23,11 @@ import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type Agen
 import { admitLeaseCall, AUTOMATION_PORT_VERSION, CDP_ALLOWED_EVENTS, createBoundedQueue, createReceiptLedger, deadlineClock, DispatchExpiredError, EFFECTING_CDP_METHODS, newAutomationEpoch, projectCdpEvent, projectCdpResult, refusal, relayDeadlinePassed, toAutomationNavState, type AgentTabRef, type AutomationController, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal, type CdpLease, type SurfaceResetReason } from "./AutomationPort.ts";
 import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentTabRenderer, type AutomationTabSource } from "./AutomationPortsContract.ts";
 import { CONSOLE_KINDS, consoleText, cut, LOG_TIMESTAMP_THRESHOLD_MS, MAX_TRACKED_REQUESTS, type LogCollector } from "./AutomationPortLogs.ts";
-
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
 import { createAgentActivityTracker, finalizeAgentTabOpen } from "./AutomationTabReadiness.ts";
+import { importLocalStorageInIsolatedWorld, type LocalStorageImportInput } from "./localStorageImport.ts";
+import { dispatchVirtualClipboardPaste, type VirtualClipboardPasteInput } from "./virtualClipboardPaste.ts";
 
 export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
@@ -887,6 +888,14 @@ export function createAutomationPorts(deps: {
       verifyHumanEdits: (ref, node, frameId, requestId) => collabGuards.verifyHumanEdit(ref.tabId, node, requestId, async (expected) => node !== null && actions.matchElementValue ? actions.matchElementValue(ref, node, expected, frameId) : refusal("unavailable", "Element value matching is not wired on this desktop build.")),
       noteAgentFieldWrite: (ref, node, value) => collabGuards.noteAgentFieldWrite(ref.tabId, node, value),
       async requestHandoff() { return notYet("requestHandoff()"); },
+      async importLocalStorage(ref: AgentTabRef, input: LocalStorageImportInput) {
+        const c = live(ref); if ("kind" in c) return c; const cdp = await deps.tabs.cdp(ref.tabId);
+        return cdp === null || typeof cdp === "string" || cdp.devtoolsOpen() ? refusal("unavailable", "CDP session unavailable for localStorage import.") : importLocalStorageInIsolatedWorld({ send: (m, p) => cdp.send(m, p ?? {}) }, input);
+      },
+      async pasteVirtualClipboard(ref: AgentTabRef, input: VirtualClipboardPasteInput) {
+        const c = live(ref); if ("kind" in c) return c; const cdp = await deps.tabs.cdp(ref.tabId);
+        return cdp === null || typeof cdp === "string" || cdp.devtoolsOpen() ? refusal("unavailable", "CDP session unavailable for virtual clipboard paste.") : dispatchVirtualClipboardPaste({ sendForFrame: (m, p, f) => cdp.send(m, p ?? {}, f) }, input);
+      },
       receipt(requestId) { return threadLedger().get(requestId); },
       async pendingDialog(ref) { const checked = live(ref); if ("kind" in checked) return checked; const raw = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null; return raw ? maskPendingDialogForThread(sessions, threadKey, raw) : null; },
       subscribe(listener, options) {

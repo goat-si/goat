@@ -359,11 +359,12 @@
       "type": "object"
     },
     "ChannelPlatform": {
-      "description": "Supported external messaging platforms for GOAT Bot channels.",
+      "description": "Supported external messaging platforms for GOAT Bot channels. `Sidecar` names a loopback\nHTTP+SSE sidecar slot; it owns no connection and is managed with the `*_sidecar_slot` ops.",
       "enum": [
         "slack",
         "discord",
-        "telegram"
+        "telegram",
+        "sidecar"
       ],
       "type": "string"
     },
@@ -420,6 +421,322 @@
           "type": "string"
         }
       ]
+    },
+    "SidecarBackpressurePolicy": {
+      "description": "Policy applied when a sidecar slot's bounded inbound event queue is full.",
+      "enum": [
+        "drop_newest",
+        "block_with_timeout"
+      ],
+      "type": "string"
+    },
+    "SidecarDeliveryFailureReason": {
+      "description": "Why an outbound sidecar reply ended in [`SidecarDeliveryReceiptState::Failed`].",
+      "oneOf": [
+        {
+          "const": "unauthorized",
+          "description": "The sidecar answered HTTP 401 or 403. The host does not retry and marks the slot unhealthy.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "The sidecar answered with a non-retryable HTTP status, or the slot was removed.",
+          "type": "string"
+        }
+      ]
+    },
+    "SidecarDeliveryReceipt": {
+      "description": "The latest outbound reply receipt of a sidecar slot. Carries only allowlisted scalars from the\nsidecar's acknowledgement, never its raw response body.",
+      "properties": {
+        "externalMessageId": {
+          "description": "The sidecar's own message id (at most 128 ASCII characters), when it sent one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failureReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidecarDeliveryFailureReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SidecarDeliveryReceiptState"
+        },
+        "statusCode": {
+          "description": "HTTP status of the last send attempt, when one completed.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "updatedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requestId",
+        "state",
+        "updatedAtMs"
+      ],
+      "type": "object"
+    },
+    "SidecarDeliveryReceiptState": {
+      "description": "Delivery state of one outbound reply the host sent to a sidecar slot.\n\n`SidecarAccepted` only means the sidecar answered HTTP 2xx; the reply counts as delivered\nupstream only after the sidecar sends a `delivery.confirmed` event (`UpstreamConfirmed`).",
+      "enum": [
+        "pending_send",
+        "sidecar_accepted",
+        "upstream_confirmed",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "SidecarSlotSettings": {
+      "description": "Saved, non-secret settings of one sidecar slot. The bearer token is write-only: only\n`has_bearer_token` is ever returned.",
+      "properties": {
+        "allowAttachments": {
+          "default": false,
+          "description": "Pass inbound attachment metadata through. Off by default.",
+          "type": "boolean"
+        },
+        "allowedSenderIds": {
+          "default": [],
+          "description": "Sender ids allowed to open bot turns. Empty rejects every sender unless `open_dm` is on.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "backpressurePolicy": {
+          "$ref": "#/$defs/SidecarBackpressurePolicy"
+        },
+        "baseUrl": {
+          "description": "Loopback-only origin (`http://127.0.0.1`, `http://[::1]` or `http://localhost`).",
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "effectiveRuntimeMode": {
+          "$ref": "#/$defs/RuntimeMode",
+          "default": "approval-required",
+          "description": "Runtime mode ceiling for turns this slot opens. Defaults to `approval-required`."
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "eventsPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasBearerToken": {
+          "default": false,
+          "type": "boolean"
+        },
+        "healthPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openDm": {
+          "default": false,
+          "description": "Accept every sender when `allowed_sender_ids` is empty. Off by default.",
+          "type": "boolean"
+        },
+        "outboundPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shutdownPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slotId": {
+          "type": "string"
+        },
+        "targetBotId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bot that answers this slot; the main bot when absent. Set by the owner, never by the sidecar."
+        }
+      },
+      "required": [
+        "slotId",
+        "displayName",
+        "baseUrl",
+        "enabled",
+        "backpressurePolicy"
+      ],
+      "type": "object"
+    },
+    "SidecarSlotState": {
+      "description": "Lifecycle and connectivity state of a pluggable external bot sidecar slot.",
+      "enum": [
+        "stopped",
+        "starting",
+        "healthy",
+        "degraded",
+        "disconnected",
+        "stopping",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "SidecarSlotSummary": {
+      "description": "Status and health summary for one registered external bot sidecar slot.\n\n`base_url` is always a sanitized loopback origin with no embedded credentials,\nand `last_error` is always redacted before being stored.",
+      "properties": {
+        "backpressurePolicy": {
+          "$ref": "#/$defs/SidecarBackpressurePolicy"
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "consecutiveFailures": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "eventsDropped": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eventsReceived": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "healthy": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lastError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastEventId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastHeartbeatMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reconnectCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/SidecarSlotState"
+        }
+      },
+      "required": [
+        "id",
+        "displayName",
+        "baseUrl",
+        "state",
+        "healthy",
+        "backpressurePolicy",
+        "consecutiveFailures",
+        "reconnectCount",
+        "eventsReceived",
+        "eventsDropped"
+      ],
+      "type": "object"
+    },
+    "SidecarSlotView": {
+      "description": "One sidecar slot as Settings shows it: saved settings, live status when the slot runs, and the\nlatest outbound reply receipt.",
+      "properties": {
+        "lastReceipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidecarDeliveryReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ownerAlert": {
+          "description": "What the owner should act on since the slot last started, for example a refused bearer\ntoken. Host text; credentials are redacted before it is written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pendingInbound": {
+          "default": 0,
+          "description": "Inbound events received but not yet admitted (replayed on the next start).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "settings": {
+          "$ref": "#/$defs/SidecarSlotSettings"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidecarSlotSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Live status; absent while the slot is disabled or not running."
+        }
+      },
+      "required": [
+        "settings"
+      ],
+      "type": "object"
     },
     "SlackScopeReport": {
       "description": "The scopes a Slack app's bot token holds against what GOAT uses, read from the\n`x-oauth-scopes` header Slack sends with Web API answers.",
@@ -623,6 +940,41 @@
       "required": [
         "kind",
         "connectionId"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "sidecar_slots",
+          "type": "string"
+        },
+        "slots": {
+          "items": {
+            "$ref": "#/$defs/SidecarSlotView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "slots"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "sidecar_slot",
+          "type": "string"
+        },
+        "slot": {
+          "$ref": "#/$defs/SidecarSlotView"
+        }
+      },
+      "required": [
+        "kind",
+        "slot"
       ],
       "type": "object"
     }

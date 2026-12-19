@@ -2105,6 +2105,7 @@ fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_sec
         "memoryDreamRequireL1Approval",
         "memorySemanticEnabled",
         "directMode",
+        "penImpl",
         "proactiveBot",
     ];
 
@@ -2158,7 +2159,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + allowedModelProviders (PRD Part 2, person only).
     // + enableComputerScreenCapture (Part 90 G-01, person only).
     // + modelFavorites (#6330, person only).
-    assert_eq!(descriptors.len(), 57);
+    // + penImpl (Pen Rust Phase 4a-1 Labs, person only).
+    assert_eq!(descriptors.len(), 58);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2189,6 +2191,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
         lan_connections: Some(false),
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
+        // Left out of the JSON while go (its default).
+        pen_impl: goat2_contracts::PenImplChoice::Rust,
         memory_dream_authorized_providers: vec!["codex".to_owned()],
         allowed_model_providers: vec!["codex".to_owned()],
         model_favorites: vec![goat2_contracts::ModelFavorite {
@@ -2240,8 +2244,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     assert_eq!(agent_count, 21);
     // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only;
     // enableComputerScreenCapture (Part 90 G-01) made 34 and defaultExecutionMachine (#6216) made 35.
-    // modelFavorites (#6330) made 36.
-    assert_eq!(person_count, 36);
+    // modelFavorites (#6330) made 36 and penImpl (Phase 4a-1) 37.
+    assert_eq!(person_count, 37);
 }
 
 #[test]
@@ -2321,6 +2325,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("automaticGitFetchInterval".to_owned(), json!(60_000));
     patch.insert("lanConnections".to_owned(), json!(true));
     patch.insert("directMode".to_owned(), json!("tailnet"));
+    patch.insert("penImpl".to_owned(), json!("rust"));
     patch.insert("providerOrder".to_owned(), json!(["omo", "pi", "codex"]));
 
     settings::validate_human_patch(&patch).unwrap();
@@ -2346,6 +2351,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             keep_awake_while_agents_work,
             lan_connections,
             direct_mode,
+            pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
@@ -2415,6 +2421,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(keep_awake_while_agents_work, Some(false));
             assert_eq!(lan_connections, Some(true));
             assert_eq!(direct_mode, Some(goat2_contracts::DirectMode::Tailnet));
+            assert_eq!(pen_impl, Some(goat2_contracts::PenImplChoice::Rust));
             assert_eq!(default_execution_machine.as_deref(), Some("hub"));
             assert_eq!(automatic_runtime_updates, None);
             assert_eq!(automatic_server_updates, None);

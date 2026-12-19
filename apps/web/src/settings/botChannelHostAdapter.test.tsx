@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
+import type { ChannelConnectionConfig } from "@goat2/client/bot-channels";
 import {
   type BotChannelHostPort,
   type BotChannelHostState,

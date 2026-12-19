@@ -264,6 +264,9 @@ pub struct SidecarSlotConfig {
     pub max_sse_event_bytes: usize,
     pub max_http_header_bytes: usize,
     pub max_http_body_bytes: usize,
+    /// On a dropped event (a full queue) end the stream task instead of reading on: everything
+    /// still queued then precedes the gap, and the owner of the queue starts a fresh stream.
+    pub stop_stream_on_drop: bool,
 }
 
 impl SidecarSlotConfig {
@@ -297,6 +300,7 @@ impl SidecarSlotConfig {
             max_sse_event_bytes: DEFAULT_MAX_SSE_EVENT_BYTES,
             max_http_header_bytes: DEFAULT_MAX_HTTP_HEADER_BYTES,
             max_http_body_bytes: DEFAULT_MAX_HTTP_BODY_BYTES,
+            stop_stream_on_drop: false,
         }
     }
 
@@ -388,6 +392,7 @@ impl SidecarSlotConfig {
             max_sse_event_bytes: self.max_sse_event_bytes,
             max_http_header_bytes: self.max_http_header_bytes,
             max_http_body_bytes: self.max_http_body_bytes,
+            stop_stream_on_drop: self.stop_stream_on_drop,
         })
     }
 }
@@ -417,6 +422,9 @@ pub struct ValidatedSidecarConfig {
     pub max_sse_event_bytes: usize,
     pub max_http_header_bytes: usize,
     pub max_http_body_bytes: usize,
+    /// On a dropped event (a full queue) end the stream task instead of reading on: everything
+    /// still queued then precedes the gap, and the owner of the queue starts a fresh stream.
+    pub stop_stream_on_drop: bool,
 }
 
 fn validate_slot_id(slot_id: &str) -> Result<(), SidecarError> {

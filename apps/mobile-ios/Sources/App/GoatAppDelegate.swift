@@ -30,6 +30,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     public func applicationWillResignActive(_ application: UIApplication) {
+        ComposerDraftStore.live.flushIfPending()
         bootstrap.suspensionDriver.handleWillResignActive()
     }
 

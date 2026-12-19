@@ -996,6 +996,7 @@ async fn local_only_routines_stay_home_and_follow_a_self_installed_archive() {
         dedupe: None,
         filters: None,
         allow_checks_without_pull_request: None,
+        capture_mode: None,
     };
     hook.next_run_at_ms = None;
     hook.webhook_token = Some("local-webhook-canary".into());

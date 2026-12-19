@@ -112,15 +112,31 @@ fn checked_connections() {
         }
     }
 }
+/// With no daemon, yield says so. Since Phase 4a-1 `up` without `--foreground` starts the node (before it, D6, it
+/// exited 2): on a scratch home it runs detached and installs no OS service under HOME (tests/up_service.rs has the
+/// rest). `down` runs before any assertion, so a failed one leaves no daemon behind.
 #[test]
 fn no_service_and_no_daemon() {
     let dir = home();
-    let out = run(dir.path(), &["up"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     let out = run(dir.path(), &["yield"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("no daemon answers"));
+    let up = run(dir.path(), &["up"]);
+    let down = run(dir.path(), &["down"]);
+    assert_eq!(
+        up.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    assert_eq!(
+        down.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&down.stderr)
+    );
+    assert!(!dir.path().join("Library").exists());
+    assert!(!dir.path().join(".config").exists());
 }
 
 /// Review r1 finding 3: yield checks the folder's channel before any socket, as Go's state.OpenDir does. A folder of

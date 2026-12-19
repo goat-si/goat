@@ -1,8 +1,10 @@
-//! `down`: stop this node. With no daemon answering, the `down` marker keeps a supervisor (GOAT's host) from
-//! starting it again (`pen is not running`). Otherwise the implementation is checked on the connection that then
-//! carries `stop` (a Go daemon is refused, exit 1, and gets nothing but the check line), the daemon writes `down`
-//! and answers, and `down` waits up to 10 s for its process to end. goat2-pen-rust installs no service (D6), so it
-//! never stops one; `goat2-pen-rust yield` is the rollback that writes no marker.
+//! `down`: stop this node. A node under goat2-pen-rust's own service (Phase 4a-1, os_service) is stopped through it,
+//! with the `down` marker written first so no supervisor starts it again; the task turn comes first, as Go's. With no
+//! daemon answering, the `down` marker keeps a supervisor (GOAT's host) from starting it again (`pen is not
+//! running`). Otherwise the implementation is checked on the connection that then carries `stop` (a Go daemon is
+//! refused, exit 1, and gets nothing but the check line), the daemon writes `down` and answers, and `down` waits up
+//! to 10 s for its process to end. A service that starts anything but goat2-pen-rust (Go's) is never stopped here;
+//! `goat2-pen-rust yield` is the rollback that writes no marker.
 //!
 //! Owner: lane P2-A (runtime + control). Ports: `pen/internal/cli/down.go`, `proc_unix.go` / `proc_windows.go`
 //! (`waitExit`).
@@ -12,7 +14,11 @@ use std::time::Duration;
 use goat2_pen_store::dirs::DOWN_MARKER;
 
 use super::Invocation;
-use super::common::{CHECK_DEADLINE, Dialed, Flags, answer_error, dial_checked, fail, open_state};
+use super::common::{
+    CHECK_DEADLINE, Dialed, Flags, answer_error, dial_checked, fail, open_state, tag,
+};
+use super::os_service as svc;
+use crate::pq_flag::quote;
 
 /// `downWait`.
 const DOWN_WAIT: Duration = Duration::from_secs(10);
@@ -25,6 +31,43 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         Ok(h) => h,
         Err(e) => return fail(e),
     };
+    let sys = svc::System::new();
+    // a goat2-pen up holding the turn may still be registering the service
+    let _turn = if svc::task_turn_applies(&sys, &home) {
+        match svc::task_turn(&sys, &home, "goat2-pen down", &mut std::io::stderr()) {
+            Ok(t) => Some(t),
+            Err(e) => return fail(e),
+        }
+    } else {
+        None
+    };
+    match svc::installed(&sys, tag(inv.channel), home.dir()) {
+        // never a marker, a stop or anything else on a node another implementation's service runs
+        Some(go) if go.owner == svc::Owner::Go => {
+            return fail(format!(
+                "the installed {} service {} starts {} (not goat2-pen-rust); stop it with goat2-pen down",
+                go.mode.as_str(),
+                go.name,
+                quote(
+                    go.program
+                        .as_deref()
+                        .unwrap_or("a program this build cannot read")
+                )
+            ));
+        }
+        Some(own) => {
+            // the explicit stop is recorded first, so a supervisor tells it from a crash
+            if let Err(e) = home.write_atomic(DOWN_MARKER, b"", 0o600) {
+                return fail(e);
+            }
+            if let Err(e) = svc::stop_service(&sys, &home, own.mode) {
+                return fail(e);
+            }
+            println!("stopped the goat2-pen service");
+            return 0;
+        }
+        None => {}
+    }
     let mut conn = match dial_checked(&home) {
         Ok(Dialed::NotRunning) => {
             if let Err(e) = home.write_atomic(DOWN_MARKER, b"", 0o600) {
@@ -57,7 +100,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
 }
 
 /// `waitExit`: whether process `pid` ended within `d`.
-fn wait_exit(pid: i64, d: Duration) -> bool {
+pub(super) fn wait_exit(pid: i64, d: Duration) -> bool {
     if pid <= 0 {
         return true;
     }

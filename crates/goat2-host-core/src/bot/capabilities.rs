@@ -439,7 +439,8 @@ pub fn walk_capabilities(
                             return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
                         }
                         goat2_contracts::InputSource::Discord { .. }
-                        | goat2_contracts::InputSource::Telegram { .. } => {
+                        | goat2_contracts::InputSource::Telegram { .. }
+                        | goat2_contracts::InputSource::Sidecar { .. } => {
                             return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
                         }
                         _ => {}
@@ -597,6 +598,101 @@ mod tests {
             );
         }
 
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sidecar_input_in_bot_log_gets_no_personal_capabilities() {
+        use super::effective_thread_capabilities;
+        use crate::core::commands::{NewThread, create_thread_with_workspace_and_capabilities};
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use goat2_contracts::{
+            EngineConfig, InputAccepted, InputId, InputMode, InputSource, LogEvent, ModelSelection,
+            RuntimeMode, ThreadId, ThreadKind,
+        };
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let bot = host.roster_main().unwrap();
+        let tid = ThreadId::new("thr_slack_sidecar_capability");
+        create_thread_with_workspace_and_capabilities(
+            &host,
+            Some(tid.clone()),
+            NewThread {
+                kind: ThreadKind::Bot,
+                bot_id: Some(bot.bot_id),
+                parent: None,
+                launched_by: None,
+                bot_work_kind: None,
+                side_chat_of: None,
+                project_id: None,
+                title: "sidecar capability".into(),
+                engine: EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5".into(),
+                        options: Default::default(),
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    interaction_mode: None,
+                    cwd: "/tmp".into(),
+                },
+            },
+            None,
+            Some(Caps::PERSONAL_CAPABILITIES),
+        )
+        .unwrap();
+        assert_eq!(
+            effective_thread_capabilities(&host, &tid),
+            Caps::PERSONAL_CAPABILITIES
+        );
+
+        host.inner
+            .store
+            .append(
+                &tid,
+                vec![LogEvent::InputAccepted(InputAccepted {
+                    input_id: InputId::new("in_sidecar_capability"),
+                    from: InputSource::Sidecar {
+                        slot_id: "relay-1".into(),
+                        sender_id: "sender-1".into(),
+                        conversation_id: Some("conversation-1".into()),
+                        event_key: "event-1".into(),
+                    },
+                    mode: InputMode::Followup,
+                    text: "hello".into(),
+                    attachments: Vec::new(),
+                    context_records: Vec::new(),
+                    client_request_id: "sidecar:relay-1:event-1".into(),
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: false,
+                    model_override: None,
+                })],
+            )
+            .unwrap();
+
+        assert_eq!(
+            effective_thread_capabilities(&host, &tid),
+            Caps::NO_PERSONAL_CAPABILITIES
+        );
         host.shutdown().await;
     }
 

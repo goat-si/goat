@@ -796,11 +796,12 @@ export function NewTaskFlowProvider(
     };
   };
 
-  const buildFleetThreadStart = (metadata: TurnCommandMetadata) =>
+  const buildFleetThreadStart: NewTaskFlowContextValue["buildFleetThreadStart"] = (metadata, uploadedAttachments, draftSnapshot) =>
     buildNewTaskFleetThreadStart({
       target: fleetTarget,
       project: selectedProject,
-      draft: selectedProjectDraftKey ? getComposerDraftSnapshot(selectedProjectDraftKey) : null,
+      draft: draftSnapshot ?? (selectedProjectDraftKey ? getComposerDraftSnapshot(selectedProjectDraftKey) : null),
+      uploadedAttachments,
       resolveWorkspace: resolveWorkspaceSelection,
       metadata,
       serverConfig: selectedEnvironmentServerConfig,
@@ -812,9 +813,7 @@ export function NewTaskFlowProvider(
     const editing = editingPendingTaskRef.current;
     editingPendingTaskRef.current = null;
     if (editing) {
-      if (activeEditingMessageId === editing.messageId) {
-        activeEditingMessageId = null;
-      }
+      if (activeEditingMessageId === editing.messageId) activeEditingMessageId = null;
       clearComposerDraft(pendingTaskDraftKey(editing.messageId));
       releaseEditingQueuedMessage(editing.messageId);
       scheduleUnusedComposerAttachmentCleanup(editing.attachments);

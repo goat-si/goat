@@ -1,0 +1,138 @@
+import Foundation
+
+/// Composer `/` suggestions from `ComposerSlashCommandCatalog` (TICKET-09). `@` and `$` sources belong to lane 12B,
+/// so a mention token lists nothing here (no fixture rows ship).
+extension ThreadDetailViewModel {
+    /// Active `/` trigger at `cursorUTF16` (or the end of `draftText` when omitted), using the shared UTF-16
+    /// trigger engine instead of scanning from `draftText.last`.
+    public func slashTrigger(cursorUTF16: Int? = nil) -> ComposerTrigger? {
+        let cursor = cursorUTF16 ?? (draftText as NSString).length
+        guard let trigger = detectComposerTrigger(text: draftText, cursorUTF16: cursor),
+              trigger.kind == .slashCommand else { return nil }
+        return trigger
+    }
+
+    /// Active `@mention` or `/slash` token at the end of the composer draft.
+    public var activeAutocompleteToken: (trigger: ComposerAutocompleteTrigger, query: String)? {
+        let cursor = (draftText as NSString).length
+        guard let trigger = detectComposerTrigger(text: draftText, cursorUTF16: cursor) else { return nil }
+        switch trigger.kind {
+        case .path:
+            return (.mention, trigger.query)
+        case .slashCommand:
+            return (.slash, trigger.query)
+        default:
+            return nil
+        }
+    }
+
+    public var attachmentCapabilities: ComposerAttachmentCapabilities {
+        if case .loaded(let detail) = loadState { return detail.attachmentCapabilities }
+        return ComposerAttachmentCapabilities()
+    }
+
+    /// Catalog gates this view model knows; destinations outside the composer are passed in by the bar.
+    public func slashContext(
+        canOpenStatus: Bool,
+        canOpenBoard: Bool,
+        offersFork: Bool,
+        canClear: Bool,
+        cursorUTF16: Int? = nil
+    ) -> ComposerSlashContext {
+        var context = ComposerSlashContext()
+        context.hasThread = true
+        context.canOpenStatus = canOpenStatus
+        context.canOpenBoard = canOpenBoard
+        context.offersFork = offersFork
+        context.sideChatAllowed = sideChatAllowed
+        context.canClear = canClear
+        context.atMessageStart = slashTrigger(cursorUTF16: cursorUTF16)?.rangeStart == 0
+        context.hasCompactableConversation = !messages.isEmpty
+        if case .loaded(let detail) = loadState {
+            context.providerCommands = detail.providerSlashCommands
+        }
+        return context
+    }
+
+    public func slashSuggestions(_ context: ComposerSlashContext, cursorUTF16: Int? = nil) -> [ComposerSlashCommand] {
+        guard let trigger = slashTrigger(cursorUTF16: cursorUTF16) else { return [] }
+        return ComposerSlashCommandCatalog.matches(context, query: trigger.query)
+    }
+
+    /// Suggestions with no outside destinations wired (only `/model`, message-start and provider rows).
+    public var autocompleteSuggestions: [ComposerAutocompleteItem] {
+        slashSuggestions(slashContext(canOpenStatus: false, canOpenBoard: false, offersFork: false, canClear: false))
+            .map(Self.autocompleteItem(for:))
+    }
+
+    static func autocompleteItem(for command: ComposerSlashCommand) -> ComposerAutocompleteItem {
+        let insertText: String
+        if case .insert(let text) = command.action { insertText = text } else { insertText = "" }
+        return ComposerAutocompleteItem(
+            id: "slash:\(command.name)",
+            trigger: .slash,
+            insertText: insertText,
+            title: command.label,
+            subtitle: command.description,
+            sfSymbol: "terminal"
+        )
+    }
+
+    /// Replaces the active `/` token at `cursorUTF16` (or end of draft) with `replacement` (empty clears it).
+    public func replaceActiveSlashToken(with replacement: String, cursorUTF16: Int? = nil) {
+        guard let trigger = slashTrigger(cursorUTF16: cursorUTF16) else { return }
+        let replaced = replaceTriggerRange(
+            text: draftText,
+            start: trigger.rangeStart,
+            end: trigger.rangeEnd,
+            insertion: replacement,
+            appendSpace: false,
+            swallowTrailingSpace: replacement.isEmpty
+        )
+        draftText = replaced.text
+    }
+
+    /// Runs the built-in parts of a picked command; returns the action for destinations the bar owns.
+    @discardableResult
+    public func applySlashCommand(_ command: ComposerSlashCommand) -> ComposerSlashCommand.Action? {
+        applySlashCommand(command, cursorUTF16: (draftText as NSString).length).action
+    }
+
+    /// Caret-aware slash command application; returns the updated UTF-16 caret and any bar-owned action.
+    public func applySlashCommand(
+        _ command: ComposerSlashCommand,
+        cursorUTF16: Int
+    ) -> (cursorUTF16: Int, action: ComposerSlashCommand.Action?) {
+        let nextCursor: Int
+        if let trigger = slashTrigger(cursorUTF16: cursorUTF16) {
+            let row = ComposerSlashCommandCatalog.triggerRow(for: command)
+            let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: draftText)
+            draftText = applied.text
+            nextCursor = applied.cursorUTF16
+        } else {
+            nextCursor = min(max(cursorUTF16, 0), (draftText as NSString).length)
+        }
+        switch command.action {
+        case .insert:
+            return (nextCursor, nil)
+        case .openModelPicker:
+            isModelPickerPresented = true
+            return (nextCursor, nil)
+        case .setInteractionMode(let mode):
+            var next = composerConfig
+            next.interactionMode = mode
+            Task { await updateComposerConfiguration(next) }
+            return (nextCursor, nil)
+        case .openStatus, .openBoard, .fork, .clear:
+            return (nextCursor, command.action)
+        }
+    }
+
+    public func applyAutocompleteItem(_ item: ComposerAutocompleteItem) {
+        let name = String(item.id.dropFirst("slash:".count))
+        let context = slashContext(canOpenStatus: false, canOpenBoard: false, offersFork: false, canClear: false)
+        if let command = ComposerSlashCommandCatalog.commands(context).first(where: { $0.name == name }) {
+            applySlashCommand(command)
+        }
+    }
+}

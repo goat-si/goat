@@ -23,6 +23,7 @@ mod lock;
 mod login;
 mod logout;
 mod ls;
+mod os_service;
 mod pipe;
 mod relay;
 mod revoke;

@@ -47,7 +47,9 @@ pub fn resolve(store: &dyn ThreadStore, thread: &ThreadId) -> SlackOrigin {
                             }
                             source = Some(slack);
                         }
-                        InputSource::Discord { .. } | InputSource::Telegram { .. } => {
+                        InputSource::Discord { .. }
+                        | InputSource::Telegram { .. }
+                        | InputSource::Sidecar { .. } => {
                             return SlackOrigin::Denied;
                         }
                         _ => {}
@@ -122,5 +124,110 @@ impl SlackOrigin {
             Self::Conversation(source) => Some(source),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_contracts::{
+        EngineConfig, FollowUpMode, InputAccepted, InputId, InputMode, ModelSelection,
+        ReplyAddress, RuntimeMode, ThreadCreated, ThreadKind,
+    };
+    use goat2_host_store::LaneAStore;
+
+    fn accepted(id: &str, from: InputSource) -> LogEvent {
+        LogEvent::InputAccepted(InputAccepted {
+            input_id: InputId::new(id),
+            from,
+            mode: InputMode::Followup,
+            text: "hello".into(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            client_request_id: format!("req-{id}"),
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            kind: None,
+            source: None,
+            request_hash: None,
+            starts_run: false,
+            model_override: None,
+        })
+    }
+
+    #[test]
+    fn sidecar_input_denies_slack_origin_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let tid = ThreadId::new("thr_slack_sidecar_origin");
+        store
+            .create(
+                &tid,
+                ThreadCreated {
+                    capability_ceiling: None,
+                    kind: ThreadKind::User,
+                    title: "sidecar origin".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    bot_work_kind: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: EngineConfig {
+                        interaction_mode: None,
+                        provider_instance_id: "codex".into(),
+                        model_selection: ModelSelection {
+                            instance_id: "codex".into(),
+                            model: "gpt-5".into(),
+                            options: None,
+                        },
+                        runtime_mode: RuntimeMode::ApprovalRequired,
+                        cwd: "/tmp".into(),
+                    },
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        store
+            .append(
+                &tid,
+                vec![
+                    accepted(
+                        "in_slack",
+                        InputSource::Slack {
+                            connection_id: "slack-1".into(),
+                            team_id: "team-1".into(),
+                            channel_id: "channel-1".into(),
+                            user_id: "user-1".into(),
+                            thread_ts: None,
+                            message_ts: "1700000000.000100".into(),
+                            reply_address: ReplyAddress {
+                                channel_id: "channel-1".into(),
+                                thread_ts: None,
+                                team_id: Some("team-1".into()),
+                                reply_broadcast: false,
+                            },
+                        },
+                    ),
+                    accepted(
+                        "in_sidecar",
+                        InputSource::Sidecar {
+                            slot_id: "relay-1".into(),
+                            sender_id: "sender-1".into(),
+                            conversation_id: Some("conversation-1".into()),
+                            event_key: "event-1".into(),
+                        },
+                    ),
+                ],
+            )
+            .unwrap();
+
+        assert_eq!(resolve(&store, &tid), SlackOrigin::Denied);
     }
 }

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { ProvidersProvider } from "./context.tsx";
@@ -68,6 +69,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("ModelChip deferred cross-provider switch", () => {
   it("defers cross-provider picks from Favorites and provider tabs during an active coding turn, localizes EN/KO strip, supports Cancel, Switch now, and auto-applies on turn end", () => {
     const entries = withHandoff(demoProviderEntries("2026-11-30T11:55:00.000Z"));

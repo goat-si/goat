@@ -1,0 +1,46 @@
+import Foundation
+
+public enum OutboxEntryStatus: Sendable, Equatable, Hashable {
+    case queued
+    case sending
+    case failed(String)
+}
+
+/// Typed reason a queued message is waiting (RN `state/threadOutboxWaitReasons.ts`,
+/// `features/threads/PendingMessageWaitReason.tsx`). Worded in the view layer, never hardcoded in the model.
+public enum OutboxMessageWaitReason: Sendable, Equatable, Hashable {
+    case offline
+    case uploadRetryExhausted
+    case planUnavailable(machine: String)
+    case serverReason(String)
+    case deliveryUncertain
+    case conflict(String)
+}
+
+public struct OutboxMessageEntry: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let threadID: String
+    public let text: String
+    public let attachments: [ComposerAttachmentItem]
+    public let createdAt: Date
+    public let waitReason: OutboxMessageWaitReason?
+    public let status: OutboxEntryStatus
+
+    public init(
+        id: String,
+        threadID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem] = [],
+        createdAt: Date = Date(),
+        waitReason: OutboxMessageWaitReason? = nil,
+        status: OutboxEntryStatus = .queued
+    ) {
+        self.id = id
+        self.threadID = threadID
+        self.text = text
+        self.attachments = attachments
+        self.createdAt = createdAt
+        self.waitReason = waitReason
+        self.status = status
+    }
+}

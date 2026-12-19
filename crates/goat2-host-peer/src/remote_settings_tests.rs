@@ -568,3 +568,41 @@ fn codex_hooks_settings_boundary_refuses_cwd_or_thread_and_tracks_mutation() {
     assert!(settings_machine(&thread_scoped).is_none());
     assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS));
 }
+
+#[test]
+fn sidecar_bearer_token_never_crosses_and_listing_slots_is_a_read() {
+    let frame = |request: serde_json::Value| -> ClientFrame {
+        serde_json::from_value(json!({
+            "type": "bot_channel", "reqId": "r", "clientRequestId": "c", "request": request
+        }))
+        .unwrap()
+    };
+    let slot = json!({"slotId": "relay", "displayName": "Relay", "baseUrl": "http://127.0.0.1:4100", "enabled": true});
+    let mut with_token = slot.clone();
+    with_token["bearerToken"] = json!("secret-sidecar-token");
+    assert!(
+        credential_refusal(&frame(
+            json!({"op": "upsert_sidecar_slot", "slot": with_token})
+        ))
+        .is_some()
+    );
+    assert_eq!(
+        credential_refusal(&frame(json!({"op": "upsert_sidecar_slot", "slot": slot}))),
+        None
+    );
+    assert_eq!(
+        credential_refusal(&frame(json!({"op": "list_sidecar_slots"}))),
+        None
+    );
+
+    assert!(!is_mutating_settings_frame(&frame(
+        json!({"op": "list_sidecar_slots"})
+    )));
+    for op in [
+        json!({"op": "reconnect_sidecar_slot", "slotId": "relay"}),
+        json!({"op": "stop_and_restart_sidecar_slot", "slotId": "relay"}),
+        json!({"op": "remove_sidecar_slot", "slotId": "relay"}),
+    ] {
+        assert!(is_mutating_settings_frame(&frame(op.clone())), "{op}");
+    }
+}

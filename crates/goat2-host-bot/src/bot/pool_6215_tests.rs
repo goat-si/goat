@@ -60,6 +60,7 @@ fn webhook(mut task: TaskRecord) -> TaskRecord {
         dedupe: None,
         filters: None,
         allow_checks_without_pull_request: None,
+        capture_mode: None,
     };
     task.next_run_at_ms = None;
     task.webhook_token = Some("local-webhook-token".into());

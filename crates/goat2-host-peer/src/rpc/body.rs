@@ -143,26 +143,20 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         force: bool,
     },
-    /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
-    /// the receiver makes (or finds) its own upload for these bytes and answers
-    /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
+    /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]) or a new remote start (`thread_id: None`, [crate::peer::MESH_CAP_UI_START_ATTACHMENTS]).
     UiAttachmentOffer {
-        thread_id: ThreadId,
-        /// The sender's id for these bytes (its draft upload). The receiver keys its upload by it
-        /// and the Pen-proved peer, so a resend of the same bytes finds the same upload.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<ThreadId>,
         source_id: String,
         attachment: UiAttachmentMeta,
-        /// SHA-256 of the bytes (lower-case hex), checked by the receiver once they are stored.
         sha256: String,
     },
-    /// The next bytes of an offered attachment, in order, at most [REMOTE_ATTACHMENT_CHUNK_BYTES]
-    /// each. The sender waits for each answer before the next chunk. The answer to the `last`
-    /// chunk is [UiAttachmentStored].
+    /// Next bytes of an offered attachment, in order, at most [REMOTE_ATTACHMENT_CHUNK_BYTES] each (`last` answers [UiAttachmentStored]).
     UiAttachmentChunk {
-        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<ThreadId>,
         attachment_id: String,
         offset: u64,
-        /// Base64 (standard alphabet, padded).
         data: String,
         last: bool,
     },
@@ -280,6 +274,9 @@ pub enum PeerRpcBody {
         runtime_mode: Option<RuntimeMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
+        /// Workspace strategy for the new thread. `repoUrl` / `githubRepo` on
+        /// `WorkspaceStrategy::Worktree` is sent only to a peer advertising
+        /// [crate::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP].
         #[serde(default)]
         workspace_strategy: Option<WorkspaceStrategy>,
         #[serde(default)]

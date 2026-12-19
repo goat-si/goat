@@ -104,3 +104,43 @@ fn wire_lines_are_exact() {
     assert_eq!(v["op"], "status");
     assert_eq!(v["continue"], true);
 }
+
+/// Phase 4a-1: GOAT_PEN_IMPL (set and non-empty) always wins over the Labs setting, an unknown value too (Go with its
+/// warning); unset or empty, the setting decides; neither is Go, the default.
+#[test]
+fn the_variable_wins_over_the_setting_and_the_setting_over_the_default() {
+    use goat2_contracts::{PenImplChoice as C, PenImplSource as S};
+    let rust = Some(C::Rust);
+    let go = Some(C::Go);
+    for (env, setting, requested, source, ignored) in [
+        (None, None, PenImpl::Go, S::Default, None),
+        (None, go, PenImpl::Go, S::Default, None),
+        (None, rust, PenImpl::Rust, S::Setting, None),
+        (Some(""), rust, PenImpl::Rust, S::Setting, None),
+        (Some("go"), rust, PenImpl::Go, S::Env, None),
+        (Some("rust"), go, PenImpl::Rust, S::Env, None),
+        (Some("rust"), None, PenImpl::Rust, S::Env, None),
+        (Some("Rust"), rust, PenImpl::Go, S::Env, Some("Rust")),
+    ] {
+        let r = ResolvedImpl::resolve(env.map(OsStr::new), setting);
+        assert_eq!(r.selection.requested, requested, "{env:?} {setting:?}");
+        assert_eq!(r.source, source, "{env:?} {setting:?}");
+        assert_eq!(
+            r.selection.ignored.as_deref(),
+            ignored,
+            "{env:?} {setting:?}"
+        );
+        let status = r.status();
+        assert_eq!(status.source, source);
+        assert_eq!(status.active == C::Rust, requested == PenImpl::Rust);
+    }
+    // the setting's Rust is the same selection as the variable's (names, checks)
+    assert_eq!(
+        ResolvedImpl::resolve(None, rust).selection,
+        ImplSelection::RUST
+    );
+    assert_eq!(
+        ResolvedImpl::resolve(None, None).selection,
+        ImplSelection::GO
+    );
+}

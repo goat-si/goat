@@ -1,7 +1,8 @@
 // Settings > Channels > Discord: 1-Click OAuth2 onboarding, connected servers list,
 // honest zero-egress attachment capability note, and progressive BYOB Bot Token setup.
 import { useId, useState, type ReactNode } from "react";
-import type { ChannelConnectionConfig, ChannelOAuthStartResult } from "@goat2/contracts-rs";
+import type { ChannelConnectionConfig } from "@goat2/client/bot-channels";
+import type { ChannelOAuthStartResult } from "@goat2/contracts-rs";
 import { DiscordLogo } from "../bot-home/BotChromeChips.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { HostErrorText } from "../i18n/HostErrorText";

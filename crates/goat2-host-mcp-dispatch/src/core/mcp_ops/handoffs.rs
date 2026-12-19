@@ -211,6 +211,43 @@ impl McpSurface {
         let opened = match opened_card {
             Some(existing) => existing,
             None => {
+                if expected_secret.kind == SecretRequestKind::Login
+                    && let Some(origin_str) = expected_secret.site_origin.as_deref()
+                {
+                    let has_saved = self
+                        .data_dir()
+                        .and_then(|dir| {
+                            crate::secrets::ManagedSecretsVault::open(
+                                dir.join("secrets"),
+                                crate::secrets::system_clock(),
+                            )
+                            .ok()
+                        })
+                        .is_some_and(|vault| {
+                            crate::screen::login_handoff_guard::vault_has_matching_saved_login(
+                                &vault, origin_str,
+                            )
+                        });
+                    if has_saved {
+                        let has_recent_fill =
+                            crate::screen::login_handoff_guard::has_recent_fill_login_attempt(
+                                caller.thread_id.as_str(),
+                                origin_str,
+                            );
+                        if let Err(refused) =
+                            crate::screen::login_handoff_guard::evaluate_login_handoff_guard(
+                                &crate::screen::login_handoff_guard::LoginHandoffGuardInput {
+                                    origin: origin_str,
+                                    has_matching_saved_login: true,
+                                    has_recent_fill_login_attempt: has_recent_fill,
+                                    reason: Some(expected_secret.reason.as_str()),
+                                },
+                            )
+                        {
+                            return err(ErrorCode::InvalidRequest, refused.code, &refused.message);
+                        }
+                    }
+                }
                 let expires_at = chrono::DateTime::from_timestamp_millis(
                     self.secret_now_ms() + timeout_ms as i64,
                 )
@@ -465,3 +502,7 @@ impl McpSurface {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "handoff_saved_login_tests.rs"]
+mod saved_login_tests;

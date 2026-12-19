@@ -6,6 +6,7 @@ import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { FleetControlSyncResult, FleetFallbackNotice } from "../../fleet/fleetControlClient.ts";
 import { readHostDrainStates, type HostDrainState } from "../../fleet/fleetControlMeta.ts";
 import { useLanConnections } from "./lanConnectionsStore.ts";
+import { PenImplLabsRow, usePenImplStatus } from "./PenImplLabsRow.tsx";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
 import { isHostedWeb } from "../../hosted/hostedHttp.ts";
 import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
@@ -407,14 +408,16 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
   );
 }
 
-/** Settings › Machines › On this computer: the switches this host serves (today only direct connections), absent on a
- * host that serves none. A host that reports the person's direct mode gets the three modes; one that does not (before
- * TS-1, or before its first start after the update decided the setting) keeps the on/off switch. */
+/** Settings › Machines › On this computer: the switches this host serves (direct connections, and the Labs choice of
+ * Pen implementation where the host reports host_status.penImpl), absent on a host that serves none. A host that
+ * reports the person's direct mode gets the three modes; one that does not (before TS-1, or before its first start
+ * after the update decided the setting) keeps the on/off switch. */
 export function OnThisMachineSection() {
   const webT = useWebT();
   const client = useOptionalHostClient();
   const lan = useLanConnections(client);
-  if (client === null || lan === null) return null;
+  const pen = usePenImplStatus(client);
+  if (client === null || (lan === null && pen === null)) return null;
 
   return (
     <section aria-label={webT("settings.machines.onThisMac")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -430,10 +433,15 @@ export function OnThisMachineSection() {
           overflow: "clip",
         }}
       >
-        {lan.mode !== undefined ? (
+        {lan === null ? null : lan.mode !== undefined ? (
           <DirectModeRow client={client} lan={lan} mode={lan.mode} />
         ) : (
           <LanConnectionsSwitchRow client={client} lan={lan} />
+        )}
+        {pen === null ? null : (
+          <div style={{ borderTop: lan === null ? undefined : "1px solid var(--goat2-line, #F0F0F0)" }}>
+            <PenImplLabsRow source={pen.source} />
+          </div>
         )}
       </div>
     </section>

@@ -1,5 +1,6 @@
 import { useId, useRef } from "react";
-import type { ChannelConnectionConfig, SlackToolOptIns } from "@goat2/contracts-rs";
+import type { ChannelConnectionConfig } from "@goat2/client/bot-channels";
+import type { SlackToolOptIns } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { MUTED, text } from "../providers/ui.tsx";
 import type { SlackHostPort } from "./slackHostAdapter.ts";

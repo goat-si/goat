@@ -1,0 +1,404 @@
+package si.goat.mobile.features.pullrequests.sheets
+
+import androidx.compose.foundation.clickable
+import si.goat.mobile.features.pullrequests.ui.rememberRetained
+import si.goat.mobile.features.pullrequests.ui.retainedKey
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.pullrequests.data.PullRequestReviewerCandidate
+import si.goat.mobile.features.pullrequests.data.PullRequestReviewerKind
+import si.goat.mobile.features.pullrequests.data.PullRequestTarget
+import si.goat.mobile.features.pullrequests.ui.PullRequestEmptyState
+import si.goat.mobile.features.pullrequests.ui.PullRequestSheetHeader
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+
+/**
+ * Reviewer request / unrequest sheet.
+ * Port of `apps/mobile/src/features/pull-requests/PullRequestReviewersScreen.tsx:120-396`
+ * (Android formSheet at 0.75).
+ */
+@Composable
+internal fun PullRequestReviewersScreen(
+    coreClient: GoatCoreClient,
+    target: PullRequestTarget,
+) {
+    val navigator = LocalGoatNavigator.current
+    val scope = rememberCoroutineScope()
+    val holder = rememberRetained(retainedKey("PullRequestReviewersStateHolder", coreClient, target)) { retainedScope ->
+        PullRequestReviewersStateHolder(
+            coreClient = coreClient,
+            target = target,
+            scope = retainedScope,
+        )
+    }
+    val state by holder.uiState.collectAsState()
+
+    PullRequestReviewersBody(
+        state = state,
+        onClose = { navigator.goBack() },
+        onQueryChange = holder::updateQuery,
+        onToggleReviewer = holder::toggleReviewer,
+        onSubmitManual = holder::submitManualId,
+        onRetry = holder::retry,
+    )
+}
+
+@Composable
+internal fun PullRequestReviewersBody(
+    state: PullRequestReviewersUiState,
+    onClose: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onToggleReviewer: (PullRequestReviewerCandidate) -> Unit,
+    onSubmitManual: (Boolean) -> Unit,
+    onRetry: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    Column(Modifier.fillMaxWidth()) {
+        PullRequestSheetHeader(
+            title = "Request review",
+            subtitle = state.subtitle,
+            onClose = onClose,
+        )
+        if (state.listCandidates) {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                item(key = "header") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "Tap someone to request a review. Tap a requested reviewer to remove the request.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                        )
+                        ReviewerSearchInput(
+                            value = state.query,
+                            onValueChange = onQueryChange,
+                            placeholder = "Search reviewers",
+                            accessibilityLabel = "Search reviewers",
+                        )
+                        if (!state.allowed && !state.detailLoading) {
+                            Text(
+                                text = "Requesting reviews requires write access and an open ${state.terminology.singular}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundMuted,
+                            )
+                        }
+                        state.actionError?.let { err ->
+                            SelectionContainer {
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.danger,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.candidates.isEmpty()) {
+                    item(key = "empty") {
+                        if (state.isLoadingCandidates || state.searchPending) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 32.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    color = colors.foreground,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        } else {
+                            val queryError = state.queryError
+                            PullRequestEmptyState(
+                                title = when {
+                                    queryError != null -> "Couldn't load reviewers"
+                                    state.query.trim().isNotEmpty() -> "No matching reviewers"
+                                    else -> "No reviewers available"
+                                },
+                                detail = queryError ?: "Search people and teams with access to this repository.",
+                                actionLabel = if (queryError != null) "Retry" else null,
+                                onAction = if (queryError != null) onRetry else null,
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = state.candidates,
+                        key = { reviewerKey(it.kind, it.id) },
+                    ) { candidate ->
+                        ReviewerCandidateRow(
+                            item = candidate,
+                            allowed = state.allowed,
+                            pendingKey = state.pendingKey,
+                            onClick = { onToggleReviewer(candidate) },
+                        )
+                    }
+                }
+
+                state.truncation?.let { truncation ->
+                    item(key = "truncation") {
+                        Text(
+                            text = reviewerTruncationLabel(truncation, state.searchError),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            ManualReviewerFallback(
+                state = state,
+                onQueryChange = onQueryChange,
+                onSubmitManual = onSubmitManual,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReviewerCandidateRow(
+    item: PullRequestReviewerCandidate,
+    allowed: Boolean,
+    pendingKey: String?,
+    onClick: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val rowKey = reviewerKey(item.kind, item.id)
+    val enabled = allowed && pendingKey == null
+    val description = when {
+        item.isRequested && item.kind == PullRequestReviewerKind.TEAM ->
+            "Remove review request from team ${item.login}"
+        item.isRequested ->
+            "Remove review request from ${item.login}"
+        item.kind == PullRequestReviewerKind.TEAM ->
+            "Request review from team ${item.login}"
+        else ->
+            "Request review from ${item.login}"
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+                .alpha(if (enabled) 1f else 0.55f)
+                .semantics(mergeDescendants = true) { contentDescription = description }
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PullRequestSheetAvatar(login = item.login, size = 32.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = item.name?.takeIf { it.isNotBlank() } ?: item.login,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (item.kind == PullRequestReviewerKind.TEAM) "${item.login} · Team" else item.login,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            when {
+                pendingKey == rowKey -> CircularProgressIndicator(
+                    color = colors.foreground,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+                item.isRequested -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Requested",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = colors.foreground,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                else -> Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+    }
+}
+
+@Composable
+private fun ManualReviewerFallback(
+    state: PullRequestReviewersUiState,
+    onQueryChange: (String) -> Unit,
+    onSubmitManual: (Boolean) -> Unit,
+) {
+    val colors = GoatTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        if (state.detail == null) {
+            if (state.detailLoading) {
+                CircularProgressIndicator(
+                    color = colors.foreground,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(24.dp),
+                )
+            } else {
+                Text(
+                    text = state.detailError ?: "Couldn't load this ${state.terminology.singular}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.danger,
+                )
+            }
+        } else {
+            Text(
+                text = "This provider accepts a reviewer ID but cannot list candidates.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foregroundMuted,
+            )
+            ReviewerSearchInput(
+                value = state.query,
+                onValueChange = onQueryChange,
+                placeholder = "Reviewer login or ID",
+                accessibilityLabel = "Reviewer ID",
+            )
+            val canAct = state.allowed && state.query.trim().isNotEmpty() && state.pendingKey == null
+            PullRequestPrimaryButton(
+                label = "Request review",
+                enabled = canAct,
+                loading = state.pendingKey != null,
+                onClick = { onSubmitManual(true) },
+            )
+            TextButton(
+                onClick = { onSubmitManual(false) },
+                enabled = canAct,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatTokens.MinTouchTarget),
+            ) {
+                Text(
+                    text = "Remove review request",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (canAct) colors.foreground else colors.foregroundMuted,
+                )
+            }
+            state.actionError?.let { err ->
+                SelectionContainer {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.danger,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewerSearchInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    accessibilityLabel: String,
+) {
+    val colors = GoatTheme.colors
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        placeholder = {
+            Text(
+                text = placeholder,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = colors.focus,
+            unfocusedBorderColor = colors.groupedCard,
+            focusedContainerColor = colors.groupedCard,
+            unfocusedContainerColor = colors.groupedCard,
+            focusedTextColor = colors.foreground,
+            unfocusedTextColor = colors.foreground,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .semantics { contentDescription = accessibilityLabel },
+    )
+}

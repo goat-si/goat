@@ -409,10 +409,7 @@ pub fn request(
         _ => None,
     };
     let root = PathBuf::from(&workspace.root);
-    let project_title = root
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| workspace.root.clone());
+    let project_title = super::prepare::project_title_for_root(&root, &workspace.root);
     Ok(PrepareRequest {
         project_title,
         project_root: root,

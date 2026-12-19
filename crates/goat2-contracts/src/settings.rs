@@ -406,6 +406,14 @@ pub struct HostSettings {
     #[ts(optional)]
     #[schemars(with = "DirectMode")]
     pub direct_mode: Option<DirectMode>,
+    /// Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/
+    /// 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Go goat2-pen (the default, not written) or the opt-in
+    /// Rust goat2-pen-rust. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
+    /// change takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only
+    /// by the local UI's `update_settings`; no agent surface and no phone sets it.
+    #[serde(default, skip_serializing_if = "crate::PenImplChoice::is_go")]
+    #[ts(as = "Option<crate::PenImplChoice>", optional)]
+    pub pen_impl: crate::PenImplChoice,
     /// Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
     /// updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default
     /// on). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written
@@ -737,6 +745,7 @@ impl Default for HostSettings {
             keep_awake_while_agents_work: true,
             lan_connections: None,
             direct_mode: None,
+            pen_impl: crate::PenImplChoice::Go,
             automatic_runtime_updates: true,
             automatic_server_updates: true,
             computer_use_enabled: true,
@@ -843,6 +852,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         lan_connections: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         direct_mode: Option<DirectMode>,
+        #[serde(default)]
+        pen_impl: crate::PenImplChoice,
         #[serde(default = "default_true")]
         automatic_runtime_updates: bool,
         #[serde(default = "default_true")]
@@ -954,6 +965,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
         lan_connections: f.lan_connections,
         direct_mode: f.direct_mode,
+        pen_impl: f.pen_impl,
         automatic_runtime_updates: f.automatic_runtime_updates,
         automatic_server_updates: f.automatic_server_updates,
         computer_use_enabled: f.computer_use_enabled,

@@ -418,6 +418,29 @@ closed_frame!(closed_run_scheduled_task, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     scheduled_task_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id));
+closed_frame!(closed_list_webhook_deliveries, (String, String, String, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    scheduled_task_id: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] delivery_id: Option<String>
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.delivery_id));
+closed_frame!(closed_test_webhook_task, (String, String, String, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    scheduled_task_id: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] body: Option<String>
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.body));
+closed_frame!(closed_replay_webhook_delivery, (String, String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    scheduled_task_id: String,
+    delivery_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.delivery_id));
+closed_frame!(closed_rotate_webhook_token, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    scheduled_task_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id));
 closed_frame!(closed_list_bot_waits, (String, String, Option<crate::BotId>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

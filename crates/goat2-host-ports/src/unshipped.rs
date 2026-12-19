@@ -18,8 +18,6 @@ pub enum Unshipped {
     FreshSessionWsUpdate,
     /// `freshSession: true` on a schedule sent to another machine.
     FreshSessionRemote,
-    /// A webhook schedule trigger.
-    WebhookSchedule,
     /// `thread.fork` from a checkpoint source point.
     CheckpointFork,
     /// `thread.merge_back` from a checkpoint source point.
@@ -49,9 +47,6 @@ impl Unshipped {
                 "freshSession is not available yet; unbind boundThreadId for a fresh thread per run"
             }
             Self::FreshSessionRemote => "freshSession is not available yet",
-            Self::WebhookSchedule => {
-                "webhook scheduled tasks are not available yet; use interval or fixed_time schedules"
-            }
             Self::CheckpointFork => "checkpoint fork is not available yet",
             Self::CheckpointMergeBack => "checkpoint merge-back is not available yet",
             Self::CrossThreadAttachment => {

@@ -317,6 +317,8 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
             branch: GitRefName::parse(&branch),
             start_from_origin: Some(false),
             submodules: None,
+            repo_url: None,
+            github_repo: None,
         })
     } else {
         None

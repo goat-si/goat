@@ -11,6 +11,7 @@ pub mod discord;
 pub mod discord_passive;
 pub mod email_trigger;
 pub mod sidecar;
+pub mod sidecar_bridge;
 pub mod slack;
 pub mod slack_agent;
 pub mod slack_attachments_extract;

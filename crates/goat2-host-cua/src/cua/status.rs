@@ -228,6 +228,7 @@ fn completed_preflight(
                 ..Default::default()
             })
         }
+        Err(err) if os == "linux" => Some(super::permissions::linux_preflight_task_failed(err)),
         Err(_) => None,
     }
 }
@@ -246,18 +247,23 @@ pub async fn read_waiting(
         .ok()
         .and_then(|exe| super::driver::enclosing_bundle(&exe));
     #[cfg(target_os = "linux")]
-    let desktop = match super::driver::LinuxDesktop::current() {
-        Some(d) => Some(d),
-        None if launch.is_some() => {
-            tokio::task::spawn_blocking(super::permissions::probe_linux_session_gate)
-                .await
-                .ok()
-                .and_then(Result::ok)
+    let direct_linux_launch = launch.as_ref().is_some_and(|l| l.helper.is_none());
+    #[cfg(target_os = "linux")]
+    let (desktop, linux_gate_err) = match super::driver::LinuxDesktop::current() {
+        Some(d) => (Some(d), None),
+        None if direct_linux_launch => {
+            match tokio::task::spawn_blocking(super::permissions::probe_linux_session_gate).await {
+                Ok(Ok(d)) => (Some(d), None),
+                Ok(Err(err)) => (None, Some(err)),
+                Err(err) => (None, Some(super::permissions::linux_gate_join_error(err))),
+            }
         }
-        None => None,
+        None => (None, None),
     };
     let probe = match launch {
         None => Probe::NoDriver,
+        #[cfg(target_os = "linux")]
+        Some(ref l) if l.helper.is_none() && linux_gate_err.is_some() => Probe::Failed,
         Some(launch) => {
             let slot = launch_slot(&launch);
             let through_helper = launch.helper.is_some();
@@ -297,6 +303,7 @@ pub async fn read_waiting(
         Probe::Answered(status) => Some(status.clone()),
         _ => None,
     };
+    let has_helper = helper.is_some();
     let platform_preflight = tokio::task::spawn_blocking(move || {
         let preflight = || {
             super::permissions::probe_platform_preflight_with_status(
@@ -305,21 +312,31 @@ pub async fn read_waiting(
             )
         };
         #[cfg(not(target_os = "linux"))]
-        let diag = preflight();
+        let diag = {
+            let _ = has_helper;
+            preflight()
+        };
         #[cfg(target_os = "linux")]
-        let diag = match desktop {
-            Some(d) => super::permissions::linux_preflight_for_session(
-                &d.env,
-                driver_exe.as_deref(),
-                answered_status.as_ref().and_then(|s| s.source.as_ref()),
-                answered_status.as_ref().and_then(|s| s.linux.as_deref()),
-            ),
-            None => preflight(),
+        let diag = if has_helper {
+            return None;
+        } else {
+            match desktop {
+                Some(d) => super::permissions::linux_preflight_for_session(
+                    &d.env,
+                    driver_exe.as_deref(),
+                    answered_status.as_ref().and_then(|s| s.source.as_ref()),
+                    answered_status.as_ref().and_then(|s| s.linux.as_deref()),
+                ),
+                None => preflight(),
+            }
         };
         (!diag.is_empty() || diag.secure_desktop || diag.linux_session.is_some()).then_some(diag)
     })
     .await;
     let platform_preflight = completed_preflight(std::env::consts::OS, platform_preflight);
+    #[cfg(target_os = "linux")]
+    let platform_preflight =
+        super::permissions::merge_linux_gate_preflight(platform_preflight, linux_gate_err);
     let secure_desktop = platform_preflight
         .as_ref()
         .is_some_and(|diag| diag.secure_desktop);
@@ -936,57 +953,6 @@ fn now_ms() -> u64 {
 #[path = "status_driver_tests.rs"]
 mod driver_tests;
 
-#[cfg(all(test, target_os = "linux"))]
-#[tokio::test]
-async fn linux_display_a_joiner_never_inherits_another_displays_answer() {
-    use super::driver::LinuxDesktop;
-    use std::sync::Arc;
-
-    let desktop = |display: &str| {
-        Arc::new(LinuxDesktop {
-            display: None,
-            env: vec![("DISPLAY".into(), display.to_owned())],
-        })
-    };
-    let first = desktop("localhost:10");
-    let second = desktop("localhost:11");
-    let slot = ProbeSlot::new();
-    let (release, held) = tokio::sync::oneshot::channel();
-    let peek = driver_check(&slot, ProbeWait::Peek, false, move || async move {
-        let answer = Probe::Answered(serde_json::from_value(json!({"x11": true})).unwrap());
-        held.await.unwrap();
-        LaunchProbe {
-            answer,
-            desktop: Some(first),
-        }
-    })
-    .await;
-    assert!(matches!(peek, Probe::Pending { .. }));
-    let join = second
-        .clone()
-        .scope(driver_check(&slot, ProbeWait::Full, false, || async {
-            panic!("the same launch slot must stay single-owner")
-        }));
-    tokio::pin!(join);
-    assert!(futures_util::poll!(&mut join).is_pending());
-    release.send(()).unwrap();
-    assert!(matches!(join.await, Probe::Failed));
-    assert_eq!(slot.started_probes(), 1);
-
-    // A later independent probe can succeed on the new display.
-    let answer = second
-        .clone()
-        .scope(driver_check(
-            &slot,
-            ProbeWait::Full,
-            false,
-            move || async move {
-                LaunchProbe {
-                    answer: Probe::Answered(serde_json::from_value(json!({"x11": true})).unwrap()),
-                    desktop: Some(second),
-                }
-            },
-        ))
-        .await;
-    assert!(matches!(answer, Probe::Answered(_)));
-}
+#[cfg(test)]
+#[path = "status/linux_unavailability_tests.rs"]
+mod linux_unavailability_tests;

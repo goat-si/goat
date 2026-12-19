@@ -14,6 +14,7 @@ function isStaleContextError(err: unknown): boolean {
 
 export function createInPageRunner(sessionFor: SessionLookup): {
   runInPage(runtimeTabId: string, expression: string, timeoutMs: number): Promise<InPageRun>;
+  invalidate(runtimeTabId: string): void;
 } {
   const contexts = new Map<string, number>();
   const ensureContext = async (tabId: string, found: LiveSession): Promise<number> => {
@@ -31,6 +32,9 @@ export function createInPageRunner(sessionFor: SessionLookup): {
     return contextId;
   };
   return {
+    invalidate(tabId) {
+      contexts.delete(tabId);
+    },
     async runInPage(tabId, expression, timeoutMs) {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return found;

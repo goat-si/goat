@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
+import type { ChannelConnectionConfig, SidecarSlotInput, SidecarSlotView } from "@goat2/client/bot-channels";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import type { BotChannelHostPort, BotChannelHostState } from "./botChannelHostAdapter.ts";
 import { SlackWorkspacesPanel } from "./SlackWorkspacesPanel.tsx";
@@ -107,7 +107,49 @@ function slackPortMock(
   };
 }
 
-function botChannelPortMock(state: BotChannelHostState): BotChannelHostPort {
+function sidecarFromInput(slot: SidecarSlotInput): SidecarSlotView {
+  const hasBearerToken = (slot.bearerToken ?? "").trim().length > 0;
+  const backpressurePolicy = slot.backpressurePolicy ?? "drop_newest";
+  return {
+    settings: {
+      slotId: slot.slotId,
+      displayName: slot.displayName,
+      baseUrl: slot.baseUrl,
+      enabled: slot.enabled,
+      effectiveRuntimeMode: slot.effectiveRuntimeMode ?? "approval-required",
+      allowedSenderIds: [...(slot.allowedSenderIds ?? [])],
+      openDm: slot.openDm ?? false,
+      allowAttachments: slot.allowAttachments ?? false,
+      backpressurePolicy,
+      hasBearerToken,
+    },
+    pendingInbound: 0,
+    summary: {
+      id: slot.slotId,
+      displayName: slot.displayName,
+      baseUrl: slot.baseUrl,
+      state: "healthy",
+      healthy: true,
+      backpressurePolicy,
+      consecutiveFailures: 0,
+      reconnectCount: 0,
+      eventsReceived: 0,
+      eventsDropped: 0,
+    },
+  };
+}
+
+function sidecarById(slots: readonly SidecarSlotView[], slotId: string): SidecarSlotView {
+  const found = slots.find((slot) => slot.settings.slotId === slotId);
+  if (!found) throw new Error("Sidecar slot not found.");
+  return found;
+}
+
+function botChannelPortMock(
+  state: BotChannelHostState,
+  sidecars?: { readonly serve?: boolean; readonly slots?: readonly SidecarSlotView[] },
+): BotChannelHostPort {
+  const slots = sidecars?.slots ?? [];
   const initial = state.kind === "ready" ? state.connections : [];
   return {
     load: vi.fn(async () => state),
@@ -153,6 +195,12 @@ function botChannelPortMock(state: BotChannelHostState): BotChannelHostPort {
       linkedUsers: [],
     })),
     listScopes: vi.fn(async () => []),
+    sidecarsAvailable: vi.fn(async () => sidecars?.serve === true),
+    listSidecarSlots: vi.fn(async () => [...slots]),
+    upsertSidecarSlot: vi.fn(async (slot: SidecarSlotInput) => sidecarFromInput(slot)),
+    reconnectSidecarSlot: vi.fn(async (slotId: string) => sidecarById(slots, slotId)),
+    stopAndRestartSidecarSlot: vi.fn(async (slotId: string) => sidecarById(slots, slotId)),
+    removeSidecarSlot: vi.fn(async (slotId: string) => ({ connectionId: slotId })),
   };
 }
 
@@ -809,5 +857,110 @@ describe("ChannelsSettingsMain", () => {
     const rowText = host.querySelector<HTMLElement>("[data-channel-binding-row]")?.textContent;
     expect(rowText).not.toContain("Alpha");
     expect(rowText).toContain("Beta");
+  });
+
+  function failedSlot(): SidecarSlotView {
+    return {
+      settings: {
+        slotId: "local-bot", displayName: "Local bot", baseUrl: "http://127.0.0.1:8787", enabled: true,
+        effectiveRuntimeMode: "approval-required", allowedSenderIds: [], openDm: true, allowAttachments: false,
+        backpressurePolicy: "drop_newest", hasBearerToken: false,
+      },
+      pendingInbound: 2,
+      summary: {
+        id: "local-bot", displayName: "Local bot", baseUrl: "http://127.0.0.1:8787", state: "failed", healthy: false,
+        backpressurePolicy: "drop_newest", consecutiveFailures: 1, reconnectCount: 0, eventsReceived: 0, eventsDropped: 0,
+      },
+      lastReceipt: { requestId: "req_1", state: "failed", updatedAtMs: 0 },
+    };
+  }
+
+  it("lists sidecar slots from the host and keeps security exceptions on the summary line", async () => {
+    setWebLocaleForTest("en");
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [] }, { serve: true, slots: [failedSlot()] });
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: slackPortMock({ kind: "unavailable" }), botChannelPort }));
+    const line = host.querySelector("[data-sidecar-summary-line]");
+    expect(host.querySelector('[data-channels-section="sidecars"]')).not.toBeNull();
+    expect(line?.textContent).toContain("Local bot");
+    expect(line?.textContent).toContain("Failed");
+    expect(line?.textContent).toContain("Open DM on");
+    expect(line?.textContent).toContain("Token missing");
+    expect(line?.textContent).not.toContain("127.0.0.1");
+    expect(host.querySelector("[data-sidecar-details]")?.textContent).toContain("http://127.0.0.1:8787");
+  });
+
+  it("flags Open DM on the summary line only while no sender is listed", async () => {
+    setWebLocaleForTest("en");
+    const listed = failedSlot();
+    const slot: SidecarSlotView = { ...listed, settings: { ...listed.settings, allowedSenderIds: ["alice"] } };
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [] }, { serve: true, slots: [slot] });
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: slackPortMock({ kind: "unavailable" }), botChannelPort }));
+    const line = host.querySelector("[data-sidecar-summary-line]");
+    expect(line?.textContent).toContain("Local bot");
+    expect(line?.querySelector('[data-sidecar-security="open-dm"]')).toBeNull();
+  });
+
+  it("shows the host's owner alert for a slot under its summary line", async () => {
+    setWebLocaleForTest("en");
+    const slot: SidecarSlotView = { ...failedSlot(), ownerAlert: "The sidecar refused the bearer token (HTTP 401). Replies are held until the token is updated." };
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [] }, { serve: true, slots: [slot] });
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: slackPortMock({ kind: "unavailable" }), botChannelPort }));
+    const alert = host.querySelector('[data-sidecar-owner-alert][role="alert"]');
+    expect(alert?.textContent).toContain("refused the bearer token (HTTP 401)");
+    expect(host.querySelector("[data-sidecar-summary-line] [data-sidecar-owner-alert]")).toBeNull();
+  });
+
+  it("renders no owner alert line when the host reports none", async () => {
+    setWebLocaleForTest("en");
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [] }, { serve: true, slots: [failedSlot()] });
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: slackPortMock({ kind: "unavailable" }), botChannelPort }));
+    expect(host.querySelector("[data-sidecar-summary-line]")?.textContent).toContain("Local bot");
+    expect(host.querySelector("[data-sidecar-owner-alert]")).toBeNull();
+  });
+
+  it("sends the bearer token on upsert, shows the open-DM warning, and never renders the token back", async () => {
+    setWebLocaleForTest("en");
+    const token = "sidecar-secret-token";
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [] }, { serve: true, slots: [] });
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: slackPortMock({ kind: "unavailable" }), botChannelPort }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-sidecar-action="add"]')?.click());
+    const field = (name: string) => host.querySelector<HTMLInputElement>(`[data-sidecar-field="${name}"]`);
+    setInputValue(field("slot-id") as HTMLInputElement, "desk");
+    setInputValue(field("display-name") as HTMLInputElement, "Desk");
+    setInputValue(field("base-url") as HTMLInputElement, "http://127.0.0.1:8787");
+    setInputValue(field("bearer-token") as HTMLInputElement, token);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-sidecar-field="open-dm"] button')?.click());
+    expect(host.querySelector("[data-sidecar-open-dm-warning]")?.textContent).toContain("accepts every sender");
+    // With senders listed, Open DM admits only them: no "every sender" warning.
+    await act(async () => setInputValue(field("allowed-senders") as HTMLInputElement, "alice, bob"));
+    expect(host.querySelector("[data-sidecar-open-dm-warning]")).toBeNull();
+    expect(host.querySelector("[data-sidecar-open-dm-limited]")?.textContent).toContain("Only the listed senders");
+    await act(async () => setInputValue(field("allowed-senders") as HTMLInputElement, " , "));
+    expect(host.querySelector("[data-sidecar-open-dm-warning]")?.textContent).toContain("accepts every sender");
+    expect(host.querySelector("[data-sidecar-open-dm-limited]")).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-sidecar-action="save"]')?.click());
+    expect(botChannelPort.upsertSidecarSlot).toHaveBeenCalledWith(expect.objectContaining({
+      slotId: "desk", bearerToken: token, openDm: true, allowAttachments: false, baseUrl: "http://127.0.0.1:8787",
+    }));
+    expect(host.textContent).not.toContain(token);
+    expect(host.querySelector('[data-sidecar-field="bearer-token"]')).toBeNull();
+  });
+
+  it("sends reconnect, stop-and-restart, and remove for a sidecar slot", async () => {
+    setWebLocaleForTest("en");
+    const slot = failedSlot();
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [] }, { serve: true, slots: [slot] });
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: slackPortMock({ kind: "unavailable" }), botChannelPort }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-sidecar-action="reconnect"]')?.click());
+    expect(botChannelPort.reconnectSidecarSlot).toHaveBeenCalledWith("local-bot");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-sidecar-action="stop-restart"]')?.click());
+    expect(host.querySelector('[data-sidecar-confirm-copy="stop-restart"]')?.textContent).toContain("shut down");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-sidecar-confirm="stop-restart"]')?.click());
+    expect(botChannelPort.stopAndRestartSidecarSlot).toHaveBeenCalledWith("local-bot");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-sidecar-action="remove"]')?.click());
+    expect(host.querySelector('[data-sidecar-confirm-copy="remove"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-sidecar-confirm="remove"]')?.click());
+    expect(botChannelPort.removeSidecarSlot).toHaveBeenCalledWith("local-bot");
+    expect(host.querySelector('[data-sidecar-slot="local-bot"]')).toBeNull();
   });
 });

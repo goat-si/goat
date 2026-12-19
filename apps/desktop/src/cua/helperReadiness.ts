@@ -139,7 +139,12 @@ export function detectLinuxDisplayServer(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): LinuxDisplayServer {
   const sessionType = env["XDG_SESSION_TYPE"]?.trim().toLowerCase() ?? "";
-  const hasWayland = Boolean(env["WAYLAND_DISPLAY"]?.trim());
+  const hasWayland = Boolean(
+    env["WAYLAND_DISPLAY"]?.trim() ||
+      env["SWAYSOCK"]?.trim() ||
+      env["HYPRLAND_INSTANCE_SIGNATURE"]?.trim() ||
+      env["NIRI_SOCKET"]?.trim(),
+  );
   const hasX11 = Boolean(env["DISPLAY"]?.trim());
   if (sessionType === "wayland") return "wayland";
   if (sessionType === "x11") return "x11";
@@ -148,6 +153,15 @@ export function detectLinuxDisplayServer(
   if (sessionType === "tty") return "headless";
   return "headless";
 }
+
+const LINUX_DISPLAY_UNAVAILABLE_CODES = new Set([
+  "no_display",
+  "display_unavailable",
+  "dbus_session_unavailable",
+  "xdg_runtime_dir_invalid",
+  "wayland_session_unsupported",
+  "wayland_backend_disabled",
+]);
 
 /**
  * Classifies a helper grant/readiness read so the UI and host NEVER conflate
@@ -205,10 +219,25 @@ export function classifyHelperGrantRead(
       needsRestart: false,
     };
   }
-  if (snapshot.displayServer === "headless" || snapshot.statusCode === "display_unavailable") {
+  if (
+    snapshot.displayServer === "headless" ||
+    (typeof snapshot.statusCode === "string" && LINUX_DISPLAY_UNAVAILABLE_CODES.has(snapshot.statusCode))
+  ) {
+    const preserved = snapshot.diagnosticReason?.trim();
+    const fallbackByCode: Record<string, string> = {
+      no_display: "No graphical desktop session detected",
+      display_unavailable: "No graphical desktop session detected",
+      dbus_session_unavailable: "D-Bus session bus is unavailable",
+      xdg_runtime_dir_invalid: "XDG_RUNTIME_DIR is missing or has unsafe permissions",
+      wayland_session_unsupported: "Wayland compositor session is unsupported for computer use",
+      wayland_backend_disabled: "Wayland computer use backend is disabled",
+    };
+    const defaultSummary =
+      (typeof snapshot.statusCode === "string" ? fallbackByCode[snapshot.statusCode] : undefined) ??
+      "No graphical desktop session detected";
     return {
       kind: "display_unavailable",
-      summary: "No graphical desktop session detected",
+      summary: preserved && preserved.length > 0 ? sanitizeToken(preserved, 160) : defaultSummary,
       missingPermissions: [],
       needsRestart: false,
     };

@@ -301,6 +301,7 @@ pub(super) async fn execute_9(
             keep_awake_while_agents_work,
             lan_connections,
             direct_mode,
+            pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
@@ -485,6 +486,8 @@ pub(super) async fn execute_9(
                         sidebar_auto_settle_on_merge,
                         sidebar_auto_settle_keep_pull_requests,
                         keep_awake_while_agents_work,
+                        // Labs (Phase 4a-1): a person's setting, read by the host at its next start.
+                        pen_impl,
                         automatic_runtime_updates,
                         automatic_server_updates,
                         computer_use_enabled,

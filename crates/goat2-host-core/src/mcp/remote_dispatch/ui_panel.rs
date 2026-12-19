@@ -426,6 +426,12 @@ pub async fn ui_remote_settings(
     } else {
         RemoteMachineSurface::Settings
     };
+    if let Some(refusal) = goat2_host_peer::remote_settings::credential_refusal(&frame) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            refusal,
+        ));
+    }
     // A rescan for another machine names only that machine's own roots: refused before dialing.
     if let Some(refusal) = goat2_host_peer::remote_settings::skills_mcp_refusal(&frame) {
         let label = if machine.name.trim().is_empty() {

@@ -17,7 +17,7 @@ use axum::{
 use goat2_contracts::{GuestShareCreateInput, LogEvent, TurnItemBody, WebhookIngressConfig};
 use serde::Deserialize;
 use serde_json::json;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Clone)]
 struct GatewayHttp {
@@ -67,6 +67,7 @@ pub fn production(
             .map_err(|e| e.to_string())?
             .with_approval_values(host.inner.secrets.approval_values().clone()),
     );
+    crate::scheduled_tasks::gateway_sync::install(host.scheduled_tasks(), &webhooks, &db, &clock);
     let shares = Arc::new(
         share_links::GuestShareService::with_store(key, clock, db.clone())
             .map_err(|e| e.to_string())?
@@ -83,6 +84,7 @@ pub fn production(
         .route("/api/gateway/shares", post(issue_share))
         .route("/api/gateway/shares/{share_id}/revoke", post(revoke_share))
         .route("/v1/hooks/{webhook_id}", post(ingress))
+        .route("/v1/hooks/{webhook_id}/{secret}", post(ingress))
         .route("/s/{token}", get(read_share))
         .layer(axum::extract::DefaultBodyLimit::max(
             webhooks::MAX_PAYLOAD_BYTES_CAP as usize,
@@ -110,29 +112,25 @@ async fn register(State(s): State<GatewayHttp>, headers: HeaderMap, body: Bytes)
 async fn ingress(
     State(s): State<GatewayHttp>,
     peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
-    Path(id): Path<String>,
+    Path(params): Path<std::collections::HashMap<String, String>>,
     uri: axum::http::Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let mut values = BTreeMap::new();
-    for (name, value) in &headers {
-        if name.as_str().starts_with("x-goat-internal-") {
-            return StatusCode::BAD_REQUEST.into_response();
-        }
-        let Ok(value) = value.to_str() else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        if values.insert(name.to_string(), value.to_owned()).is_some() {
-            return StatusCode::BAD_REQUEST.into_response();
-        }
+    let id = params.get("webhook_id").cloned().unwrap_or_default();
+    let secret = params.get("secret").cloned();
+    if secret.as_deref().is_some_and(|t| {
+        s.webhooks.get_scheme(&id).is_none()
+            && !crate::util::token_eq(t, webhooks::UNKNOWN_HOOK_TOKEN)
+    }) {
+        return StatusCode::NOT_FOUND.into_response();
     }
-    values.insert("x-goat-internal-path".into(), uri.path().to_owned());
-    values.insert(
-        "x-goat-internal-query".into(),
-        uri.query().unwrap_or_default().to_owned(),
-    );
-    let mut request = webhooks::InboundWebhookRequest::new(id, values, body.to_vec());
+    let pairs = headers.iter().map(|(n, v)| (n.as_str(), v.to_str().ok()));
+    let Some(mut request) =
+        webhooks::inbound_request(id, secret, pairs, uri.query(), body.to_vec())
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     request.source_ip =
         peer.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip().to_string());
     let service = s.webhooks.clone();

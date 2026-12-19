@@ -4,7 +4,8 @@
 // remoteBots), Switch now stops the Hub's run there first, the Hub roster is read again after the change, and the picker
 // stays locked with its reason when this host cannot forward update_bot or the Hub cannot be reached.
 import { act, createElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: { readonly data: ReadonlyArray<unknown>; readonly renderItem: (info: { readonly item: unknown; readonly index: number }) => unknown }) => {
@@ -110,6 +111,7 @@ function pickRow(name: string, tab: string) {
   act(() => row.click());
 }
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("BotChat model picker for the Hub's bot on another machine", () => {
   it("lists the Hub's models, changes the bot there with update_bot naming the Hub, and reads the Hub roster again", async () => {
     const { transport, host } = await openHubBot();

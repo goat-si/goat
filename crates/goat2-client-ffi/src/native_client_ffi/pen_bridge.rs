@@ -133,55 +133,125 @@ impl PenSocketListener for InternalPenSocketBridge {
     }
 }
 
-/// Drain pending [`FfiSupervisorCommand`]s inside Rust and execute transport close/teardown
-/// directives directly on [`crate::PenTransportManager`], returning remaining declarative commands
-/// (e.g. `DialRoutes` / `SendKeepalive`) that need host transport parameters.
-pub(crate) fn pump_supervisor_commands_internal(
-    inner: &Arc<MegazordInner>,
+fn execute_close_socket_command(
+    inner: &MegazordInner,
+    environment_id: &str,
+    socket_id: &str,
+    reason: &crate::supervisor_ffi::FfiSupervisorEvictionReason,
     now_ms: u64,
-) -> Result<Vec<FfiSupervisorCommand>, super::types::FfiNativeClientError> {
+) {
+    let reason_text = format!("{reason:?}");
+    let attached_epoch = inner
+        .rpc
+        .snapshot()
+        .ok()
+        .and_then(|snap| {
+            snap.attached_sockets
+                .into_iter()
+                .find(|s| s.environment_id == environment_id && s.socket_id == socket_id)
+                .map(|s| s.attachment_epoch)
+        })
+        .unwrap_or(0);
+    let _ = inner
+        .pen
+        .close_socket(socket_id.to_owned(), 1000, reason_text.clone());
+    // Tear down synchronously once with the exact attachment_epoch; if Pen later fires
+    // `on_close` for the same epoch, `on_socket_closed_internal` detects `!was_active`
+    // and skips duplicate `SocketStateChanged` emission.
+    let _ = inner.on_socket_closed_internal(
+        environment_id,
+        socket_id,
+        attached_epoch,
+        Some(1000),
+        reason_text,
+        now_ms,
+    );
+}
+
+/// During background quiesce: pump and execute all `CloseSocket` directives immediately on Pen
+/// while the lifecycle `epoch` remains current. If a newer lifecycle transition (such as a
+/// re-entrant `resume_writes`) advances `lifecycle_epoch` before or during command drain, NEVER
+/// discard non-`CloseSocket` commands — defer all remaining commands for `pump_supervisor_commands`.
+pub(crate) fn pump_quiesce_close_commands_internal(
+    inner: &MegazordInner,
+    epoch: u64,
+    now_ms: u64,
+) -> Result<(), super::types::FfiNativeClientError> {
+    if inner
+        .lifecycle_epoch
+        .load(std::sync::atomic::Ordering::SeqCst)
+        != epoch
+    {
+        return Ok(());
+    }
     let commands = inner.supervisor.take_commands().map_err(|e| {
         super::types::FfiNativeClientError::SubsystemFailed {
             subsystem: "supervisor".into(),
             reason: e.to_string(),
         }
     })?;
-    let mut unhandled = Vec::new();
     for cmd in commands {
+        let epoch_current = inner
+            .lifecycle_epoch
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == epoch;
+        if !epoch_current {
+            if let Ok(mut guard) = inner.lock_runtime() {
+                guard.push_deferred_supervisor_command(cmd);
+            }
+            continue;
+        }
+        match cmd {
+            FfiSupervisorCommand::CloseSocket {
+                environment_id,
+                socket_id,
+                reason,
+            } => {
+                execute_close_socket_command(inner, &environment_id, &socket_id, &reason, now_ms);
+            }
+            FfiSupervisorCommand::FreezeSubscriptions { .. }
+            | FfiSupervisorCommand::UnfreezeSubscriptions => {
+                if let Ok(mut guard) = inner.lock_runtime() {
+                    guard.push_deferred_supervisor_command(cmd);
+                }
+            }
+            FfiSupervisorCommand::DialSocket { .. }
+            | FfiSupervisorCommand::SendKeepalivePing { .. }
+            | FfiSupervisorCommand::ProbeSocket { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+/// Drain pending [`FfiSupervisorCommand`]s inside Rust and execute transport close/teardown
+/// directives directly on [`crate::PenTransportManager`], returning remaining declarative commands
+/// (e.g. `DialSocket` / `SendKeepalivePing`) that need host transport parameters.
+pub(crate) fn pump_supervisor_commands_internal(
+    inner: &Arc<MegazordInner>,
+    now_ms: u64,
+) -> Result<Vec<FfiSupervisorCommand>, super::types::FfiNativeClientError> {
+    let mut deferred = {
+        let mut guard = inner.lock_runtime()?;
+        std::mem::take(&mut guard.deferred_supervisor_commands)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let commands = inner.supervisor.take_commands().map_err(|e| {
+        super::types::FfiNativeClientError::SubsystemFailed {
+            subsystem: "supervisor".into(),
+            reason: e.to_string(),
+        }
+    })?;
+    deferred.extend(commands);
+    let mut unhandled = Vec::new();
+    for cmd in deferred {
         match &cmd {
             FfiSupervisorCommand::CloseSocket {
                 environment_id,
                 socket_id,
                 reason,
             } => {
-                let reason_text = format!("{reason:?}");
-                let attached_epoch = inner
-                    .rpc
-                    .snapshot()
-                    .ok()
-                    .and_then(|snap| {
-                        snap.attached_sockets
-                            .into_iter()
-                            .find(|s| {
-                                s.environment_id == *environment_id && s.socket_id == *socket_id
-                            })
-                            .map(|s| s.attachment_epoch)
-                    })
-                    .unwrap_or(0);
-                let _ = inner
-                    .pen
-                    .close_socket(socket_id.clone(), 1000, reason_text.clone());
-                // Tear down synchronously once with the exact attachment_epoch; if Pen later fires
-                // `on_close` for the same epoch, `on_socket_closed_internal` detects `!was_active`
-                // and skips duplicate `SocketStateChanged` emission.
-                let _ = inner.on_socket_closed_internal(
-                    environment_id,
-                    socket_id,
-                    attached_epoch,
-                    Some(1000),
-                    reason_text,
-                    now_ms,
-                );
+                execute_close_socket_command(inner, environment_id, socket_id, reason, now_ms);
             }
             _ => unhandled.push(cmd),
         }

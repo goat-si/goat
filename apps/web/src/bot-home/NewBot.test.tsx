@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { NewBotDialog } from "./NewBot.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import koCatalog from "../i18n/translations/ko.ts";
@@ -151,6 +152,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("NewBotDialog multi-provider model picker", () => {
   it("exposes the animated face presets, AI avatar generation, and image upload tabs", () => {
     const { port } = makePort(multiProviderEntries());

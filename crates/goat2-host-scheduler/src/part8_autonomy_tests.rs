@@ -207,6 +207,7 @@ async fn email_webhook_follows_the_task_rule_file_and_drops_loops_strangers_and_
                 dedupe: None,
                 filters: None,
                 allow_checks_without_pull_request: None,
+                capture_mode: None,
             },
             creator_runtime_mode: Some(RuntimeMode::FullAccess),
             creator_cwd: Some(cwd),

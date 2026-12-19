@@ -10,10 +10,13 @@ pub enum ListenerError {
     Failed { reason: String },
 }
 
+const SAFE_LISTENER_FAILURE_REASON: &str = "foreign listener raised an unexpected exception";
+
 impl From<uniffi::UnexpectedUniFFICallbackError> for ListenerError {
-    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+    fn from(_error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        // Never forward arbitrary foreign exception payloads into Rust/FFI error strings.
         Self::Failed {
-            reason: error.reason,
+            reason: SAFE_LISTENER_FAILURE_REASON.to_owned(),
         }
     }
 }

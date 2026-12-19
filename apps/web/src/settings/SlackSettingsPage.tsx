@@ -1,6 +1,6 @@
 import { HostErrorText } from "../i18n/HostErrorText";
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
+import type { ChannelConnectionConfig } from "@goat2/client/bot-channels";
 import { useWebT } from "../i18n/index.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LINE, MUTED, Section, Toggle, text } from "../providers/ui.tsx";
 import type { SlackHostPort } from "./slackHostAdapter.ts";

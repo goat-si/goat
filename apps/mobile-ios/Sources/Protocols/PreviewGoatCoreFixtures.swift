@@ -4,66 +4,46 @@ import Foundation
 public enum PreviewGoatCoreFixtures {
     public static var sampleModels: [ComposerModelOption] {
         [
-            ComposerModelOption(id: "claude-opus-4-6", displayName: "Claude Opus 4.6", providerLabel: "Anthropic"),
-            ComposerModelOption(id: "gpt-6-3-astra", displayName: "GPT-6.3 Astra", providerLabel: "OpenAI"),
+            ComposerModelOption(
+                id: "claude-opus-4-6",
+                displayName: "Claude Opus 4.6",
+                providerLabel: "Anthropic",
+                optionDescriptors: [
+                    .boolean(id: "fastMode", label: "Fast Mode", currentValue: false),
+                    .boolean(id: "persistenceMode", label: "Persistence", currentValue: false),
+                ],
+                supportedRuntimeModes: [.approvalRequired, .fullAccess]
+            ),
+            ComposerModelOption(
+                id: "gpt-6-3-astra",
+                displayName: "GPT-6.3 Astra",
+                providerLabel: "OpenAI",
+                optionDescriptors: [
+                    .select(
+                        id: "serviceTier",
+                        label: "Service Tier",
+                        options: [
+                            ProviderOptionChoice(id: "default", label: "Standard", isDefault: true),
+                            ProviderOptionChoice(id: "fast", label: "Fast", description: "1.5x faster"),
+                            ProviderOptionChoice(id: "ultrafast", label: "Ultrafast", description: "Even faster, more expensive"),
+                        ],
+                        currentValue: "default"
+                    )
+                ]
+            ),
             ComposerModelOption(id: "gemini-4-neon", displayName: "Gemini 4 Neon", providerLabel: "Google"),
         ]
     }
 
-    public static var sampleAutocompleteItems: [ComposerAutocompleteItem] {
+    /// Provider slash commands for the preview thread's cwd, in host order (RN `slashCommands`).
+    public static var sampleProviderSlashCommands: [ComposerProviderSlashCommand] {
         [
-            ComposerAutocompleteItem(
-                id: "m-goat",
-                trigger: .mention,
-                insertText: "@goat ",
-                title: "@goat",
-                subtitle: "Primary workspace coordinator",
-                sfSymbol: "cpu"
-            ),
-            ComposerAutocompleteItem(
-                id: "m-reviewer",
-                trigger: .mention,
-                insertText: "@reviewer ",
-                title: "@reviewer",
-                subtitle: "Read-only code and security auditor",
-                sfSymbol: "checkmark.shield"
-            ),
-            ComposerAutocompleteItem(
-                id: "m-file",
-                trigger: .mention,
-                insertText: "@GoatTokens.swift ",
-                title: "@GoatTokens.swift",
-                subtitle: "Design system color & layout tokens",
-                sfSymbol: "doc.text"
-            ),
-            ComposerAutocompleteItem(
-                id: "s-plan",
-                trigger: .slash,
-                insertText: "/plan ",
-                title: "/plan",
-                subtitle: "Draft a step-by-step change plan first",
-                sfSymbol: "list.bullet.clipboard"
-            ),
-            ComposerAutocompleteItem(
-                id: "s-review",
-                trigger: .slash,
-                insertText: "/review ",
-                title: "/review",
-                subtitle: "Audit uncommitted diff on current branch",
-                sfSymbol: "magnifyingglass"
-            ),
-            ComposerAutocompleteItem(
-                id: "s-compact",
-                trigger: .slash,
-                insertText: "/compact",
-                title: "/compact",
-                subtitle: "Summarize context window for this thread",
-                sfSymbol: "arrow.down.right.and.arrow.up.left"
-            ),
+            ComposerProviderSlashCommand(name: "compact", description: "Summarize the conversation to free context"),
+            ComposerProviderSlashCommand(name: "review", description: "Review the current changes"),
         ]
     }
 
-    public static var sampleSnapshot: WorkspaceSnapshot {
+    public static var sampleMachines: [MachineSummary] {
         let primaryMachine = MachineSummary(
             id: "mac-studio",
             name: "mac-studio",
@@ -94,10 +74,16 @@ public enum PreviewGoatCoreFixtures {
             hostAddress: "relay.pen.goat.si",
             latencyMillis: 88
         )
+        return [primaryMachine, tailscaleMachine, relayMachine]
+    }
+
+    public static var sampleSnapshot: WorkspaceSnapshot {
+        let machines = sampleMachines
+        let primaryMachine = machines[0]
         return WorkspaceSnapshot(
             accountInitials: "J",
             activeMachine: primaryMachine,
-            machines: [primaryMachine, tailscaleMachine, relayMachine],
+            machines: machines,
             bots: sampleBots,
             threads: sampleThreads,
             inboxItems: sampleInboxItems,
@@ -113,165 +99,46 @@ public enum PreviewGoatCoreFixtures {
                 id: "bot-main",
                 name: "GOAT",
                 roleSummary: "Coordinating native iOS M3-A interactive MVP",
-                machineName: "mac-studio",
+                machineID: "mac-studio",
                 activityState: .working,
-                needsYou: true,
+                needsYou: false,
                 unreadCount: 2,
                 activeThreadID: "thr-ios-scaffold",
                 isOwnedAgent: true,
-                defaultModelLabel: "Claude Opus 4.6",
-                scheduleSummary: BotScheduleSummary(
-                    cadenceLabel: "Every 30m",
-                    nextRunLabel: "In 14m",
-                    isEnabled: true,
-                    lastOutcomeLabel: "Passed 16m ago"
-                )
+                workingStartedAt: Date().addingTimeInterval(-12 * 60)
             ),
             BotRosterItem(
                 id: "bot-review",
                 name: "Reviewer",
                 roleSummary: "Independent PR security and architecture auditor",
-                machineName: "macbookpro2",
+                machineID: "macbookpro2",
                 activityState: .idle,
                 needsYou: false,
                 unreadCount: 0,
                 activeThreadID: "thr-keychain",
                 isOwnedAgent: true,
-                defaultModelLabel: "GPT-6.3 Astra",
-                scheduleSummary: BotScheduleSummary(
-                    cadenceLabel: "Weekdays 09:00",
-                    nextRunLabel: "Tomorrow 09:00",
-                    isEnabled: true,
-                    lastOutcomeLabel: "No blockers"
-                )
+                latestAnswerExcerpt: "Reviewed **#6613**: two P2s, no blockers."
             ),
             BotRosterItem(
                 id: "bot-ci-shared",
                 name: "Release Watcher",
                 roleSummary: "Shared fleet CI lane monitor",
-                machineName: "cc-linux-01",
+                machineID: "cc-linux-01",
                 activityState: .needsAttention,
-                needsYou: false,
+                needsYou: true,
                 unreadCount: 1,
                 activeThreadID: "thr-ci-nightly",
-                isOwnedAgent: false,
-                defaultModelLabel: "Gemini 4 Neon",
-                scheduleSummary: BotScheduleSummary(
-                    cadenceLabel: "Hourly",
-                    nextRunLabel: "Paused",
-                    isEnabled: false,
-                    lastOutcomeLabel: "Paused by operator"
-                )
+                isOwnedAgent: false
             ),
         ]
     }
 
     public static var sampleThreads: [ThreadSummary] {
-        [
-            ThreadSummary(
-                id: "thr-ios-scaffold",
-                title: "M3-A SwiftUI Core Interactive MVP",
-                projectName: "goat",
-                machineName: "mac-studio",
-                previewText: "SQLite WAL quiesce verified across 50 cycles; streaming feed anchored.",
-                updatedRelativeLabel: "2m",
-                runState: .running,
-                unreadCount: 1,
-                isPinned: true,
-                isArchived: false,
-                isOwnedAgent: true,
-                machineID: "mac-studio"
-            ),
-            ThreadSummary(
-                id: "thr-keychain",
-                title: "Keychain Cutover Contract",
-                projectName: "goat",
-                machineName: "mac-studio",
-                previewText: "Protected data gate waits for unlock before reading legacy items.",
-                updatedRelativeLabel: "18m",
-                runState: .needsApproval,
-                unreadCount: 1,
-                isPinned: false,
-                isArchived: false,
-                isOwnedAgent: true,
-                machineID: "mac-studio"
-            ),
-            ThreadSummary(
-                id: "thr-pen-route",
-                title: "Direct Tailscale Route Diagnostics",
-                projectName: "pen-node",
-                machineName: "macbookpro2",
-                previewText: "RTT dropped from 88ms relay to 19ms direct peer handshake.",
-                updatedRelativeLabel: "41m",
-                runState: .idle,
-                unreadCount: 0,
-                isPinned: false,
-                isArchived: false,
-                isOwnedAgent: true,
-                machineID: "macbookpro2"
-            ),
-            ThreadSummary(
-                id: "thr-ci-nightly",
-                title: "Nightly Simulator Build Regression",
-                projectName: "goat",
-                machineName: "cc-linux-01",
-                previewText: "Release signing entitlement check failed on unlinked profile.",
-                updatedRelativeLabel: "1h",
-                runState: .failed,
-                unreadCount: 2,
-                isPinned: false,
-                isArchived: false,
-                isOwnedAgent: false,
-                machineID: "cc-linux-01"
-            ),
-            ThreadSummary(
-                id: "thr-archived-m2a",
-                title: "M2-B App Identity & Entitlements Archive",
-                projectName: "goat",
-                machineName: "mac-studio",
-                previewText: "Completed PR #6419 verification and archived.",
-                updatedRelativeLabel: "2d",
-                runState: .idle,
-                unreadCount: 0,
-                isPinned: false,
-                isArchived: true,
-                isOwnedAgent: true,
-                machineID: "mac-studio"
-            ),
-        ]
+        previewThreads(sampleThreadRecords)
     }
 
     public static var samplePage2Threads: [ThreadSummary] {
-        [
-            ThreadSummary(
-                id: "thr-page2-markdown",
-                title: "Markdown Diff Renderer Benchmarks",
-                projectName: "goat",
-                machineName: "mac-studio",
-                previewText: "Zero dropped frames across 400-line unified diff render.",
-                updatedRelativeLabel: "3d",
-                runState: .idle,
-                unreadCount: 0,
-                isPinned: false,
-                isArchived: false,
-                isOwnedAgent: true,
-                machineID: "mac-studio"
-            ),
-            ThreadSummary(
-                id: "thr-page2-push",
-                title: "Safe Generic Lock-Screen Push Audit",
-                projectName: "pen-node",
-                machineName: "macbookpro2",
-                previewText: "Confirmed APNs payloads default to safe_generic.",
-                updatedRelativeLabel: "4d",
-                runState: .idle,
-                unreadCount: 0,
-                isPinned: false,
-                isArchived: false,
-                isOwnedAgent: true,
-                machineID: "macbookpro2"
-            ),
-        ]
+        previewThreads(samplePage2ThreadRecords)
     }
 
     public static var sampleInboxItems: [InboxDecisionItem] {
@@ -281,70 +148,99 @@ public enum PreviewGoatCoreFixtures {
                 threadID: "thr-keychain",
                 kind: .approval,
                 title: "Approve production signing verification",
-                summary: "Confirm U9ATA49N28 Keychain access group configuration before cutover.",
-                sourceLabel: "mac-studio",
-                ageLabel: "4m",
+                summary: "Confirm the keychain access group before cutover.",
                 requiresBiometricApproval: true,
-                bucket: .needsYou,
-                isUnread: true
+                machineID: "mac-studio",
+                threadTitle: "Keychain cutover",
+                approval: InboxApprovalRequest(
+                    detail: "security default-keychain",
+                    reason: "The agent wants to read the signing keychain.",
+                    appName: "codesign"
+                )
             ),
             InboxDecisionItem(
                 id: "dec-ask-2",
                 threadID: "thr-ios-scaffold",
-                kind: .question,
+                kind: .userInput,
                 title: "Choose default thread sort order",
-                summary: "Should Threads open grouped by repository or flat by latest activity?",
-                sourceLabel: "GOAT · mac-studio",
-                ageLabel: "9m",
+                summary: "Threads can open grouped by repository or flat by activity.",
                 requiresBiometricApproval: false,
-                bucket: .needsYou,
-                isUnread: true,
-                questionPrompt: "Pick the default layout for the Threads tab:",
-                quickAnswerOptions: ["Grouped by project", "Flat chronological"]
+                machineID: "mac-studio",
+                threadTitle: "iOS scaffold",
+                questions: [
+                    InboxQuestion(
+                        // The same request as the thread's ask card for dec-ask-2, whose one question carries the
+                        // request id, so an answer sent from the Inbox reaches that card.
+                        id: "dec-ask-2",
+                        header: "Layout",
+                        question: "Pick the default layout for the Threads tab",
+                        options: [
+                            InboxQuestionOption(label: "Grouped by project", description: "One section per repository"),
+                            InboxQuestionOption(label: "Flat chronological"),
+                        ],
+                        allowsCustomAnswer: true
+                    ),
+                ]
             ),
             InboxDecisionItem(
-                id: "dec-run-3",
+                id: "dec-decision-3",
                 threadID: "thr-ios-scaffold",
-                kind: .runningUpdate,
-                title: "Building GoatMobileiOSCore for iOS Simulator",
-                summary: "Compiling Swift 6 concurrency checks across 28 feature files.",
-                sourceLabel: "mac-studio",
-                ageLabel: "1m",
+                kind: .decision,
+                title: "Ship the scaffold",
+                summary: "The agent is waiting on a release call.",
                 requiresBiometricApproval: false,
-                bucket: .running,
-                isUnread: true
+                machineID: "mac-studio",
+                threadTitle: "iOS scaffold",
+                decision: InboxDurableDecision(
+                    title: "Ship the scaffold",
+                    context: "Simulator build is green.",
+                    options: [
+                        InboxDecisionOption(id: "ship", label: "Ship", consequence: "Opens a pull request."),
+                        InboxDecisionOption(id: "hold", label: "Hold"),
+                    ],
+                    recommendedOptionID: "hold"
+                )
             ),
             InboxDecisionItem(
-                id: "dec-done-4",
+                id: "dec-handoff-4",
                 threadID: "thr-pen-route",
-                kind: .completedResult,
-                title: "Tailscale route probe finished",
-                summary: "Direct peer latency stabilized at 19ms over IPv4.",
-                sourceLabel: "macbookpro2",
-                ageLabel: "32m",
+                kind: .handoff,
+                title: "Open the route probe",
+                summary: "A desktop check is waiting.",
                 requiresBiometricApproval: false,
-                bucket: .unreadDone,
-                isUnread: true
+                machineID: "macbookpro2",
+                threadTitle: "Pen route",
+                handoff: InboxHandoffRequest(
+                    title: "Open the route probe",
+                    reason: "The probe needs a local browser.",
+                    target: .browser,
+                    kindLabel: "Browser",
+                    stateLabel: "Pending",
+                    canCancel: true
+                )
             ),
             InboxDecisionItem(
-                id: "dec-snoozed-5",
+                id: "dec-secret-5",
                 threadID: "thr-ci-nightly",
-                kind: .runFailure,
-                title: "Nightly archive export warning",
-                summary: "Provisioning profile expires in 14 days on build runner.",
-                sourceLabel: "cc-linux-01",
-                ageLabel: "2h",
+                kind: .secret,
+                title: "npm token",
+                summary: "The nightly job needs a token.",
                 requiresBiometricApproval: false,
-                bucket: .snoozed,
-                isUnread: false,
-                snoozeUntilLabel: "Until 18:00"
+                machineID: "macbookpro2",
+                threadTitle: "Nightly",
+                secret: InboxSecretRequest(
+                    label: "npm token",
+                    reason: "Publish the nightly package.",
+                    requestKind: .value,
+                    placeholder: "Paste the token",
+                    privacyNote: "Stored in the machine keychain."
+                )
             ),
         ]
     }
 
     public static var sampleLibrarySections: [LibrarySectionSummary] {
         [
-            LibrarySectionSummary(id: "notes", title: "Notes", subtitle: "Workspace markdown notes", sfSymbol: "doc.text", itemCount: 12),
             LibrarySectionSummary(id: "artifacts", title: "Artifacts", subtitle: "Generated specs and visuals", sfSymbol: "square.stack.3d.up", itemCount: 8),
             LibrarySectionSummary(id: "pull-requests", title: "Pull Requests", subtitle: "Open reviews and CI checks", sfSymbol: "arrow.triangle.pull", itemCount: 4),
             LibrarySectionSummary(id: "archive", title: "Archive", subtitle: "Completed threads", sfSymbol: "archivebox", itemCount: 19),
@@ -359,8 +255,10 @@ public enum PreviewGoatCoreFixtures {
                     role: .user,
                     authorLabel: "You",
                     body: "Verify 0xdead10cc quiesce and ProMotion 120Hz feed anchor.",
-                    timestampLabel: "12:41",
-                    isStreaming: false
+                    timestampLabel: "",
+                    isStreaming: false,
+                    createdAt: feedReferenceDate,
+                    updatedAt: feedReferenceDate
                 ),
                 ThreadMessageItem(
                     id: "msg-2",
@@ -377,8 +275,10 @@ public enum PreviewGoatCoreFixtures {
                     assert(policy.mmapSizeBytes == 0)
                     ```
                     """,
-                    timestampLabel: "12:42",
+                    timestampLabel: "",
                     isStreaming: false,
+                    createdAt: feedReferenceDate.addingTimeInterval(58),
+                    updatedAt: feedReferenceDate.addingTimeInterval(64),
                     toolCalls: [
                         ThreadToolCallCard(
                             id: "tc-1",
@@ -407,8 +307,10 @@ public enum PreviewGoatCoreFixtures {
                     role: .assistant,
                     authorLabel: "GOAT",
                     body: "Ready to finalize the Threads tab default grouping.",
-                    timestampLabel: "12:43",
+                    timestampLabel: "",
                     isStreaming: true,
+                    createdAt: feedReferenceDate.addingTimeInterval(160),
+                    updatedAt: feedReferenceDate.addingTimeInterval(160),
                     askRequest: ThreadAskRequestCard(
                         decisionID: "dec-ask-2",
                         question: "Pick the default layout for the Threads tab:",
@@ -423,13 +325,43 @@ public enum PreviewGoatCoreFixtures {
                     role: .assistant,
                     authorLabel: "Reviewer",
                     body: "Confirm U9ATA49N28 Keychain access group configuration before cutover.",
-                    timestampLabel: "12:24",
+                    timestampLabel: "",
                     isStreaming: false,
+                    createdAt: feedReferenceDate.addingTimeInterval(-1_020),
+                    updatedAt: feedReferenceDate.addingTimeInterval(-1_020),
                     inlineApproval: ThreadInlineApprovalCard(
                         decisionID: "dec-1",
                         title: "Approve production signing verification",
                         summary: "Applies team U9ATA49N28 access group for si.goat.goat2.mobile.",
                         requiresBiometricApproval: true
+                    ),
+                    // Two questions, one of them multi-select, whose options send values apart from their labels.
+                    askRequest: ThreadAskRequestCard(
+                        decisionID: "dec-ask-3",
+                        questions: [
+                            ThreadUserInputQuestion(
+                                id: "scope",
+                                header: "Access group",
+                                question: "Which targets share the Keychain group?",
+                                options: [
+                                    ThreadUserInputOption(label: "App", value: "app", description: "si.goat.goat2.mobile"),
+                                    ThreadUserInputOption(label: "Widget", value: "widget", description: "Lock Screen widget extension"),
+                                    ThreadUserInputOption(label: "Share extension", value: "share"),
+                                ],
+                                multiSelect: true,
+                                allowCustomAnswer: false
+                            ),
+                            ThreadUserInputQuestion(
+                                id: "timing",
+                                header: "Rollout",
+                                question: "When should the new group ship?",
+                                options: [
+                                    ThreadUserInputOption(label: "Next TestFlight", value: "testflight"),
+                                    ThreadUserInputOption(label: "After review", value: "after-review"),
+                                ]
+                            ),
+                        ],
+                        dismissible: true
                     )
                 ),
             ],

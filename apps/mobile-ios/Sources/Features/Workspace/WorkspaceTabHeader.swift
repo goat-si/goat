@@ -11,12 +11,16 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
     public let trailingAccessibilityLabel: String
     public let onAccountTap: () -> Void
     public let onTrailingTap: () -> Void
+    /// False hides the trailing button and keeps its slot, so the centre stays centred (a tab hides an action whose
+    /// destination is not registered).
+    public let trailingVisible: Bool
     @ViewBuilder public let center: () -> CenterContent
 
     public init(
         accountInitials: String,
         trailingSymbol: String,
         trailingAccessibilityLabel: String,
+        trailingVisible: Bool = true,
         onAccountTap: @escaping () -> Void,
         onTrailingTap: @escaping () -> Void,
         @ViewBuilder center: @escaping () -> CenterContent
@@ -24,6 +28,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         self.accountInitials = accountInitials
         self.trailingSymbol = trailingSymbol
         self.trailingAccessibilityLabel = trailingAccessibilityLabel
+        self.trailingVisible = trailingVisible
         self.onAccountTap = onAccountTap
         self.onTrailingTap = onTrailingTap
         self.center = center
@@ -53,6 +58,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
             center()
                 .frame(maxWidth: .infinity, alignment: .center)
 
+            if trailingVisible {
             Button(action: onTrailingTap) {
                 ZStack(alignment: .trailing) {
                     Image(systemName: trailingSymbol)
@@ -74,6 +80,11 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(trailingAccessibilityLabel)
+            } else {
+                Color.clear
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
@@ -109,9 +120,11 @@ public struct WorkspaceCompactBrandTitle: View {
             .fixedSize()
             .accessibilityElement(children: .combine)
             .accessibilityLabel("GOAT, Threads")
-            if let connectionSubtitle, !connectionSubtitle.isEmpty {
+            // The pill is a button to Environments; it shows only once that screen is registered, so it is never
+            // drawn as a dead control.
+            if let connectionSubtitle, !connectionSubtitle.isEmpty, let onStatusTap {
                 Button {
-                    onStatusTap?()
+                    onStatusTap()
                 } label: {
                     HStack(spacing: 6) {
                         if isDegraded {
@@ -132,7 +145,6 @@ public struct WorkspaceCompactBrandTitle: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(onStatusTap == nil)
                 .accessibilityLabel(connectionSubtitle)
                 .accessibilityHint("Opens environment settings")
                 .transition(.opacity)
@@ -248,12 +260,12 @@ public struct WorkspaceMachinePill: View {
 
     private var onlineCount: Int {
         if !machines.isEmpty {
-            return machines.filter { $0.status == .online }.count
+            return machines.onlineCount
         }
-        return machine?.status == .online ? 1 : 0
+        return machine?.status.countsAsOnline == true ? 1 : 0
     }
 
-    private var displayLabel: String {
+    var displayLabel: String {
         guard totalCount > 0 else { return "Pair machine" }
         let baseName = selectedMachineName ?? machine?.name ?? "All machines"
         return "\(baseName) · \(onlineCount)/\(totalCount)"
@@ -291,27 +303,40 @@ public struct WorkspaceMachinePill: View {
         .accessibilityHint("Opens host switcher")
     }
 
-    private var accessibilityLabel: String {
+    var accessibilityLabel: String {
         guard totalCount > 0 else { return "Pair machine" }
         let baseName = selectedMachineName ?? machine?.name ?? "All machines"
         return "\(baseName), \(onlineCount) of \(totalCount) online"
     }
 
-    private var statusColor: Color {
-        guard totalCount > 0 else { return palette.iconMuted.color }
-        if let machine, selectedMachineName != nil || machines.isEmpty {
-            switch machine.status {
-            case .online:
-                return needsYouCount > 0 ? palette.attention.color : palette.statusOnline.color
-            case .connecting, .degraded:
-                return palette.attention.color
-            case .offline, .authExpired:
-                return palette.danger.color
-            }
-        }
-        if needsYouCount > 0 {
-            return palette.attention.color
-        }
-        return onlineCount > 0 ? palette.statusOnline.color : palette.iconMuted.color
+    enum Dot: Equatable { case muted, attention, online }
+
+    /// RN `MachinePill.tsx:30-36`: attention while a machine needs you, else online when any machine is online,
+    /// else muted. A selected single machine follows the same rule through its 0/1 count.
+    var dot: Dot {
+        guard totalCount > 0 else { return .muted }
+        if needsYouCount > 0 { return .attention }
+        return onlineCount > 0 ? .online : .muted
     }
+
+    private var statusColor: Color {
+        switch dot {
+        case .muted: palette.iconMuted.color
+        case .attention: palette.attention.color
+        case .online: palette.statusOnline.color
+        }
+    }
+}
+
+public extension MachineConnectionStatus {
+    /// RN counts a paired host as online when its connection state is `connected`
+    /// (`use-fleet-machine-counts.ts:122`, `fleetModel.ts:81-83` and `:141`). RN has no per-machine degraded state:
+    /// native `.degraded` is a working connection on a slower route, so it counts as online, as Settings > Machines
+    /// does (`SettingsMachineModels.swift:25`).
+    var countsAsOnline: Bool { self == .online || self == .degraded }
+}
+
+public extension Collection where Element == MachineSummary {
+    /// The `online` of RN's `<online>/<total>` machine counts.
+    var onlineCount: Int { filter { $0.status.countsAsOnline }.count }
 }

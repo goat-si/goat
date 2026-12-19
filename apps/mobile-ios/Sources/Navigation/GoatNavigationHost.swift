@@ -61,6 +61,7 @@ struct GoatPresentationModifier: ViewModifier {
             .sheet(item: layer { $0.isModal && $0 != .fullScreenModal }) { layer in
                 GoatPresentedLayerView(navigator: navigator, level: level)
                     .goatSheetPresentation(layer.root.presentation)
+                    .interactiveDismissDisabled(navigator.presentationHoldsGuardedRoute)
             }
             .fullScreenCover(item: layer { $0 == .fullScreenModal }) { _ in
                 GoatPresentedLayerView(navigator: navigator, level: level)
@@ -70,6 +71,7 @@ struct GoatPresentationModifier: ViewModifier {
             .sheet(item: layer { $0.isModal }) { layer in
                 GoatPresentedLayerView(navigator: navigator, level: level)
                     .goatSheetPresentation(layer.root.presentation)
+                    .interactiveDismissDisabled(navigator.presentationHoldsGuardedRoute)
             }
         #endif
     }

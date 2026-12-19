@@ -520,3 +520,321 @@ fn trim_memory_shrinks_wal_and_preserves_kv_and_shell_cards() {
     );
     assert!(cache.verify_consistency(2).expect("verify").is_empty());
 }
+
+#[test]
+fn trim_memory_and_background_suspend_release_all_sqlite_locks_for_exclusive_external_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("unified-shell.sqlite");
+    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+
+    // Seed migrated KV entries (catalog metadata, crash-latches, migration sentinel) + 10,000 cards.
+    let kv_batch = CacheWrite::Batch(vec![
+        CacheWrite::PutKv {
+            key: "goat.catalog.metadata.v2".into(),
+            value: br#"{"schemaVersion":2,"metadataDocumentRaw":"{}"}"#.to_vec(),
+            version: 1,
+            updated_at_ms: 1_700_000_000_000,
+            expires_at_ms: None,
+        },
+        CacheWrite::PutKv {
+            key: "goat.mobile.pen_transport.v1".into(),
+            value: br#"{"v":1,"configured":"rust","pendingActivation":false,"crashes":1,"rolledBackAtMs":null}"#.to_vec(),
+            version: 1,
+            updated_at_ms: 1_700_000_000_001,
+            expires_at_ms: None,
+        },
+        CacheWrite::PutKv {
+            key: "goat2:legacy-hot-shell-migrated:v1".into(),
+            value: br#"{"v":1,"migratedAtMs":1700000000002,"importedCount":2,"skippedCount":0}"#.to_vec(),
+            version: 1,
+            updated_at_ms: 1_700_000_000_002,
+            expires_at_ms: None,
+        },
+    ]);
+    cache
+        .write(1, WriteClass::Essential, kv_batch)
+        .expect("seed migrated kv");
+
+    let cards: Vec<ShellCardRecord> = (0..10_000).map(|i| sample_card(i % 100, i)).collect();
+    for chunk in cards.chunks(500) {
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::UpsertShellCards {
+                    cards: chunk.to_vec(),
+                },
+            )
+            .expect("seed 10k cards");
+    }
+
+    // Exercise reader pool via FTS5 search + O(machines) summary.
+    let search_page = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                archived: Some(false),
+                search_query: Some("Urgent deploy".into()),
+                ..CardQueryFilter::default()
+            },
+            None,
+            50,
+        )
+        .expect("fts5 search")
+        .value;
+    assert_eq!(search_page.cards.len(), 50);
+    assert!(search_page.has_more);
+
+    let summary_before = cache
+        .shell_summary(1, ReadClass::Required)
+        .expect("summary before suspend")
+        .value;
+    assert_eq!(summary_before.machines.len(), 100);
+    assert_eq!(
+        summary_before.total_cards + summary_before.archived_cards,
+        10_000
+    );
+
+    // Memory pressure trims readers & empties WAL.
+    let trim = cache.trim_memory();
+    assert!(trim.ran);
+    assert!(trim.closed_readers >= 1);
+    assert_eq!(trim.wal_bytes_after, 0);
+
+    // Background suspend drains and closes EVERY SQLite handle (0 open connections, 0 active tx).
+    let _ = cache.pause_writes(1);
+    let quiesce = cache.quiesce_and_close(1, 5_000);
+    assert_eq!(quiesce.outcome, QuiesceOutcome::Closed);
+    assert_eq!(quiesce.open_connections_after, 0);
+    assert_eq!(quiesce.active_transactions_after, 0);
+    assert_eq!(cache.open_connection_count(), 0);
+    assert_eq!(cache.active_transaction_count(), 0);
+
+    // trim_memory while quiescent must NEVER reopen SQLite or re-acquire locks.
+    let quiescent_trim = cache.trim_memory();
+    assert!(!quiescent_trim.ran);
+    assert_eq!(cache.open_connection_count(), 0);
+
+    // Prove ZERO leaked SQLite locks on disk: an independent connection with busy_timeout=0
+    // immediately acquires an EXCLUSIVE lock.
+    {
+        let external = rusqlite::Connection::open(&db).expect("external open");
+        external
+            .busy_timeout(std::time::Duration::from_millis(0))
+            .expect("zero busy timeout");
+        external
+            .execute_batch("BEGIN EXCLUSIVE; COMMIT;")
+            .expect("exclusive lock must succeed immediately with zero leaked locks");
+    }
+
+    // Resume on foreground and confirm 100% of KV metadata + 10,000 cards survive intact.
+    cache.resume_writes(2);
+    let latch = cache
+        .get_kv(2, ReadClass::Required, "goat.mobile.pen_transport.v1", None)
+        .expect("get latch after resume")
+        .value
+        .expect("latch preserved");
+    assert!(String::from_utf8_lossy(&latch.value).contains("\"crashes\":1"));
+    let summary_after = cache
+        .shell_summary(2, ReadClass::Required)
+        .expect("summary after resume")
+        .value;
+    assert_eq!(summary_after, summary_before);
+    assert!(cache.verify_consistency(2).expect("verify").is_empty());
+}
+
+#[test]
+fn index_only_upsert_preserves_existing_payload_and_card_seq() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("cache.sqlite");
+    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+
+    let mut baseline_card = sample_card(1, 42);
+    baseline_card.card_seq = 77;
+    baseline_card.payload = br#"{"id":"thr-000042","baseline":true}"#.to_vec();
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::UpsertShellCards {
+                cards: vec![baseline_card.clone()],
+            },
+        )
+        .expect("seed baseline");
+
+    // Live UI index-only refresh omits payload & card_seq while updating title/status.
+    let mut index_only = baseline_card.clone();
+    index_only.title = "Live renamed thread".into();
+    index_only.running = true;
+    index_only.card_seq = 0;
+    index_only.payload = Vec::new();
+    cache
+        .write(
+            1,
+            WriteClass::Optional,
+            CacheWrite::UpsertShellCards {
+                cards: vec![index_only.clone()],
+            },
+        )
+        .expect("index-only refresh");
+
+    let page = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                search_query: Some("renamed".into()),
+                ..CardQueryFilter::default()
+            },
+            None,
+            10,
+        )
+        .expect("query")
+        .value;
+    assert_eq!(page.cards.len(), 1);
+    assert_eq!(page.cards[0].title, "Live renamed thread");
+    assert!(page.cards[0].running);
+    assert_eq!(page.cards[0].card_seq, 77);
+    assert_eq!(
+        page.cards[0].payload,
+        br#"{"id":"thr-000042","baseline":true}"#
+    );
+
+    // Repeating the same index-only update must write 0 WAL bytes.
+    let wal_before = wal_bytes(&db);
+    cache
+        .write(
+            1,
+            WriteClass::Optional,
+            CacheWrite::UpsertShellCards {
+                cards: vec![index_only],
+            },
+        )
+        .expect("no-op index-only repeat");
+    assert_eq!(wal_bytes(&db), wal_before);
+}
+
+#[test]
+fn search_promotes_older_exact_title_match_ahead_of_hundreds_of_newer_substring_hits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("cache.sqlite");
+    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+
+    let mut cards: Vec<ShellCardRecord> = Vec::with_capacity(81);
+    let mut older_exact = sample_card(0, 0);
+    older_exact.thread_id = "thr-exact-old".into();
+    older_exact.title = "Deploy hotfix".into();
+    older_exact.updated_at_ms = 1_600_000_000_000;
+    older_exact.archived = false;
+    cards.push(older_exact);
+
+    for i in 1..=80usize {
+        let mut newer = sample_card(0, i);
+        newer.thread_id = format!("thr-sub-{i:03}");
+        newer.title = format!("Deploy hotfix followup #{i}");
+        newer.updated_at_ms = 1_700_000_000_000 + (i as i64) * 1_000;
+        newer.archived = false;
+        cards.push(newer);
+    }
+
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::UpsertShellCards { cards },
+        )
+        .expect("seed search cards");
+
+    let filter = CardQueryFilter {
+        archived: Some(false),
+        search_query: Some("deploy hotfix".into()),
+        ..CardQueryFilter::default()
+    };
+    let page1 = cache
+        .query_cards(1, ReadClass::Required, &filter, None, 60)
+        .expect("page1")
+        .value;
+    assert_eq!(page1.cards.len(), 60);
+    assert!(page1.has_more);
+    assert_eq!(page1.cards[0].thread_id, "thr-exact-old");
+
+    let page2 = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &filter,
+            page1.next_cursor.as_ref(),
+            60,
+        )
+        .expect("page2")
+        .value;
+    assert_eq!(page2.cards.len(), 21);
+    assert!(!page2.has_more);
+    // Exact match promoted on page 1 must never duplicate on page 2.
+    assert!(page2.cards.iter().all(|c| c.thread_id != "thr-exact-old"));
+
+    // Limit = 1 must STILL promote the exact match first and resume seamlessly into substrings!
+    let lim1_p1 = cache
+        .query_cards(1, ReadClass::Required, &filter, None, 1)
+        .expect("lim1 p1")
+        .value;
+    assert_eq!(lim1_p1.cards.len(), 1);
+    assert_eq!(lim1_p1.cards[0].thread_id, "thr-exact-old");
+    assert!(lim1_p1.has_more);
+    let lim1_p2 = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &filter,
+            lim1_p1.next_cursor.as_ref(),
+            1,
+        )
+        .expect("lim1 p2")
+        .value;
+    assert_eq!(lim1_p2.cards.len(), 1);
+    assert_eq!(lim1_p2.cards[0].thread_id, "thr-sub-080");
+    assert!(lim1_p2.has_more);
+
+    // 257-card query chunked as 256 + 1 must return 257 unique cards (0 duplicates, 0 dropped).
+    let extra: Vec<ShellCardRecord> = (81..=256usize)
+        .map(|i| {
+            let mut c = sample_card(0, i);
+            c.thread_id = format!("thr-sub-{i:03}");
+            c.title = format!("Deploy hotfix followup #{i}");
+            c.updated_at_ms = 1_700_000_000_000 + (i as i64) * 1_000;
+            c.archived = false;
+            c
+        })
+        .collect();
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::UpsertShellCards { cards: extra },
+        )
+        .expect("seed 257 total");
+    let chunk1 = cache
+        .query_cards(1, ReadClass::Required, &filter, None, 256)
+        .expect("chunk1")
+        .value;
+    assert_eq!(chunk1.cards.len(), 256);
+    assert_eq!(chunk1.cards[0].thread_id, "thr-exact-old");
+    assert!(chunk1.has_more);
+    let chunk2 = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &filter,
+            chunk1.next_cursor.as_ref(),
+            1,
+        )
+        .expect("chunk2")
+        .value;
+    assert_eq!(chunk2.cards.len(), 1);
+    assert!(!chunk2.has_more);
+    let mut ids: std::collections::HashSet<String> =
+        chunk1.cards.iter().map(|c| c.thread_id.clone()).collect();
+    ids.insert(chunk2.cards[0].thread_id.clone());
+    assert_eq!(ids.len(), 257);
+}

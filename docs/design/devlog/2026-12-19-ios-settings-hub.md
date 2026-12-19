@@ -17,3 +17,19 @@ Lane s9 owns Settings in `apps/mobile-ios`: `Features/SettingsSuite`, `Settings`
 ## Status
 - Roadmap and audit done (plan audit round 2 PASS).
 - NOT RUN: everything below this line is still to do (PR1, PR2, PR3).
+
+## Pass-10 P0: one tap in a Settings row ran every button in it (P10T2-06, P10T2-07, P10T2-10)
+- Cause: in a SwiftUI `List`, a row whose buttons use the default style treats the whole cell as one button. A tap anywhere in the row runs every enabled button in it. Connector approvals ran Deny and Approve together, a Channels connection card ran Test ping, Reconnect, Make link code, Unlink and a routing update, the Proactive Bot time row saved when the field was tapped, and the Discord token row cleared the token. The same pattern let a tap on a standing grant, a legacy Slack user, an Account web session or a mesh device name run its Revoke or Unlink.
+- Fix: those rows use `.buttonStyle(.borderless)`, so each control keeps its own hit area and a tap on row text runs nothing. RN runs only the pressed control (`MobileBotChannelsParts.tsx:163-449`, `ActiveWebSessionsSection.tsx:335-341`, `MeshDevicesRevokeSection.tsx:202-212`). Rows with one full-width button keep the default style.
+- Proof: `SettingsRowButtonIsolationTests` hosts each real row in a `List` on the iOS Simulator, drives its cell as UIKit does for a finger tap (highlight, select, primary action) and records client calls. A trailing one-button sentinel row proves the tap reaches SwiftUI. All 7 tests failed before the fix and pass after it.
+- Other Settings pages checked for the same pattern: Machines, Archive and Legal have none (Legal already sets a style). Usage has one non-destructive case (Manage usage shares its row with the label), left for the next regular pull request.
+- Follow-up (review P2): the borderless buttons are about 20 pt tall in the connector card, below the 44 pt RN uses. The tests drive the cell and do not touch a control at its coordinates.
+
+## Pass-10 regular rows (stacked on #6689)
+- P10T1-07: Settings > Archive titles a group with the Threads lane's `projectLabel` (record title or folder, never a project id) and passes `updatedAt` as the sort time (RN `archivedThreadList.ts:24-27,60-63`). A thread with no project record stays listed under an untitled group so it can still be unarchived; RN draws only threads that have a record.
+- P10T2-08: Channels labels as RN ("1 linked account", Copy "{command}", "Open in Telegram", "Add custom bot" / "Update bot token" / "Saving...").
+- P10T2-09: already fixed in #6689.
+- P10T2-11: the Profile row stays drawn ("GOAT Bot", disabled, value "Couldn't load", "Loading…", "Offline" or "Not started yet"). The purpose line the row cited as missing was already shown.
+- P10T2-12: backup rows "{n}. {model}" with "{provider} · Remove" or "{provider} · another provider · Remove" below.
+- P10T2-13: Save with nothing changed closes the sheet and clears an earlier photo error; a save that goes through already cleared it (checked: that test passed before the change, so it is not claimed as red).
+- #6689 review P2: shared-row actions use `SettingsRowActionButtonStyle` (borderless, label at least 44 pt). Usage "Manage usage" uses it too.

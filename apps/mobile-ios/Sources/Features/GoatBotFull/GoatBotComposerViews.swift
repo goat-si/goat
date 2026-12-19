@@ -22,6 +22,23 @@ struct GoatBotComposerBar: View {
     private var title: String { viewModel.bot?.name ?? "" }
 
     var body: some View {
+        VStack(spacing: 6) {
+            suggestionMenu
+            composerCapsule
+        }
+    }
+
+    /// RN GoatBotSuggestTray: the / and @ rows right above the box, shown only while something matches.
+    @ViewBuilder
+    private var suggestionMenu: some View {
+        let items = viewModel.composerSuggestions
+        if !items.isEmpty {
+            GoatBotSuggestTray(items: items) { viewModel.pickSuggestion($0) }
+                .padding(.horizontal, 12)
+        }
+    }
+
+    private var composerCapsule: some View {
         GoatBotGlassGroup(spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
                 if !viewModel.attachments.isEmpty {

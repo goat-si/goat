@@ -59,7 +59,7 @@ impl CloudAuthManagerHandle {
 
         if let Err(save_err) = Self::catch_io(|| {
             TokenVault::save_session_with_commit(
-                self.secret_store.as_ref(),
+                self.secret_store_ref()?,
                 &self.vault_namespace,
                 core_tokens,
                 Some(&commit_id),
@@ -76,7 +76,7 @@ impl CloudAuthManagerHandle {
             &StateRecord::Committed { commit_id },
         ) {
             let rollback_res = Self::catch_io(|| {
-                TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
+                TokenVault::wipe_session_for(self.secret_store_ref()?, &self.vault_namespace)
                     .map_err(FfiCloudAuthError::from)
             });
             let prior_revoked = matches!(
@@ -119,7 +119,7 @@ impl CloudAuthManagerHandle {
         };
 
         let readback = Self::catch_io(|| {
-            TokenVault::load_session_with_commit(self.secret_store.as_ref(), &self.vault_namespace)
+            TokenVault::load_session_with_commit(self.secret_store_ref()?, &self.vault_namespace)
                 .map_err(FfiCloudAuthError::from)
         });
         let unchanged = if prior_wipe_revoked.is_some() {
@@ -159,7 +159,7 @@ impl CloudAuthManagerHandle {
         // published (and any stricter PendingWipe remains intact). Attempt rollback wipe, drop live
         // credentials & tickets, and latch recovery.
         let rollback_res = Self::catch_io(|| {
-            TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
+            TokenVault::wipe_session_for(self.secret_store_ref()?, &self.vault_namespace)
                 .map_err(FfiCloudAuthError::from)
         });
         self.latch_recovery_best_effort(lease, prior_wipe_revoked.unwrap_or(false));
@@ -199,7 +199,7 @@ impl CloudAuthManagerHandle {
         };
         if let Err(save_err) = Self::catch_io(|| {
             TokenVault::save_session_with_commit(
-                self.secret_store.as_ref(),
+                self.secret_store_ref()?,
                 &self.vault_namespace,
                 tokens,
                 Some(&commit_id),
@@ -208,7 +208,7 @@ impl CloudAuthManagerHandle {
         }) {
             let readback = Self::catch_io(|| {
                 TokenVault::load_session_with_commit(
-                    self.secret_store.as_ref(),
+                    self.secret_store_ref()?,
                     &self.vault_namespace,
                 )
                 .map_err(FfiCloudAuthError::from)
@@ -242,7 +242,7 @@ impl CloudAuthManagerHandle {
         stage: &str,
     ) -> FfiCloudAuthError {
         let rollback_res = Self::catch_io(|| {
-            TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
+            TokenVault::wipe_session_for(self.secret_store_ref()?, &self.vault_namespace)
                 .map_err(FfiCloudAuthError::from)
         });
         self.latch_recovery_best_effort(lease, preserve_revoked);
@@ -279,7 +279,7 @@ impl CloudAuthManagerHandle {
         };
 
         let wipe_res = Self::catch_io(|| {
-            TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
+            TokenVault::wipe_session_for(self.secret_store_ref()?, &self.vault_namespace)
                 .map_err(FfiCloudAuthError::from)
         });
 

@@ -247,8 +247,9 @@ pub enum RustRule {
     Standby(String),
 }
 
-/// The precedence of the `rust` supervisor; the first match wins. `go_service` is asked only when nothing answers.
-pub fn rust_rule(stop_marker: bool, answer: NodeAnswer, go_service: bool) -> RustRule {
+/// The precedence of the `rust` supervisor; the first match wins. `installed` is asked only when nothing answers: a
+/// Go service is row 6's mismatch, a goat2-pen-rust service (Phase 4a-1) is waited for, none is row 7's spawn.
+pub fn rust_rule(stop_marker: bool, answer: NodeAnswer, installed: &InstalledService) -> RustRule {
     if stop_marker {
         return RustRule::Standby("the Pen node was stopped (down or left marker)".into());
     }
@@ -258,9 +259,12 @@ pub fn rust_rule(stop_marker: bool, answer: NodeAnswer, go_service: bool) -> Rus
         NodeAnswer::Unverified(why) => RustRule::Standby(format!(
             "pen impl rust requested: the daemon on the control socket did not pass the implementation check ({why})"
         )),
-        NodeAnswer::Absent(_) if go_service => RustRule::Standby(
+        NodeAnswer::Absent(_) if *installed == InstalledService::Go => RustRule::Standby(
             "pen impl mismatch: rust requested, a Go goat2-pen service is installed for this node; run the opt-in on a scratch data home or remove the Go service first".into(),
         ),
+        NodeAnswer::Absent(_) if matches!(installed, InstalledService::Rust(_)) => {
+            RustRule::Standby(RUST_SERVICE_WAIT.into())
+        }
         NodeAnswer::Absent(_) => RustRule::Spawn,
     }
 }
@@ -356,6 +360,10 @@ pub struct SwitchContext<'a> {
     pub bundled: Option<&'a str>,
     /// GOAT_PEN_IMPL problems for diagnostics (None: none).
     pub report: &'a (dyn Fn(Option<String>) + Sync),
+    /// The goat2-pen the host found (a rolled-back goat2-pen-rust service is pointed at it, Phase 4a-1).
+    pub binary: &'a Path,
+    /// The service manager commands that rollback runs.
+    pub commands: &'a dyn ServiceCommands,
 }
 
 /// What the supervisor does next.
@@ -369,22 +377,28 @@ pub enum SwitchStep {
     Standby,
 }
 
-/// One switch step for what answered (Phase 0 blueprint): with `rust` the precedence of [rust_rule] (`go_service` is
+/// One switch step for what answered (Phase 0 blueprint): with `rust` the precedence of [rust_rule] (`installed` is
 /// awaited only when nothing answers); by default a Go daemon is attached as before, and a Rust one is sent
 /// `impl.yield` (whatever its version) and then treated as absent once it went away within `graceful`, or left in
 /// standby with a diagnostic when it does not go. While the default host knows of a Rust daemon, no pipe is started
-/// for this node ([goat2_mesh::pen::rust_daemon_reported]).
+/// for this node ([goat2_mesh::pen::rust_daemon_reported]). When the default path finds nothing answering, or a yield
+/// went through, a goat2-pen-rust service of this node is pointed back at goat2-pen ([back_to_go]; on Windows only
+/// after a yield, so an idle host does not query Task Scheduler on every probe).
 pub async fn switch_step(
     cx: &SwitchContext<'_>,
     probe: &dyn SwitchProbe,
     answer: NodeAnswer,
     stop_marker: bool,
-    go_service: impl std::future::Future<Output = bool>,
+    installed: impl std::future::Future<Output = InstalledService>,
 ) -> SwitchStep {
     let report = cx.report;
     if cx.implementation == PenImpl::Rust {
-        let service = matches!(answer, NodeAnswer::Absent(_)) && go_service.await;
-        return match rust_rule(stop_marker, answer, service) {
+        let service = if matches!(answer, NodeAnswer::Absent(_)) {
+            installed.await
+        } else {
+            InstalledService::None
+        };
+        return match rust_rule(stop_marker, answer, &service) {
             RustRule::Adopt(status) => {
                 report(Some(rust_adopt_note(status.version.as_deref(), cx.bundled)));
                 SwitchStep::Attach(status)
@@ -407,7 +421,14 @@ pub async fn switch_step(
     };
     match answer {
         NodeAnswer::Go(status) => return gone(SwitchStep::Attach(status)),
-        NodeAnswer::Absent(_) => return gone(SwitchStep::Spawn),
+        NodeAnswer::Absent(_) => {
+            let step = gone(SwitchStep::Spawn);
+            // a node the operator stopped (down) or that left keeps its service as it is
+            if !cfg!(windows) && !stop_marker {
+                back_to_go(cx, probe, installed.await).await;
+            }
+            return step;
+        }
         // a socket that answers nothing usable: not alive, as before the switch, unless a Rust daemon was seen there
         // and never seen to go (its pause and its diagnostic stay)
         NodeAnswer::Unverified(_) if goat2_mesh::pen::rust_daemon_reported(home) => {
@@ -444,7 +465,13 @@ pub async fn switch_step(
         },
     };
     match outcome {
-        Ok(step) => gone(step),
+        Ok(step) => {
+            let step = gone(step);
+            if step == SwitchStep::Spawn && !stop_marker {
+                back_to_go(cx, probe, installed.await).await;
+            }
+            step
+        }
         Err(e) => {
             report(Some(format!(
                 "a goat2-pen-rust daemon runs this node and did not yield ({e}); run goat2-pen-rust yield"

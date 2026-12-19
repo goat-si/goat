@@ -30,6 +30,8 @@ pub struct MessageSender<'a> {
     pub discord_source: Option<(Option<&'a str>, &'a str, &'a str)>,
     /// Telegram `(chat_id, user_id)` metadata when a message arrived from Telegram.
     pub telegram_source: Option<(&'a str, &'a str)>,
+    /// Sidecar `(slot_id, sender_id)` metadata when a message arrived through a sidecar slot.
+    pub sidecar_source: Option<(&'a str, &'a str)>,
 }
 
 impl<'a> MessageSender<'a> {
@@ -58,6 +60,12 @@ impl<'a> MessageSender<'a> {
             } => Some((chat_id.as_str(), user_id.as_str())),
             _ => None,
         };
+        let sidecar_source = match &input.source {
+            InputSource::Sidecar {
+                slot_id, sender_id, ..
+            } => Some((slot_id.as_str(), sender_id.as_str())),
+            _ => None,
+        };
         Self {
             raw_text: &input.text,
             created_by: input.created_by.as_ref(),
@@ -68,6 +76,7 @@ impl<'a> MessageSender<'a> {
             slack_source,
             discord_source,
             telegram_source,
+            sidecar_source,
         }
     }
 }
@@ -133,11 +142,17 @@ pub fn with_message_sender_note(sender: &MessageSender<'_>, text: &str) -> Strin
                 frame_literal(channel_id),
             ),
         })
-    } else if let Some((chat_id, user_id)) = sender.telegram_source {
+    } else if let Some((kind, place, user_id, place_id)) = sender
+        .telegram_source
+        .map(|(chat_id, user_id)| ("Telegram", "chat", user_id, chat_id))
+        .or(sender
+            .sidecar_source
+            .map(|(slot_id, sender_id)| ("sidecar", "slot", sender_id, slot_id)))
+    {
         Some(format!(
-            "[GOAT: this message came from Telegram user {} in chat {}, not from the user typing in this app.]",
+            "[GOAT: this message came from {kind} user {} in {place} {}, not from the user typing in this app.]",
             frame_literal(user_id),
-            frame_literal(chat_id),
+            frame_literal(place_id),
         ))
     } else {
         None

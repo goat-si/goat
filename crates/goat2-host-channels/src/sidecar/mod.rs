@@ -30,7 +30,7 @@ pub use goat2_contracts::sidecar::{
     SidecarSlotState, SidecarSlotSummary,
 };
 pub use registry::{MAX_SIDECAR_SLOTS, SidecarRegistry};
-pub use slot::{ExternalBotSidecar, SidecarSlot};
+pub use slot::{ExternalBotSidecar, SidecarCursorProvider, SidecarSlot};
 pub use sse::{MAX_SSE_RETRY_MS, MIN_SSE_RETRY_MS, SseDecoder, SseEvent};
 
 /// Alias for an inbound external bot sidecar event envelope.
@@ -59,6 +59,9 @@ pub enum SidecarError {
     ResponseHeadersTooLarge { limit: usize },
     #[error("sidecar HTTP response body exceeded limit of {limit} bytes")]
     BodyTooLarge { limit: usize },
+    /// Our own outbound request is larger than the configured body limit (never sent).
+    #[error("sidecar HTTP request body exceeded limit of {limit} bytes")]
+    RequestTooLarge { limit: usize },
     #[error("sidecar SSE {kind} exceeded limit of {limit} bytes")]
     FrameTooLarge { kind: &'static str, limit: usize },
     #[error("sidecar protocol error: {0}")]
@@ -87,6 +90,51 @@ pub fn redact_sidecar_message(raw: &str, secret: Option<&SidecarSecret>) -> Stri
     let redacted =
         goat2_secret_redaction::redact_diagnostic_with_replacement(&without_token, "[REDACTED]");
     truncate_utf8(&redacted, MAX_REDACTED_ERROR_BYTES)
+}
+
+/// Whether an SSE id can be sent back as `Last-Event-ID` (the client skips any other): only such
+/// an id may become a committed resume cursor.
+pub fn is_resumable_event_id(id: &str) -> bool {
+    config::validate_header_value_safe(id)
+}
+
+/// Replaces every exact occurrence of the slot's bearer token in `raw` (no truncation): applied
+/// to everything a sidecar sends back before it is logged, stored or shown, so a sidecar that
+/// echoes the token never moves it into host state.
+pub fn strip_bearer_echo(raw: &str, secret: &SidecarSecret) -> String {
+    if raw.contains(secret.expose()) {
+        goat2_secret_redaction::redact_exact_needles(raw, &[secret.expose()], "[REDACTED]")
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// [strip_bearer_echo] over every string (keys included) of a JSON value.
+pub fn strip_bearer_echo_json(
+    value: serde_json::Value,
+    secret: &SidecarSecret,
+) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => Value::String(strip_bearer_echo(&s, secret)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|v| strip_bearer_echo_json(v, secret))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| {
+                    (
+                        strip_bearer_echo(&k, secret),
+                        strip_bearer_echo_json(v, secret),
+                    )
+                })
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 fn truncate_utf8(input: &str, max_bytes: usize) -> String {

@@ -17,6 +17,7 @@ use crate::domains_parity_ffi::{
     NotesStoreHandle,
 };
 use crate::engine::ClientCoreEngine;
+use crate::error::redact_error_message;
 use crate::markdown_ffi::FfiMarkdownSnapshot;
 use crate::notifications_ffi::NotificationCoordinatorHandle;
 use crate::pen_transport_ffi::{PenOpenOptions, PenTransportManager};
@@ -125,7 +126,7 @@ impl NativeClientHandle {
             self.inner.pen.open_socket(options, bridge).map_err(|e| {
                 FfiNativeClientError::SubsystemFailed {
                     subsystem: "pen_transport".into(),
-                    reason: e.to_string(),
+                    reason: redact_error_message(&e.to_string()),
                 }
             })
         })
@@ -206,7 +207,7 @@ impl NativeClientHandle {
                     .send_text(socket_id, outbound.payload_json.clone())
                     .map_err(|e| FfiNativeClientError::SubsystemFailed {
                         subsystem: "pen_transport".into(),
-                        reason: e.to_string(),
+                        reason: redact_error_message(&e.to_string()),
                     })?;
             }
             Ok(outbound)

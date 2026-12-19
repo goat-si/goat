@@ -6,11 +6,19 @@
 //! traffic byte for byte; `rust` (exact, lowercase) selects `goat2-pen-rust` / `goat2-dev-pen-rust` and makes every
 //! control connection prove, on that same connection, that a Rust daemon accepted it ([super::connect]); any other
 //! value is Go plus one warning that names it.
+//!
+//! Phase 4a-1 (docs/design/devlog/2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md) adds the host's Labs
+//! setting (`HostSettings.penImpl`) below the variable: a host passes it once at start ([init_impl_selection]),
+//! before anything reads the selection. A set, non-empty `GOAT_PEN_IMPL` always wins (an unknown value too: Go with
+//! its warning); unset or empty, the setting decides; without either, Go. Processes that never pass a setting (the
+//! host CLI, tools) keep the variable-only rule.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+
+use goat2_contracts::{PenImplChoice, PenImplSource, PenImplStatus};
 
 use super::home::PenChannel;
 
@@ -117,8 +125,73 @@ pub const IMPL_MISMATCH_GO: &str = "pen impl mismatch: rust requested, running d
 
 /// This process's selection, read from `GOAT_PEN_IMPL` the first time it is asked for.
 pub fn impl_selection() -> &'static ImplSelection {
-    static SELECTION: OnceLock<ImplSelection> = OnceLock::new();
-    SELECTION.get_or_init(|| ImplSelection::from_value(std::env::var_os(PEN_IMPL_ENV).as_deref()))
+    &impl_resolution().selection
+}
+
+/// A selection with what decided it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedImpl {
+    pub selection: ImplSelection,
+    pub source: PenImplSource,
+}
+
+impl ResolvedImpl {
+    /// The precedence: a set, non-empty `GOAT_PEN_IMPL` (`env`), then the Labs `setting`, then Go.
+    pub fn resolve(env: Option<&OsStr>, setting: Option<PenImplChoice>) -> ResolvedImpl {
+        if let Some(value) = env.filter(|v| !v.is_empty()) {
+            return ResolvedImpl {
+                selection: ImplSelection::from_value(Some(value)),
+                source: PenImplSource::Env,
+            };
+        }
+        match setting {
+            Some(PenImplChoice::Rust) => ResolvedImpl {
+                selection: ImplSelection::RUST,
+                source: PenImplSource::Setting,
+            },
+            Some(PenImplChoice::Go) | None => ResolvedImpl {
+                selection: ImplSelection::GO,
+                source: PenImplSource::Default,
+            },
+        }
+    }
+
+    /// What `host_status.penImpl` reports.
+    pub fn status(&self) -> PenImplStatus {
+        PenImplStatus {
+            active: match self.selection.requested {
+                PenImpl::Go => PenImplChoice::Go,
+                PenImpl::Rust => PenImplChoice::Rust,
+            },
+            source: self.source,
+        }
+    }
+}
+
+fn resolution_cell() -> &'static OnceLock<ResolvedImpl> {
+    static RESOLVED: OnceLock<ResolvedImpl> = OnceLock::new();
+    &RESOLVED
+}
+
+/// This process's selection and its source: as [init_impl_selection] fixed it, or from `GOAT_PEN_IMPL` alone the first
+/// time it is asked for in a process that passes no setting.
+pub fn impl_resolution() -> &'static ResolvedImpl {
+    resolution_cell()
+        .get_or_init(|| ResolvedImpl::resolve(std::env::var_os(PEN_IMPL_ENV).as_deref(), None))
+}
+
+/// Fixes this process's selection from `GOAT_PEN_IMPL` and the host's Labs `setting`, once, before anything reads it.
+/// Err carries the selection already in force when something read it first (the setting then applies at the next
+/// start).
+pub fn init_impl_selection(
+    setting: Option<PenImplChoice>,
+) -> Result<&'static ResolvedImpl, &'static ResolvedImpl> {
+    let resolved = ResolvedImpl::resolve(std::env::var_os(PEN_IMPL_ENV).as_deref(), setting);
+    let cell = resolution_cell();
+    match cell.set(resolved) {
+        Ok(()) => Ok(impl_resolution()),
+        Err(_) => Err(impl_resolution()),
+    }
 }
 
 /// Node folders whose daemon the default host's supervisor found to be a Rust one (it answered `status` with an

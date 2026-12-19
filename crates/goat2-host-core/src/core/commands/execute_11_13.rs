@@ -42,6 +42,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             gate_timeout_ms,
             ..
         } => {
+            let webhook_secret = crate::scheduled_tasks::ws_webhooks::secret(&schedule);
             let (stored_schedule, explicit_project_id, resolved_bound) = validate_ws_create_fields(
                 fresh_session,
                 &prompt,
@@ -120,6 +121,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 creator_cwd,
                 gate_script,
                 gate_timeout_ms: gate_timeout_ms.map(u64::from),
+                webhook_secret,
                 ..Default::default()
             };
             let view = svc
@@ -143,6 +145,10 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             gate_timeout_ms,
             ..
         } => {
+            use crate::scheduled_tasks::ws_webhooks as wh;
+            let webhook_secret = schedule.as_ref().and_then(wh::secret);
+            let (preserve_webhook_filters, preserve_webhook_dedupe) =
+                wh::preserve_flags(schedule.as_ref());
             let stored_schedule = validate_ws_update_fields(
                 &scheduled_task_id,
                 fresh_session,
@@ -182,6 +188,9 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 creator_runtime_mode: None,
                 gate_script,
                 gate_timeout_ms: gate_timeout_ms.map(|opt| opt.map(u64::from)),
+                webhook_secret: webhook_secret.map(Some),
+                preserve_webhook_filters,
+                preserve_webhook_dedupe,
                 ..Default::default()
             };
             let view = svc
@@ -247,6 +256,13 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 scheduled_task_run: Some(Box::new(outcome.into())),
                 ..CommandValue::default()
             })
+        }
+        frame @ (Command::ListWebhookDeliveries { .. }
+        | Command::TestWebhookTask { .. }
+        | Command::ReplayWebhookDelivery { .. }
+        | Command::RotateWebhookToken { .. }) => {
+            crate::scheduled_tasks::ws_webhooks::execute(svc, frame)
+                .map_err(|e| Refused::from(schedule_command_error(e)))
         }
         Command::ListBotWaits { bot_id, .. } => {
             let snapshot = host

@@ -1,0 +1,76 @@
+import Foundation
+
+/// Where the feed stands relative to its newest row (RN `ThreadFeed.tsx`): a thread opens at the end
+/// (`initialScrollAtEnd`, `:855-856`), lands again when its list first fills (the list key is the thread plus
+/// "empty"/"filled", `:381`), and follows the end through any growth while it settles and afterwards
+/// (`maintainScrollAtEnd` on data, item and layout changes, `:808-825`), which covers a client that sends the messages first
+/// and the work log after. Only the user's own scroll away from the end, a find reveal or an opened fold stop following;
+/// coming back to the end resumes it. The Latest button shows only while the feed neither follows nor sits at the end.
+struct ThreadFeedEndFollow: Equatable {
+    private(set) var landingKey: String?
+    /// Landing in progress: the feed stays hidden until its rows hold still (RN `settling`, `:407,767`).
+    private(set) var isSettling = false
+    private(set) var isFollowing = true
+
+    static func landingKey(threadID: String, hasRows: Bool) -> String {
+        "\(threadID):\(hasRows ? "filled" : "empty")"
+    }
+
+    /// The list opened or filled. Returns true when the feed must land at its end.
+    mutating func begin(key: String) -> Bool {
+        guard key != landingKey else { return false }
+        landingKey = key
+        isSettling = true
+        isFollowing = true
+        return true
+    }
+
+    /// After the content or viewport changed: scroll to the end only when following and not already there (so a streamed
+    /// token at the end costs no scroll), and never while a fold opens or closes.
+    func shouldScrollToEnd(nearBottom: Bool, disclosing: Bool) -> Bool {
+        isFollowing && !disclosing && !nearBottom
+    }
+
+    /// The rows held still after landing.
+    mutating func settled() { isSettling = false }
+
+    /// The user touched the feed: landing ends where they are.
+    mutating func userScrollBegan() { isSettling = false }
+
+    /// Being at the end means following it; leaving it by the user's own scroll stops following. Growth alone never does.
+    mutating func geometryChanged(nearBottom: Bool, userScrolling: Bool) {
+        if nearBottom {
+            isFollowing = true
+        } else if userScrolling {
+            isFollowing = false
+        }
+    }
+
+    /// A fold opened or closed: the toggled row stays in place (`useThreadFeedDisclosureMotion.ts:96-141`).
+    mutating func disclosed() { isFollowing = false }
+
+    /// Find in thread moved to a match.
+    mutating func revealed() {
+        isSettling = false
+        isFollowing = false
+    }
+
+    /// Latest, or the composer's send, went to the end.
+    mutating func jumpedToEnd() { isFollowing = true }
+
+    /// The feed's scroll target changed outside a user scroll. `jumped` means the screen also marked a jump to the newest
+    /// row (Latest, a send, the load): follow the end (returns true: scroll there). Otherwise a row before the last few is a
+    /// find match: stop following (RN suspends following for a find jump, `ThreadFeed.tsx:430-433`). A row among the last few
+    /// is the scroll view reporting its own position while rows append, which changes nothing.
+    mutating func screenMoved(to rowID: String, jumped: Bool, tailRowIDs: [String]) -> Bool {
+        if jumped {
+            isFollowing = true
+            return true
+        }
+        if !isSettling, !tailRowIDs.contains(rowID) { revealed() }
+        return false
+    }
+
+    /// What the Latest button reads: pinned while following or sitting at the end.
+    func isPinned(nearBottom: Bool) -> Bool { isFollowing || nearBottom }
+}

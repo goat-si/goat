@@ -35,6 +35,8 @@ pub mod mcp_ops;
 pub mod persistence;
 /// Bounded PR discovery rechecks and fingerprint scheduling (moved from goat2-host-core, host free).
 pub mod pr_sync_rechecks;
+#[cfg(any(test, feature = "test-support"))]
+pub mod pr_watch_write_faults;
 /// 65% context fork pre-compaction & 9-section structured checkpoint summaries.
 pub mod pre_compaction;
 /// Adaptive sampling schedule of the pressure readers (moved from goat2-host-core, host free).

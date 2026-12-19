@@ -221,6 +221,7 @@ pub(super) fn update_settings_frame(
         keep_awake_while_agents_work: None,
         lan_connections: None,
         direct_mode: None,
+        pen_impl: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
         computer_use_enabled,
