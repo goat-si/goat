@@ -113,8 +113,10 @@ fun VoiceInputBar(
         onStart = controller::start,
         onCancel = controller::cancel,
         onConfirm = controller::stopAndCommit,
+        // The controller's own send reads the latest onSend when transcription finishes (RN
+        // useVoiceInputController.ts:103), so a callback replaced mid-transcription is never called stale.
         onStopAndSend = if (onSend != null) {
-            { controller.stopAndSend(onSend) }
+            { controller.stopAndSend() }
         } else {
             null
         },
