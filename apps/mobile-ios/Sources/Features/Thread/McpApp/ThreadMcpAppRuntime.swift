@@ -82,7 +82,8 @@ final class ThreadMcpAppRuntime: ObservableObject {
             self.host = host
             // Every callback belongs to this document; a replaced web view's late callbacks are dropped (RN guards the current
             // host, `McpAppWebView.tsx:533-540`).
-            coordinator = ThreadMcpAppWebCoordinator(asset: asset.url, secret: secret, generation: current,
+            let frameURL = ThreadMcpAppDocument.frameURL(asset.url, dark: context["theme"] as? String == "dark")
+            coordinator = ThreadMcpAppWebCoordinator(asset: frameURL, secret: secret, generation: current,
                 allowsInlineDocument: allowsInlineDocument,
                 onMessage: { [weak self] data, _ in
                     guard let self, self.generation == current else { return }
@@ -176,11 +177,17 @@ final class ThreadMcpAppRuntime: ObservableObject {
     func updateContext(palette: GoatColorPalette, dark: Bool, width: CGFloat) {
         var next: [String: Any] = [
             "theme": dark ? "dark" : "light", "displayMode": "inline", "availableDisplayModes": ["inline"],
+            "userAgent": "t3-code/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0")",
             "styles": ["variables": ["--color-background-primary": palette.screen.hexString,
                                      "--color-background-secondary": palette.card.hexString,
                                      "--color-background-tertiary": palette.groupedCard.hexString,
                                      "--color-background-inverse": palette.foreground.hexString,
                                      "--color-background-danger": palette.diffRemoveSurface.hexString,
+                                     "--color-background-info": palette.focus.hexString,
+                                     "--color-background-warning": palette.warning.hexString,
+                                     "--font-sans": "-apple-system, sans-serif",
+                                     "--font-mono": "ui-monospace, monospace",
+                                     "--border-radius-md": "\(Int(GoatTokens.Radius.card))px",
                                      "--color-text-primary": palette.foreground.hexString,
                                      "--color-text-secondary": palette.foregroundMuted.hexString,
                                      "--color-text-tertiary": palette.foregroundMuted.hexString,

@@ -2,7 +2,14 @@ import Foundation
 
 /// The outer document owns the only frame and the isolated relay accepts messages from that frame alone.
 enum ThreadMcpAppDocument {
-    static func frameURL(_ asset: URL, dark: Bool) -> URL { asset }
+    static func frameURL(_ asset: URL, dark: Bool) -> URL {
+        guard let scheme = asset.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return asset }
+        let pieces = asset.absoluteString.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let prefix = String(pieces[0])
+        let separator = prefix.contains("?") ? "&" : "?"
+        let fragment = pieces.count == 2 ? "#\(pieces[1])" : ""
+        return URL(string: "\(prefix)\(separator)goat-color-scheme=\(dark ? "dark" : "light")\(fragment)") ?? asset
+    }
     /// The outer blank document or the exact minted asset, fragments aside; the asset itself must be safe to load
     /// (RN `shouldAllowMcpAppNavigation` and `parseHttpUrl`, `McpAppWebView.tsx:85-98,120-144`).
     static func allowsNavigation(_ url: URL, asset: URL, allowsInlineDocument: Bool = false) -> Bool {
