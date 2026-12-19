@@ -55,7 +55,7 @@ class AppPreferencesPersistenceTest {
         )
         assertEquals(
             CoreActionResult.Accepted,
-            firstClient.setNotificationPrivacy(NotificationPrivacyMode.THREAD_TITLE_ONLY),
+            firstClient.setNotificationPrivacy(NotificationPrivacyMode.FULL),
         )
 
         // Simulate process restart with a fresh client backed by the same SharedPreferences store.
@@ -66,7 +66,7 @@ class AppPreferencesPersistenceTest {
         assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, restored.darkThemeId)
         assertFalse(restored.isMaterialYouActive(darkTheme = false, sdkInt = 34))
         assertTrue(restored.isMaterialYouActive(darkTheme = true, sdkInt = 34))
-        assertEquals(NotificationPrivacyMode.THREAD_TITLE_ONLY, restored.notificationPrivacy)
+        assertEquals(NotificationPrivacyMode.FULL, restored.notificationPrivacy)
     }
 
     @Test
