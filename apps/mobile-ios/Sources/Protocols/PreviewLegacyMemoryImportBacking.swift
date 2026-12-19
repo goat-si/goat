@@ -28,7 +28,8 @@ final class PreviewLegacyMemoryImportBacking: @unchecked Sendable {
     private func status(memory: PreviewLegacyMemoryCollection, hub: PreviewLegacyMemoryHubBacking) throws -> GoatCoreLegacyMemorySyncStatus {
         let status = try hub.memoryStatus(environmentID: environment)
         return try PreviewLegacyMemoryStatusFixture.make(pendingSync: memory.pendingCount(environmentID: environment),
-            includeRetainedLocalSpaceId: false, state: status.state, memorySpaceID: status.space)
+            includeRetainedLocalSpaceId: false, state: status.state, memorySpaceID: status.space,
+            indexCoverage: memory.indexCoverage(environmentID: environment))
     }
     func perform(environmentID: String, input: GoatCoreLegacyMemoryImportInput, memory: PreviewLegacyMemoryCollection,
                  projects: PreviewLegacyMemoryProjectBacking, hub: PreviewLegacyMemoryHubBacking) throws -> GoatCoreLegacyMemoryImportResult {

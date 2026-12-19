@@ -151,9 +151,11 @@ public extension PreviewGoatCoreClient {
             let pending: Int
             if selected { pending = try legacyMemory.pendingCount(environmentID: environmentID) } else { pending = 0 }
             let status = try legacyMemoryHub.memoryStatus(environmentID: environmentID)
+            let coverage: GoatCoreLegacyMemoryIndexCoverage?
+            if selected { coverage = try legacyMemory.indexCoverage(environmentID: environmentID) } else { coverage = nil }
             return try PreviewLegacyMemoryStatusFixture.make(pendingSync: pending,
                 includeRetainedLocalSpaceId: input.includeRetainedLocalSpaceId, state: status.state,
-                memorySpaceID: status.space, retainedLocalSpaceID: status.retained)
+                memorySpaceID: status.space, retainedLocalSpaceID: status.retained, indexCoverage: coverage)
         }
     }
     func subscribeLegacyMemoryChanges(environmentID: String, memorySpaceID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {

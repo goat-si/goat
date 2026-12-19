@@ -308,6 +308,20 @@ extension GoatCoreLegacyMemoryImportInput: Codable {
 
 extension GoatCoreLegacyMemoryImportResult: Codable {
     private enum Keys: String, CodingKey { case action, sourceId, items, next, sourceText, savedText, sources, sessionId, receipt, syncStatus }
+    private var valid: Bool {
+        switch self {
+        case .baseline(let source, let items, let next):
+            return (source.map(GoatCoreMemoryWireValidation.isMemoryID) ?? true) && items.count <= 64 &&
+                (next.map(GoatCoreMemoryWireValidation.isKey) ?? true)
+        case .compare(let source, let saved):
+            return !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && source.utf8.count <= 16384 &&
+                !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && saved.utf8.count <= 16384
+        case .discover(let sources): return sources.count <= 128
+        case .preview(let source, let session, let items):
+            return GoatCoreMemoryWireValidation.isMemoryID(source) && GoatCoreMemoryWireValidation.isCanonical(session) && items.count <= 128
+        case .apply, .status: return true
+        }
+    }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         let kind = try c.decode(String.self, forKey: .action)
@@ -330,8 +344,10 @@ extension GoatCoreLegacyMemoryImportResult: Codable {
         case "status": self = .status(receipt: try c.decode(GoatCoreLegacyMemoryImportReceipt.self, forKey: .receipt), syncStatus: try c.decode(GoatCoreLegacyMemorySyncStatus.self, forKey: .syncStatus))
         default: throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: "Unknown memory import result")
         }
+        guard valid else { throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: "Invalid memory import result") }
     }
     public func encode(to encoder: any Encoder) throws {
+        guard valid else { throw EncodingError.invalidValue(description, .init(codingPath: encoder.codingPath, debugDescription: "Invalid memory import result")) }
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
         case .baseline(let source, let items, let next):

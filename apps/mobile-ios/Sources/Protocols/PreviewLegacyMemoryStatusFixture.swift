@@ -3,7 +3,8 @@ import Foundation
 // apps/mobile/src/testing/memoryNativeHarness.tsx:557-631.
 enum PreviewLegacyMemoryStatusFixture {
     static func make(pendingSync: Int, includeRetainedLocalSpaceId: Bool, state: String = "online",
-                     memorySpaceID: String? = "00000000-0000-4000-8000-000000000001", retainedLocalSpaceID: String? = nil) throws -> GoatCoreLegacyMemorySyncStatus {
+                     memorySpaceID: String? = "00000000-0000-4000-8000-000000000001", retainedLocalSpaceID: String? = nil,
+                     indexCoverage: GoatCoreLegacyMemoryIndexCoverage? = nil) throws -> GoatCoreLegacyMemorySyncStatus {
         let null = NSNull()
         let metrics = ["memoryLogicalBytes", "memoryAllocatedBytes", "ftsAllocatedBytes", "dbFileBytes", "walBytes", "freelistBytes"]
         let deltas: [[String: Any]] = [1, 7, 30].flatMap { days in
@@ -12,8 +13,9 @@ enum PreviewLegacyMemoryStatusFixture {
                  "currentAtUtc": null, "elapsedMs": null, "deltaBytes": null, "reason": "missing_baseline"]
             }
         }
-        let coverage: [String: Any] = ["status": "available", "eligibleItems": 0, "indexedItems": 0,
-                                       "unindexedItems": 0, "projectionWatermark": 0]
+        let coverage: [String: Any] = ["status": indexCoverage?.status ?? "available", "eligibleItems": indexCoverage?.eligibleItems ?? 0,
+            "indexedItems": indexCoverage?.indexedItems ?? 0, "unindexedItems": indexCoverage?.unindexedItems ?? 0,
+            "projectionWatermark": indexCoverage?.projectionWatermark ?? 0]
         let processing: [String: Any] = ["lastReceivedHubSequence": 0, "receiveLag": null, "deferred": 0,
             "oldestDeferredAtUtc": null, "unindexedItems": 0, "scannerHeldItems": 0, "scannerPendingItems": 0,
             "missingParentItems": 0, "pendingCleanupItems": 0, "reportBacklog": 0, "reportFailed": 0,

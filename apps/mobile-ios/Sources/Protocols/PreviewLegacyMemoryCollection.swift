@@ -96,6 +96,17 @@ final class PreviewLegacyMemoryCollection: @unchecked Sendable {
                 scope: scope, includeQuarantined: true, includeMarks: includeMarks, includeScopeVersion: includeScopeVersion)).items
         }
     }
+    private func coverage(_ items: [GoatCoreLegacyMemoryItem]) -> GoatCoreLegacyMemoryIndexCoverage {
+        let eligible = items.filter { $0.status == "active" }.count
+        return .init(status: "available", eligibleItems: eligible, indexedItems: eligible,
+                     unindexedItems: 0, projectionWatermark: watermark)
+    }
+    func indexCoverage(environmentID: String) throws -> GoatCoreLegacyMemoryIndexCoverage {
+        try lock.withLock {
+            try validate(environmentID, space)
+            return coverage(try items(environmentID: environmentID, scope: nil, includeScopeVersion: nil, includeMarks: nil))
+        }
+    }
     private func listPage(_ items: [GoatCoreLegacyMemoryItem], limit: Int, cursor: String?) throws -> GoatCoreLegacyMemoryPage {
         guard (1...100).contains(limit), cursor.map(GoatCoreMemoryWireValidation.isMemoryID) ?? true else {
             throw GoatCoreLegacyMemoryError(code: .invalidCursor)
@@ -104,7 +115,8 @@ final class PreviewLegacyMemoryCollection: @unchecked Sendable {
         let result = Array(eligible.prefix(limit))
         return .init(items: result, projectionWatermark: watermark, nextCursor: result.count == limit ? result.last?.memoryId : nil)
     }
-    private func searchPage(_ items: [GoatCoreLegacyMemoryItem], limit: Int, cursor: String?, binding: SearchBinding) throws -> GoatCoreLegacyMemoryPage {
+    private func searchPage(_ items: [GoatCoreLegacyMemoryItem], limit: Int, cursor: String?, binding: SearchBinding,
+                            coverage: GoatCoreLegacyMemoryIndexCoverage) throws -> GoatCoreLegacyMemoryPage {
         guard (1...100).contains(limit) else { throw GoatCoreLegacyMemoryError(code: .invalidCursor) }
         var eligible = items
         if let cursor {
@@ -118,7 +130,7 @@ final class PreviewLegacyMemoryCollection: @unchecked Sendable {
             if cursorOrder.count >= 256 { cursors.removeValue(forKey: cursorOrder.removeFirst()) }
             cursorOrder.append(key); cursors[key] = .init(binding: binding, afterMemoryID: last.memoryId); next = key
         }
-        return .init(items: result, projectionWatermark: watermark, nextCursor: next)
+        return .init(items: result, projectionWatermark: watermark, nextCursor: next, indexCoverage: coverage)
     }
     private func matches(_ item: GoatCoreLegacyMemoryItem, scope: GoatCoreLegacyMemoryScope?, origin: GoatCoreLegacyMemoryThreadRef?) -> Bool {
         if let scope, item.scope != scope { return false }
@@ -147,7 +159,7 @@ final class PreviewLegacyMemoryCollection: @unchecked Sendable {
             }
             let digest = SHA256.hash(data: Data(query.utf8)).map { String(format: "%02x", $0) }.joined()
             let binding = SearchBinding(scope: scope, origin: input.origin, queryDigest: digest, mode: input.mode)
-            return try searchPage(found, limit: input.limit, cursor: input.cursor, binding: binding)
+            return try searchPage(found, limit: input.limit, cursor: input.cursor, binding: binding, coverage: coverage(all))
         }
     }
     private func validPayload(_ payload: GoatCoreLegacyMemoryPayload, assertionKind: String) -> Bool {
