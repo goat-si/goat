@@ -57,9 +57,9 @@ class MainActivity : ComponentActivity() {
                     navigation = shell.navigation,
                 )
             }
-            val resolvedPaletteId = GoatThemePalettes.resolve(preferences.themeId).id
+            val resolvedPaletteId = GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id
             when {
-                preferences.isMaterialYouActive(Build.VERSION.SDK_INT) -> {
+                preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT) -> {
                     GoatNativeTheme(
                         darkTheme = darkTheme,
                         dynamicColor = true,

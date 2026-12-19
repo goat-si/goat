@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.update
 class UnboundGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.fromBuildConfig(),
     private val unboundReason: String = DEFAULT_UNBOUND_REASON,
+    private val preferencesStore: AppPreferencesStore? = null,
 ) : GoatCoreClient {
 
     private val _workspace = MutableStateFlow(
@@ -40,7 +41,7 @@ class UnboundGoatCoreClient(
     )
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
 
-    private val _preferences = MutableStateFlow(AppPreferences())
+    private val _preferences = MutableStateFlow(preferencesStore?.load() ?: AppPreferences())
     override val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
 
     private val emptyThread = MutableStateFlow<ThreadDetailSnapshot?>(null).asStateFlow()
@@ -172,36 +173,36 @@ class UnboundGoatCoreClient(
         CoreActionResult.Accepted
 
     override suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult {
-        _preferences.update { it.copy(themeMode = mode) }
+        updatePreferences { it.copy(themeMode = mode) }
         return CoreActionResult.Accepted
     }
 
     override suspend fun setThemeId(themeId: String): CoreActionResult {
-        val normalized = AppPreferences.normalizeThemeId(themeId)
-        _preferences.update {
-            it.copy(
-                themeId = normalized,
-                dynamicColorEnabled = normalized == AppPreferences.MATERIAL_YOU_THEME_ID,
-            )
-        }
+        updatePreferences { it.withThemeId(themeId) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
+        updatePreferences { it.withThemeIdForAppearance(darkTheme, themeId) }
         return CoreActionResult.Accepted
     }
 
     override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        _preferences.update { current ->
-            val nextThemeId = when {
-                enabled -> AppPreferences.MATERIAL_YOU_THEME_ID
-                current.themeId == AppPreferences.MATERIAL_YOU_THEME_ID -> AppPreferences.DEFAULT_THEME_ID
-                else -> current.themeId
-            }
-            current.copy(themeId = nextThemeId, dynamicColorEnabled = enabled)
-        }
+        updatePreferences { it.withDynamicColorEnabled(enabled) }
         return CoreActionResult.Accepted
     }
 
     override suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult {
-        _preferences.update { it.copy(notificationPrivacy = mode) }
+        updatePreferences { it.copy(notificationPrivacy = mode) }
         return CoreActionResult.Accepted
+    }
+
+    private fun updatePreferences(transform: (AppPreferences) -> AppPreferences) {
+        var next = _preferences.value
+        _preferences.update { current ->
+            transform(current).also { next = it }
+        }
+        preferencesStore?.save(next)
     }
 
     override suspend fun clearVolatileCache(): CoreActionResult {

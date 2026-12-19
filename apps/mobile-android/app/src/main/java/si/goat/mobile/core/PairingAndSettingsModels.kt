@@ -78,16 +78,85 @@ enum class AppThemeMode(val label: String) {
 data class AppPreferences(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val themeId: String = DEFAULT_THEME_ID,
+    val lightThemeId: String = themeId,
+    val darkThemeId: String = themeId,
     val dynamicColorEnabled: Boolean = false,
     val notificationPrivacy: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
 ) {
     /**
-     * True when Material You system colors are active (pass-2 U1-40).
-     * Mirrors RN `AppearancePreferencesProvider.tsx:145`: Material You is the theme id
-     * `material-you`, and system colors apply only when Android 12+ dynamic color is available.
+     * Resolves the normalized theme id for the given appearance (`lightThemeId` or `darkThemeId`).
+     * Mirrors RN `AppearancePreferencesProvider.tsx:139-144`.
+     */
+    fun activeThemeId(darkTheme: Boolean): String =
+        normalizeThemeId(if (darkTheme) darkThemeId else lightThemeId)
+
+    /**
+     * True when Material You system colors apply to [darkTheme] on Android 12+ (SDK 31+).
+     * Respects per-appearance `"material-you"` ids and preserves the legacy single-toggle flag
+     * when neither appearance overrides with a non-stock curated palette.
+     */
+    fun isMaterialYouActive(darkTheme: Boolean, sdkInt: Int): Boolean {
+        if (sdkInt < 31) return false
+        val active = activeThemeId(darkTheme)
+        if (active == MATERIAL_YOU_THEME_ID) return true
+        return dynamicColorEnabled &&
+            normalizeThemeId(lightThemeId) == DEFAULT_THEME_ID &&
+            normalizeThemeId(darkThemeId) == DEFAULT_THEME_ID
+    }
+
+    /**
+     * Legacy single-theme check kept for callers without an explicit appearance flag.
      */
     fun isMaterialYouActive(sdkInt: Int): Boolean =
-        sdkInt >= 31 && (themeId == MATERIAL_YOU_THEME_ID || dynamicColorEnabled)
+        sdkInt >= 31 && (
+            normalizeThemeId(themeId) == MATERIAL_YOU_THEME_ID ||
+                normalizeThemeId(lightThemeId) == MATERIAL_YOU_THEME_ID ||
+                normalizeThemeId(darkThemeId) == MATERIAL_YOU_THEME_ID ||
+                dynamicColorEnabled
+            )
+
+    fun withThemeId(rawThemeId: String): AppPreferences {
+        val normalized = normalizeThemeId(rawThemeId)
+        return copy(
+            themeId = normalized,
+            lightThemeId = normalized,
+            darkThemeId = normalized,
+            dynamicColorEnabled = normalized == MATERIAL_YOU_THEME_ID,
+        )
+    }
+
+    fun withThemeIdForAppearance(darkTheme: Boolean, rawThemeId: String): AppPreferences {
+        val normalized = normalizeThemeId(rawThemeId)
+        val nextLight = if (darkTheme) normalizeThemeId(lightThemeId) else normalized
+        val nextDark = if (darkTheme) normalized else normalizeThemeId(darkThemeId)
+        return copy(
+            themeId = normalized,
+            lightThemeId = nextLight,
+            darkThemeId = nextDark,
+            dynamicColorEnabled = nextLight == MATERIAL_YOU_THEME_ID && nextDark == MATERIAL_YOU_THEME_ID,
+        )
+    }
+
+    fun withDynamicColorEnabled(enabled: Boolean): AppPreferences {
+        if (enabled) {
+            return withThemeId(MATERIAL_YOU_THEME_ID)
+        }
+        val nextLight = normalizeThemeId(lightThemeId).let {
+            if (it == MATERIAL_YOU_THEME_ID) DEFAULT_THEME_ID else it
+        }
+        val nextDark = normalizeThemeId(darkThemeId).let {
+            if (it == MATERIAL_YOU_THEME_ID) DEFAULT_THEME_ID else it
+        }
+        val nextTheme = normalizeThemeId(themeId).let {
+            if (it == MATERIAL_YOU_THEME_ID) DEFAULT_THEME_ID else it
+        }
+        return copy(
+            themeId = nextTheme,
+            lightThemeId = nextLight,
+            darkThemeId = nextDark,
+            dynamicColorEnabled = false,
+        )
+    }
 
     companion object {
         const val DEFAULT_THEME_ID = "stock"

@@ -106,6 +106,9 @@ interface GoatCoreClient {
     suspend fun setThemeId(themeId: String): CoreActionResult =
         CoreActionResult.Unavailable("Theme preferences are not attached to this runtime yet.")
 
+    suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult =
+        CoreActionResult.Unavailable("Theme preferences are not attached to this runtime yet.")
+
     suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult
 
     suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult
