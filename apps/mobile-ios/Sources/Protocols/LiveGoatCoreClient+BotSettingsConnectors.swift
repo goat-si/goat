@@ -13,7 +13,7 @@ extension LiveGoatCoreClient {
     ) throws -> PenHttpRequest {
         let machine = lock.withLock { pairedMachines[environmentID] }
         guard let machine else {
-            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+            throw GoatCoreError.environmentOffline(environmentID: botSettingsDisplayName(for: environmentID, record: nil))
         }
         let phoneIdentity = try LiveGoatCoreClientPairing.loadOrCreatePhoneIdentity(bridge: bridge, store: machineStore)
         let relays = machine.relays.isEmpty ? bridge.compiledRelays() : machine.relays
@@ -73,13 +73,14 @@ extension LiveGoatCoreClient {
 
     /// Matches RN `SettingsConnectorsRouteScreen.tsx:709-711`:
     /// `environments.find((env) => env.connection.phase === "connected") ?? environments[0] ?? null`.
-    /// Never requires `activeMachineID` to be online when another paired machine is online.
+    /// When `preferLoaded` is true (mutations against an already-loaded snapshot), stays pinned to
+    /// `lastConnectorsEnvironmentID` even if it went offline so secrets/approvals fail closed instead
+    /// of silently routing to a different computer.
     private func resolveBotSettingsConnectorsEnvironmentID(preferLoaded: Bool) -> String? {
         let state = botSettingsMachineSnapshot()
         if preferLoaded,
            let loaded = lock.withLock({ lastConnectorsEnvironmentID }),
-           state.records[loaded] != nil,
-           state.statuses[loaded] == .online {
+           state.records[loaded] != nil {
             return loaded
         }
         if let online = state.order.first(where: { state.records[$0] != nil && state.statuses[$0] == .online }) {

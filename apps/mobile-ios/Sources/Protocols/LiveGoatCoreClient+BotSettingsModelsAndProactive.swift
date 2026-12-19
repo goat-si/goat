@@ -15,6 +15,7 @@ extension LiveGoatCoreClient {
         let mainBot = rawBots.first(where: { ($0["role"] as? String)?.lowercased() == "main" }) ?? rawBots.first
         guard let mainBot,
               let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(mainBot["botId"]) else {
+            GoatCoreLog.warning("BotSettings loadSettingsBotModels failed env=\(envID) reason=no_main_bot_profile rawCount=\(rawBots.count)")
             throw GoatCoreError.rpcFailure(message: "No GOAT Bot profile found on this computer.")
         }
         let envSnap = frames.botSettings.snapshot(for: envID)
@@ -59,8 +60,11 @@ extension LiveGoatCoreClient {
         botID: String,
         selection: SettingsBotModelChoice
     ) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
-        _ = try await performCanonicalRPC(
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to change bot model."
+        )
+        let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "update_bot",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
@@ -69,6 +73,10 @@ extension LiveGoatCoreClient {
             ]),
             clientRequestID: UUID().uuidString
         )
+        if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+           let botObj = root["bot"] as? [String: Any] {
+            frames.botSettings.upsertBotProfileObject(environmentID: envID, botObject: botObj)
+        }
     }
 
     public func setSettingsBotFallbacks(
@@ -76,7 +84,10 @@ extension LiveGoatCoreClient {
         botID: String,
         fallbacks: [SettingsBotFallback]
     ) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to update backup bot models."
+        )
         let envSnap = frames.botSettings.snapshot(for: envID)
         if envSnap.hostStatusReceived && !envSnap.supportsBotModelPolicy {
             throw GoatCoreError.rpcFailure(message: "This host does not support backup bot models.")
@@ -93,7 +104,7 @@ extension LiveGoatCoreClient {
             }
             return entry
         }
-        _ = try await performCanonicalRPC(
+        let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "update_bot",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
@@ -102,10 +113,17 @@ extension LiveGoatCoreClient {
             ]),
             clientRequestID: UUID().uuidString
         )
+        if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+           let botObj = root["bot"] as? [String: Any] {
+            frames.botSettings.upsertBotProfileObject(environmentID: envID, botObject: botObj)
+        }
     }
 
     public func setSettingsBotRouting(environmentID: String, update: SettingsBotRoutingUpdate) async throws {
-        _ = try requireConnectedBotSettingsEnvironment(environmentID)
+        _ = try requireWritableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to change bot routing settings."
+        )
         // GOAT 2 closed `update_settings` schema does not define v1 `goatBotSessionRouting` / `channelAutoPlacement`.
         throw GoatCoreError.rpcFailure(message: "This host does not support legacy bot routing settings.")
     }
@@ -115,7 +133,7 @@ extension LiveGoatCoreClient {
     public func loadSettingsBotProactive(environmentID: String) async throws -> SettingsBotProactiveSnapshot {
         let state = botSettingsMachineSnapshot()
         guard let rec = state.records[environmentID] else {
-            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+            throw GoatCoreError.environmentOffline(environmentID: botSettingsDisplayName(for: environmentID, record: nil))
         }
         let connected = state.statuses[environmentID] == .online
         let computer = botSettingsDisplayName(for: environmentID, record: rec)
@@ -182,7 +200,10 @@ extension LiveGoatCoreClient {
     }
 
     public func runSettingsBotProactive(environmentID: String) async throws -> String {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to run Proactive Bot."
+        )
         let res = try await callProactiveRPC(
             environmentID: envID,
             action: ["action": "run_now", "forceIncludeRecent": false]
@@ -197,7 +218,10 @@ extension LiveGoatCoreClient {
     }
 
     public func setSettingsBotProactiveDiscordToken(environmentID: String, token: String?) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
+        let envID = try requireWritableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to update Discord token."
+        )
         // Token is write-only; never log it.
         var action: [String: Any] = ["action": "update_discord_token"]
         let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -213,7 +237,10 @@ extension LiveGoatCoreClient {
         kind: String,
         sourceID: String
     ) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to unmute proactive sources."
+        )
         let normalizedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard Self.allowedProactiveSourceKinds.contains(normalizedKind) else {
             throw GoatCoreError.rpcFailure(message: "Unknown proactive source kind.")

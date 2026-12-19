@@ -9,17 +9,64 @@ extension LiveGoatCoreClient {
     ]
     private static let maxAvatarDownloadBytes: UInt64 = 10 * 1024 * 1024
 
+    /// Reads local host bot profiles from the live `subscribe_cards` stream (`bot_changed` / `cards_caught_up`),
+    /// matching RN (`packages/client-runtime/src/goat2/botMethods.ts:677-700`) because `ClientFrame::ListBots`
+    /// without `machine` is `PhoneFramePolicy::LocalUiOnly` on live phone sockets (`phone_policy.rs:177`).
+    /// Falls back to `list_bots` only when `subscribe_cards` has not delivered bots or `cards_caught_up`.
     func fetchRawBotProfiles(environmentID: String) async throws -> [[String: Any]] {
-        let raw = try await performCanonicalRPC(
-            environmentID: environmentID,
-            method: "list_bots",
-            paramsJSON: "{}",
-            clientRequestID: UUID().uuidString
-        )
+        var envSnap = frames.botSettings.snapshot(for: environmentID)
+        if !envSnap.botsSnapshotReady && envSnap.botsByID.isEmpty {
+            _ = await frames.botSettings.waitForBotsSnapshot(
+                environmentID: environmentID,
+                timeoutNanoseconds: min(botSettingsHostStatusWaitTimeoutNanoseconds, 500_000_000),
+                isStillConnected: { [weak self] in
+                    self?.botSettingsMachineSnapshot().statuses[environmentID] == .online
+                }
+            )
+            envSnap = frames.botSettings.snapshot(for: environmentID)
+        }
+        if envSnap.botsSnapshotReady || !envSnap.botsByID.isEmpty {
+            let decoded: [[String: Any]] = envSnap.botsByID.values.compactMap {
+                LiveGoatCoreClientProjections.parseJSONObject($0)
+            }
+            return decoded.sorted { lhs, rhs in
+                let lMain = ((lhs["role"] as? String)?.lowercased() == "main")
+                let rMain = ((rhs["role"] as? String)?.lowercased() == "main")
+                if lMain != rMain { return lMain }
+                let lName = (lhs["name"] as? String) ?? ""
+                let rName = (rhs["name"] as? String) ?? ""
+                return lName.localizedCaseInsensitiveCompare(rName) == .orderedAscending
+            }
+        }
+        let raw: String?
+        do {
+            raw = try await performCanonicalRPC(
+                environmentID: environmentID,
+                method: "list_bots",
+                paramsJSON: "{}",
+                clientRequestID: UUID().uuidString
+            )
+        } catch {
+            GoatCoreLog.warning("BotSettings RPC list_bots failed env=\(environmentID) errorType=\(type(of: error))")
+            throw error
+        }
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else {
+            GoatCoreLog.warning("BotSettings RPC list_bots decode failed env=\(environmentID) reason=malformed_json_object")
             throw GoatCoreError.rpcFailure(message: "Malformed list_bots response.")
         }
-        return root["bots"] as? [[String: Any]] ?? []
+        guard let bots = root["bots"] as? [[String: Any]] else {
+            GoatCoreLog.warning("BotSettings RPC list_bots decode failed env=\(environmentID) reason=missing_bots_array")
+            return []
+        }
+        return bots
+    }
+
+    private func cacheUpdatedBotFromRPCResponse(_ raw: String?, environmentID: String) {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+              let botObj = root["bot"] as? [String: Any] else {
+            return
+        }
+        frames.botSettings.upsertBotProfileObject(environmentID: environmentID, botObject: botObj)
     }
 
     public func loadBotProfileSettings(environmentID: String) async throws -> SettingsBotProfileSnapshot {
@@ -46,31 +93,42 @@ extension LiveGoatCoreClient {
     }
 
     public func renameBotProfile(environmentID: String, botID: String, name: String) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to update bot profile."
+        )
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Bot name cannot be empty.")
         }
-        _ = try await performCanonicalRPC(
+        let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "update_bot",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["botId": botID, "name": trimmed]),
             clientRequestID: UUID().uuidString
         )
+        cacheUpdatedBotFromRPCResponse(raw, environmentID: envID)
     }
 
     public func setBotProfileArchived(environmentID: String, botID: String, archived: Bool) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
-        _ = try await performCanonicalRPC(
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to archive or restore bots."
+        )
+        let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: archived ? "archive_bot" : "restore_bot",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["botId": botID]),
             clientRequestID: UUID().uuidString
         )
+        cacheUpdatedBotFromRPCResponse(raw, environmentID: envID)
     }
 
     public func resetSettingsBotMemory(environmentID: String, botID: String) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to reset bot memory."
+        )
         _ = try await performCanonicalRPC(
             environmentID: envID,
             method: "reset_bot_memory",
@@ -80,7 +138,10 @@ extension LiveGoatCoreClient {
     }
 
     public func resetSettingsBotSession(environmentID: String, threadID: String) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to reset bot session."
+        )
         let rawThreadID = (HostScopedThreadID.parse(threadID)?.threadID ?? threadID)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawThreadID.isEmpty else {
@@ -98,8 +159,11 @@ extension LiveGoatCoreClient {
     }
 
     public func setSettingsBotMemoryIsolation(environmentID: String, botID: String, excluded: Bool) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
-        _ = try await performCanonicalRPC(
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to update bot memory isolation."
+        )
+        let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "update_bot",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
@@ -108,6 +172,7 @@ extension LiveGoatCoreClient {
             ]),
             clientRequestID: UUID().uuidString
         )
+        cacheUpdatedBotFromRPCResponse(raw, environmentID: envID)
     }
 
     public func uploadSettingsBotAvatar(environmentID: String, data: Data, mimeType: String) async throws -> String {
@@ -167,7 +232,10 @@ extension LiveGoatCoreClient {
         botID: String,
         update: SettingsBotProfileUpdate
     ) async throws {
-        let envID = try requireConnectedBotSettingsEnvironment(environmentID)
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to save bot profile."
+        )
         var params: [String: Any] = ["botId": botID]
         if let name = update.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             params["name"] = name
@@ -230,12 +298,13 @@ extension LiveGoatCoreClient {
             params["face"] = face
         }
 
-        _ = try await performCanonicalRPC(
+        let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "update_bot",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
+        cacheUpdatedBotFromRPCResponse(raw, environmentID: envID)
     }
 
     public func generateSettingsBotAvatar(

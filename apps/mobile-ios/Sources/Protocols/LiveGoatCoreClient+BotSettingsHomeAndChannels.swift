@@ -9,6 +9,7 @@ extension LiveGoatCoreClient {
         let resolutionKnown: Bool
         let homeID: String?
         let channelsTargetID: String?
+        let channelsTargetHostStatusReceived: Bool
         let proactiveEnvironmentID: String?
         let targets: [SettingsBotHomeTarget]
     }
@@ -37,7 +38,8 @@ extension LiveGoatCoreClient {
     func requireConnectedBotSettingsEnvironment(_ environmentID: String) throws -> String {
         let state = botSettingsMachineSnapshot()
         guard state.records[environmentID] != nil, state.statuses[environmentID] == .online else {
-            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+            let label = botSettingsDisplayName(for: environmentID, record: state.records[environmentID])
+            throw GoatCoreError.environmentOffline(environmentID: label)
         }
         return environmentID
     }
@@ -46,10 +48,25 @@ extension LiveGoatCoreClient {
         let state = botSettingsMachineSnapshot()
         let connected = state.records[environmentID] != nil && state.statuses[environmentID] == .online
         guard connected else {
-            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+            let label = botSettingsDisplayName(for: environmentID, record: state.records[environmentID])
+            throw GoatCoreError.environmentOffline(environmentID: label)
         }
         let envSnap = frames.botSettings.snapshot(for: environmentID)
         guard envSnap.canWriteSettings(connected: connected) else {
+            throw GoatCoreError.rpcFailure(message: message)
+        }
+        return environmentID
+    }
+
+    func requireOperableBotSettingsEnvironment(_ environmentID: String, message: String) throws -> String {
+        let state = botSettingsMachineSnapshot()
+        let connected = state.records[environmentID] != nil && state.statuses[environmentID] == .online
+        guard connected else {
+            let label = botSettingsDisplayName(for: environmentID, record: state.records[environmentID])
+            throw GoatCoreError.environmentOffline(environmentID: label)
+        }
+        let envSnap = frames.botSettings.snapshot(for: environmentID)
+        guard envSnap.canOperate(connected: connected) else {
             throw GoatCoreError.rpcFailure(message: message)
         }
         return environmentID
@@ -98,6 +115,7 @@ extension LiveGoatCoreClient {
                 resolutionKnown: true,
                 homeID: nil,
                 channelsTargetID: nil,
+                channelsTargetHostStatusReceived: false,
                 proactiveEnvironmentID: nil,
                 targets: []
             )
@@ -126,6 +144,7 @@ extension LiveGoatCoreClient {
                     resolutionKnown: false,
                     homeID: nil,
                     channelsTargetID: nil,
+                    channelsTargetHostStatusReceived: false,
                     proactiveEnvironmentID: nil,
                     targets: targets
                 )
@@ -146,12 +165,14 @@ extension LiveGoatCoreClient {
             if let winningClaim {
                 let homeID = matchPairedEnvironmentID(winningClaim.environmentID, state: state) ?? winningClaim.environmentID
                 let homeKnown = targets.contains(where: { $0.id == homeID })
+                let channelsTargetID = homeKnown ? homeID : nil
                 return ResolvedBotSettingsHomeState(
                     supported: true,
                     hasClaimCapableHost: true,
                     resolutionKnown: true,
                     homeID: homeID,
-                    channelsTargetID: homeKnown ? homeID : nil,
+                    channelsTargetID: channelsTargetID,
+                    channelsTargetHostStatusReceived: channelsTargetID.flatMap { snapshotsByEnv[$0]?.hostStatusReceived } ?? false,
                     proactiveEnvironmentID: homeKnown ? homeID : nil,
                     targets: targets
                 )
@@ -164,6 +185,7 @@ extension LiveGoatCoreClient {
                 resolutionKnown: true,
                 homeID: nil,
                 channelsTargetID: candidate,
+                channelsTargetHostStatusReceived: candidate.flatMap { snapshotsByEnv[$0]?.hostStatusReceived } ?? false,
                 proactiveEnvironmentID: nil,
                 targets: targets
             )
@@ -172,24 +194,39 @@ extension LiveGoatCoreClient {
         // 2. Pool Brain (`host_status.poolBrain`, `crates/goat2-contracts/src/pool_brain.rs`).
         if !poolTargets.isEmpty {
             let orderedPool = poolTargets.filter(\.connected) + poolTargets.filter { !$0.connected }
-            let poolHome: String? = orderedPool.compactMap { target in
+            let rawPoolHome: String? = orderedPool.compactMap { target in
                 let snap = snapshotsByEnv[target.id]
-                let candidate = snap?.poolBrainPrimaryNodeID ?? snap?.poolBrainPrimarySetNodeID ?? snap?.fleetHomeNodeID
-                return matchPairedEnvironmentID(candidate, state: state)
+                return snap?.poolBrainPrimaryNodeID ?? snap?.poolBrainPrimarySetNodeID ?? snap?.fleetHomeNodeID
             }.first
+            if let rawPoolHome {
+                let matched = matchPairedEnvironmentID(rawPoolHome, state: state)
+                let homeID = matched ?? rawPoolHome
+                let homeKnown = matched != nil
+                let channelsTargetID = homeKnown ? homeID : nil
+                return ResolvedBotSettingsHomeState(
+                    supported: true,
+                    hasClaimCapableHost: false,
+                    resolutionKnown: true,
+                    homeID: homeID,
+                    channelsTargetID: channelsTargetID,
+                    channelsTargetHostStatusReceived: channelsTargetID.flatMap { snapshotsByEnv[$0]?.hostStatusReceived } ?? false,
+                    proactiveEnvironmentID: homeKnown ? homeID : nil,
+                    targets: targets
+                )
+            }
             let poolAnswering: String? = orderedPool.compactMap { target in
                 matchPairedEnvironmentID(snapshotsByEnv[target.id]?.poolBrainAnsweringNodeID, state: state)
             }.first
-            let channelsFallback = poolHome
-                ?? poolAnswering
+            let channelsFallback = poolAnswering
                 ?? sortedByLabel(poolTargets.filter { $0.connected && $0.supportsBot }).first?.id
             return ResolvedBotSettingsHomeState(
                 supported: true,
                 hasClaimCapableHost: false,
                 resolutionKnown: true,
-                homeID: poolHome,
+                homeID: nil,
                 channelsTargetID: channelsFallback,
-                proactiveEnvironmentID: poolHome,
+                channelsTargetHostStatusReceived: channelsFallback.flatMap { snapshotsByEnv[$0]?.hostStatusReceived } ?? false,
+                proactiveEnvironmentID: nil,
                 targets: targets
             )
         }
@@ -197,11 +234,26 @@ extension LiveGoatCoreClient {
         // 3. Standard non-pool GOAT 2 hosts without `goatBotHome` capability: picker is unsupported (`supported: false`),
         //    but Fleet home (`fleetHomeNodeID`) or first connected bot machine by label governs Channels & Proactive.
         let orderedAll = targets.filter(\.connected) + targets.filter { !$0.connected }
-        let fleetHome: String? = orderedAll.compactMap { target in
-            matchPairedEnvironmentID(snapshotsByEnv[target.id]?.fleetHomeNodeID, state: state)
+        let rawFleetHome: String? = orderedAll.compactMap { target in
+            snapshotsByEnv[target.id]?.fleetHomeNodeID
         }.first
-        let fallbackHome = fleetHome
-            ?? sortedByLabel(targets.filter { $0.connected && $0.supportsBot }).first?.id
+        if let rawFleetHome {
+            let matched = matchPairedEnvironmentID(rawFleetHome, state: state)
+            let homeID = matched ?? rawFleetHome
+            let homeKnown = matched != nil
+            let channelsTargetID = homeKnown ? homeID : nil
+            return ResolvedBotSettingsHomeState(
+                supported: false,
+                hasClaimCapableHost: false,
+                resolutionKnown: true,
+                homeID: homeID,
+                channelsTargetID: channelsTargetID,
+                channelsTargetHostStatusReceived: channelsTargetID.flatMap { snapshotsByEnv[$0]?.hostStatusReceived } ?? false,
+                proactiveEnvironmentID: homeKnown ? homeID : nil,
+                targets: targets
+            )
+        }
+        let fallbackHome = sortedByLabel(targets.filter { $0.connected && $0.supportsBot }).first?.id
             ?? sortedByLabel(targets.filter(\.connected)).first?.id
             ?? targets.first?.id
         return ResolvedBotSettingsHomeState(
@@ -210,6 +262,7 @@ extension LiveGoatCoreClient {
             resolutionKnown: true,
             homeID: fallbackHome,
             channelsTargetID: fallbackHome,
+            channelsTargetHostStatusReceived: fallbackHome.flatMap { snapshotsByEnv[$0]?.hostStatusReceived } ?? false,
             proactiveEnvironmentID: fallbackHome,
             targets: targets
         )
@@ -353,33 +406,60 @@ extension LiveGoatCoreClient {
     // MARK: - Channels (`bot_channel` + legacy `slack_channel`)
 
     public func loadBotSettingsChannels() async throws -> SettingsBotChannelsSnapshot {
-        let homeState = resolveBotSettingsHomeState()
-        guard !homeState.targets.isEmpty else {
-            return .noComputer
-        }
-        guard homeState.resolutionKnown else {
-            throw GoatCoreError.rpcFailure(message: "GOAT Bot home is still loading. Try again.")
-        }
-        guard let envID = homeState.channelsTargetID else {
-            return .noComputer
-        }
-        var state = botSettingsMachineSnapshot()
-        let computer = botSettingsDisplayName(for: envID, record: state.records[envID])
-        guard state.statuses[envID] == .online else {
-            return .offline(computer: computer)
-        }
-        var envSnap = frames.botSettings.snapshot(for: envID)
-        if !envSnap.hostStatusReceived {
-            _ = await frames.botSettings.waitForHostStatus(
-                environmentID: envID,
-                timeoutNanoseconds: botSettingsHostStatusWaitTimeoutNanoseconds
-            )
-            state = botSettingsMachineSnapshot()
+        for attempt in 0..<2 {
+            let homeState = resolveBotSettingsHomeState()
+            guard !homeState.targets.isEmpty else {
+                return .noComputer
+            }
+            guard homeState.resolutionKnown else {
+                throw GoatCoreError.rpcFailure(message: "GOAT Bot home is still loading. Try again.")
+            }
+            guard let envID = homeState.channelsTargetID else {
+                if let unpairedHome = homeState.homeID {
+                    return .offline(computer: unpairedHome)
+                }
+                return .noComputer
+            }
+            var state = botSettingsMachineSnapshot()
+            let computer = botSettingsDisplayName(for: envID, record: state.records[envID])
             guard state.statuses[envID] == .online else {
                 return .offline(computer: computer)
             }
-            envSnap = frames.botSettings.snapshot(for: envID)
+            var envSnap = frames.botSettings.snapshot(for: envID)
+            if !homeState.channelsTargetHostStatusReceived || !envSnap.hostStatusReceived {
+                if !envSnap.hostStatusReceived {
+                    _ = await frames.botSettings.waitForHostStatus(
+                        environmentID: envID,
+                        timeoutNanoseconds: botSettingsHostStatusWaitTimeoutNanoseconds,
+                        isStillConnected: { [weak self] in
+                            self?.botSettingsMachineSnapshot().statuses[envID] == .online
+                        }
+                    )
+                }
+                // Re-resolve GOAT Bot home after host_status arrives (even if it raced between resolve and snapshot).
+                let updatedHome = resolveBotSettingsHomeState()
+                if !updatedHome.resolutionKnown {
+                    throw GoatCoreError.rpcFailure(message: "GOAT Bot home is still loading. Try again.")
+                }
+                if updatedHome.channelsTargetID != envID, attempt == 0 {
+                    continue
+                }
+                state = botSettingsMachineSnapshot()
+                guard state.statuses[envID] == .online else {
+                    return .offline(computer: computer)
+                }
+                envSnap = frames.botSettings.snapshot(for: envID)
+            }
+            return try await loadChannelsForResolvedEnvironment(envID: envID, computer: computer, envSnap: envSnap)
         }
+        throw GoatCoreError.rpcFailure(message: "GOAT Bot home changed while loading channels. Try again.")
+    }
+
+    private func loadChannelsForResolvedEnvironment(
+        envID: String,
+        computer: String,
+        envSnap: LiveGoatCoreClientBotSettingsStore.EnvironmentSnapshot
+    ) async throws -> SettingsBotChannelsSnapshot {
         if envSnap.botChannels {
             let listResult = try await callBotChannelRPC(environmentID: envID, request: ["op": "list_connections"])
             guard (listResult["kind"] as? String) == "connections" else {
@@ -426,162 +506,5 @@ extension LiveGoatCoreClient {
             return .legacySlack(.unsupported(computer: computer))
         }
         throw GoatCoreError.rpcFailure(message: "Could not read channel capabilities from \(computer). Try again.")
-    }
-
-    public func performBotChannelOperation(
-        _ operation: SettingsBotChannelOperation
-    ) async throws -> SettingsBotChannelOperationResult {
-        let homeState = resolveBotSettingsHomeState()
-        guard homeState.resolutionKnown else {
-            throw GoatCoreError.rpcFailure(message: "GOAT Bot home is still loading. Try again.")
-        }
-        guard let envID = homeState.channelsTargetID else {
-            throw GoatCoreError.rpcFailure(message: "No paired computer available.")
-        }
-        let connectedEnv = try requireConnectedBotSettingsEnvironment(envID)
-
-        switch operation {
-        case let .startOAuth(platform, callbackOrigin):
-            var req: [String: Any] = [
-                "op": "start_oauth",
-                "platform": platform.rawValue,
-                "clientSurface": "mobile",
-            ]
-            if platform != .telegram,
-               let origin = callbackOrigin?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !origin.isEmpty {
-                req["callbackOrigin"] = origin
-            }
-            let res = try await callBotChannelRPC(environmentID: connectedEnv, request: req)
-            guard (res["kind"] as? String) == "oauth_start",
-                  let startObj = res["oauthStart"] as? [String: Any],
-                  let urlStr = LiveGoatCoreClientBotSettingsStore.nonEmpty(startObj["authorizeUrl"]),
-                  let url = Self.validatedBotChannelOAuthURL(urlStr, platform: platform),
-                  let state = LiveGoatCoreClientBotSettingsStore.nonEmpty(startObj["state"]) else {
-                throw GoatCoreError.rpcFailure(message: "Host did not return a valid OAuth onboarding URL.")
-            }
-            let handle = LiveGoatCoreClientBotSettingsStore.nonEmpty(startObj["deepLinkBotHandle"])
-            if let stateRef = LiveGoatCoreClientBotSettingsStore.nonEmpty(startObj["stateRef"]) {
-                return .oauthStartWithReference(url: url, state: state, stateRef: stateRef, botHandle: handle)
-            }
-            return .oauthStart(url: url, state: state, botHandle: handle)
-
-        case let .completeOAuth(platform, state, handoffCode):
-            let res = try await callBotChannelRPC(
-                environmentID: connectedEnv,
-                request: [
-                    "op": "complete_oauth",
-                    "platform": platform.rawValue,
-                    "state": state,
-                    "handoffCode": handoffCode,
-                ]
-            )
-            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Connected channel.")
-
-        case let .configureByob(platform, connectionID, botToken, appToken, signingSecret):
-            // Credentials are write-only; never log or persist them.
-            var creds: [String: Any] = [
-                "botToken": botToken,
-                "clearCredentials": false,
-            ]
-            if let appToken, !appToken.isEmpty { creds["appToken"] = appToken }
-            if let signingSecret, !signingSecret.isEmpty { creds["signingSecret"] = signingSecret }
-            var req: [String: Any] = [
-                "op": "configure_byob",
-                "platform": platform.rawValue,
-                "enabled": true,
-                "credentials": creds,
-            ]
-            if let connectionID, !connectionID.isEmpty { req["connectionId"] = connectionID }
-            let res = try await callBotChannelRPC(environmentID: connectedEnv, request: req)
-            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Channel settings saved.")
-
-        case let .updateRouting(platform, connectionID, bindings):
-            let wireBindings: [[String: Any]] = bindings.map { ["scopeId": $0.scopeID, "botId": $0.botID] }
-            let res = try await callBotChannelRPC(
-                environmentID: connectedEnv,
-                request: [
-                    "op": "update_routing",
-                    "platform": platform.rawValue,
-                    "connectionId": connectionID,
-                    "botBindings": wireBindings,
-                ]
-            )
-            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Channel routing saved.")
-
-        case let .testPing(platform, connectionID):
-            let res = try await callBotChannelRPC(
-                environmentID: connectedEnv,
-                request: ["op": "test_ping", "platform": platform.rawValue, "connectionId": connectionID]
-            )
-            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Connection check completed.")
-
-        case let .reconnect(platform, connectionID):
-            let res = try await callBotChannelRPC(
-                environmentID: connectedEnv,
-                request: ["op": "reconnect", "platform": platform.rawValue, "connectionId": connectionID]
-            )
-            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Reconnecting channel.")
-
-        case let .issueLinkCode(platform, connectionID):
-            let res = try await callBotChannelRPC(
-                environmentID: connectedEnv,
-                request: ["op": "issue_link_code", "platform": platform.rawValue, "connectionId": connectionID]
-            )
-            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Issued link code.")
-
-        case let .unlinkUser(platform, connectionID, externalUserID):
-            let res = try await callBotChannelRPC(
-                environmentID: connectedEnv,
-                request: [
-                    "op": "unlink_user",
-                    "platform": platform.rawValue,
-                    "connectionId": connectionID,
-                    "externalUserId": externalUserID,
-                ]
-            )
-            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Unlinked account.")
-
-        case let .legacyTestPing(connectionID):
-            let res = try await callLegacySlackRPC(environmentID: connectedEnv, request: ["op": "test_ping", "connectionId": connectionID])
-            let msg = LiveGoatCoreClientBotSettingsStore.nonEmpty((res["ping"] as? [String: Any])?["message"]) ?? "Connection check completed."
-            return .message(msg)
-
-        case let .legacyReconnect(connectionID):
-            _ = try await callLegacySlackRPC(environmentID: connectedEnv, request: ["op": "reconnect", "connectionId": connectionID])
-            return .message("Reconnecting Slack.")
-
-        case let .legacyIssueLinkCode(connectionID):
-            let res = try await callLegacySlackRPC(environmentID: connectedEnv, request: ["op": "issue_link_code", "connectionId": connectionID])
-            guard let linkObj = res["linkCode"] as? [String: Any],
-                  let code = LiveGoatCoreClientBotSettingsStore.nonEmpty(linkObj["code"]),
-                  let expiresAt = LiveGoatCoreClientBotSettingsStore.nonEmpty(linkObj["expiresAt"]) else {
-                throw GoatCoreError.rpcFailure(message: "Missing Slack link code response.")
-            }
-            return .linkCode(code: code, expiresAt: expiresAt, deepLinkURL: nil)
-
-        case let .legacyUnlinkUser(connectionID, slackUserID):
-            _ = try await callLegacySlackRPC(
-                environmentID: connectedEnv,
-                request: ["op": "unlink_user", "connectionId": connectionID, "slackUserId": slackUserID]
-            )
-            return .message("Unlinked Slack user.")
-
-        case let .legacySetToolOptIns(connectionID, toolOptIns):
-            _ = try await callLegacySlackRPC(
-                environmentID: connectedEnv,
-                request: [
-                    "op": "set_tool_opt_ins",
-                    "connectionId": connectionID,
-                    "toolOptIns": [
-                        "members": toolOptIns.members,
-                        "history": toolOptIns.history,
-                        "historyChannelIds": toolOptIns.historyChannelIDs,
-                        "search": toolOptIns.search,
-                    ],
-                ]
-            )
-            return .message("Agent tools saved.")
-        }
     }
 }

@@ -3,6 +3,166 @@ import Foundation
 /// Pure wire-frame parsers and OAuth/deep-link URL validators for `LiveGoatCoreClient`'s
 /// Bot Channels (`bot_channel` + legacy `slack_channel`) bindings.
 extension LiveGoatCoreClient {
+    public func performBotChannelOperation(
+        _ operation: SettingsBotChannelOperation
+    ) async throws -> SettingsBotChannelOperationResult {
+        let homeState = resolveBotSettingsHomeState()
+        guard homeState.resolutionKnown else {
+            throw GoatCoreError.rpcFailure(message: "GOAT Bot home is still loading. Try again.")
+        }
+        guard let envID = homeState.channelsTargetID else {
+            throw GoatCoreError.rpcFailure(message: "No paired computer available.")
+        }
+        let connectedEnv = try requireWritableBotSettingsEnvironment(
+            envID,
+            message: "Permission required to manage channel settings."
+        )
+
+        switch operation {
+        case let .startOAuth(platform, callbackOrigin):
+            var req: [String: Any] = [
+                "op": "start_oauth",
+                "platform": platform.rawValue,
+                "clientSurface": "mobile",
+            ]
+            if platform != .telegram,
+               let origin = callbackOrigin?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !origin.isEmpty {
+                req["callbackOrigin"] = origin
+            }
+            let res = try await callBotChannelRPC(environmentID: connectedEnv, request: req)
+            guard (res["kind"] as? String) == "oauth_start",
+                  let startObj = res["oauthStart"] as? [String: Any],
+                  let urlStr = LiveGoatCoreClientBotSettingsStore.nonEmpty(startObj["authorizeUrl"]),
+                  let url = Self.validatedBotChannelOAuthURL(urlStr, platform: platform),
+                  let state = LiveGoatCoreClientBotSettingsStore.nonEmpty(startObj["state"]) else {
+                throw GoatCoreError.rpcFailure(message: "Host did not return a valid OAuth onboarding URL.")
+            }
+            let handle = LiveGoatCoreClientBotSettingsStore.nonEmpty(startObj["deepLinkBotHandle"])
+            if let stateRef = LiveGoatCoreClientBotSettingsStore.nonEmpty(startObj["stateRef"]) {
+                return .oauthStartWithReference(url: url, state: state, stateRef: stateRef, botHandle: handle)
+            }
+            return .oauthStart(url: url, state: state, botHandle: handle)
+
+        case let .completeOAuth(platform, state, handoffCode):
+            let res = try await callBotChannelRPC(
+                environmentID: connectedEnv,
+                request: [
+                    "op": "complete_oauth",
+                    "platform": platform.rawValue,
+                    "state": state,
+                    "handoffCode": handoffCode,
+                ]
+            )
+            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Connected channel.")
+
+        case let .configureByob(platform, connectionID, botToken, appToken, signingSecret):
+            // Credentials are write-only; never log or persist them.
+            var creds: [String: Any] = [
+                "botToken": botToken,
+                "clearCredentials": false,
+            ]
+            if let appToken, !appToken.isEmpty { creds["appToken"] = appToken }
+            if let signingSecret, !signingSecret.isEmpty { creds["signingSecret"] = signingSecret }
+            var req: [String: Any] = [
+                "op": "configure_byob",
+                "platform": platform.rawValue,
+                "enabled": true,
+                "credentials": creds,
+            ]
+            if let connectionID, !connectionID.isEmpty { req["connectionId"] = connectionID }
+            let res = try await callBotChannelRPC(environmentID: connectedEnv, request: req)
+            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Channel settings saved.")
+
+        case let .updateRouting(platform, connectionID, bindings):
+            let wireBindings: [[String: Any]] = bindings.map { ["scopeId": $0.scopeID, "botId": $0.botID] }
+            let res = try await callBotChannelRPC(
+                environmentID: connectedEnv,
+                request: [
+                    "op": "update_routing",
+                    "platform": platform.rawValue,
+                    "connectionId": connectionID,
+                    "botBindings": wireBindings,
+                ]
+            )
+            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Channel routing saved.")
+
+        case let .testPing(platform, connectionID):
+            let res = try await callBotChannelRPC(
+                environmentID: connectedEnv,
+                request: ["op": "test_ping", "platform": platform.rawValue, "connectionId": connectionID]
+            )
+            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Connection check completed.")
+
+        case let .reconnect(platform, connectionID):
+            let res = try await callBotChannelRPC(
+                environmentID: connectedEnv,
+                request: ["op": "reconnect", "platform": platform.rawValue, "connectionId": connectionID]
+            )
+            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Reconnecting channel.")
+
+        case let .issueLinkCode(platform, connectionID):
+            let res = try await callBotChannelRPC(
+                environmentID: connectedEnv,
+                request: ["op": "issue_link_code", "platform": platform.rawValue, "connectionId": connectionID]
+            )
+            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Issued link code.")
+
+        case let .unlinkUser(platform, connectionID, externalUserID):
+            let res = try await callBotChannelRPC(
+                environmentID: connectedEnv,
+                request: [
+                    "op": "unlink_user",
+                    "platform": platform.rawValue,
+                    "connectionId": connectionID,
+                    "externalUserId": externalUserID,
+                ]
+            )
+            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Unlinked account.")
+
+        case let .legacyTestPing(connectionID):
+            let res = try await callLegacySlackRPC(environmentID: connectedEnv, request: ["op": "test_ping", "connectionId": connectionID])
+            let msg = LiveGoatCoreClientBotSettingsStore.nonEmpty((res["ping"] as? [String: Any])?["message"]) ?? "Connection check completed."
+            return .message(msg)
+
+        case let .legacyReconnect(connectionID):
+            _ = try await callLegacySlackRPC(environmentID: connectedEnv, request: ["op": "reconnect", "connectionId": connectionID])
+            return .message("Reconnecting Slack.")
+
+        case let .legacyIssueLinkCode(connectionID):
+            let res = try await callLegacySlackRPC(environmentID: connectedEnv, request: ["op": "issue_link_code", "connectionId": connectionID])
+            guard let linkObj = res["linkCode"] as? [String: Any],
+                  let code = LiveGoatCoreClientBotSettingsStore.nonEmpty(linkObj["code"]),
+                  let expiresAt = LiveGoatCoreClientBotSettingsStore.nonEmpty(linkObj["expiresAt"]) else {
+                throw GoatCoreError.rpcFailure(message: "Missing Slack link code response.")
+            }
+            return .linkCode(code: code, expiresAt: expiresAt, deepLinkURL: nil)
+
+        case let .legacyUnlinkUser(connectionID, slackUserID):
+            _ = try await callLegacySlackRPC(
+                environmentID: connectedEnv,
+                request: ["op": "unlink_user", "connectionId": connectionID, "slackUserId": slackUserID]
+            )
+            return .message("Unlinked Slack user.")
+
+        case let .legacySetToolOptIns(connectionID, toolOptIns):
+            _ = try await callLegacySlackRPC(
+                environmentID: connectedEnv,
+                request: [
+                    "op": "set_tool_opt_ins",
+                    "connectionId": connectionID,
+                    "toolOptIns": [
+                        "members": toolOptIns.members,
+                        "history": toolOptIns.history,
+                        "historyChannelIds": toolOptIns.historyChannelIDs,
+                        "search": toolOptIns.search,
+                    ],
+                ]
+            )
+            return .message("Agent tools saved.")
+        }
+    }
+
     func callBotChannelRPC(environmentID: String, request: [String: Any]) async throws -> [String: Any] {
         let raw = try await performCanonicalRPC(
             environmentID: environmentID,
