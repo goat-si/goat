@@ -73,16 +73,34 @@ private val FILE_CARD_MAX_WIDTH = 280.dp
 /**
  * Renders a message's attachments under a chat bubble:
  * - Raster images as a 1/2/3/4+ hairline collage ([MessageImageCollage]) opening `ImageLightboxView`
- * - Files (including videos, which RN plays inline via `ThreadMarkdownVideo`) as `MessageAttachmentFile`
- *   rows: press opens PDF preview or `GoatRoute.ThreadAttachment`, long-press downloads and shares
- * - Unknown attachments (no openable payload) as `MessageAttachmentUnknown`
+ * - Audio attachments as inline preview/playback cards ([ThreadInlineFilePreviewCard], RN `ThreadInlineFilePreview`)
+ * - Video attachments as inline video poster/player cards ([ThreadInlineVideoCard], RN `ThreadMarkdownVideo`)
+ * - Other files as [MessageAttachmentFileRow]: press opens PDF preview or `GoatRoute.ThreadAttachment`,
+ *   long-press downloads and shares
+ * - Unknown attachments (no openable payload) as [MessageAttachmentUnknownRow]
  *
  * Parity references:
  * - RN `features/threads/thread-feed/MessageAttachments.tsx`
+ * - RN `features/threads/ThreadInlineFilePreview.tsx`
+ * - RN `features/threads/ThreadMarkdownVideo.tsx`
  * - RN `features/threads/MessageImageCollage.tsx`
  * - RN `features/threads/MessageAttachmentImage.tsx`
  * - RN `features/threads/MessageAttachmentUnknown.tsx`
  */
+internal enum class MessageAttachmentRowKind {
+    UNKNOWN,
+    INLINE_AUDIO,
+    INLINE_VIDEO,
+    FILE_ROW,
+}
+
+internal fun classifyMessageAttachmentRow(attachment: MessageAttachmentRef): MessageAttachmentRowKind = when {
+    isUnknownAttachment(attachment) -> MessageAttachmentRowKind.UNKNOWN
+    inlineFilePreviewKind(attachment.name, attachment.mimeType) != null -> MessageAttachmentRowKind.INLINE_AUDIO
+    isVideoAttachment(attachment.name, attachment.mimeType) -> MessageAttachmentRowKind.INLINE_VIDEO
+    else -> MessageAttachmentRowKind.FILE_ROW
+}
+
 @Composable
 fun MessageAttachmentList(
     attachments: List<MessageAttachmentRef>,
@@ -117,10 +135,17 @@ fun MessageAttachmentList(
         }
 
         nonImageAttachments.forEach { attachment ->
-            if (isUnknownAttachment(attachment)) {
-                MessageAttachmentUnknownRow(name = attachment.name)
-            } else {
-                MessageAttachmentFileRow(
+            when (classifyMessageAttachmentRow(attachment)) {
+                MessageAttachmentRowKind.UNKNOWN -> MessageAttachmentUnknownRow(name = attachment.name)
+                MessageAttachmentRowKind.INLINE_AUDIO -> ThreadInlineFilePreviewCard(
+                    attachment = attachment,
+                    scope = scope,
+                )
+                MessageAttachmentRowKind.INLINE_VIDEO -> ThreadInlineVideoCard(
+                    attachment = attachment,
+                    scope = scope,
+                )
+                MessageAttachmentRowKind.FILE_ROW -> MessageAttachmentFileRow(
                     attachment = attachment,
                     scope = scope,
                     onOpenPdf = { activePdfAttachment = attachment },

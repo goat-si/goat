@@ -1,0 +1,433 @@
+package si.goat.mobile.features.richcontent.media
+
+import android.media.MediaMetadataRetriever
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.richcontent.RichContentSharing
+import si.goat.mobile.ui.theme.GoatTokens
+import java.io.File
+import java.util.UUID
+import kotlin.math.roundToInt
+
+internal const val VIDEO_CACHE_FOLDER: String = "rich-content-video"
+
+private const val MIN_INLINE_VIDEO_ASPECT_RATIO = 9f / 16f
+private const val MAX_INLINE_VIDEO_ASPECT_RATIO = 16f / 9f
+private const val DEFAULT_INLINE_VIDEO_ASPECT_RATIO = 16f / 9f
+private const val MAX_INLINE_VIDEO_WIDTH = 480
+private const val MAX_INLINE_VIDEO_HEIGHT = 360
+private val MESSAGE_INLINE_VIDEO_WIDTH = 224.dp
+
+/** RN `clampVideoAspectRatio` (`components/MediaVideoPlayer.tsx:219-224`). */
+fun clampVideoAspectRatio(ratio: Float?): Float {
+    if (ratio == null || !ratio.isFinite() || ratio <= 0f) {
+        return DEFAULT_INLINE_VIDEO_ASPECT_RATIO
+    }
+    return ratio.coerceIn(MIN_INLINE_VIDEO_ASPECT_RATIO, MAX_INLINE_VIDEO_ASPECT_RATIO)
+}
+
+/** RN `resolveInlineVideoMaxWidth` (`components/MediaVideoPlayer.tsx:226-228`). */
+fun resolveInlineVideoMaxWidth(aspectRatio: Float): Int {
+    val safeRatio = clampVideoAspectRatio(aspectRatio)
+    return minOf(MAX_INLINE_VIDEO_WIDTH, (MAX_INLINE_VIDEO_HEIGHT * safeRatio).roundToInt())
+}
+
+/** Display phase for an inline video attachment card. */
+enum class InlineVideoPhase {
+    POSTER,
+    LOADING,
+    PLAYING,
+    ERROR,
+}
+
+data class InlineVideoState(
+    val phase: InlineVideoPhase = InlineVideoPhase.POSTER,
+    val videoFile: File? = null,
+    val aspectRatio: Float = DEFAULT_INLINE_VIDEO_ASPECT_RATIO,
+)
+
+/** Manages temp video file preparation and cleanup for [ThreadInlineVideoCard]. */
+internal class InlineVideoController(private val cacheDir: File) {
+    private val _state = MutableStateFlow(InlineVideoState())
+    val state: StateFlow<InlineVideoState> = _state.asStateFlow()
+
+    private var released = false
+
+    fun markLoading() {
+        if (released) return
+        _state.value = _state.value.copy(phase = InlineVideoPhase.LOADING)
+    }
+
+    fun onBytesLoaded(bytes: ByteArray, fileName: String, probedAspectRatio: Float? = null) {
+        if (released) return
+        if (bytes.isEmpty()) {
+            markError()
+            return
+        }
+        deleteCurrentFile()
+        val file = try {
+            val folder = File(cacheDir, VIDEO_CACHE_FOLDER).apply { mkdirs() }
+            val safeName = RichContentSharing.safeFileName(fileName.ifBlank { "video.mp4" })
+            File(folder, "${UUID.randomUUID()}-$safeName").apply { writeBytes(bytes) }
+        } catch (_: Exception) {
+            markError()
+            return
+        }
+        val aspect = clampVideoAspectRatio(probedAspectRatio ?: probeVideoAspectRatio(file))
+        _state.value = InlineVideoState(
+            phase = InlineVideoPhase.PLAYING,
+            videoFile = file,
+            aspectRatio = aspect,
+        )
+    }
+
+    fun markError() {
+        if (released) return
+        deleteCurrentFile()
+        _state.value = _state.value.copy(
+            phase = InlineVideoPhase.ERROR,
+            videoFile = null,
+        )
+    }
+
+    fun release() {
+        released = true
+        deleteCurrentFile()
+        _state.value = InlineVideoState(phase = InlineVideoPhase.POSTER, videoFile = null)
+    }
+
+    private fun deleteCurrentFile() {
+        val current = _state.value.videoFile
+        if (current != null) {
+            runCatching { current.delete() }
+        }
+    }
+
+    private fun probeVideoAspectRatio(file: File): Float? = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toFloatOrNull() ?: return@runCatching null
+            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toFloatOrNull() ?: return@runCatching null
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toIntOrNull() ?: 0
+            if (width <= 0f || height <= 0f) return@runCatching null
+            if (rotation == 90 || rotation == 270) height / width else width / height
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }.getOrNull()
+}
+
+/**
+ * Inline video attachment card for [MessageAttachmentList], matching RN
+ * `MessageAttachments.tsx:168-176` + `ThreadMarkdownVideo` + `MediaVideoPlayer.tsx`.
+ *
+ * Shows a black rounded-10dp poster tile (max 224dp wide, aspect clamped to 9:16..16:9) with a
+ * centered Play badge and bottom-right filename pill. Tapping Play downloads the attachment bytes
+ * to a temp file and mounts `android.widget.VideoView` with `MediaController` inside `AndroidView`.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun ThreadInlineVideoCard(
+    attachment: MessageAttachmentRef,
+    scope: RichContentScope?,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+
+    val controller = remember(context, attachment.attachmentId) {
+        InlineVideoController(cacheDir = context.cacheDir)
+    }
+    val state by controller.state.collectAsState()
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var sharing by remember(attachment.attachmentId) { mutableStateOf(false) }
+    var alertMessage by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                runCatching {
+                    val view = videoViewRef
+                    if (view != null && view.isPlaying) {
+                        view.pause()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { videoViewRef?.stopPlayback() }
+            videoViewRef = null
+            controller.release()
+        }
+    }
+
+    val startPlayback: () -> Unit = {
+        val activeScope = scope
+        if (activeScope != null && state.phase != InlineVideoPhase.LOADING) {
+            controller.markLoading()
+            coroutineScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    activeScope.host.loadThreadAttachment(
+                        activeScope.environmentId,
+                        activeScope.threadId,
+                        attachment.attachmentId,
+                    )
+                }
+                when (result) {
+                    is HostCallResult.Failure -> controller.markError()
+                    is HostCallResult.Success -> {
+                        val payload = result.value
+                        withContext(Dispatchers.IO) {
+                            controller.onBytesLoaded(
+                                bytes = payload.bytes,
+                                fileName = payload.name.ifBlank { attachment.name },
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (activeScope == null) {
+            controller.markError()
+        }
+    }
+
+    val shareVideo: () -> Unit = {
+        val activeScope = scope
+        if (activeScope != null && !sharing) {
+            sharing = true
+            coroutineScope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        activeScope.host.loadThreadAttachment(
+                            activeScope.environmentId,
+                            activeScope.threadId,
+                            attachment.attachmentId,
+                        )
+                    }
+                    when (result) {
+                        is HostCallResult.Failure -> {
+                            alertMessage = result.error.displayMessage ?: "The attachment is unavailable."
+                        }
+                        is HostCallResult.Success -> {
+                            val payload = result.value
+                            val shared = withContext(Dispatchers.IO) {
+                                RichContentSharing.shareBytes(
+                                    context = context,
+                                    fileName = payload.name.ifBlank { attachment.name },
+                                    mimeType = payload.mimeType.ifBlank { attachment.mimeType },
+                                    bytes = payload.bytes,
+                                )
+                            }
+                            if (!shared) {
+                                alertMessage = "The attachment could not be opened."
+                            }
+                        }
+                    }
+                } finally {
+                    sharing = false
+                }
+            }
+        }
+    }
+
+    val containerShape = RoundedCornerShape(10.dp)
+    Box(
+        modifier = modifier
+            .padding(vertical = 4.dp)
+            .widthIn(max = MESSAGE_INLINE_VIDEO_WIDTH)
+            .fillMaxWidth()
+            .aspectRatio(state.aspectRatio)
+            .clip(containerShape)
+            .background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (state.phase) {
+            InlineVideoPhase.POSTER -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .combinedClickable(
+                            enabled = scope != null,
+                            role = Role.Button,
+                            onClick = startPlayback,
+                            onLongClick = shareVideo,
+                        )
+                        .semantics { contentDescription = "Play ${attachment.name}" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(GoatTokens.MinTouchTarget)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.6f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                    Text(
+                        text = attachment.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.6f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            InlineVideoPhase.LOADING -> {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .semantics { contentDescription = "Loading video" },
+                )
+            }
+
+            InlineVideoPhase.PLAYING -> {
+                val file = state.videoFile
+                if (file != null) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                val mediaController = MediaController(ctx)
+                                mediaController.setAnchorView(this)
+                                setMediaController(mediaController)
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = false
+                                    start()
+                                }
+                                setOnErrorListener { _, _, _ ->
+                                    controller.markError()
+                                    true
+                                }
+                                setVideoPath(file.absolutePath)
+                                videoViewRef = this
+                            }
+                        },
+                        update = { view ->
+                            if (view.tag != file.absolutePath) {
+                                view.tag = file.absolutePath
+                                view.setVideoPath(file.absolutePath)
+                            }
+                        },
+                        onRelease = { view ->
+                            runCatching { view.stopPlayback() }
+                            if (videoViewRef === view) videoViewRef = null
+                        },
+                    )
+                }
+            }
+
+            InlineVideoPhase.ERROR -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                ) {
+                    Text(
+                        text = "Video unavailable",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.8f),
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(
+                        onClick = startPlayback,
+                        modifier = Modifier
+                            .heightIn(min = GoatTokens.MinTouchTarget)
+                            .semantics { contentDescription = "Retry video" },
+                    ) {
+                        Text(text = "Retry", color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+
+    alertMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { alertMessage = null },
+            title = { Text("Could not open attachment") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { alertMessage = null }) { Text("OK") }
+            },
+        )
+    }
+}

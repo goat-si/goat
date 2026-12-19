@@ -4,6 +4,7 @@ import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.features.artifacts.ArtifactViewerScreen
 import si.goat.mobile.features.mcpapp.McpAppFullscreenScreen
 import si.goat.mobile.features.richcontent.media.AttachmentFileScreen
+import si.goat.mobile.features.richcontent.media.NewTaskAttachmentSource
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -17,4 +18,15 @@ internal fun GoatDestinationRegistry.registerRichContentDestinations(host: GoatR
     register(GoatRouteName.ArtifactViewer) { route -> ArtifactViewerScreen(route as GoatRoute.ArtifactViewer, host) }
     register(GoatRouteName.ThreadAttachment) { route -> AttachmentFileScreen(route as GoatRoute.ThreadAttachment, host) }
     register(GoatRouteName.ThreadMcpApp) { route -> McpAppFullscreenScreen(route as GoatRoute.ThreadMcpApp, host) }
+}
+
+/**
+ * Registers `GoatRouteName.NewTaskAttachment` (`new/draft/attachments/:attachmentId`, Stack.tsx:879-883)
+ * backed by lane A9's draft store ([NewTaskAttachmentSource]). Called by lane A9 alongside its new-task
+ * destinations.
+ */
+fun GoatDestinationRegistry.registerNewTaskAttachmentDestination(source: NewTaskAttachmentSource) {
+    register(GoatRouteName.NewTaskAttachment) { route ->
+        AttachmentFileScreen(route as GoatRoute.NewTaskAttachment, source)
+    }
 }
