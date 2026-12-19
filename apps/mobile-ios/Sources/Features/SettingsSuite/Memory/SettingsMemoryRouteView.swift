@@ -59,16 +59,18 @@ public struct SettingsMemoryRouteView: View {
                         Button("Try again") { model.stop(); Task { await model.load() } }
                     }
                 }
-                Section {
-                    Text("Memory · \(model.deviceLabel)")
-                    Text("Plain Markdown files that GOAT remembers across conversations.")
-                    Picker("Memory", selection: $model.selectedTab) {
-                        ForEach(SettingsMemoryRouteViewModel.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
-                    }.pickerStyle(.segmented)
-                }
-                if model.selectedTab == .overview, let snapshot = model.snapshot {
+                if model.showsTabs {
                     Section {
-                        ForEach(snapshot.files, id: \.path) { file in Text(file.title ?? file.path) }
+                        Text("Memory · \(model.deviceLabel)")
+                        Text("Plain Markdown files that GOAT remembers across conversations.")
+                        Picker("Memory", selection: $model.selectedTab) {
+                            ForEach(SettingsMemoryRouteViewModel.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
+                        }.pickerStyle(.segmented)
+                    }
+                    if model.selectedTab == .overview, let snapshot = model.snapshot {
+                        Section {
+                            ForEach(snapshot.files, id: \.path) { file in Text(file.title ?? file.path) }
+                        }
                     }
                 }
             }

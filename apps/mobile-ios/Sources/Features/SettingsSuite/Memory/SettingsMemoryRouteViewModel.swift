@@ -37,6 +37,9 @@ public final class SettingsMemoryRouteViewModel {
         machines.first(where: { $0.id == environmentID })?.label ?? environmentID ?? ""
     }
 
+    /// apps/mobile/src/features/settings/MemoryV2Screen.tsx:952-972 shows only its banner while offline.
+    public var showsTabs: Bool { state == .connected && errorMessage == nil }
+
     public func load() async {
         if state == .chooser {
             do {
