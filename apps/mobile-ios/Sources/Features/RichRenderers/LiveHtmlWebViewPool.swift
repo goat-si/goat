@@ -28,10 +28,16 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
     /// Slots whose views are on screen, oldest first; they come back when the app returns (RN restores visible slots after
     /// the background, `widgetWebViewLru.ts:393-404`).
     private var onScreen: [String] = []
+    /// The app's place and memory pressure are kept apart, as RN does: the background caps the pool at 0 whatever the memory
+    /// state, so a memory warning there mounts nothing (`widgetWebViewLru.ts:99-103,393-399`).
+    private var inBackground = false
+    private var underMemoryWarning = false
 
     public init(state: GoatWebViewPoolState = .normal) {
         self.policy = GoatWebViewLRUPolicy<String>(state: state)
         self.poolState = state
+        self.inBackground = state == .background
+        self.underMemoryWarning = state == .memoryWarning
     }
 
     @discardableResult
@@ -56,8 +62,14 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
 
     @discardableResult
     public func transition(to newState: GoatWebViewPoolState) -> [String] {
-        let grew = newState.capacity > policy.capacity
-        let evicted = policy.transition(to: newState)
+        switch newState {
+        case .background: inBackground = true
+        case .memoryWarning: underMemoryWarning = true
+        case .normal: inBackground = false; underMemoryWarning = false
+        }
+        let effective: GoatWebViewPoolState = inBackground ? .background : underMemoryWarning ? .memoryWarning : .normal
+        let grew = effective.capacity > policy.capacity
+        let evicted = policy.transition(to: effective)
         if grew {
             for slot in onScreen { policy.touch(slot) }
         }
