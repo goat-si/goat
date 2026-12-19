@@ -76,6 +76,7 @@ public struct PullRequestOverviewContentView: View {
                                 Text("Current").font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color)
                                     .padding(.horizontal, 8).padding(.vertical, 3).background(palette.groupedCard.color).clipShape(Capsule())
                             } else {
+                                Text(PullRequestNumberFormatting.stackLayerStatusLabel(state: layer.state, isDraft: layer.isDraft)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
                             }
                         }
