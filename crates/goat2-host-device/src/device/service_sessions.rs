@@ -468,8 +468,10 @@ impl DeviceService {
                 thread_id: input.thread_id.clone(),
             };
             self.set_booting_device(host, &device.id, Some(booting));
-            let boot_res =
-                operations::boot_device(self.host.http(), &ready.origin, host, &device).await;
+            let boot_res = self
+                .host
+                .boot_device(&ready.origin, host, &device, &state.devices)
+                .await;
             self.set_booting_device(host, &device.id, None);
             let booted_id = boot_res?;
             if !device.physical {

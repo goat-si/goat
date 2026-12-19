@@ -66,13 +66,34 @@ pub(crate) fn plan_console_port(
     used: &BTreeSet<u16>,
     probe: impl Fn(u16) -> io::Result<()>,
 ) -> Result<ConsolePort, String> {
-    // STUB (red first): the hub's pick, never checked.
-    let _ = (avd, &probe);
-    HUB_CONSOLE_PORTS
+    let hub_pick = HUB_CONSOLE_PORTS
         .step_by(2)
-        .find(|port| !used.contains(port))
-        .map(ConsolePort::Hub)
-        .ok_or_else(|| "no port".to_owned())
+        .find(|port| !used.contains(port));
+    let mut refused: Vec<(u16, String)> = Vec::new();
+    for port in CONSOLE_PORTS.step_by(2) {
+        let reason = if used.contains(&port) {
+            Some(format!("used by emulator-{port}"))
+        } else {
+            match probe(port) {
+                Err(err) => Some(bind_failure(&err)),
+                Ok(()) => probe(port + 1)
+                    .err()
+                    .map(|err| format!("its adb port (+1) is {}", bind_failure(&err))),
+            }
+        };
+        match reason {
+            None if hub_pick == Some(port) => return Ok(ConsolePort::Hub(port)),
+            None => return Ok(ConsolePort::Own(port)),
+            Some(reason) => refused.push((port, reason)),
+        }
+    }
+    Err(format!(
+        "No emulator console port is free for {avd}. GOAT tried the even ports {}-{} on 127.0.0.1, each with the \
+         next port for adb: {}. Free one of these ports, then open the device again.",
+        CONSOLE_PORTS.start(),
+        CONSOLE_PORTS.end(),
+        describe_refusals(&refused)
+    ))
 }
 
 /// Joins runs of consecutive candidates that failed for the same reason: `5554-5688: <reason>; 5690: <reason>`.

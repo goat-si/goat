@@ -503,9 +503,36 @@ pub(crate) async fn adb_server_problem() -> Option<String> {
 }
 
 pub(crate) async fn adb_server_problem_at(addr: &str) -> Option<String> {
-    let _ = addr;
-    // STUB (red first): no diagnosis.
-    None
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let socket: std::net::SocketAddr = addr.parse().ok()?;
+    let port = socket.port();
+    let why = match tokio::time::timeout(ADB_SERVER_PROBE, tokio::net::TcpStream::connect(socket))
+        .await
+    {
+        Ok(Ok(mut stream)) => {
+            let answered = tokio::time::timeout(ADB_SERVER_PROBE, async {
+                stream.write_all(b"000chost:version").await.ok()?;
+                let mut status = [0u8; 4];
+                stream.read_exact(&mut status).await.ok()?;
+                Some(status == *b"OKAY")
+            })
+            .await;
+            if matches!(answered, Ok(Some(true))) {
+                return None;
+            }
+            "another program listens there and does not answer as an adb server".to_owned()
+        }
+        // Nothing answers: adb can start its server there unless the port cannot be bound.
+        _ => match std::net::TcpListener::bind(socket) {
+            Ok(_) => return None,
+            Err(err) => super::emulator_port::bind_failure(&err),
+        },
+    };
+    Some(format!(
+        "The adb server port {port} ({addr}) cannot be used: {why}. Set ANDROID_ADB_SERVER_PORT to a free port in \
+         the environment the GOAT host starts with (on Windows a User environment variable, then restart the GOAT 2 \
+         host), or free port {port}."
+    ))
 }
 pub async fn emulator_exited(serial: &str) -> bool {
     if !is_android_emulator_serial(serial) {

@@ -431,10 +431,21 @@ pub async fn list_devices_with_avds(
 /// of it fails (`avdmanager`, `adb devices -l`, a device's `getprop` or AVD name, an AVD's config), so a
 /// running emulator would be missing or listed stopped and could not be attached by its serial (#6553).
 fn needs_own_adb_listing(errors: &[HubErrorEntry]) -> bool {
-    // STUB (red first): only a failed `avdmanager`.
     errors
         .iter()
-        .any(|e| e.message.starts_with(AVDMANAGER_LIST_FAILED))
+        .any(|e| e.message.starts_with("[android-utils] "))
+}
+
+/// Whether adb's output says it could not reach or start its server.
+fn mentions_adb_server_failure(text: &str) -> bool {
+    [
+        "failed to start daemon",
+        "cannot connect to daemon",
+        "could not read ok from ADB Server",
+        "Failed to run `adb devices -l`",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 async fn post_hub_action(
@@ -573,11 +584,18 @@ pub async fn boot_device(
             "Device {} on {host_id} failed to boot: {explanation}",
             device.id
         );
-        let message = if diagnostics.is_empty() {
+        let mut message = if diagnostics.is_empty() {
             summary
         } else {
             format!("{summary}\n\n{diagnostics}")
         };
+        // The hub lists adb before it picks a console port: say which adb server port failed and why (#6553).
+        if mentions_adb_server_failure(&diagnostics)
+            && let Some(problem) = super::android_adb::adb_server_problem().await
+        {
+            message.push_str("\n\n");
+            message.push_str(&problem);
+        }
         return Err(DeviceError::boot_failed(reason, message));
     }
     if device.platform == DevicePlatform::Ios {
