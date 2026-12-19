@@ -168,9 +168,15 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     }
     // Clear dialog state only after CDP accepted the dismissal, then sweep secrets once scripts
     // have resumed so any password copied into the URL path is redacted before `url` is emitted.
+    // The page may open its next dialog as soon as this one closes (a confirm chained into a
+    // prompt), and that dialog's opening event can be recorded before this answer returns: clear
+    // only the dialog answered here, or the open one is forgotten and every later page call waits
+    // out its deadline.
     let main_origin = handle
         .with_tab(|tab| {
-            tab.dialog = None;
+            if tab.dialog.as_ref().is_some_and(|d| d.seq == pending.seq) {
+                tab.dialog = None;
+            }
             sanitize_dialog_location(Some(&tab.url)).0
         })
         .flatten();

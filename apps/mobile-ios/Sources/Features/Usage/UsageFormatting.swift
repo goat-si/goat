@@ -1,5 +1,16 @@
 import Foundation
 
+/// RN UsageRouteSections.tsx:443-453.
+func usageProcessedTokensDetail(tokens: Int, sessions: Int, activeCount: Int, isSnapshot: Bool,
+                                periodOnly: Bool, isPast24Hours: Bool) -> String? {
+    if periodOnly { return nil }
+    if isSnapshot {
+        return "Across \(UsageFormatting.formatCount(sessions)) \(sessions == 1 ? "thread" : "threads")"
+    }
+    let average = activeCount == 0 ? 0 : Double(tokens) / Double(activeCount)
+    return "\(UsageFormatting.formatTokens(average)) per active \(isPast24Hours ? "hour" : "day")"
+}
+
 /// Copy and number shapes from `packages/shared/src/usageFormat.ts` and the limits rows.
 public enum UsageFormatting {
     public static func formatTokens(_ value: Int) -> String {

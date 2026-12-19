@@ -1,4 +1,8 @@
 {
+  "settings.notifications.agentsAll": "Tous les agents",
+  "settings.notifications.agentsDescription": "Mes agents uniquement : alertes de vos propres fils et bots.",
+  "settings.notifications.agentsOwned": "Mes agents uniquement",
+  "settings.notifications.agentsTitle": "Agents",
   "settings.notifications.allowAction": "Autoriser les notifications",
   "settings.notifications.allowDescription": "Les bannières ne s’affichent qu’après avoir autorisé les notifications pour GOAT.",
   "settings.notifications.allowTitle": "Autoriser les notifications",

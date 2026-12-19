@@ -23,6 +23,35 @@ const ask = (kind: "approval" | "question", summary: string): Partial<ThreadCard
 });
 
 describe("coordinator host quiet hours & turnCompleteMode policy", () => {
+  it("suppresses banners and sounds from non-owned lineage under owned scope", () => {
+    const listeners = new Set<() => void>();
+    let snapshot = { connection: "open", fromCache: false, state: { cards: {} as Record<string, ThreadCard>, bots: {}, cardsCaughtUp: true } };
+    const shown: string[] = [];
+    const sounds: string[] = [];
+    const stop = startThreadNotifications({
+      kit: { ...v1Notifications, mode: () => "notifications-and-sound", subscribe: () => () => {}, playSound: async (kind) => { sounds.push(kind); } },
+      source: { getSnapshot: () => snapshot, subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); } },
+      env: { now: () => Date.parse(at(60)), focused: () => false, windows: () => false, permission: () => "granted", show: (title) => { shown.push(title); return { close: () => {} }; }, reveal: () => {}, onFocus: () => () => {} },
+      threadAlerts: () => "needs_you_and_results", botAlerts: () => "needs_you_and_results",
+      soundPresets: () => ({ completed: "chime", needsInput: "bell" }),
+      hostNotifications: () => ({ turnCompleteMode: "always", phoneOnlyWhenAway: true, awayAfterSecs: 60, heldEscalationSecs: 30, muteExemptNeedsYou: true, agentScope: "owned_agents_only" }),
+      openThreadIds: () => [], open: () => {}, announce: () => {},
+    });
+    const push = (...cards: ThreadCard[]) => {
+      const next = { ...snapshot.state.cards };
+      for (const c of cards) next[c.id] = c;
+      snapshot = { ...snapshot, state: { ...snapshot.state, cards: next } };
+      for (const l of listeners) l();
+    };
+    push(card("child", { status: "running", parent: { threadId: "missing" } as ThreadCard["parent"] }), card("own", { status: "running" }));
+    push(card("child", { ...ask("question", "External"), parent: { threadId: "missing" } as ThreadCard["parent"] }));
+    expect(shown).toHaveLength(0);
+    expect(sounds).toHaveLength(0);
+    push(card("own", ask("question", "Personal")));
+    expect(shown).toHaveLength(1);
+    expect(sounds).toEqual(["input"]);
+    stop();
+  });
   it("mutes completions during quiet hours, respects muteExemptNeedsYou, and enforces turnCompleteMode='off'", () => {
     const listeners = new Set<() => void>();
     let snapshot = {

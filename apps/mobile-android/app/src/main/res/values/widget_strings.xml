@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_subscription_usage_label">Subscription usage</string>
+    <string name="widget_subscription_usage_description">Subscription quotas from your connected GOAT 2 environments.</string>
+</resources>

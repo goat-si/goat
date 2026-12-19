@@ -177,6 +177,13 @@ impl DeviceService {
             let ready = self.readiness_if_supported(retry_host_id).await?;
             if let Some(ready) = ready {
                 self.refresh(&ready).await?;
+            } else {
+                let summary = self.host.summary().await;
+                self.publish(false, |state, _| {
+                    let mut next = state.clone();
+                    next.hosts = vec![summary];
+                    next
+                });
             }
             Ok(())
         }

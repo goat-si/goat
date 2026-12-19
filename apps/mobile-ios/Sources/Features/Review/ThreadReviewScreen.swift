@@ -1,12 +1,12 @@
 import SwiftUI
 
 /// Native iOS port of RN `ReviewSheet` (`apps/mobile/src/features/review/ReviewSheet.tsx`).
-/// Pushed screen (no Done button, U5-01) with section menu, hide-test-files filter, Changed files
-/// pane/sheet, Git controls menu, pull-to-refresh, and tap/long-press comment selection.
+/// Pushed screen (no Done button, U5-01) with section menu, hide-test-files filter, split-view
+/// Changed files auxiliary pane, Git controls menu, pull-to-refresh, and tap/long-press selection.
 public struct ThreadReviewScreen: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.openURL) private var openURL
+    @Environment(\.threadHeaderLayout) private var threadHeaderLayout
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: ThreadReviewViewModel
@@ -30,26 +30,22 @@ public struct ThreadReviewScreen: View {
         _viewModel = State(initialValue: viewModel)
     }
 
-    private var isRegularWidth: Bool {
-        horizontalSizeClass == .regular
+    private var isSplitView: Bool {
+        threadHeaderLayout?.usesSplitView ?? (navigator?.usesColumns == true)
     }
 
-    private var compactChangedFilesPresented: Binding<Bool> {
-        Binding(
-            get: { !isRegularWidth && viewModel.isChangedFilesPresented && viewModel.showChangedFilesToggle },
-            set: { newValue in
-                if !isRegularWidth {
-                    viewModel.isChangedFilesPresented = newValue
-                }
-            }
-        )
+    /// Matches RN `lib/layout.ts:330,380-381`: auxiliary Changed files pane only exists in split-view
+    /// wide layouts (never compact iPhone or iPhone Plus/Max landscape).
+    private var supportsAuxiliaryPane: Bool {
+        isSplitView && horizontalSizeClass == .regular
     }
 
     public var body: some View {
         HStack(spacing: 0) {
             mainPane
 
-            if isRegularWidth && viewModel.isChangedFilesPresented && viewModel.showChangedFilesToggle {
+            if viewModel.isChangedFilesPresented,
+               viewModel.showsChangedFilesToggle(supportsAuxiliaryPane: supportsAuxiliaryPane) {
                 Rectangle()
                     .fill(palette.hairlineColor)
                     .frame(width: GoatTokens.Layout.hairlineWidth)
@@ -68,22 +64,9 @@ public struct ThreadReviewScreen: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .navigationBarBackButtonHidden(isSplitView)
         .toolbar {
             toolbarContent
-        }
-        .sheet(isPresented: compactChangedFilesPresented) {
-            ThreadReviewFileNavigatorView(
-                files: viewModel.visibleFiles,
-                selectedFileID: viewModel.selectedFileID,
-                showsHeader: true,
-                onSelectFile: { fileID in
-                    viewModel.selectFile(fileID)
-                    viewModel.isChangedFilesPresented = false
-                }
-            )
-            .environment(\.goatPalette, palette)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $isStandaloneCommentSheetPresented) {
             ThreadReviewCommentSheet(
@@ -93,11 +76,6 @@ public struct ThreadReviewScreen: View {
                 preferences: viewModel.preferences
             )
             .environment(\.goatPalette, palette)
-        }
-        .onChange(of: viewModel.pendingExternalPRURL) { _, url in
-            guard let url else { return }
-            viewModel.pendingExternalPRURL = nil
-            openURL(url)
         }
         .task(id: viewModel.thread) {
             await viewModel.load()
@@ -275,6 +253,14 @@ public struct ThreadReviewScreen: View {
 
     // MARK: - Toolbar
 
+    private var leadingToolbarPlacement: ToolbarItemPlacement {
+        #if os(iOS)
+        .topBarLeading
+        #else
+        .navigation
+        #endif
+    }
+
     private var trailingToolbarPlacement: ToolbarItemPlacement {
         #if os(iOS)
         .topBarTrailing
@@ -285,7 +271,31 @@ public struct ThreadReviewScreen: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        if viewModel.showChangedFilesToggle {
+        if isSplitView {
+            ToolbarItem(placement: leadingToolbarPlacement) {
+                Button {
+                    viewModel.returnToThread(navigator: navigator)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .foregroundStyle(palette.icon.color)
+                }
+                .accessibilityLabel("Back to chat")
+            }
+        }
+
+        if viewModel.showSectionToolbar {
+            ToolbarItem(placement: trailingToolbarPlacement) {
+                selectDiffMenu
+            }
+        }
+
+        if showsGitControlsMenu {
+            ToolbarItem(placement: trailingToolbarPlacement) {
+                gitControlsMenu
+            }
+        }
+
+        if viewModel.showsChangedFilesToggle(supportsAuxiliaryPane: supportsAuxiliaryPane) {
             ToolbarItem(placement: trailingToolbarPlacement) {
                 Button {
                     viewModel.isChangedFilesPresented.toggle()
@@ -300,16 +310,26 @@ public struct ThreadReviewScreen: View {
                 )
             }
         }
+    }
 
-        ToolbarItem(placement: trailingToolbarPlacement) {
-            gitControlsMenu
-        }
-
-        if viewModel.showSectionToolbar {
-            ToolbarItem(placement: trailingToolbarPlacement) {
-                selectDiffMenu
-            }
-        }
+    private var showsGitControlsMenu: Bool {
+        let canOpenPR = ThreadGitPullRequestRouting.canOpen(
+            route: viewModel.openPullRequestRoute,
+            navigator: navigator
+        )
+        let canOpenConfirm = navigator?.canOpen(.gitConfirm) == true
+        return ThreadGitChromeBridge.hasActionableGitMenuEntry(
+            isRepo: viewModel.isGitRepo,
+            quickActionDisabled: viewModel.quickGitAction.disabled,
+            canOpenQuickAction: viewModel.showsQuickGitAction(
+                canOpenPullRequest: canOpenPR,
+                canOpenGitConfirm: canOpenConfirm
+            ),
+            canOpenReview: true,
+            canOpenGitOverview: navigator?.canOpen(.gitOverview) == true,
+            mergeBackAvailable: false,
+            canMergeBack: false
+        )
     }
 
     private var gitControlsMenu: some View {
@@ -321,16 +341,26 @@ public struct ThreadReviewScreen: View {
             .disabled(true)
 
             let quick = viewModel.quickGitAction
-            Button {
-                Task { await viewModel.runQuickGitAction(navigator: navigator) }
-            } label: {
-                Text(quick.label)
-                if let hint = quick.hint, !hint.isEmpty {
-                    Text(hint)
+            let canOpenPR = ThreadGitPullRequestRouting.canOpen(
+                route: viewModel.openPullRequestRoute,
+                navigator: navigator
+            )
+            let canOpenConfirm = navigator?.canOpen(.gitConfirm) == true
+            if viewModel.showsQuickGitAction(
+                canOpenPullRequest: canOpenPR,
+                canOpenGitConfirm: canOpenConfirm
+            ) {
+                Button {
+                    Task { await viewModel.runQuickGitAction(navigator: navigator) }
+                } label: {
+                    Text(quick.label)
+                    if let hint = quick.hint, !hint.isEmpty {
+                        Text(hint)
+                    }
+                    Image(systemName: quick.sfSymbol)
                 }
-                Image(systemName: quick.sfSymbol)
+                .disabled(quick.disabled)
             }
-            .disabled(quick.disabled)
 
             Button {
                 Task { await viewModel.refresh() }
@@ -339,6 +369,7 @@ public struct ThreadReviewScreen: View {
                 Text("Turn diffs and worktree changes")
                 Image(systemName: "text.bubble")
             }
+            .disabled(!viewModel.isGitRepo)
 
             if navigator?.canOpen(.gitOverview) == true {
                 Button {

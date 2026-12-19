@@ -444,6 +444,18 @@ final class MediaStudioParityTests: XCTestCase {
                 to: dir.appendingPathComponent("media_gallery_\(slug).png")
             )
 
+            // 1b. Prompt capsule with inline reference chips beside `+` and `Describe…` (P7T2a-12)
+            let refVM = MediaStudioViewModel(client: PreviewMediaStudioClient())
+            await refVM.loadInitial()
+            if let first = refVM.items.first {
+                refVM.applyEditFromViewer(first)
+            }
+            try renderSnapshot(
+                NavigationStack { MediaStudioScreen(viewModel: refVM) },
+                palette: palette, scheme: scheme, size: phone,
+                to: dir.appendingPathComponent("media_gallery_refs_\(slug).png")
+            )
+
             // 2. Empty library matching RN golden (No media + 3 starter chips)
             let emptyVM = MediaStudioViewModel(client: PreviewMediaStudioClient(items: []))
             await emptyVM.loadInitial()

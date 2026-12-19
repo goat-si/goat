@@ -231,6 +231,7 @@ export function updatedFakeBot(prev: BotProfile, frame: Extract<ClientFrame, { t
     ...(frame.runtimeMode !== undefined ? { runtimeMode: frame.runtimeMode } : {}),
     ...(frame.finalConfirm !== undefined ? { finalConfirm: frame.finalConfirm } : {}),
     ...(frame.instructions !== undefined ? { instructions: frame.instructions } : {}),
+    ...(frame.tools !== undefined ? { tools: frame.tools } : {}),
   };
   if (frame.defaultWorkMachineId === null) delete bot.defaultWorkMachineId;
   else if (frame.defaultWorkMachineId !== undefined) bot.defaultWorkMachineId = frame.defaultWorkMachineId;

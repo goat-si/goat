@@ -7,7 +7,8 @@ public struct UsageScreenView: View {
     @Bindable public var viewModel: UsageViewModel
     private let onOpenConnections: () -> Void
     private let onStartThread: () -> Void
-    private let onOpenUsageAccount: (String) -> Void
+    private let onOpenUsageAccount: (SettingsRouteRequest) -> Void
+    private let canOpenUsageAccount: () -> Bool
     private let onSelectMachine: (UsageMachineLedgerRow) -> Void
     private let onManageChatGPTUsage: () -> Void
 
@@ -15,7 +16,8 @@ public struct UsageScreenView: View {
         viewModel: UsageViewModel,
         onOpenConnections: @escaping () -> Void = {},
         onStartThread: @escaping () -> Void = {},
-        onOpenUsageAccount: @escaping (String) -> Void = { _ in },
+        onOpenUsageAccount: @escaping (SettingsRouteRequest) -> Void = { _ in },
+        canOpenUsageAccount: @escaping () -> Bool = { false },
         onSelectMachine: @escaping (UsageMachineLedgerRow) -> Void,
         onManageChatGPTUsage: @escaping () -> Void
     ) {
@@ -23,25 +25,13 @@ public struct UsageScreenView: View {
         self.onOpenConnections = onOpenConnections
         self.onStartThread = onStartThread
         self.onOpenUsageAccount = onOpenUsageAccount
+        self.canOpenUsageAccount = canOpenUsageAccount
         self.onSelectMachine = onSelectMachine
         self.onManageChatGPTUsage = onManageChatGPTUsage
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            Picker("Usage", selection: Binding(
-                get: { viewModel.tab },
-                set: { viewModel.selectTab($0) }
-            )) {
-                ForEach(viewModel.tabOptions) { option in
-                    Text(option.label).tag(option.value)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-            .padding(.vertical, 12)
-            .accessibilityLabel("Usage")
-
+        Group {
             switch viewModel.tab {
             case .fleet:
                 UsageFleetPane(
@@ -50,7 +40,7 @@ public struct UsageScreenView: View {
                     onStartThread: onStartThread
                 )
             case .limits:
-                UsageLimitsPane(viewModel: viewModel, onOpenUsageAccount: onOpenUsageAccount)
+                UsageLimitsPane(viewModel: viewModel, onOpenUsageAccount: onOpenUsageAccount, canOpenUsageAccount: canOpenUsageAccount)
             case .usage:
                 UsageTokensPane(viewModel: viewModel, onSelectMachine: onSelectMachine, onManageChatGPTUsage: onManageChatGPTUsage)
             }
@@ -68,6 +58,18 @@ public struct UsageScreenView: View {
             }
         }
         .task { await viewModel.loadIfNeeded() }
+    }
+}
+
+/// RN UsageRouteScreen.tsx:513-530 places the selector inside the scrolling content.
+struct UsageTabPicker: View {
+    @Bindable var viewModel: UsageViewModel
+    var body: some View {
+        Picker("Usage", selection: Binding(get: { viewModel.tab }, set: { viewModel.selectTab($0) })) {
+            ForEach(viewModel.tabOptions) { option in Text(option.label).tag(option.value) }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityLabel("Usage")
     }
 }
 
@@ -115,6 +117,18 @@ struct UsageEnvironmentMenu: View {
                         Text(environment.label)
                     }
                     Text(usageEnvironmentSubtitle(environment, refreshing: viewModel.isRefreshing || viewModel.isLoading))
+                }
+            }
+            ForEach(viewModel.snapshot.peers) { peer in
+                Button {
+                    viewModel.selectPeer(peer)
+                } label: {
+                    if viewModel.selectedPeer == peer || (viewModel.allEnvironmentsSelected && viewModel.tab == .limits) {
+                        Label(peer.name.isEmpty ? peer.id : peer.name, systemImage: "checkmark")
+                    } else {
+                        Text(peer.name.isEmpty ? peer.id : peer.name)
+                    }
+                    if !peer.online { Text("Offline") }
                 }
             }
         } label: {

@@ -33,12 +33,12 @@ final class BotsAndThreadsTests: XCTestCase {
         let first = try? await client.loadWorkspaceSnapshot()
         guard let snapshot = first else { return XCTFail("Missing preview snapshot") }
 
-        // Older threads page in after the snapshot's first page without duplicates.
-        XCTAssertTrue(threadsVM.hasOlderThreads(snapshot: snapshot))
-        await threadsVM.loadOlderThreads(snapshot: snapshot, client: client)
-        XCTAssertFalse(threadsVM.hasOlderThreads(snapshot: snapshot))
-        let all = threadsVM.allThreads(snapshot: snapshot)
+        // The host page follows the cursor past the snapshot's first page without duplicates.
+        await ThreadListFixtures.loadHostPage(threadsVM, client)
+        let all = threadsVM.listedThreads(snapshot: snapshot)
+        XCTAssertGreaterThan(all.count, snapshot.threads.filter { !$0.isArchived }.count)
         XCTAssertEqual(Set(all.map(\.id)).count, all.count)
+        XCTAssertFalse(threadsVM.pager.hasMore)
 
         // The machine filter narrows the list to one machine.
         threadsVM.selectMachine("macbookpro2")

@@ -1,0 +1,130 @@
+package si.goat.mobile.features.devicepreview
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun DeviceFrame(
+    state: DevicePreviewUiState,
+    label: String,
+    physical: Boolean,
+    viewModel: DevicePreviewViewModel,
+) {
+    val bytes = state.frame
+    val image = remember(bytes) {
+        bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+    }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val frameModifier = if (physical || !maxWidth.value.isFinite() || !maxHeight.value.isFinite()) {
+            Modifier.fillMaxSize()
+        } else {
+            val fitted = fittedFrameSize(maxWidth, maxHeight, hubFrameAspect(state))
+            Modifier.size(fitted.first, fitted.second)
+        }
+        Box(
+            modifier = frameModifier
+                .clipToBounds()
+                .then(if (image == null) Modifier.semantics { contentDescription = label } else Modifier)
+                .devicePointerInput(canControl = state.canControl, physical = physical, viewModel = viewModel),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (image != null) {
+                val degrees = streamRotationDegrees(state, physical)
+                BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val sideways = degrees == 90f || degrees == -90f
+                    Image(
+                        bitmap = image,
+                        contentDescription = label,
+                        contentScale = if (physical) ContentScale.Fit else ContentScale.FillBounds,
+                        modifier = (
+                            if (sideways) Modifier.requiredSize(width = maxHeight, height = maxWidth) else Modifier.fillMaxSize()
+                        ).graphicsLayer { rotationZ = degrees },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun Modifier.devicePointerInput(
+    canControl: Boolean,
+    physical: Boolean,
+    viewModel: DevicePreviewViewModel,
+): Modifier = pointerInput(canControl, physical) {
+    if (!canControl) return@pointerInput
+    if (physical) {
+        detectTapGestures { offset ->
+            viewModel.tapPhysical(size.width.toDouble(), size.height.toDouble(), offset.x.toDouble(), offset.y.toDouble())
+        }
+    } else {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            val width = size.width.toDouble()
+            val height = size.height.toDouble()
+            fun send(phase: DeviceTouchPhase, x: Float, y: Float) {
+                viewModel.touch(phase, 0.0, 0.0, width, height, x.toDouble(), y.toDouble())
+            }
+            send(DeviceTouchPhase.BEGIN, down.position.x, down.position.y)
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) {
+                    send(DeviceTouchPhase.END, change.position.x, change.position.y)
+                    break
+                }
+                send(DeviceTouchPhase.MOVE, change.position.x, change.position.y)
+            }
+        }
+    }
+}
+
+private fun hubFrameAspect(state: DevicePreviewUiState): Float {
+    val width = state.screenWidth
+    val height = state.screenHeight
+    if (width <= 0 || height <= 0) return 9f / 19.5f
+    val landscape = state.orientation == DeviceOrientation.LANDSCAPE_LEFT ||
+        state.orientation == DeviceOrientation.LANDSCAPE_RIGHT
+    val longSide = maxOf(width, height).toFloat()
+    val shortSide = minOf(width, height).toFloat()
+    if (shortSide <= 0f) return 9f / 19.5f
+    return if (landscape) longSide / shortSide else shortSide / longSide
+}
+
+private fun fittedFrameSize(maxWidth: Dp, maxHeight: Dp, aspect: Float): Pair<Dp, Dp> {
+    if (maxWidth <= 0.dp || maxHeight <= 0.dp || aspect <= 0f) return maxWidth to maxHeight
+    val boxAspect = maxWidth.value / maxHeight.value
+    return if (boxAspect > aspect) (maxHeight * aspect) to maxHeight else maxWidth to (maxWidth / aspect)
+}
+
+private fun streamRotationDegrees(state: DevicePreviewUiState, physical: Boolean): Float {
+    if (physical) return 0f
+    val portraitFramebuffer = state.screenWidth > 0 && state.screenHeight > 0 && state.screenWidth <= state.screenHeight
+    if (!portraitFramebuffer || state.selected?.kind != DevicePreviewKind.IOS_SIMULATOR) return 0f
+    return when (state.orientation) {
+        DeviceOrientation.LANDSCAPE_LEFT -> 90f
+        DeviceOrientation.LANDSCAPE_RIGHT -> -90f
+        DeviceOrientation.PORTRAIT_UPSIDE_DOWN -> 180f
+        DeviceOrientation.PORTRAIT -> 0f
+    }
+}

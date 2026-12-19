@@ -362,7 +362,7 @@ public enum ThreadFeedPresenter {
         } else if let single, single.kind.isToolLike, single.action != .edit {
             summary = singleCallLabel(single, expanded: expanded)
         } else if let single, !single.kind.isToolLike {
-            summary = single.label
+            summary = single.displayLabel
         } else {
             summary = ThreadWorkGroupSummarizer.summary(for: activities).summary
         }
@@ -430,7 +430,7 @@ public enum ThreadFeedPresenter {
             return ThreadWorkLogText.compact(detail.isEmpty ? (inProgress ? "Thinking" : "Thought") : detail)
         }
         if activity.lifecycle == .inProgress, let liveLabel = activity.liveLabel { return liveLabel }
-        return activity.label
+        return activity.displayLabel
     }
 
     /// RN `singleToolCallLabel` (`lib/threadActivity.ts:609-620`).
@@ -440,7 +440,7 @@ public enum ThreadFeedPresenter {
             let compact = ThreadWorkLogText.compact(activity.detail ?? "")
             return compact.isEmpty ? "Thought" : compact
         }
-        return activity.label
+        return activity.displayLabel
     }
 
     /// RN `settleSupersededReasoning` (`lib/threadActivity.ts:1028-1056`).

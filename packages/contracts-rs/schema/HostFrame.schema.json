@@ -646,6 +646,14 @@
       ],
       "type": "object"
     },
+    "AgentNotificationScope": {
+      "description": "Which agents may produce notifications.",
+      "enum": [
+        "all_agents",
+        "owned_agents_only"
+      ],
+      "type": "string"
+    },
     "AgentSurfaceErrorCode": {
       "description": "Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in\n[CommandError::reason].",
       "enum": [
@@ -3222,6 +3230,276 @@
         }
       ]
     },
+    "BotApiAttemptView": {
+      "description": "One row of a bot's API audit (refusals within 15 minutes of the same kind merge into one).",
+      "properties": {
+        "asOwner": {
+          "description": "The call ran as the owner.",
+          "type": "boolean"
+        },
+        "at": {
+          "description": "RFC 3339 time of the latest attempt this row counts.",
+          "type": "string"
+        },
+        "code": {
+          "description": "`ok`, `working`, `needs_approval` or the error code answered.",
+          "type": "string"
+        },
+        "count": {
+          "description": "Attempts merged into this row (1 or more).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "firstAt": {
+          "description": "RFC 3339 time of the first one.",
+          "type": "string"
+        },
+        "preview": {
+          "description": "The message's first characters, redacted (at most 200).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why it was refused (at most 500 characters).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "The HTTP status answered.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "thread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "firstAt",
+        "status",
+        "code",
+        "asOwner",
+        "count"
+      ],
+      "type": "object"
+    },
+    "BotApiKeyStatus": {
+      "description": "A bot's API key as Settings shows it. Never carries the key or its digest.",
+      "properties": {
+        "actsAsOwner": {
+          "description": "Whether API turns run as the owner (with the bot's own tools). Off after every enable and\nrotation.",
+          "type": "boolean"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "issuedAt": {
+          "description": "RFC 3339 time the current key was made.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keyGeneration": {
+          "description": "Counts every enable and rotation; never goes down, also across disable.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keyHint": {
+          "description": "The key's first characters (`gbak_` and four more), to tell keys apart.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keyId": {
+          "description": "The current key's id (a UUID); absent while disabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The API path for this bot, `/v1/bots/<botId>/messages`.",
+          "type": "string"
+        },
+        "permissionVersion": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "botId",
+        "enabled",
+        "keyGeneration",
+        "actsAsOwner",
+        "permissionVersion",
+        "path"
+      ],
+      "type": "object"
+    },
+    "BotApiOriginMode": {
+      "description": "Which authority an API thread was started with.",
+      "oneOf": [
+        {
+          "const": "confined",
+          "description": "[ExecutionFence::BotApiConfined].",
+          "type": "string"
+        },
+        {
+          "const": "owner",
+          "description": "The owner's `actsAsOwner` grant was on: the turn runs with the bot's own tools.",
+          "type": "string"
+        }
+      ]
+    },
+    "BotApiOriginStamp": {
+      "description": "Stamped on a thread an API call started ([crate::ThreadCard::bot_api_origin]). Every check\npoint compares it with the bot's current key: a rotated or disabled key, or (for\n[BotApiOriginMode::Owner]) an owner grant turned off or changed since, ends the API's access.",
+      "properties": {
+        "keyGeneration": {
+          "description": "The bot's key generation when the thread started.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keyId": {
+          "description": "The key that started the thread (a UUID).",
+          "type": "string"
+        },
+        "lastApiInputId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last input an API caller sent on this thread: only the run that answers it is returned."
+        },
+        "lastApiRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run that answered the last API message, once known."
+        },
+        "mode": {
+          "$ref": "#/$defs/BotApiOriginMode"
+        },
+        "ownerAccountId": {
+          "description": "The owner of this computer's bots that the grant came from.",
+          "type": "string"
+        },
+        "permissionVersion": {
+          "description": "The bot's API permission version when the thread started.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "keyId",
+        "keyGeneration",
+        "ownerAccountId",
+        "permissionVersion",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "BotApiResult": {
+      "description": "The answer to a [BotApiOp].",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "status",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/BotApiKeyStatus"
+            }
+          },
+          "required": [
+            "kind",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "After `enable` and `rotate_key`: the only time the key is ever sent.",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "key_issued",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/BotApiKeyStatus"
+            }
+          },
+          "required": [
+            "kind",
+            "status",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "attempts": {
+              "items": {
+                "$ref": "#/$defs/BotApiAttemptView"
+              },
+              "type": "array"
+            },
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "kind": {
+              "const": "attempts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "botId",
+            "attempts"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "BotCachePolicyConfig": {
       "description": "`BotProfile.cachePolicy`: the 1-hour prompt-cache policy of a bot's own chats. Absent (the\ndefault) = off. Applies only to subscription sign-ins with the 1-hour cache; a metered API key\nwith the 5-minute cache is never pinged.",
       "properties": {
@@ -3935,9 +4213,28 @@
             "type": "string"
           },
           "type": "array"
+        },
+        {
+          "$ref": "#/$defs/BotToolDenyList"
         }
       ],
-      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
+      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both). GOAT 2 adds every one except the named ones\n(`{\"except\": [...]}`, skills only; B-14), which neither of v1's shapes can be read as. A host\nthat keeps it says `botSkillsDenylist` in `host_status`."
+    },
+    "BotToolDenyList": {
+      "additionalProperties": false,
+      "description": "The names a [BotToolAllowlist::Except] keeps out: `{\"except\": [\"name\", ...]}` (B-14).",
+      "properties": {
+        "except": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "except"
+      ],
+      "type": "object"
     },
     "BotTools": {
       "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",
@@ -6651,6 +6948,10 @@
               "type": "null"
             }
           ]
+        },
+        "botApi": {
+          "$ref": "#/$defs/BotApiResult",
+          "description": "Result of `bot_api` (B-08). Carries a plaintext key only after `enable` and\n`rotate_key`."
         },
         "botChannel": {
           "$ref": "#/$defs/BotChannelResult",
@@ -9937,6 +10238,23 @@
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
+    },
+    "ExecutionFence": {
+      "description": "How far a thread's runs may reach. Absent on a card means [ExecutionFence::None].\n\nThe fence is sticky: once a thread is fenced, no later change lowers it. A value written by a\nnewer build reads as [ExecutionFence::Unknown], which every check treats as fenced.",
+      "oneOf": [
+        {
+          "enum": [
+            "none",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "bot_api_confined",
+          "description": "A thread an external API caller started without the owner grant: forced approval-required,\nno personal capabilities, an engine session with zero tools, and an empty scratch folder.",
+          "type": "string"
+        }
+      ]
     },
     "ExecutionLocation": {
       "description": "v1 session `executionLocation`.",
@@ -13248,6 +13566,17 @@
     "HostNotificationSettings": {
       "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
       "properties": {
+        "agentScope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentNotificationScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scope of agent notifications; absent keeps the existing all-agents behavior."
+        },
         "awayAfterSecs": {
           "default": 60,
           "description": "Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).",
@@ -33979,6 +34308,17 @@
           "description": "Wire-only. True when the latest finished run answered a non-terminal background progress\nwake (such as a PR watch update while the watch remains active) with no human steer (v1\n`latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds\ndesktop notifications' 5 s completion grace window. Omitted when false; stripped by store.",
           "type": "boolean"
         },
+        "botApiOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotApiOriginStamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "B-08: the external bot API call that started this thread, checked again at every API check\npoint ([crate::bot_api::BotApiOriginStamp]). Durable, written by the host only. Absent for\nevery other thread."
+        },
         "botId": {
           "anyOf": [
             {
@@ -34057,6 +34397,10 @@
         "epoch": {
           "$ref": "#/$defs/Epoch",
           "description": "Generation of this thread's `goat.jsonl`."
+        },
+        "executionFence": {
+          "$ref": "#/$defs/ExecutionFence",
+          "description": "B-08: how far this thread's runs may reach ([crate::bot_api::ExecutionFence]). Durable,\nwritten by the host with `thread.changed` when an external API call starts the thread, and\nsticky: the fold never lowers it. Absent = none."
         },
         "fenced": {
           "$ref": "#/$defs/ThreadFence",
@@ -34489,6 +34833,17 @@
             "null"
           ]
         },
+        "botApiOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotApiOriginStamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "B-08: the external bot API stamp of the thread ([crate::bot_api::BotApiOriginStamp]).\nHost-written only."
+        },
         "childRegistration": {
           "anyOf": [
             {
@@ -34499,6 +34854,17 @@
             }
           ],
           "description": "Per-round child registration metadata accompanying child.started on the parent log."
+        },
+        "executionFence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecutionFence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "B-08: fence the thread ([crate::bot_api::ExecutionFence]). Host-written only; the fold\nraises a card's fence and never lowers it."
         },
         "followUpMode": {
           "anyOf": [
@@ -40072,6 +40438,10 @@
         },
         "botProposals": {
           "description": "This host supports listing and resolving bot proposals.",
+          "type": "boolean"
+        },
+        "botSkillsDenylist": {
+          "description": "True when this host keeps a bot's `tools.skills` as `{\"except\": [...]}` (every skill\nbut the named ones, B-14). An older host refuses that shape, so the bot Tools\neditor offers it only then. Omitted when false.",
           "type": "boolean"
         },
         "botStallAlerts": {

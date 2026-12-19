@@ -35,6 +35,12 @@ public struct ThreadChromeDestinations {
     public var startNewTask: (() -> Void)?
     /// Find's Search history: opens `HistorySearchSheet` with the query (RN `ConversationFind.tsx:69-80`).
     public var openHistorySearch: ((String) -> Void)?
+    /// Opens the branch's pull request in the thread's project (RN `useOpenPullRequest` with `thread.projectId`);
+    /// `resolved(projectId:)` turns it into `openChangeRequest` once the chrome snapshot names the project.
+    public var openChangeRequestInProject: ((_ url: String, _ projectId: String) -> Bool)?
+    /// Opens another thread on this thread's machine, e.g. the side chat a /side or /btw command started
+    /// (RN `useSideChatCommand.ts` opens `{ environmentId: thread.environmentId, threadId }` with `useOpenLinkedThread`).
+    public var openThread: ((_ threadId: String) -> Void)?
 
     public init(
         openReview: (() -> Void)? = nil,
@@ -56,7 +62,9 @@ public struct ThreadChromeDestinations {
         followThread: (() -> Void)? = nil,
         stopFollowing: (() -> Void)? = nil,
         startNewTask: (() -> Void)? = nil,
-        openHistorySearch: ((String) -> Void)? = nil
+        openHistorySearch: ((String) -> Void)? = nil,
+        openChangeRequestInProject: ((_ url: String, _ projectId: String) -> Bool)? = nil,
+        openThread: ((_ threadId: String) -> Void)? = nil
     ) {
         self.openReview = openReview
         self.openGitOverview = openGitOverview
@@ -78,10 +86,23 @@ public struct ThreadChromeDestinations {
         self.stopFollowing = stopFollowing
         self.startNewTask = startNewTask
         self.openHistorySearch = openHistorySearch
+        self.openChangeRequestInProject = openChangeRequestInProject
+        self.openThread = openThread
     }
 
     /// No destination wired yet.
     public static var none: ThreadChromeDestinations { ThreadChromeDestinations() }
+
+    /// These destinations for a thread in `projectId`: View PR opens in the app only when the thread names its
+    /// project, as RN's `useOpenPullRequest` needs `thread.projectId`. An explicit `openChangeRequest` wins.
+    public func resolved(projectId: String?) -> ThreadChromeDestinations {
+        var copy = self
+        let trimmed = projectId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if copy.openChangeRequest == nil, let open = openChangeRequestInProject, let trimmed, !trimmed.isEmpty {
+            copy.openChangeRequest = { url in open(url, trimmed) }
+        }
+        return copy
+    }
 
     /// The destinations that are wired.
     public var available: Set<ThreadChromeActionKind> {

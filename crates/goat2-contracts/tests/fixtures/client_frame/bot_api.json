@@ -1,0 +1,9 @@
+{
+  "type": "bot_api",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "request": {
+    "op": "status",
+    "botId": "bot_main"
+  }
+}

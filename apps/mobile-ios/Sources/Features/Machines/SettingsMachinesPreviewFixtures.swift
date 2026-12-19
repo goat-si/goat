@@ -36,8 +36,8 @@ private final class SettingsMachinesPreviewExecution: SettingsHostExecutionMachi
 }
 
 public enum SettingsMachinesPreviewFixtures {
-    public static let studio = SettingsMachineRecord(id: "studio", label: "Mac Studio", hostAddress: "studio.local", status: .online)
-    public static let mini = SettingsMachineRecord(id: "mini", label: "Mac mini", hostAddress: "mini.local", status: .offline)
+    public static let studio = SettingsMachineRecord(id: "studio", label: "Mac Studio", hostAddress: "studio.local", status: .online, routeKind: .directLAN)
+    public static let mini = SettingsMachineRecord(id: "mini", label: "Mac mini", hostAddress: "mini.local", status: .offline, routeKind: .tailscaleDirect)
 
     @MainActor
     public static func populatedModel() async -> SettingsMachinesViewModel {

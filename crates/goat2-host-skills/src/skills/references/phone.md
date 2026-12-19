@@ -13,7 +13,7 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
   - `target` must be an `@eN` ref string, `{ ref: "@eN", snapshotId? }`, or `obs.ref(n)` handle (never `{ x, y }`).
 - **Complete `Phone` method surface**:
   - `await phone.describe()` (0 args) — device geometry, orientation, lock & control state.
-  - `await phone.observe({ includeMedia?, screenshot?, maxElements? })` (`maxElements`: `1..512`) — returns `{ snapshotId, elements, ..., ref(idOrIndex) }`.
+  - `await phone.observe({ includeMedia?, screenshot?, maxElements? })` (`maxElements`: `1..512`) — returns `{ snapshotId, elements, ..., ref(idOrIndex) }`. When one cell takes several screenshots without naming them, only the latest capture attaches and the result reports `screenshotsDropped` / `droppedImageRefs` / `screenshotHint`; pass each capture to `screen.emitImage(obs)` or return the observations / `imageRef`s to keep all of them within the cell's 2 MiB `imageBytes` budget.
   - `await phone.tap(target)` — accepts `"@eN"`, `{ ref: "@eN", snapshotId? }`, `obs.ref(n)`, or `{ x, y }`.
     A ref tap the driver refuses with `target_covered` for an element of the same window is rechecked on that snapshot: when only enclosing containers (a full-screen `tab`, window or navigation bar) sit over the element's center, GOAT taps that center and the reply carries `coverRecheck`; under the keyboard, an alert, a sheet, another control or an element of a higher window layer it stays refused with nothing sent.
   - `await phone.type(target, text)` — target first, text second.
@@ -40,6 +40,10 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
 ### Observe-first & snapshot-pinned refs (`@eN` / `@eN-sK`)
 - Always call `const obs = await phone.observe()` before tapping or typing.
 - Hold elements across awaits with `obs.ref(n)` (or pass `"@eN"` / `{ ref: "@eN", snapshotId }` pinned to the current snapshot / `expected_observation_id`). After any navigation, dialog, or fold/unfold geometry change, earlier refs expire (`stale_reference`, nothing sent); call `await phone.observe()` for fresh refs.
+
+### Keeping multiple screenshots in one cell
+- By design, a completed cell that captures several screenshots without naming them only attaches its **latest** screenshot (preventing intermediate navigation captures from flooding context), and reports the omitted count in `screenshotsDropped`, `droppedImageRefs`, and `screenshotHint`. Incomplete cells and secret-fill cells attach no automatic screenshots.
+- To keep every capture from a multi-step evidence cell (subject to the cell's 2 MiB `imageBytes` budget), call `screen.emitImage(obs)` after each `await phone.observe({ screenshot: true })`, or return the observation objects / `imageRef`s directly (`return { before, after }`).
 
 ### Edge swipes & system gestures
 - Use `await phone.swipe(from, to, { durationMs, motion, edge })` with orientation-aware coordinates:

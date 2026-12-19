@@ -68,7 +68,7 @@ export async function startFixtureServers(): Promise<FixtureServers> {
   </style>
 </head>
 <body>
-  <h1>Checkout Login</h1>
+  <h1>Account Login</h1>
   <form id="login-form">
     <label>Username <input id="username" name="username" type="text" autocomplete="username" /></label>
     <label>Password <input id="password" name="password" type="password" autocomplete="current-password" value="S3cr3tPass!" /></label>
@@ -112,6 +112,94 @@ export async function startFixtureServers(): Promise<FixtureServers> {
   </script>
 </body>
 </html>`,
+      );
+      return;
+    }
+
+    if (pathname === "/checkout") {
+      sendHtml(
+        res,
+        `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>Checkout</title></head>
+<body>
+  <h1>Checkout</h1>
+  <button id="pay" type="button" style="width:180px;height:44px">Pay now</button>
+  <p id="payment-status">idle</p>
+  <script>document.getElementById("pay").addEventListener("click", () => { document.getElementById("payment-status").textContent = "paid"; });</script>
+</body></html>`,
+      );
+      return;
+    }
+
+    if (pathname === "/oauth/authorize") {
+      sendHtml(
+        res,
+        `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>Authorize access</title></head>
+<body>
+  <h1>Authorize access</h1>
+  <p>A local fixture requests access to the account.</p>
+  <button id="allow" type="button" style="width:180px;height:44px">Allow</button>
+  <p id="consent-status">idle</p>
+  <script>document.getElementById("allow").addEventListener("click", () => { document.getElementById("consent-status").textContent = "approved"; });</script>
+</body></html>`,
+      );
+      return;
+    }
+
+    if (pathname === "/sensitive-inputs") {
+      sendHtml(
+        res,
+        `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>Profile verification</title></head>
+<body>
+  <h1>Profile verification</h1>
+  <label>Display name <input id="ordinary" name="display_name" type="text" /></label>
+  <label>Password <input id="password" name="password" type="password" autocomplete="current-password" /></label>
+  <label>One-time code <input id="otp" name="otp" type="text" autocomplete="one-time-code" /></label>
+  <label>API credential <input id="api-key" name="api_key" type="text" autocomplete="off" /></label>
+  <label>Card number <input id="card" name="card_number" type="text" autocomplete="cc-number" /></label>
+  <script>
+    const requested = new URLSearchParams(location.search).get("focus") || "ordinary";
+    const target = document.getElementById(requested);
+    if (target) target.focus();
+  </script>
+</body></html>`,
+      );
+      return;
+    }
+
+    if (pathname === "/framed-secret") {
+      // A page whose focus sits in an iframe: same origin (readable) or another site (not readable from here).
+      const frame = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("frame");
+      const src =
+        frame === "cross"
+          ? `http://localhost:${portB}/framed-password`
+          : frame === "cross-button"
+            ? `http://localhost:${portB}/framed-button`
+          : frame === "checkout"
+            ? "/checkout"
+            : frame === "consent"
+              ? "/oauth/authorize?client_id=local-fixture&response_type=code"
+              : `/sensitive-inputs?focus=${frame === "ordinary" ? "ordinary" : "password"}`;
+      sendHtml(
+        res,
+        `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>Account settings</title></head>
+<body>
+  <h1>Account settings</h1>
+  <iframe id="frame" src="${src}" style="width:480px;height:260px"></iframe>
+  <script>
+    const frame = document.getElementById("frame");
+    window.addEventListener("message", (event) => { if (event.data === "clicked") document.body.dataset.clicked = "yes"; });
+    frame.addEventListener("load", () => {
+      frame.focus();
+      // A same-origin frame can be focused from here; another site's page focuses its own field.
+      try { frame.contentDocument?.getElementById(${JSON.stringify(frame === "ordinary" ? "ordinary" : "password")})?.focus(); } catch {}
+      document.body.dataset.framed = "ready";
+    });
+  </script>
+</body></html>`,
       );
       return;
     }
@@ -296,6 +384,32 @@ export async function startFixtureServers(): Promise<FixtureServers> {
   <iframe id="oopif-level-2" src="${originA}/iframe-l2"></iframe>
 </body>
 </html>`,
+      );
+      return;
+    }
+
+    if (pathname === "/framed-button") {
+      sendHtml(
+        res,
+        `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>Embedded action</title></head>
+<body style="margin:0">
+  <button id="go" type="button" style="width:460px;height:240px">Continue</button>
+  <script>document.getElementById("go").addEventListener("click", () => parent.postMessage("clicked", "*"));</script>
+</body></html>`,
+      );
+      return;
+    }
+
+    if (pathname === "/framed-password") {
+      sendHtml(
+        res,
+        `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>Sign in</title></head>
+<body>
+  <label>Password <input id="password" name="password" type="password" autocomplete="current-password" /></label>
+  <script>document.getElementById("password").focus();</script>
+</body></html>`,
       );
       return;
     }

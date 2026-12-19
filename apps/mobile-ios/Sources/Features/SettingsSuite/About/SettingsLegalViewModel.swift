@@ -49,7 +49,13 @@ public final class SettingsLegalViewModel {
         progress = 0
     }
 
-    public func loadFailed(description: String) {
+    /// react-native-webview drops a cancelled load (NSURLErrorCancelled) and WebKit's "frame load interrupted"
+    /// (102), which follow cancelling a response; they must not replace the HTTP error that caused them.
+    public func loadFailed(description: String, domain: String? = nil, code: Int? = nil) {
+        if let domain, let code {
+            if domain == NSURLErrorDomain && code == NSURLErrorCancelled { return }
+            if domain == "WebKitErrorDomain" && code == 102 { return }
+        }
         progress = 0
         errorDetail = description.isEmpty ? "The page could not be loaded." : description
     }
@@ -59,8 +65,9 @@ public final class SettingsLegalViewModel {
 
     /// RN onHttpError (tsx:161-165): only a status >= 400 on a legal URL is an error. Returns whether the web view
     /// should show the response.
-    public func allowsResponse(status: Int, url: URL) -> Bool {
-        guard status >= 400, LegalDocumentURL.isAllowed(url) else { return true }
+    public func allowsResponse(status: Int, url: URL, isMainFrame: Bool = true) -> Bool {
+        // onHttpError is the main frame's (react-native-webview checks isForMainFrame).
+        guard isMainFrame, status >= 400, LegalDocumentURL.isAllowed(url) else { return true }
         loadHTTPError(status: status, url: url)
         return false
     }

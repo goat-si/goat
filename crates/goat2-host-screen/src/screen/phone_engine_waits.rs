@@ -50,6 +50,22 @@ impl Goat2PhoneEngine {
                 PhoneCommand::PressKey { key },
             )
             .await;
+        if receipt.verdict == CommandVerdict::Refused
+            && receipt.effect == ActionEffect::NotSent
+            && receipt.error_code.as_deref() == Some("unsupported_key_chord")
+        {
+            let token = super::SafeRefusalCode::parse_or_unknown("unsupported_key_chord");
+            return Err(PhoneError::new(
+                "unsupported_key_chord",
+                "This iOS Simulator sidecar does not support modifier key chords in phone.pressKey(); refusing instead of typing the key name as literal text. Nothing was sent.",
+                Effect::NotSent,
+            )
+            .with_next_step(
+                "Use phone.type(target, text) to enter text into a field, or phone.clipboard(...) for clipboard operations.",
+            )
+            .with_raw_code(token.clone())
+            .with_detail(token));
+        }
         map_receipt(receipt, true)
     }
 
@@ -210,9 +226,22 @@ pub(super) fn map_wait_receipt(receipt: CommandReceipt) -> Result<PhoneReply, Ph
         (CommandVerdict::Unverifiable, _)
         | (_, ActionEffect::Unknown)
         | (CommandVerdict::Refused, ActionEffect::Done) => Err(refusal("wait_unverified")),
-        (CommandVerdict::Refused | CommandVerdict::Confirmed, ActionEffect::NotSent) => Err(
-            refusal(receipt.error_code.as_deref().unwrap_or("phone_refused")),
-        ),
+        (CommandVerdict::Refused | CommandVerdict::Confirmed, ActionEffect::NotSent) => {
+            let raw = match receipt.error_code.as_deref() {
+                Some("policy_denied") => super::support::policy_code(
+                    receipt
+                        .detail
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| goat2_phone::extract_embedded_policy_subcode(&receipt.detail))
+                        .unwrap_or_default(),
+                ),
+                Some(code) => code,
+                None => "phone_refused",
+            };
+            Err(refusal(raw))
+        }
     }
 }
 

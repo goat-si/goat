@@ -474,6 +474,7 @@ export function SettingsRouteContent({
           hash={activeHash}
           onSetHome={liveHub?.onSetHome}
           onStepDown={liveHub?.onStepDown}
+          onSetVoters={liveHub?.onSetVoters}
           onSelect={(machineId) => {
             setSettingsHash("");
             setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, { machineId }) }));

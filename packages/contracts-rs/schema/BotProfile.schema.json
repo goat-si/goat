@@ -239,9 +239,28 @@
             "type": "string"
           },
           "type": "array"
+        },
+        {
+          "$ref": "#/$defs/BotToolDenyList"
         }
       ],
-      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
+      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both). GOAT 2 adds every one except the named ones\n(`{\"except\": [...]}`, skills only; B-14), which neither of v1's shapes can be read as. A host\nthat keeps it says `botSkillsDenylist` in `host_status`."
+    },
+    "BotToolDenyList": {
+      "additionalProperties": false,
+      "description": "The names a [BotToolAllowlist::Except] keeps out: `{\"except\": [\"name\", ...]}` (B-14).",
+      "properties": {
+        "except": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "except"
+      ],
+      "type": "object"
     },
     "BotTools": {
       "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",

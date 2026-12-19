@@ -106,7 +106,8 @@
         "notifyOnCompletion": { "type": "boolean" },
         "reportDelivery": {
           "type": "string",
-          "enum": ["wake", "inbox", "none"]
+          "enum": ["wake", "inbox", "none"],
+          "description": "inbox: reports go to this thread's board without a wake; failures and questions still wake."
         },
         "clientRequestId": { "type": "string" },
         "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: coding (shown in bot coding list) or general; default coding with worktree, else general." },
