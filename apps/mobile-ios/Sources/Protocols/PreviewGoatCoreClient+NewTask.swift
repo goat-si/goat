@@ -238,11 +238,27 @@ extension PreviewGoatCoreClient {
         return newTask.lock.withLock { newTask.enqueuedByMessageID[messageId]?.0 }
     }
 
+    public func pendingNewThreadCreations() async throws -> [NewTaskPendingCreation] {
+        if let forcedError { throw forcedError }
+        return []
+    }
+
     public var projectsManagerClient: (any ProjectsManagerClient)? {
         newTask.lock.withLock { newTask.projectsClient }
     }
 
     // MARK: Test and preview controls
+
+    public var retriedPendingCreationEntryIDs: [String] { [] }
+    public var cancelledPendingCreationEntryIDs: [String] { [] }
+
+    public func setPendingNewThreadCreationState(
+        entryID: String,
+        status: OutboxEntryStatus,
+        waitReason: OutboxMessageWaitReason?
+    ) {}
+
+    public func deliverPendingNewThreadCreation(entryID: String) {}
 
     public var newTaskContext: NewTaskContextSnapshot {
         get { newTask.lock.withLock { newTask.context } }

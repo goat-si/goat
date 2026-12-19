@@ -104,6 +104,8 @@ struct FleetCreationMetadata: Sendable, Equatable {
 public final class NewTaskDraftViewModel {
     /// RN `PROVIDER_SEND_TURN_MAX_ATTACHMENTS` (`packages/contracts/src/chatAttachment.ts:14`).
     public static let defaultMaxAttachments = 100
+    /// Posted whenever a draft view model's submitting or fleet attachment upload failure state changes.
+    public static let liveStateDidChangeNotification = Notification.Name("si.goat.native.newTaskDraftLiveStateDidChange")
 
     public let draftId: String
     public let flow: NewTaskFlowStore
