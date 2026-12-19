@@ -59,6 +59,8 @@ struct SettingsMemoryComponentsTests {
         #expect(editor.title == "New memory")
         #expect(editor.hasUnsavedChanges == false)
         #expect(editor.requestClose() == .closeImmediately)
+        #expect(closed == true)
+        closed = false
 
         editor.updateText("Remember to run swift test")
         #expect(editor.hasUnsavedChanges == true)
@@ -84,7 +86,7 @@ struct SettingsMemoryComponentsTests {
     @Test func memoryMoveControlResolvesProjectScopeAndSubmitsMove() async throws {
         // MemoryMoveControl.tsx:22-157
         let client = PreviewGoatCoreClient()
-        let listed = try await client.listLegacyMemory(environmentID: envID, input: .init(memorySpaceId: spaceID, scope: .user))
+        let listed = try await client.listLegacyMemory(environmentID: envID, input: .init(memorySpaceId: spaceID, limit: 20, scope: .user, includeQuarantined: false, includeScopeVersion: true))
         let item = try #require(listed.items.first)
         let revision = try #require(item.revision)
         let candidate = SettingsMemoryMoveCandidate(
@@ -164,7 +166,7 @@ struct SettingsMemoryComponentsTests {
     @Test func ergonomicsBatchEnforcesFortyLimitConfirmsAndSuggestionsActViaClient() async throws {
         // MemoryErgonomics.tsx:90-338
         let client = PreviewGoatCoreClient()
-        let listed = try await client.listLegacyMemory(environmentID: envID, input: .init(memorySpaceId: spaceID, scope: .user))
+        let listed = try await client.listLegacyMemory(environmentID: envID, input: .init(memorySpaceId: spaceID, limit: 20, scope: .user, includeQuarantined: false, includeScopeVersion: true))
         let item = try #require(listed.items.first)
 
         #expect(SettingsMemoryBatchViewModel.selectionLimit == 40)

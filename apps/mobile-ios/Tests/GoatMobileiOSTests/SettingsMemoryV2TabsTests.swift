@@ -212,9 +212,8 @@ struct SettingsMemoryV2TabsTests {
             externalSources: .ready([]), files: [], historyRuns: [], bots: [bot],
             botConfigurationAvailable: true, effectivePromptSlots: []
         )
-        var compactReturn = 2048
         var switchedTab: SettingsMemoryRouteViewModel.Tab?
-        let actions = SettingsMemoryV2Actions(onCompact: { compactReturn })
+        let actions = SettingsMemoryV2Actions(onCompact: { 2048 })
         let vm = SettingsMemoryV2ViewModel(
             environmentID: "e1", deviceLabel: "Mac", snapshot: snapshot, actions: actions, online: true,
             onSelectTab: { switchedTab = $0 }
@@ -226,7 +225,7 @@ struct SettingsMemoryV2TabsTests {
 
         await vm.compactStorage()
         #expect(vm.notice == "Compacted memory, freed 2.0 KB")
-        compactReturn = 0
+        vm.actions.onCompact = { 0 }
         await vm.compactStorage()
         #expect(vm.notice == "Compacted memory, already compact")
     }

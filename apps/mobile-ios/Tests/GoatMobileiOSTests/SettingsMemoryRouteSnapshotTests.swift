@@ -19,21 +19,24 @@ final class SettingsMemoryRouteSnapshotTests: XCTestCase {
         let online = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .online)
         let offline = SettingsMachineRecord(id: "two", label: "Two", status: .offline)
         let knownOffline = SettingsMachineRecord(id: online.id, label: online.label, status: .offline)
-        let fixtures: [(String, [String: String], [SettingsMachineRecord])] = [
-            ("chooser", [:], [online, offline]),
-            ("invalid", ["memoryId": "bad"], [online]),
-            ("offline", ["environmentId": "two"], [offline]),
-            ("loading", ["environmentId": online.id], [online]),
-            ("failure", ["environmentId": online.id], [online]),
-            ("connected", ["environmentId": online.id], [online]),
-            ("offline-known", ["environmentId": online.id], [online])
+        let fixtures: [(String, [String: String], [SettingsMachineRecord], SettingsMemoryRouteViewModel.Tab?)] = [
+            ("chooser", [:], [online, offline], nil),
+            ("invalid", ["memoryId": "bad"], [online], nil),
+            ("offline", ["environmentId": "two"], [offline], nil),
+            ("loading", ["environmentId": online.id], [online], nil),
+            ("failure", ["environmentId": online.id], [online], nil),
+            ("connected-overview", ["environmentId": online.id], [online], .overview),
+            ("connected-history", ["environmentId": online.id], [online], .history),
+            ("connected-configure", ["environmentId": online.id], [online], .configure),
+            ("offline-known", ["environmentId": online.id], [online], nil)
         ]
-        for (name, params, machines) in fixtures {
+        for (name, params, machines, tab) in fixtures {
             for scheme in [ColorScheme.light, .dark] {
                 let client = PreviewGoatCoreClient()
                 if name == "failure" { client.forcedError = .rpcFailure(message: "Synthetic failure") }
                 let model = SettingsMemoryRouteViewModel(params: params, machines: machines, client: client)
                 if name != "loading" { await model.load() }
+                if let tab { model.selectedTab = tab }
                 if name == "offline-known" { await model.updateMachines([knownOffline]) }
                 let palette = GoatColorPalette.resolved(for: scheme)
                 let page = SettingsMemoryRouteView(model: model, canOpen: { _ in false }, onOpen: { _ in })
