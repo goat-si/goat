@@ -248,6 +248,8 @@ public enum NewTaskDestinations {
                 navigator.presentations = []
                 navigator.path.removeSubrange(index...)
             }
+            // Shell hook (S1, P16N-01): the iPad Threads tab does not reopen a discarded draft.
+            navigator.forgetRemembered(where: showsDraft)
         }
         navigator.promptLinkHandler = { [weak flow] link in flow?.receivePromptLink(link) }
         // Back, swipe and every other removal of the branch picker wait while its checkout runs (plan R2-5).

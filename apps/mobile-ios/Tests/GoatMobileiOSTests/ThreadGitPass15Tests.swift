@@ -370,4 +370,88 @@ final class ThreadGitPass15Tests: XCTestCase {
         await vm.refresh()
         XCTAssertEqual(store.statusRevision(for: thread), 1)
     }
+
+    // MARK: - P17B-09: ThreadReviewScreen Checks openURL Acceptance and Shows Unable to Open Alert
+
+    func testReviewScreenChecksOpenURLAcceptanceInsteadOfIgnoringRefusal() throws {
+        let screenURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/Review/ThreadReviewScreen.swift")
+        let source = try String(contentsOf: screenURL, encoding: .utf8)
+        XCTAssertFalse(
+            source.contains("openURL($0)"),
+            "P17B-09: ThreadReviewScreen must not call openURL without checking accepted result"
+        )
+        XCTAssertTrue(
+            source.contains("openURL(url) { accepted in"),
+            "P17B-09: ThreadReviewScreen must check openURL acceptance like GitOverviewSheetView"
+        )
+        XCTAssertTrue(
+            source.contains("viewModel.reportOpenPRFailed()"),
+            "P17B-09: ThreadReviewScreen must present the Unable to open alert on OS refusal"
+        )
+    }
+
+    func testReviewViewModelReportsUnableToOpenAlertOnExternalRefusalAndDisallowedURL() async {
+        let client = PreviewGoatCoreClient()
+        let store = ThreadGitActionFeedbackStore()
+        let emptyNav = GoatNavigator(registry: GoatDestinationRegistry())
+
+        // GitHub PR refused by OS openURL -> "Unable to open PR" / "The pull request could not be opened."
+        client.configurePreviewGitStatus(
+            ThreadGitStatusSnapshot(
+                isRepo: true,
+                refName: "feat/refused-pr",
+                isDefaultRef: false,
+                hasPrimaryRemote: true,
+                hasUpstream: true,
+                pr: ThreadGitPullRequestInfo(number: 55, state: "open", url: "https://bitbucket.org/goat-si/goat/pull-requests/55"),
+                sourceControlProviderKind: .github,
+                projectId: "proj-goat"
+            ),
+            for: thread.threadId
+        )
+        let vm = ThreadReviewViewModel(thread: thread, client: client, feedbackStore: store)
+        await vm.load()
+        XCTAssertFalse(vm.isAlertPresented)
+
+        // Accepted external open leaves alert dismissed.
+        await vm.runQuickGitAction(navigator: emptyNav, openExternalURL: { _ in })
+        XCTAssertFalse(vm.isAlertPresented)
+
+        // Refused external open (openURL completion receives accepted == false) presents RN alert.
+        await vm.runQuickGitAction(navigator: emptyNav, openExternalURL: { _ in vm.reportOpenPRFailed() })
+        XCTAssertTrue(vm.isAlertPresented)
+        XCTAssertEqual(vm.alertTitle, "Unable to open PR")
+        XCTAssertEqual(vm.alertMessage, "The pull request could not be opened.")
+
+        // Missing external opener also fails closed into the alert.
+        vm.isAlertPresented = false
+        await vm.runQuickGitAction(navigator: emptyNav, openExternalURL: nil)
+        XCTAssertTrue(vm.isAlertPresented)
+        XCTAssertEqual(vm.alertTitle, "Unable to open PR")
+
+        // GitLab MR uses MR terminology in the Unable to open alert.
+        vm.isAlertPresented = false
+        client.configurePreviewGitStatus(
+            ThreadGitStatusSnapshot(
+                isRepo: true,
+                refName: "feat/gitlab-mr",
+                isDefaultRef: false,
+                hasPrimaryRemote: true,
+                hasUpstream: true,
+                pr: ThreadGitPullRequestInfo(number: 18, state: "open", url: "javascript:alert(1)"),
+                sourceControlProviderKind: .gitlab,
+                projectId: "proj-gl"
+            ),
+            for: thread.threadId
+        )
+        await vm.refresh()
+        await vm.runQuickGitAction(navigator: emptyNav, openExternalURL: { _ in })
+        XCTAssertTrue(vm.isAlertPresented)
+        XCTAssertEqual(vm.alertTitle, "Unable to open MR")
+        XCTAssertEqual(vm.alertMessage, "The merge request could not be opened.")
+    }
 }

@@ -20,6 +20,31 @@ final class ThreadBandReserveTests: XCTestCase {
         XCTAssertEqual(ThreadFloatingControlLogic.pendingTopReserve(state(agents: false), hasStatus: false), 0)
     }
 
+    /// P18B-06: the scroll-to-end circle alone gives the feed no coverage (RN `showFloatingStatus`), but it still floats
+    /// over the feed's bottom edge, so the card keeps room for it or the circle sits over the card title.
+    func testTheScrollToEndCircleAloneKeepsItsRoomAboveTheCard() {
+        var input = ThreadFloatingControlInput()
+        input.isReady = true
+        input.followsEnd = false
+        let circleOnly = ThreadFloatingControlLogic.state(input)
+        XCTAssertTrue(circleOnly.showsScrollToEnd)
+        XCTAssertFalse(ThreadFloatingControlLogic.reservesCoverage(circleOnly, hasStatus: false), "RN: the feed keeps no coverage")
+        XCTAssertEqual(ThreadFloatingControlLogic.pendingTopReserve(circleOnly, hasStatus: false),
+                       ThreadFloatingControlLogic.coverage)
+    }
+
+    /// P18B-06: a larger Dynamic Type size grows the capsule past RN's 44 pt control, and the band's room grows with it,
+    /// so neither the feed's last row nor the room above the card is short.
+    func testALargerCapsuleWidensTheBandsRoom() {
+        XCTAssertEqual(ThreadFloatingControlLogic.coverage(capsuleHeight: 44), ThreadFloatingControlLogic.coverage)
+        XCTAssertEqual(ThreadFloatingControlLogic.coverage(capsuleHeight: 30), ThreadFloatingControlLogic.coverage)
+        XCTAssertEqual(ThreadFloatingControlLogic.coverage(capsuleHeight: 60), ThreadFloatingControlLogic.coverage + 16)
+        XCTAssertEqual(
+            ThreadFloatingControlLogic.pendingTopReserve(state(agents: true), hasStatus: false, findBarHeight: 0, capsuleHeight: 60),
+            ThreadFloatingControlLogic.coverage + 16
+        )
+    }
+
     /// A short column with the keyboard up: the card's cap leaves the band's room above it.
     func testAShortColumnKeepsTheBandBelowTheHeader() {
         let reserve = ThreadFloatingControlLogic.pendingTopReserve(state(agents: true), hasStatus: false)
@@ -41,5 +66,14 @@ final class ThreadBandReserveTests: XCTestCase {
         XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: false), 228)
         XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 0, composerHidden: false), 0)
         XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: true), 0)
+    }
+
+    /// P18B-07: RN lifts the control by the larger of the pending card and the menu lift
+    /// (`ThreadDetailScreen.tsx:1186-1197`). The band already sits on the card's top edge, so a menu lifts it only by
+    /// what the menu reaches above the card.
+    func testAMenuOverAPendingCardLiftsTheBandOnlyPastTheCard() {
+        XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: false, pendingSlotHeight: 150), 78)
+        XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: false, pendingSlotHeight: 300), 0)
+        XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: false, pendingSlotHeight: 0), 228)
     }
 }

@@ -83,10 +83,13 @@ struct SettingsBotChannelsPage: View {
                     Text(computer)
                     Text(connections.filter { $0.status == "connected" }.count == 1 ? "1 connected channel" : "\(connections.filter { $0.status == "connected" }.count) connected channels")
                     Button("Refresh") { Task { await model.refresh() } }
+                    // RN's horizontal pill tablist (SettingsChannelsRouteScreen.tsx:148-180) as the native segmented control.
                     Picker("Platform", selection: $model.filter) {
                         Text("All").tag(Optional<SettingsBotChannelPlatform>.none)
                         ForEach(model.platforms, id: \.self) { Text($0.label).tag(Optional($0)) }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
                 ForEach(model.platforms.filter { model.filter == nil || model.filter == $0 }, id: \.self) { platform in
                     Section(platform.label) {
@@ -98,7 +101,15 @@ struct SettingsBotChannelsPage: View {
                             Text("From your GOAT conversations, the bot can list channels, look up members, read channels and threads, and send messages. Member lists need Server Members Intent; message text needs Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). People writing in Discord cannot use these tools.").font(.footnote)
                         }
                         if model.canConnect(platform) {
-                            Button(SettingsChannelPresentation.connectLabel(platform, count: connections.filter { $0.platform == platform }.count)) { Task { await model.connect(platform) } }.disabled(model.isConnecting(platform))
+                            // RN's primary pill (MobileBotChannelsParts.tsx:528-538): ink fill, screen-colored label.
+                            Button { Task { await model.connect(platform) } } label: {
+                                Text(model.connectButtonTitle(platform, count: connections.filter { $0.platform == platform }.count))
+                                    .foregroundStyle(palette.screen.color)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
+                            .tint(palette.foreground.color)
+                            .disabled(model.isConnecting(platform))
                         } else {
                             Text("Sign-in is not available for this app build. Use the production app or configure a custom bot.").font(.footnote)
                         }
