@@ -131,6 +131,8 @@
   "settings.machines.penImpl.envGo": "GOAT_PEN_IMPL により、このマシンは Go 版のままです。この変数を外すとスイッチが適用されます。",
   "settings.machines.penImpl.envRust": "GOAT_PEN_IMPL により、このマシンは Rust 版のままです。この変数を外すとスイッチが適用されます。",
   "settings.machines.penImpl.line": "このマシンの接続を新しい Rust 版の Pen で実行します。オフにすると Go 版に戻ります。",
+  "settings.machines.penImpl.missingRust": "このマシンでは Pen が停止しています。この GOAT には Rust 版の Pen（goat2-pen-rust）が含まれていません。",
+  "settings.machines.penImpl.notRunningRust": "Rust 版の Pen はまだ動いていません。この状態が続く場合は、ホストの診断情報に理由が表示されます。",
   "settings.machines.penImpl.restartGo": "GOAT を再起動すると、このマシンは Go 版に戻ります。",
   "settings.machines.penImpl.restartRust": "GOAT を再起動すると、このマシンは Rust 版に切り替わります。",
   "settings.machines.penImpl.runningRust": "このマシンは Rust 版の Pen で動いています。",

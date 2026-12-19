@@ -20,11 +20,17 @@
 //   --no-seed  --no-accept  --keep (keep the scratch run)  --keep-device (do not shut down a simulator it booted)
 //   --exit-after-pair             tear down once paired and the target opened (default for scripted runs: --hold)
 //   --host-bin <path>             goat2-host to clone (default target/debug/goat2-host, else goat2-host on PATH)
+//   --pen go|rust                 the scratch host's Pen implementation (default go). rust (Phase 4a-2, coordinator item
+//                                 C-1) stages goat2-dev-pen-rust beside goat2-host instead of goat2-dev-pen, starts the
+//                                 host with GOAT_PEN_IMPL=rust and, before pairing, checks the node's status says
+//                                 impl rust and host_status.penImpl says Rust runs
+//   --pen-bin <path>              goat2-dev-pen-rust to stage with --pen rust (default: beside the host, else
+//                                 target/debug/goat2-dev-pen-rust; build it with cargo build -p goat2-pen-cli --bin goat2-dev-pen-rust)
 //   --name <run>                  scratch run folder name (default latest)
 //   --timeout-s <n>               per-step timeout (default 180)
 //
 // stdout gets one JSON line when the phone is paired (or, for --platform none, once the invite is minted):
-// { hostUrl, port, dataDir, pairUrl, pid, environmentId, pairQr, pairing, threads, links, device }. Progress goes to
+// { hostUrl, port, dataDir, pairUrl, pid, environmentId, pairQr, pairing, threads, links, device, pen }. Progress goes to
 // stderr. SIGINT / SIGTERM tear down: host stopped (SIGTERM, then SIGKILL after its grace), its Pen node gone,
 // adb reverses removed, a simulator this run booted shut down, the scratch run removed unless --keep.
 import * as cp from "node:child_process";
@@ -49,6 +55,7 @@ import {
 } from "./lib/mobile-e2e/fixtures.ts";
 import { HostCommandError, HostSocket } from "./lib/mobile-e2e/host-client.ts";
 import { isMain, REPLAY_MODEL_ID } from "./lib/mobile-e2e/replay-acp-agent.ts";
+import { controlStatus, penImplProblem, type PenImplName } from "./lib/mobile-e2e/pen-impl.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCHEME = MOBILE_APP_IDENTITY.development.scheme;
@@ -81,6 +88,9 @@ export interface Options {
   readonly keep: boolean;
   readonly keepDevice: boolean;
   readonly hostBin?: string;
+  /** The scratch host's Pen implementation (GOAT_PEN_IMPL); rust stages goat2-dev-pen-rust (coordinator item C-1). */
+  readonly pen: PenImplName;
+  readonly penBin?: string;
   readonly runDir: string;
   readonly timeoutMs: number;
 }
@@ -99,6 +109,8 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
   let keep = false;
   let keepDevice = false;
   let hostBin: string | undefined;
+  let pen: PenImplName = "go";
+  let penBin: string | undefined;
   let name = "latest";
   let timeoutS = 180;
   for (let i = 0; i < argv.length; i++) {
@@ -135,6 +147,13 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
       case "--keep": keep = true; break;
       case "--keep-device": keepDevice = true; break;
       case "--host-bin": hostBin = value(); break;
+      case "--pen": {
+        const p = value();
+        if (p !== "go" && p !== "rust") throw new Error("--pen must be go or rust");
+        pen = p;
+        break;
+      }
+      case "--pen-bin": penBin = value(); break;
       case "--name": {
         name = value();
         if (!/^[a-zA-Z0-9_-]{1,32}$/.test(name)) throw new Error("--name: letters, digits, - and _ only (at most 32)");
@@ -158,6 +177,7 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
   if (!seed && targets[0]?.kind === "thread" && targets[0].key === "limit") throw new Error("--open-thread limit requires seeding");
   if (!seed && targets[0]?.kind === "thread" && targets[0].key === "board") throw new Error("--open-thread board requires seeding");
   if (targets[0]?.kind === "thread" && targets[0].key === "limit" && liveTurn && liveModel.instanceId === "codex") throw new Error("--open-thread limit cannot share the Codex instance with a live turn");
+  if (penBin !== undefined && pen !== "rust") throw new Error("--pen-bin needs --pen rust");
   return {
     platform,
     device,
@@ -172,6 +192,8 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
     keep,
     keepDevice,
     ...(hostBin === undefined ? {} : { hostBin }),
+    pen,
+    ...(penBin === undefined ? {} : { penBin }),
     runDir: path.join(home, ".cache", "goat2", "scratch", "mobile-paired-e2e", name),
     timeoutMs: timeoutS * 1000,
   };
@@ -276,7 +298,7 @@ export function assertIsolatedDataDir(dataDir: string, opts: { readonly home: st
 }
 
 /** The scratch host's whole environment: an allowlist from the parent plus the scratch host settings. */
-export function hostEnv(parent: NodeJS.ProcessEnv, dataDir: string): Record<string, string> {
+export function hostEnv(parent: NodeJS.ProcessEnv, dataDir: string, pen: PenImplName = "go"): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SHELL"]) {
     const v = parent[key];
@@ -286,6 +308,8 @@ export function hostEnv(parent: NodeJS.ProcessEnv, dataDir: string): Record<stri
   env.GOAT2_DATA_DIR = dataDir;
   env.GOAT2_HOST_PORT = "0";
   env.GOAT2_HOST_OWNER = "service";
+  // The parent's GOAT_PEN_IMPL never leaks in (allowlist above); the run's --pen choice is set explicitly.
+  if (pen === "rust") env.GOAT_PEN_IMPL = "rust";
   return env;
 }
 
@@ -474,8 +498,11 @@ function which(name: string): string | undefined {
   return undefined;
 }
 
-/** Clones goat2-host and its siblings into the scratch bin and makes sure goat2-dev-pen sits beside them. */
-function prepareBin(bin: string, hostBin: string | undefined): string {
+/**
+ * Clones goat2-host and its siblings into the scratch bin and makes sure the Dev Pen node sits beside them: goat2-dev-pen,
+ * or with --pen rust goat2-dev-pen-rust (and no goat2-dev-pen, so a Go node can never stand in for it).
+ */
+function prepareBin(bin: string, hostBin: string | undefined, pen: PenImplName, penBin: string | undefined): string {
   const candidate = hostBin ?? [path.join(REPO, "target", "debug", "goat2-host")].find((p) => fs.existsSync(p)) ?? which("goat2-host");
   if (candidate === undefined || !fs.existsSync(candidate)) throw new Error("no goat2-host found: build it (cargo build -p goat2-host) or pass --host-bin");
   const source = fs.realpathSync(candidate);
@@ -486,10 +513,21 @@ function prepareBin(bin: string, hostBin: string | undefined): string {
     if (!fs.existsSync(from)) throw new Error(sibling + " is missing beside " + source + " (build it with cargo build -p goat2-host)");
     cloneFile(from, path.join(bin, sibling));
   }
-  const pen = path.join(bin, "goat2-dev-pen");
-  if (!fs.existsSync(pen)) {
-    log("building goat2-dev-pen into " + bin + " (once)");
-    run([path.join(REPO, "pen", "scripts", "devbuild.sh"), pen]);
+  if (pen === "rust") {
+    fs.rmSync(path.join(bin, "goat2-dev-pen"), { force: true });
+    const rustPen = penBin ?? [path.join(path.dirname(source), "goat2-dev-pen-rust"), path.join(REPO, "target", "debug", "goat2-dev-pen-rust")].find((p) => fs.existsSync(p));
+    if (rustPen === undefined || !fs.existsSync(rustPen)) {
+      throw new Error("no goat2-dev-pen-rust found: build it (cargo build -p goat2-pen-cli --bin goat2-dev-pen-rust) or pass --pen-bin");
+    }
+    cloneFile(fs.realpathSync(rustPen), path.join(bin, "goat2-dev-pen-rust"));
+    log("pen goat2-dev-pen-rust " + fs.realpathSync(rustPen) + " (GOAT_PEN_IMPL=rust)");
+  } else {
+    fs.rmSync(path.join(bin, "goat2-dev-pen-rust"), { force: true });
+    const goPen = path.join(bin, "goat2-dev-pen");
+    if (!fs.existsSync(goPen)) {
+      log("building goat2-dev-pen into " + bin + " (once)");
+      run([path.join(REPO, "pen", "scripts", "devbuild.sh"), goPen]);
+    }
   }
   log("host " + source);
   return path.join(bin, "goat2-host");
@@ -601,7 +639,7 @@ async function main(argv: ReadonlyArray<string>) {
         fs.rmSync(o.runDir, { recursive: true, force: true });
       });
     }
-    const hostExe = prepareBin(bin, o.hostBin);
+    const hostExe = prepareBin(bin, o.hostBin, o.pen, o.penBin);
     const cliEnv = { HOME: home, PATH: "/usr/bin:/bin" };
     const cli = (...a: string[]) => JSON.parse(run([path.join(bin, "goat2"), "--json", "--data-dir", dataDir, ...a], { env: cliEnv }) || "{}");
 
@@ -637,7 +675,7 @@ async function main(argv: ReadonlyArray<string>) {
 
     // Host.
     const logFd = fs.openSync(path.join(o.runDir, "host.log"), "w");
-    const host = cp.spawn(hostExe, ["serve"], { env: hostEnv(process.env, dataDir), stdio: ["ignore", logFd, logFd], detached: true });
+    const host = cp.spawn(hostExe, ["serve"], { env: hostEnv(process.env, dataDir, o.pen), stdio: ["ignore", logFd, logFd], detached: true });
     cleanup.push(async () => {
       const how = await stopProcess(host, 20_000);
       log("host stopped (" + how + ")");
@@ -689,8 +727,13 @@ async function main(argv: ReadonlyArray<string>) {
     }
     const replay = { instanceId: REPLAY_INSTANCE, model: REPLAY_MODEL_ID };
     let currentOwner: ReturnType<typeof seedOwner>;
+    // host_status.penImpl of the latest frame (local UI field: this harness is a local client of its scratch host).
+    let hostPenImpl: unknown;
     ws.listen((frame) => {
-      if (frame.type === "host_status") currentOwner = seedOwner(frame);
+      if (frame.type === "host_status") {
+        currentOwner = seedOwner(frame);
+        hostPenImpl = frame["penImpl"];
+      }
     });
     await ws.subscribe({ type: "subscribe_host_status" }, "host_status", o.timeoutMs);
     const expectedPoolOwner = await waitUntil("the scratch Hub lease", o.timeoutMs, () => currentOwner);
@@ -787,6 +830,21 @@ async function main(argv: ReadonlyArray<string>) {
       }
     }, 1000);
     const pairQr = decodePairLink(invite.qr);
+    // C-1: the Pen node that minted the invite is the implementation this run asked for (the node says so itself, and
+    // the host reports it running), before any phone pairs to it.
+    let penProblem = "no status yet";
+    const penStatus = await waitUntil("the scratch Pen node to be " + o.pen, o.timeoutMs, async () => {
+      const status = await controlStatus(path.join(dataDir, "pen", "control.sock")).catch((e: Error) => {
+        penProblem = e.message;
+        return undefined;
+      });
+      if (status === undefined) return undefined;
+      penProblem = penImplProblem(o.pen, status, hostPenImpl) ?? "";
+      return penProblem === "" ? status : undefined;
+    }, 500).catch((e: Error) => {
+      throw new Error(e.message + ": " + penProblem);
+    });
+    log("pen " + o.pen + " (status impl " + String(penStatus["impl"] ?? "go") + ", version " + String(penStatus["version"] ?? "?") + ")");
     const environmentId = await waitUntil("<dataDir>/environment-id", o.timeoutMs, () => readEnvironmentId(dataDir));
     log("pair link minted (QR v" + pairQr.version + ", direct " + (pairQr.direct.join(", ") || "none") + ", relays " + pairQr.relays.length + ")");
 
@@ -801,6 +859,7 @@ async function main(argv: ReadonlyArray<string>) {
       threads: threads.map((t) => ({ ...t, link: deepLink(SCHEME, { kind: "thread", environmentId, threadId: t.threadId }) })),
       links: { bot: deepLink(SCHEME, { kind: "bot" }), settings: deepLink(SCHEME, { kind: "settings" }) },
       device: { platform: o.platform },
+      pen: { impl: o.pen, version: penStatus["version"] ?? null },
       ...(limitProof === undefined ? {} : { usageLimit: limitProof }),
       ...(boardProof === undefined ? {} : { boardProof }),
     };
