@@ -696,6 +696,7 @@ export function MobileBotWork(props: {
           onNewRoutine={newRoutine}
           checkInDraft={checkInDraft}
           onCheckInDraftChange={updateCheckIn}
+          onOpenSettings={props.onOpenSettings}
         />
       ),
     };

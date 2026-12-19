@@ -71,11 +71,33 @@ public actor BootstrapCutoverGate {
         case .pending, .running, .incomplete, .failed:
             state = .running
             uiState = .migrating
+            GoatCoreLog.info("Keychain cutover starting (waitForUnlock=\(waitForUnlock), protectedDataAvailable=\(migrator.isProtectedDataAvailableNow))")
             let outcome = await migrator.runMigration(waitForUnlock: waitForUnlock)
             let mapped = CutoverMigrationState(from: outcome)
             state = mapped
             uiState = outcome
+            Self.logOutcome(mapped: mapped, uiState: outcome)
             return (mapped, outcome)
+        }
+    }
+
+    private static func logOutcome(mapped: CutoverMigrationState, uiState: KeychainCutoverMigrationState) {
+        switch uiState {
+        case .completed(let report):
+            let label = mapped == .noLegacyData ? "no_legacy_data" : "completed"
+            GoatCoreLog.info(
+                "Keychain cutover outcome=\(label) migrated=\(report.migratedKeys.count) preserved=\(report.preservedExistingNativeKeys.count) skipped=\(report.skippedNotPresentCount) postponed=\(report.postponedKeys.count)"
+            )
+        case .postponed(let report):
+            GoatCoreLog.warning(
+                "Keychain cutover outcome=postponed migrated=\(report.migratedKeys.count) preserved=\(report.preservedExistingNativeKeys.count) postponed=\(report.postponedKeys.count) protectedDataReady=\(report.protectedDataReady)"
+            )
+        case .waitingForDeviceUnlock:
+            GoatCoreLog.warning("Keychain cutover outcome=waiting_for_device_unlock")
+        case .failed(let message):
+            GoatCoreLog.error("Keychain cutover outcome=failed reason=\(message)")
+        case .idle, .migrating:
+            break
         }
     }
 }
@@ -99,9 +121,15 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     public let suspensionDriver: GoatSuspensionDriver
 
     private let keychainBackend: any KeychainStorageBackend
+    private let localCatalogMetadataProvider: any LocalCatalogMetadataProvider
     private let cacheDirectoryOverride: URL?
     private let bridgeFactory: NativeBridgeFactory?
+    /// Guards fast pointer/string reads (`memoizedCoreClient`, `resolvedPostCutoverClient`,
+    /// `startupStatusLine`). Never held across SQLite/FFI startup so `@MainActor` callers
+    /// such as `cancelActivePenPairing()` never block on cold-start initialization.
     private let clientLock = NSLock()
+    /// Serializes one-time post-cutover SQLite/FFI initialization off the fast state lock.
+    private let initLock = NSLock()
     private var memoizedCoreClient: (any GoatCoreClientProtocol)?
     private var resolvedPostCutoverClient: (any GoatCoreClientProtocol)?
     private var startupStatusLine: String = "pending"
@@ -124,6 +152,8 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
         self.keychainBackend = keychainBackend
+        let catalogProvider = localCatalogMetadataProvider ?? SQLiteHotShellCatalogMetadataProvider()
+        self.localCatalogMetadataProvider = catalogProvider
         self.cacheDirectoryOverride = cacheDirectoryOverride
         self.bridgeFactory = bridgeFactory
         let reader = LegacyExpoSecureStoreReader(
@@ -135,8 +165,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         let migrator = LegacyExpoSecureStoreMigrator(
             reader: reader,
             protectedDataGate: protectedDataGate,
-            localCatalogMetadataProvider: localCatalogMetadataProvider
-                ?? SQLiteHotShellCatalogMetadataProvider()
+            localCatalogMetadataProvider: catalogProvider
         )
         self.legacySecureStoreMigrator = migrator
         self.cutoverGate = BootstrapCutoverGate(migrator: migrator)
@@ -179,16 +208,21 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     /// `Application Support/goat-conversation-cache` with backup exclusion & iOS file protection,
     /// and registering the dual-SQLite `0xdead10cc` suspension participant.
     func resolveLiveClientPostCutover() -> any GoatCoreClientProtocol {
-        clientLock.withLock {
-            if let existing = resolvedPostCutoverClient {
+        if let existing = clientLock.withLock({ resolvedPostCutoverClient }) {
+            return existing
+        }
+        return initLock.withLock {
+            if let existing = clientLock.withLock({ resolvedPostCutoverClient }) {
                 return existing
             }
             guard bridgeFactory != nil || UniFFINativeClientBridge.isAvailable else {
                 let status = "Active core client: UnconfiguredGoatCoreClient (penChannel=\(identity.penChannel.rawValue), reason=GoatClientCore UniFFI module not linked)"
-                startupStatusLine = status
                 GoatCoreLog.warning(status)
                 let unconfigured = UnconfiguredGoatCoreClient()
-                resolvedPostCutoverClient = unconfigured
+                clientLock.withLock {
+                    startupStatusLine = status
+                    resolvedPostCutoverClient = unconfigured
+                }
                 return unconfigured
             }
             do {
@@ -209,19 +243,28 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     backend: keychainBackend,
                     accessGroup: identity.keychainAccessGroup
                 )
-                let live = LiveGoatCoreClient(bridge: bridge, identity: identity, machineStore: store)
+                let live = LiveGoatCoreClient(
+                    bridge: bridge,
+                    identity: identity,
+                    machineStore: store,
+                    localCatalogMetadataProvider: localCatalogMetadataProvider
+                )
                 _ = suspensionCoordinator.register(live.suspensionParticipant)
                 let status = "Active core client: LiveGoatCoreClient (penChannel=\(identity.penChannel.rawValue), bundle=\(identity.bundleIdentifier))"
-                startupStatusLine = status
                 GoatCoreLog.info(status)
-                resolvedPostCutoverClient = live
+                clientLock.withLock {
+                    startupStatusLine = status
+                    resolvedPostCutoverClient = live
+                }
                 return live
             } catch {
                 let status = "Active core client: UnconfiguredGoatCoreClient (penChannel=\(identity.penChannel.rawValue), reason=\(type(of: error)): \(error.localizedDescription))"
-                startupStatusLine = status
                 GoatCoreLog.error(status)
                 let unconfigured = UnconfiguredGoatCoreClient()
-                resolvedPostCutoverClient = unconfigured
+                clientLock.withLock {
+                    startupStatusLine = status
+                    resolvedPostCutoverClient = unconfigured
+                }
                 return unconfigured
             }
         }

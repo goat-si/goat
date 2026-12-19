@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// The Settings scope menu's selection (RN settings-environment-filter.tsx). It lives while Settings is open and is
 /// cleared when Settings closes; it is never saved.
@@ -68,4 +69,13 @@ public struct SettingsScopeSelection: Equatable, Sendable {
     public static func projectMenuLabel(_ group: SettingsProjectGroup) -> String {
         group.archived ? "\(group.label) · Archived" : group.label
     }
+}
+
+/// The one Settings scope for the hub and every Settings page (RN keeps the environment filter in one provider for the
+/// whole Settings stack, settings-environment-filter.tsx). The app shares `app`; tests make their own.
+@Observable @MainActor
+public final class SettingsScopeStore {
+    public var selection = SettingsScopeSelection()
+    nonisolated public static let app = SettingsScopeStore()
+    nonisolated public init() {}
 }

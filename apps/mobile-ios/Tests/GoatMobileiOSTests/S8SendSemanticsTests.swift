@@ -262,7 +262,7 @@ final class S8SendSemanticsTests: XCTestCase {
 
     @MainActor
     func testDispatchModeReachesRecordingClientForTapMenuAndIdle() async throws {
-        let running = PreviewGoatCoreClient()
+        let running = PreviewGoatCoreClient().settlingPendingQuestions()
         let runningVM = ThreadDetailViewModel(
             threadID: "thr-ios-scaffold",
             machineID: "mac-studio",
@@ -279,7 +279,7 @@ final class S8SendSemanticsTests: XCTestCase {
         XCTAssertEqual(runningVM.runState.queueCount, 1)
         XCTAssertTrue(runningVM.isStreamingActive)
 
-        let preferred = PreviewGoatCoreClient()
+        let preferred = PreviewGoatCoreClient().settlingPendingQuestions()
         let preferredVM = ThreadDetailViewModel(
             threadID: "thr-ios-scaffold",
             machineID: "mac-studio",
@@ -315,9 +315,11 @@ final class S8SendSemanticsTests: XCTestCase {
         await askingVM.load()
         askingVM.draftText = "answer first"
         await askingVM.sendDraft()
-        XCTAssertEqual(asking.recordedDispatchModes, [.queue])
+        // A pending question hides the composer, so nothing sends from it (RN composerSlotHidden,
+        // ThreadDetailScreen.tsx:944-947; #6702 fix-check P1-2, coordinator ruling).
+        XCTAssertEqual(asking.recordedDispatchModes, [])
 
-        let idle = PreviewGoatCoreClient()
+        let idle = PreviewGoatCoreClient().settlingPendingQuestions()
         idle.streamingActiveByThreadID["thr-ios-scaffold"] = false
         let idleVM = ThreadDetailViewModel(
             threadID: "thr-ios-scaffold",

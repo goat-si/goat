@@ -213,6 +213,24 @@ public struct ThreadComposerBarView: View {
 
     private var composerStack: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let error = viewModel.sendErrorMessage ?? viewModel.draftPersistenceError {
+                Text(error)
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .padding(.horizontal, 6)
+            }
+
+            ComposerConnectionNoticeView(
+                connection: viewModel.connection,
+                liveReconnectStartedAt: viewModel.liveReconnectStartedAt
+            )
+            ComposerDictationStatusRow(voice: voice)
+
+            composerCapsule
+                .animation(.snappy(duration: 0.18), value: layoutMode)
+        }
+        // The '@' and '/' menus float above the composer, out of its layout (RN ComposerPopoverAnchor.tsx:16-23).
+        .composerFloatingMenus {
             ComposerMentionMenu(viewModel: viewModel, cursorUTF16: composerCursor) { text, cursor in
                 viewModel.draftText = text
                 cursorUTF16 = cursor
@@ -230,22 +248,6 @@ public struct ThreadComposerBarView: View {
                 cursorUTF16 = cursor
                 cursorRequest = cursor
             }
-
-            if let error = viewModel.sendErrorMessage ?? viewModel.draftPersistenceError {
-                Text(error)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.danger.color)
-                    .padding(.horizontal, 6)
-            }
-
-            ComposerConnectionNoticeView(
-                connection: viewModel.connection,
-                liveReconnectStartedAt: viewModel.liveReconnectStartedAt
-            )
-            ComposerDictationStatusRow(voice: voice)
-
-            composerCapsule
-                .animation(.snappy(duration: 0.18), value: layoutMode)
         }
     }
 
@@ -322,6 +324,8 @@ public struct ThreadComposerBarView: View {
             onCursorApplied: { cursorRequest = nil },
             focusRequest: viewModel.composerFocusRequest,
             onFocusApplied: { viewModel.consumeComposerFocusRequest(id: $0) },
+            blurRequests: viewModel.composerBlurRequests,
+            acceptsInput: !viewModel.isComposerSlotHidden,
             onSubmit: { alternate in
                 guard viewModel.canSendDraft else { return }
                 send(alternate ? .alternate : .primary)

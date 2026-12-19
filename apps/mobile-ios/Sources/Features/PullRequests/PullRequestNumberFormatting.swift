@@ -25,6 +25,15 @@ public enum PullRequestNumberFormatting {
         "#\(number) \u{00B7} \(position) of \(total)"
     }
 
+    public static func stackLayerStatusLabel(state: PrState, isDraft: Bool) -> String {
+        switch state {
+        case .merged: return "Merged"
+        case .closed: return "Closed"
+        case .draft: return "Draft"
+        case .open: return isDraft ? "Draft" : "Open"
+        }
+    }
+
     public static func lineRange(start: Int, end: Int) -> String {
         "\(start)\u{2013}\(end)"
     }
@@ -51,7 +60,7 @@ public struct PullRequestMergeButtonPresentation: Sendable, Equatable {
         stackCount: Int
     ) -> PullRequestMergeButtonPresentation {
         if mergeability == .conflicting {
-            return .init(title: "Resolve conflicts to merge", systemImage: "exclamationmark.triangle.fill")
+            return .init(title: "Resolve conflicts to merge", systemImage: "exclamationmark.triangle")
         }
         if let autoMergeMethod {
             return .init(title: "Auto-merge pending (\(autoMergeMethod.rawValue))", systemImage: "clock")

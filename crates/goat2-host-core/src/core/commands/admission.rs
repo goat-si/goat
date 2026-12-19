@@ -786,6 +786,7 @@ pub(super) async fn locked_admission<'a>(
                             }
                     ),
             };
+            let secret_once = crate::scheduled_tasks::pending_rotations::SecretOnce::of(&frame);
             // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
             // (lane C review on be147f7).
             let pathless_cache = matches!(
@@ -856,6 +857,14 @@ pub(super) async fn locked_admission<'a>(
                 Some(guard) => guard,
                 None => host.inner.command_lock.lock(command_label).await,
             };
+            let (executed, live_rotation) = secret_once.split(executed);
+            if let Err(refused) = &executed
+                && secret_once.is_unrecorded_refusal(&refused.error)
+            {
+                let reply = Err(refused.error.clone());
+                finish.answer(reply.clone());
+                return reply;
+            }
             let executed = if git_receipt || client_settings_receipt {
                 let reply_ref = match &executed {
                     Ok(v) => Ok(v),
@@ -931,7 +940,9 @@ pub(super) async fn locked_admission<'a>(
             };
             let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
             finish.answer(reply.clone());
-            reply
+            secret_once
+                .settle(&host.inner.opts.data_dir, reply, live_rotation)
+                .await
         }),
     )
 }

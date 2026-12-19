@@ -8,30 +8,53 @@ import XCTest
 /// :381, :387, :407), as every rejected input does (:573, :592) and a failed clipboard read (:613).
 @MainActor
 final class PenFieldPairingStatesTests: XCTestCase {
-    /// A live Pen bridge that holds the attempt open until released, and sends the 6-digit code when told.
+    /// A live Pen bridge that holds the attempt open until released, and sends the 6-digit code when told. Like
+    /// `LiveGoatCoreClient` since #6748, a cancel closes the open handle and ends the held attempt; `wire` records
+    /// each open and close in order.
     final class HeldLive: PenPairingLiveClient, @unchecked Sendable {
         private let lock = NSLock()
-        private var gate: CheckedContinuation<Void, Never>?
+        private var gate: CheckedContinuation<Void, any Error>?
         private var sendCode: (@Sendable (String) -> Void)?
+        private var openLink: String?
+        private var log: [String] = []
 
-        func pairPenLink(_ link: String, onVerificationCode: @escaping @Sendable (String) -> Void) async throws -> MachineSummary {
-            await withCheckedContinuation { continuation in
+        func pairPenLink(
+            _ link: String,
+            isCurrent: (@Sendable () -> Bool)?,
+            onVerificationCode: @escaping @Sendable (String) -> Void
+        ) async throws -> MachineSummary {
+            try await withCheckedThrowingContinuation { continuation in
                 lock.withLock {
                     gate = continuation
                     sendCode = onVerificationCode
+                    openLink = link
+                    log.append("open " + link.suffix(1))
                 }
             }
             return MachineSummary(id: "held", name: "Held", transportLabel: "Pen", status: .online, activeThreadCount: 0)
         }
 
+        func cancelActivePenPairing() {
+            let continuation = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
+                guard let open = openLink else { return nil }
+                log.append("close " + open.suffix(1))
+                openLink = nil
+                defer { gate = nil }
+                return gate
+            }
+            continuation?.resume(throwing: CancellationError())
+        }
+
         var holding: Bool { lock.withLock { gate != nil } }
+        var wire: [String] { lock.withLock { log } }
 
         func code(_ code: String) {
             lock.withLock { sendCode }?(code)
         }
 
         func release() {
-            let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            let continuation = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
+                openLink = nil
                 defer { gate = nil }
                 return gate
             }

@@ -5,7 +5,8 @@ import SwiftUI
 struct ComposerModelStageView: View {
     @Environment(\.goatPalette) private var palette
     @Binding var state: ComposerPickerState
-    let onCollapse: () -> Void
+    /// Nil on the catalog-only route (RN ThreadModelPicker): no way back to the effort stage.
+    let onCollapse: (() -> Void)?
     let onClose: () -> Void
     @State private var previewIndex: Int?
 
@@ -34,7 +35,11 @@ struct ComposerModelStageView: View {
 
     private var topBar: some View {
         HStack(spacing: 0) {
-            iconButton("chevron.down", label: Self.collapseLabel, action: onCollapse)
+            if let onCollapse {
+                iconButton("chevron.down", label: Self.collapseLabel, action: onCollapse)
+            } else {
+                Color.clear.frame(width: ComposerPickerLayout.cornerSlot, height: ComposerPickerLayout.cornerSlot)
+            }
             Text(Self.title)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)

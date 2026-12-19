@@ -14,7 +14,8 @@ extension ThreadChromeDestinations {
         through navigator: GoatNavigator,
         thread ref: GoatThreadRef,
         client: (any GoatCoreClientProtocol)? = nil,
-        openFilesInspector: (() -> Void)? = nil
+        openFilesInspector: (() -> Void)? = nil,
+        startNewTask: (() -> Void)?? = .none
     ) -> ThreadChromeDestinations {
         /// A control exists only while a screen draws its exact route (a partial registration may refuse it).
         func when(_ route: GoatRoute) -> (() -> Void)? {
@@ -50,9 +51,11 @@ extension ThreadChromeDestinations {
             pullBranch: git?.pullBranch,
             runGitAction: git?.runGitAction,
             confirmGitAction: git?.confirmGitAction,
-            startNewTask: navigator.registry.canDraw(draft)
-                ? { navigator.selectDetail(.thread(.draft(GoatThreadDraft()))) }
-                : nil,
+            startNewTask: startNewTask ?? (
+                navigator.registry.canDraw(draft)
+                    ? { navigator.selectDetail(.thread(.draft(GoatThreadDraft()))) }
+                    : nil
+            ),
             openChangeRequestInProject: openChangeRequestInProject,
             // RN opens the linked thread on the same machine, going back when it is the page below
             // (`useOpenLinkedThread.ts:20-34`). Checked by name: drawing `.thread` builds the thread screen, which builds

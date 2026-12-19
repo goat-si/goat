@@ -12,6 +12,7 @@ use goat2_host_core::scheduled_tasks::{
     RunNowOutcome, ScheduleError, ScheduledTaskService, SchedulerPort, guards::ScheduleWakes,
 };
 
+pub mod app_events;
 pub mod email_trigger;
 pub mod gate_script;
 pub mod quiet;
@@ -86,6 +87,8 @@ pub(crate) mod scheduled_tasks {
     pub use goat2_host_ports::scheduled_tasks::*;
 }
 
+#[cfg(test)]
+mod app_event_tests;
 #[cfg(test)]
 mod cadence_tests;
 #[cfg(test)]

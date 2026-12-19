@@ -15,7 +15,11 @@ final class PenPairingCancellationTests: XCTestCase {
         private var calls = 0
         private var gate: CheckedContinuation<Void, Never>?
 
-        func pairPenLink(_ link: String, onVerificationCode: @escaping @Sendable (String) -> Void) async throws -> MachineSummary {
+        func pairPenLink(
+            _ link: String,
+            isCurrent: (@Sendable () -> Bool)?,
+            onVerificationCode: @escaping @Sendable (String) -> Void
+        ) async throws -> MachineSummary {
             let first = lock.withLock { calls += 1; return calls == 1 }
             if first {
                 await withCheckedContinuation { continuation in lock.withLock { gate = continuation } }
@@ -24,6 +28,8 @@ final class PenPairingCancellationTests: XCTestCase {
         }
 
         var holding: Bool { lock.withLock { gate != nil } }
+
+        func cancelActivePenPairing() {}
 
         func release() {
             let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in

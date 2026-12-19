@@ -12,6 +12,24 @@ extension NewTaskDraftViewModel {
         !isScratchDraft
     }
 
+    /// Active workspace path for the draft header Files action (RN `flow.workspaceCwd`, `DraftThreadHeader.tsx:40-47`).
+    public var workspaceCwd: String? {
+        guard let project else { return nil }
+        let raw = (workspace.worktreePath ?? project.workspaceRoot).trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : raw
+    }
+
+    /// True when the draft header offers the Files button (`DraftThreadHeader.tsx:40-47,76`).
+    public var canOpenFiles: Bool {
+        workspaceCwd != nil
+    }
+
+    /// True before the first projects/models context finishes loading (`NewTaskDraftScreen.tsx:991-993`):
+    /// holds the canvas instead of flashing `noModelStateView`.
+    public var isWaitingForInitialContext: Bool {
+        flow.context == nil && flow.isLoadingContext
+    }
+
     /// Display label for the target machine (`NewTaskDraftScreen.tsx:725-728`).
     public var resolvedMachineLabel: String {
         environment?.label ?? fleetTarget?.machineLabel ?? "Environment"

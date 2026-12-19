@@ -19,6 +19,9 @@ const state = vi.hoisted(() => ({
   confirmRequests: [] as ConfirmDialogRequest[],
   runAtomCommand: vi.fn(),
   presentations: new Map<string, unknown>(),
+  mobileRoutineCrud: null as boolean | null,
+  canWrite: true,
+  navigate: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
@@ -79,7 +82,7 @@ vi.mock("../../components/ui/Dialog", () => ({
 }));
 
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => true,
+  useAtomValue: (atom: unknown) => (atom === "write-perm" ? state.canWrite : true),
 }));
 
 vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => {
@@ -98,8 +101,14 @@ vi.mock("../../state/server", () => ({
   serverEnvironment: {
     setScheduledTaskEnabled: { id: "set-enabled", permissionAtom: () => "perm" },
     runScheduledTaskNow: { id: "run-now", permissionAtom: () => "perm" },
+    upsertScheduledTask: { id: "upsert", permissionAtom: () => "write-perm" },
+    deleteScheduledTask: { id: "delete", permissionAtom: () => "write-perm" },
     botTriggerSettingsPermissionAtom: () => "perm",
   },
+}));
+
+vi.mock("../../state/hostRoutineCrud", () => ({
+  useHostRoutineCrud: () => state.mobileRoutineCrud,
 }));
 
 vi.mock("../../state/environments", () => ({
@@ -152,6 +161,9 @@ describe("MobileBotRoutines on paired GOAT 2 phone target", () => {
     state.confirmRequests = [];
     state.runAtomCommand.mockReset();
     state.runAtomCommand.mockResolvedValue(AsyncResult.success({ task: TASK }));
+    state.mobileRoutineCrud = null;
+    state.canWrite = true;
+    state.navigate.mockReset();
     state.presentations = new Map([
       [
         "mac-studio-1",
@@ -182,7 +194,107 @@ describe("MobileBotRoutines on paired GOAT 2 phone target", () => {
     container.remove();
   });
 
-  it("hides the check-in form, says only editing and deleting stay on desktop, and confirms machine on Run now", async () => {
+  it.each([false, null])(
+    "keeps desktop-only structural mutations when the capability is %s and confirms machine on Run now",
+    async (capability) => {
+      state.mobileRoutineCrud = capability;
+      await act(async () => {
+        root.render(
+          <MobileBotRoutines
+            environmentId={ENV_ID}
+            connected
+            botThreadId={BOT_THREAD_ID}
+            botName="GOAT Bot"
+            tasks={[TASK]}
+            error={false}
+            onRetry={vi.fn()}
+            showAll={false}
+            onShowAllChange={vi.fn()}
+            onNewRoutine={vi.fn()}
+            checkInDraft={MOBILE_CHECK_IN_DRAFT}
+            onCheckInDraftChange={vi.fn()}
+          />,
+        );
+      });
+
+      expect(container.querySelector('[data-testid="check-in-form"]')).toBeNull();
+      // New routine drafts a request in the chat, which works on a GOAT 2 phone: the note never says creating is desktop-only.
+      expect(container.textContent).toContain("Edit or delete routines on desktop.");
+      expect(container.textContent).not.toContain("Create, edit, or delete routines on desktop.");
+
+      const runBtn = [...container.querySelectorAll("button")].find(
+        (btn) => btn.textContent === "Run now",
+      );
+      expect(runBtn).toBeDefined();
+      await act(async () => {
+        runBtn?.click();
+      });
+      expect(state.runAtomCommand).not.toHaveBeenCalled();
+      expect(state.confirmRequests).toHaveLength(1);
+      expect(state.confirmRequests[0]?.message).toContain("Evening digest");
+      expect(state.confirmRequests[0]?.message).toContain("Mac Studio");
+
+      await act(async () => {
+        state.confirmRequests[0]?.onConfirm();
+      });
+      expect(state.runAtomCommand).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("enables create, edit and delete for a capable host with settings write permission", async () => {
+    state.mobileRoutineCrud = true;
+    await act(async () => {
+      root.render(
+        <MobileBotRoutines
+          environmentId={ENV_ID}
+          connected
+          botThreadId={BOT_THREAD_ID}
+          botName="GOAT Bot"
+          tasks={[TASK]}
+          error={false}
+          onRetry={vi.fn()}
+          showAll={false}
+          onShowAllChange={vi.fn()}
+          onNewRoutine={vi.fn()}
+          checkInDraft={MOBILE_CHECK_IN_DRAFT}
+          onCheckInDraftChange={vi.fn()}
+          onOpenSettings={state.navigate}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="check-in-form"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Edit or delete routines on desktop.");
+    const edit = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Edit",
+    );
+    const remove = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Delete",
+    );
+    expect(edit?.disabled).toBe(false);
+    expect(remove?.disabled).toBe(false);
+
+    await act(async () => edit?.click());
+    expect(state.navigate).toHaveBeenCalledWith("SettingsScheduledTasks");
+
+    state.runAtomCommand.mockResolvedValue(AsyncResult.success({ id: TASK.id }));
+    await act(async () => remove?.click());
+    const confirmation = state.confirmRequests.find(
+      (request) => request.title === "Delete routine?",
+    );
+    expect(confirmation).toBeDefined();
+    await act(async () => confirmation?.onConfirm());
+    expect(state.runAtomCommand).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ id: "delete" }),
+      { environmentId: ENV_ID, input: { id: TASK.id } },
+      expect.objectContaining({ reportFailure: false }),
+    );
+  });
+
+  it("honestly disables structural controls when a capable host lacks settings write permission", async () => {
+    state.mobileRoutineCrud = true;
+    state.canWrite = false;
     await act(async () => {
       root.render(
         <MobileBotRoutines
@@ -203,26 +315,21 @@ describe("MobileBotRoutines on paired GOAT 2 phone target", () => {
     });
 
     expect(container.querySelector('[data-testid="check-in-form"]')).toBeNull();
-    // New routine drafts a request in the chat, which works on a GOAT 2 phone: the note never says creating is desktop-only.
-    expect(container.textContent).toContain("Edit or delete routines on desktop.");
-    expect(container.textContent).not.toContain("Create, edit, or delete routines on desktop.");
-
-    const runBtn = [...container.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Run now",
+    expect(container.textContent).toContain(
+      "Settings write permission is required on this device.",
     );
-    expect(runBtn).toBeDefined();
-    await act(async () => {
-      runBtn?.click();
-    });
-    expect(state.runAtomCommand).not.toHaveBeenCalled();
-    expect(state.confirmRequests).toHaveLength(1);
-    expect(state.confirmRequests[0]?.message).toContain("Evening digest");
-    expect(state.confirmRequests[0]?.message).toContain("Mac Studio");
-
-    await act(async () => {
-      state.confirmRequests[0]?.onConfirm();
-    });
-    expect(state.runAtomCommand).toHaveBeenCalledOnce();
+    expect(
+      [...container.querySelectorAll("button")].find((button) => button.textContent === "Edit")
+        ?.disabled,
+    ).toBe(true);
+    expect(
+      [...container.querySelectorAll("button")].find((button) => button.textContent === "Delete")
+        ?.disabled,
+    ).toBe(true);
+    expect(
+      container.querySelector<HTMLInputElement>('input[aria-label="Pause Evening digest"]')
+        ?.disabled,
+    ).toBe(false);
   });
 
   it("does not flash creation controls before environment presentation resolves", async () => {

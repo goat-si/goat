@@ -165,6 +165,8 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     public var emptyStateText: String {
+        // RN ThreadSettingsModelStage.tsx:36-44: no models at all says so on every tab.
+        if models.isEmpty { return "No available models" }
         if activeTab == .favorites && trimmedQuery.isEmpty { return "No favorite models" }
         if !trimmedQuery.isEmpty { return "No matching models" }
         return "No available models"
