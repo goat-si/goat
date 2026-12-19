@@ -1,7 +1,11 @@
 package si.goat.mobile.ui.features.thread
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.core.TurnArtifactTarget
+import si.goat.mobile.features.richcontent.TurnArtifactChips
+import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -152,7 +156,7 @@ internal fun ThreadAssistantMessageRow(
     item: ThreadFeedItem,
     streamingState: State<String>?,
     footer: ThreadAssistantFooter?,
-    onOpenThreadLink: ((String) -> Unit)?,
+    artifacts: List<TurnArtifactTarget>,
 ) {
     val colors = GoatTheme.colors
     Column(
@@ -161,19 +165,7 @@ internal fun ThreadAssistantMessageRow(
             .padding(horizontal = 4.dp)
             .padding(bottom = if (footer != null) 20.dp else 4.dp),
     ) {
-        SelectionContainer {
-            if (streamingState != null) {
-                StreamingBodyLeaf(
-                    baseBody = item.body,
-                    streamingState = streamingState,
-                    onCopyCode = {},
-                    onOpenThreadLink = onOpenThreadLink,
-                    inCardContainer = false,
-                )
-            } else if (item.body.isNotBlank()) {
-                MarkdownMessageBody(markdown = item.body, onCopyCode = {}, onOpenThreadLink = onOpenThreadLink)
-            }
-        }
+        ThreadReplyBody(item, streamingState)
         if (item.attachments.isNotEmpty()) ThreadAttachmentStrip(item.attachments)
         if (footer != null) {
             Row(
@@ -186,7 +178,17 @@ internal fun ThreadAssistantMessageRow(
                 footer.onRead?.let { ReplyActionButton(Icons.AutoMirrored.Outlined.MenuBook, "Read", it) }
                 Text(item.timestampLabel, style = FooterStyle, color = colors.foregroundMuted)
             }
+            TurnArtifactChips(artifacts)
         }
+    }
+}
+
+/** Keep delta reads here. A10 spends one budget across the entire document, including nested details. */
+@Composable
+private fun ThreadReplyBody(item: ThreadFeedItem, delta: State<String>?) {
+    val markdown = item.body + delta?.value.orEmpty()
+    if (markdown.isNotBlank()) {
+        RichMarkdownDocument(markdown = markdown, streaming = item.isStreaming, visualScopeId = item.id)
     }
 }
 
@@ -209,7 +211,7 @@ private fun ReplyActionButton(icon: ImageVector, label: String, onClick: () -> U
  * `AssistantReader.tsx:25-67`, opened by the Read button `:71-93`).
  */
 @Composable
-internal fun ThreadAssistantReader(text: String, onOpenThreadLink: ((String) -> Unit)?, onClose: () -> Unit) {
+internal fun ThreadAssistantReader(text: String, onClose: () -> Unit) {
     val colors = GoatTheme.colors
     Dialog(
         onDismissRequest = onClose,
@@ -233,32 +235,17 @@ internal fun ThreadAssistantReader(text: String, onOpenThreadLink: ((String) -> 
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 24.dp),
                 ) {
-                    MarkdownMessageBody(markdown = text, onCopyCode = {}, onOpenThreadLink = onOpenThreadLink)
+                    RichMarkdownDocument(markdown = text)
                 }
             }
         }
     }
 }
 
-/** Attachment names under a message; opening and sharing them belongs to lane 11E (`MessageAttachments.tsx`). */
+/** RN thread-feed/MessageAttachments.tsx:125-161. The shared viewer handles preview, collage and sharing. */
 @Composable
 internal fun ThreadAttachmentStrip(attachments: List<si.goat.mobile.core.ComposerAttachment>) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        attachments.forEach { attachment ->
-            Text(
-                text = "${attachment.kind.label}: ${attachment.name}",
-                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                color = colors.foregroundMuted,
-                maxLines = 1,
-                modifier = Modifier
-                    .background(colors.card, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                    .semantics { contentDescription = "${attachment.kind.label} attachment: ${attachment.name}" },
-            )
-        }
-    }
+    MessageAttachmentList(attachments.map {
+        MessageAttachmentRef(it.id, it.name, it.mimeType.orEmpty(), it.sizeBytes ?: 0L)
+    })
 }

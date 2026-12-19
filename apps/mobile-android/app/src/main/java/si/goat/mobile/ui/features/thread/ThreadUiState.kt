@@ -12,6 +12,8 @@ import si.goat.mobile.core.SuggestionTrigger
 import si.goat.mobile.core.ThreadDetailSnapshot
 import si.goat.mobile.core.ThreadFeedItem
 import java.util.concurrent.atomic.AtomicLong
+import si.goat.mobile.features.richcontent.markdown.RichBlock
+import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
 
 sealed interface MarkdownBlock {
     data class Heading(val text: String, val level: Int = 2) : MarkdownBlock
@@ -270,69 +272,27 @@ data class ThreadUiState(
 
 }
 
-private val HEADING_PREFIX_REGEX = Regex("""^(#{1,6})\s+(.+)$""")
-
-/**
- * Pure deterministic parser splitting thread message markdown into paragraphs, headings, bullets,
- * and fenced code blocks (supporting unclosed streaming code fences cleanly).
- */
+/** User bubbles keep their compact typography. Use the shared fence grammar for every message (N19-408). */
 internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
-    if (raw.isEmpty()) return emptyList()
-    val lines = raw.lines()
-    val blocks = mutableListOf<MarkdownBlock>()
-    var i = 0
-    while (i < lines.size) {
-        val line = lines[i]
-        val trimmed = line.trimStart()
-        val headingMatch = HEADING_PREFIX_REGEX.matchEntire(trimmed)
-        when {
-            trimmed.startsWith("```") -> {
-                val lang = trimmed.removePrefix("```").trim().takeIf { it.isNotEmpty() }
-                val codeLines = mutableListOf<String>()
-                i++
-                while (i < lines.size && !lines[i].trimStart().startsWith("```")) {
-                    codeLines.add(lines[i])
-                    i++
+    val blocks = parseRichBlocks(raw)
+    return buildList {
+        blocks.forEachIndexed { index, block ->
+            when (block) {
+                is RichBlock.Heading -> add(MarkdownBlock.Heading(block.text, block.level))
+                is RichBlock.Paragraph -> add(MarkdownBlock.Paragraph(block.text))
+                is RichBlock.ListBlock -> if (!block.ordered) {
+                    block.items.forEach { add(MarkdownBlock.Bullet(it)) }
+                } else {
+                    block.items.forEachIndexed { i, text -> add(MarkdownBlock.Paragraph("${block.start + i}. $text")) }
                 }
-                if (i < lines.size && lines[i].trimStart().startsWith("```")) {
-                    i++
+                is RichBlock.Fence -> add(MarkdownBlock.CodeBlock(block.info.ifBlank { null }, block.code))
+                else -> {
+                    val end = blocks.getOrNull(index + 1)?.sourceOffset ?: raw.length
+                    add(MarkdownBlock.Paragraph(raw.substring(block.sourceOffset, end).trimEnd()))
                 }
-                blocks.add(MarkdownBlock.CodeBlock(language = lang, code = codeLines.joinToString("\n")))
-            }
-            headingMatch != null -> {
-                val level = headingMatch.groupValues[1].length
-                val text = headingMatch.groupValues[2].trim()
-                blocks.add(MarkdownBlock.Heading(text = text, level = level))
-                i++
-            }
-            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
-                blocks.add(MarkdownBlock.Bullet(trimmed.drop(2).trim()))
-                i++
-            }
-            trimmed.isEmpty() -> {
-                i++
-            }
-            else -> {
-                val paraLines = mutableListOf(line)
-                i++
-                while (i < lines.size) {
-                    val nextTrimmed = lines[i].trimStart()
-                    if (nextTrimmed.isEmpty() ||
-                        nextTrimmed.startsWith("```") ||
-                        HEADING_PREFIX_REGEX.matches(nextTrimmed) ||
-                        nextTrimmed.startsWith("- ") ||
-                        nextTrimmed.startsWith("* ")
-                    ) {
-                        break
-                    }
-                    paraLines.add(lines[i])
-                    i++
-                }
-                blocks.add(MarkdownBlock.Paragraph(paraLines.joinToString("\n")))
             }
         }
     }
-    return blocks
 }
 
 /**

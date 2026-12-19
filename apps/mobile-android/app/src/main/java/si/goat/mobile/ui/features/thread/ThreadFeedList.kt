@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import si.goat.mobile.core.ThreadFeedSubagentStatus
 import si.goat.mobile.core.ThreadMessageKind
+import si.goat.mobile.core.TurnArtifactTarget
+import si.goat.mobile.features.richcontent.rememberTurnArtifacts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import si.goat.mobile.ui.adaptive.goatChatColumn
@@ -102,6 +104,10 @@ internal fun ThreadFeedList(
         haptics.selection()
         copiedKey = key
     }
+    val terminalIds = remember(rows) {
+        rows.filterIsInstance<ThreadFeedRow.Message>().filter { it.showsAssistantMeta }.map { it.message.item.id }
+    }
+    val artifacts = rememberTurnArtifacts(terminalIds)
     val reversed = remember(rows) { rows.asReversed() }
     LazyColumn(
         state = listState,
@@ -113,6 +119,7 @@ internal fun ThreadFeedList(
         items(items = reversed, key = { it.key }, contentType = { it::class }) { row ->
             ThreadFeedRowView(
                 row = row,
+                artifacts = if (row is ThreadFeedRow.Message) artifacts[row.message.item.id].orEmpty() else emptyList(),
                 streamingState = streamingState,
                 copied = copiedKey == row.key,
                 actions = actions,
@@ -122,12 +129,13 @@ internal fun ThreadFeedList(
             )
         }
     }
-    readerText?.let { text -> ThreadAssistantReader(text, actions.onOpenThread, onClose = { readerText = null }) }
+    readerText?.let { text -> ThreadAssistantReader(text, onClose = { readerText = null }) }
 }
 
 @Composable
 private fun ThreadFeedRowView(
     row: ThreadFeedRow,
+    artifacts: List<TurnArtifactTarget>,
     streamingState: State<String>,
     copied: Boolean,
     actions: ThreadFeedActions,
@@ -162,7 +170,7 @@ private fun ThreadFeedRowView(
                     item = item,
                     streamingState = if (item.isStreaming) streamingState else null,
                     footer = footer,
-                    onOpenThreadLink = actions.onOpenThread,
+                    artifacts = artifacts,
                 )
             }
         }

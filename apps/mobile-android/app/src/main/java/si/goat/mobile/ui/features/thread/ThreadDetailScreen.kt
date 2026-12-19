@@ -75,6 +75,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.CoreConnectionState
+import si.goat.mobile.core.HostScopedThreadId
+import si.goat.mobile.features.richcontent.ProvideRichContent
+import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
@@ -249,58 +252,68 @@ fun ThreadDetailScreen(
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            ThreadFeedList(
-                rows = feed.rows,
-                presentation = feed.presentation,
-                listState = listState,
-                streamingState = framePacedStreamState,
-                actions = ThreadFeedActions(
-                    onToggleRunFold = feedController::toggleRunFold,
-                    onToggleWorkGroup = feedController::toggleWorkGroup,
-                    onToggleWorkRow = feedController::toggleWorkRow,
-                    onCopy = { text -> clipboard.setText(AnnotatedString(text)) },
-                    onRetryLoad = viewModel::retryLoad,
-                    onRetryPending = viewModel::retryOutbox,
-                    onCancelPending = viewModel::cancelOutbox,
-                    onEditPending = viewModel::editPending,
-                    onFork = onOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
-                    onOpenThread = onOpenThread,
-                ),
+        val richScope = remember(coreClient, environmentId, threadId, state.environmentName) {
+            RichContentScope(
+                host = coreClient,
+                environmentId = environmentId,
+                threadId = HostScopedThreadId.parse(threadId).threadId,
+                machineLabel = state.environmentName,
             )
-
-            if (showJumpToBottom) {
-                JumpToBottomPill(
-                    onClick = {
-                        viewModel.markScrolledToBottom()
-                        uiScope.launch { listState.animateScrollToItem(0) }
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(16.dp),
-                )
-            }
-
-            // RN ThreadRouteScreen.tsx:1220-1224 GitActionProgressOverlay: git actions report here after their sheet closes.
-            if (environmentId.isNotBlank()) {
-                GitActionProgressOverlay(
-                    ref = GoatThreadRef(environmentId, threadId),
-                    prCalls = coreClient,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
-            Wave11FFeedOverlays(wave11f, state.items, listState) // Hook for Wave 11F (N5-201): browser cards, find bar
         }
+        ProvideRichContent(richScope) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                ThreadFeedList(
+                    rows = feed.rows,
+                    presentation = feed.presentation,
+                    listState = listState,
+                    streamingState = framePacedStreamState,
+                    actions = ThreadFeedActions(
+                        onToggleRunFold = feedController::toggleRunFold,
+                        onToggleWorkGroup = feedController::toggleWorkGroup,
+                        onToggleWorkRow = feedController::toggleWorkRow,
+                        onCopy = { text -> clipboard.setText(AnnotatedString(text)) },
+                        onRetryLoad = viewModel::retryLoad,
+                        onRetryPending = viewModel::retryOutbox,
+                        onCancelPending = viewModel::cancelOutbox,
+                        onEditPending = viewModel::editPending,
+                        onFork = onOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
+                        onOpenThread = onOpenThread,
+                    ),
+                )
 
-        ThreadPendingRequestSlot(
-            feed = feed,
-            controller = feedController,
-            environmentId = environmentId,
-            hostCalls = coreClient,
-            onStop = viewModel::stopRun,
-        )
+                if (showJumpToBottom) {
+                    JumpToBottomPill(
+                        onClick = {
+                            viewModel.markScrolledToBottom()
+                            uiScope.launch { listState.animateScrollToItem(0) }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(16.dp),
+                    )
+                }
+
+                // RN ThreadRouteScreen.tsx:1220-1224 GitActionProgressOverlay: git actions report here after their sheet closes.
+                if (environmentId.isNotBlank()) {
+                    GitActionProgressOverlay(
+                        ref = GoatThreadRef(environmentId, threadId),
+                        prCalls = coreClient,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+                Wave11FFeedOverlays(wave11f, state.items, listState) // Hook for Wave 11F (N5-201): browser cards, find bar
+            }
+
+            ThreadPendingRequestSlot(
+                feed = feed,
+                controller = feedController,
+                environmentId = environmentId,
+                hostCalls = coreClient,
+                onStop = viewModel::stopRun,
+            )
+        }
 
         if (state.autocompleteSuggestions.isNotEmpty()) {
             ComposerAutocompletePanel(

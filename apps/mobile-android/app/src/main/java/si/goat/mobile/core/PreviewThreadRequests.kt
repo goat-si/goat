@@ -53,19 +53,18 @@ internal class PreviewThreadRequests(
     override suspend fun dismissInlineAsk(threadId: String, askId: String) = dismissUserInput(threadId, askId)
 }
 
-    internal suspend fun PreviewGoatCoreClient.forkPreviewMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> {
-        val source = observeThread(threadId).value ?: return CoreActionResult.Rejected("Thread not found.") to null
-        val index = source.items.indexOfFirst { it.id == messageId }
-        if (index < 0) return CoreActionResult.Rejected("Message not found.") to null
-        val sourceFeed = source.feed
-        val forkFeed = sourceFeed?.let { feed ->
-            val feedIndex = feed.entries.indexOfFirst { entry -> entry is ThreadFeedSourceEntry.Message && entry.message.item.id == messageId }
-            if (feedIndex < 0) return CoreActionResult.Rejected("Message not found in feed.") to null
-            feed.copy(entries = feed.entries.take(feedIndex + 1), latestRun = null, activeWorkStartedAt = null, runlessWorkActive = false)
-        }
-        val (result, id) = createThread(source.title, null)
-        if (result !is CoreActionResult.Accepted || id == null) return result to id
-        threadStore.putThread(id, source.copy(threadId = id, items = source.items.drop(index), feed = forkFeed, pendingApprovals = emptyList(), pendingUserInputs = emptyList(), outbox = emptyList(), isStreaming = false, hasMoreHistory = false))
-        return result to id
+internal suspend fun PreviewGoatCoreClient.forkPreviewMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> {
+    val source = observeThread(threadId).value ?: return CoreActionResult.Rejected("Thread not found.") to null
+    val index = source.items.indexOfFirst { it.id == messageId }
+    if (index < 0) return CoreActionResult.Rejected("Message not found.") to null
+    val sourceFeed = source.feed
+    val forkFeed = sourceFeed?.let { feed ->
+        val feedIndex = feed.entries.indexOfFirst { entry -> entry is ThreadFeedSourceEntry.Message && entry.message.item.id == messageId }
+        if (feedIndex < 0) return CoreActionResult.Rejected("Message not found in feed.") to null
+        feed.copy(entries = feed.entries.take(feedIndex + 1), latestRun = null, activeWorkStartedAt = null, runlessWorkActive = false)
     }
-
+    val (result, id) = createThread(source.title, null)
+    if (result !is CoreActionResult.Accepted || id == null) return result to id
+    threadStore.putThread(id, source.copy(threadId = id, items = source.items.drop(index), feed = forkFeed, pendingApprovals = emptyList(), pendingUserInputs = emptyList(), outbox = emptyList(), isStreaming = false, hasMoreHistory = false))
+    return result to id
+}

@@ -81,28 +81,6 @@ internal const val THREAD_REF_CHIP_KEY_PREFIX = "goat_thread_ref_"
 internal const val THREAD_REF_MAX_LABEL_CHARS = 28
 
 @Composable
-internal fun StreamingBodyLeaf(
-    baseBody: String,
-    streamingState: State<String>,
-    onCopyCode: (String) -> Unit,
-    onOpenThreadLink: ((String) -> Unit)?,
-    inCardContainer: Boolean,
-) {
-    val delta = streamingState.value
-    val combined = if (delta.isEmpty()) baseBody else baseBody + delta
-    Box(
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-    ) {
-        MarkdownMessageBody(
-            markdown = combined,
-            onCopyCode = onCopyCode,
-            onOpenThreadLink = onOpenThreadLink,
-            inCardContainer = inCardContainer,
-        )
-    }
-}
-
-@Composable
 internal fun MarkdownMessageBody(
     markdown: String,
     onCopyCode: (String) -> Unit,
