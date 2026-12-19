@@ -86,9 +86,9 @@ fun GoatRosterSkeleton(pinned: Int, rows: Int, more: Boolean, modifier: Modifier
 /** RN features/workspace/BotsTabScreen.tsx:249-318. */
 @Composable
 fun GoatRosterRow(name: String, subtitle: String, openLabel: String, needsYou: Boolean, working: Boolean, enabled: Boolean, avatar: @Composable () -> Unit,
-    trailing: @Composable () -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    trailing: @Composable () -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier, canOpen: Boolean = true) {
     Row(modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).clickable(enabled = enabled, onClick = onOpen).semantics(mergeDescendants = true) { contentDescription = openLabel }.padding(start = 20.dp, top = 10.dp, bottom = 10.dp),
+        Row(Modifier.weight(1f).then(if (canOpen) Modifier.clickable(enabled = enabled, onClick = onOpen) else Modifier).semantics(mergeDescendants = true) { contentDescription = openLabel }.padding(start = 20.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             avatar()
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -96,7 +96,7 @@ fun GoatRosterRow(name: String, subtitle: String, openLabel: String, needsYou: B
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 GoatRosterStatus(subtitle, needsYou, working)
             }
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp), tint = GoatTheme.colors.foregroundMuted)
+            if (canOpen) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp), tint = GoatTheme.colors.foregroundMuted)
         }
         trailing()
     }

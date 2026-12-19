@@ -72,7 +72,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                 BotsPending(pinned = lastCounts.first, rows = lastCounts.second, more = lastCounts.third, immediateRecovery = retry || roster.environmentId == null,
                     recoveryLabel = recoveryLabel, onRecover = recover)
             } else {
-                BotsRosterContent(sections, roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer), nowMs, state.showAll, enabled = !roster.displayOnlyRefresh && roster.phase == BotRosterPhase.READY,
+                BotsRosterContent(sections, roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer), nowMs, state.showAll, enabled = !roster.displayOnlyRefresh && roster.phase == BotRosterPhase.READY, canOpenBot = state.canOpenBot(),
                     onOpen = { state.openBot(it, roster) }, onPin = { state.pin(computer, roster.entries, it.id) },
                     onUnpin = { state.unpin(computer, roster.entries, it.id) }, onToggleShowAll = { state.showAll = !state.showAll })
             }

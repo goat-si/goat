@@ -43,6 +43,17 @@ class BotsTabStateTest {
         assertEquals("member" to roster.environmentId, opened.last())
     }
 
+    @Test fun unregisteredBotRouteDoesNotNavigateButMemberErrorStillAlerts() = runTest {
+        val client = DeferredClient()
+        val opened = mutableListOf<Pair<String?, String?>>()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { id, env -> opened.add(id to env) }, { true }, canOpenBot = { false })
+        val roster = client.botRoster.value
+        state.openBot(BotRosterEntry("main", "GOAT", isMain = true), roster)
+        state.openBot(BotRosterEntry("member", "Helper"), roster.copy(error = "Unavailable"))
+        assertTrue(opened.isEmpty())
+        assertEquals(BotsAlert.Member("Helper", "Unavailable"), state.alert)
+    }
+
     @Test fun restoredFleetSelectionAlsoSelectsTheRoster() = runTest {
         val client = DeferredClient()
         val storage = InMemoryFleetKeyValueStore()

@@ -22,6 +22,7 @@ internal class BotsTabState(
     private val onOpenPairing: () -> Unit,
     private val onOpenBot: (String?, String?) -> Unit,
     private val appIsActive: () -> Boolean,
+    val canOpenBot: () -> Boolean = { true },
 ) {
     private val fleet = FleetSelectionStore(storage)
     private val pins = BotsRosterController(storage)
@@ -77,7 +78,7 @@ internal class BotsTabState(
     fun openBot(bot: BotRosterEntry, roster: BotRosterSnapshot) {
         when (val action = botTapAction(bot, roster.error, roster.environmentId)) {
             is BotTapAction.Alert -> alert = BotsAlert.Member(action.title, action.message)
-            is BotTapAction.Open -> onOpenBot(action.botId, action.rosterEnvironmentId)
+            is BotTapAction.Open -> if (canOpenBot()) onOpenBot(action.botId, action.rosterEnvironmentId)
         }
     }
     fun openNewBot(snapshot: WorkspaceSnapshot, roster: BotRosterSnapshot) {
@@ -117,7 +118,7 @@ internal class BotsTabState(
                 is CoreValueResult.Failure -> if (sheetAtTap == sheetRevision) sheetError = result.message
                 is CoreValueResult.Success -> if (sheetAtTap == sheetRevision) {
                     newBotOn = null
-                    if (onBotsTab && appIsActive() && routeAtTap == navigationRevision && selectionAtTap == selectionRevision && newBotOrigin == environment && service.botRoster.value.environmentId == environment && client.workspace.value.hosts.any { it.id == environment && it.isOnline && !it.authExpired }) onOpenBot(result.value.id, null)
+                    if (canOpenBot() && onBotsTab && appIsActive() && routeAtTap == navigationRevision && selectionAtTap == selectionRevision && newBotOrigin == environment && service.botRoster.value.environmentId == environment && client.workspace.value.hosts.any { it.id == environment && it.isOnline && !it.authExpired }) onOpenBot(result.value.id, null)
                 }
             }
             } catch (cancelled: CancellationException) { throw cancelled }

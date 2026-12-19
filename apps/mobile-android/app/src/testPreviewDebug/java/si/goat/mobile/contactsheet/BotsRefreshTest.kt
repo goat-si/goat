@@ -28,4 +28,17 @@ class BotsRefreshTest {
         assertFalse(ui.describeClickables().contains("Pin Bot 3"))
         controller.pause().stop().destroy()
     }
+    @Test fun unregisteredBotRouteHasNoRosterTapTargets() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val bots = (0..4).map { BotRosterEntry("$it", "Bot $it", isMain = it == 0) }
+        controller.get().setContent { GoatNativeTheme {
+            BotsRosterContent(rosterSections(bots, null, false), "Mac", 0, false, canOpenBot = false,
+                onOpen = {}, onPin = {}, onUnpin = {}, onToggleShowAll = {})
+        } }
+        val ui = ComposeWindowDriver()
+        ui.settle()
+        val actions = ui.describeClickables()
+        assertFalse(actions.contains("Open Bot"))
+        controller.pause().stop().destroy()
+    }
 }

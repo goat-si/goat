@@ -34,7 +34,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 /** RN features/workspace/BotsTabScreen.tsx:700-760 and modules/goat-bot-roster/src/layout.ts:32-58. */
 @Composable
 internal fun BotsRosterContent(sections: RosterSections, computer: String, nowMs: Long, showAll: Boolean,
-    enabled: Boolean = true, onOpen: (BotRosterEntry) -> Unit, onPin: (BotRosterEntry) -> Unit,
+    enabled: Boolean = true, canOpenBot: Boolean = true, onOpen: (BotRosterEntry) -> Unit, onPin: (BotRosterEntry) -> Unit,
     onUnpin: (BotRosterEntry) -> Unit, onToggleShowAll: () -> Unit) {
     val allCount = sections.pinned.size + sections.unpinned.size
     Column(if (enabled) Modifier else Modifier.clearAndSetSemantics { }) {
@@ -47,7 +47,7 @@ internal fun BotsRosterContent(sections: RosterSections, computer: String, nowMs
                         else if (status.needsYou) stringResource(R.string.bot_roster_open_name_needs, bot.name)
                         else stringResource(R.string.bot_roster_open_name, bot.name)
                     Column(Modifier.weight(1f, fill = false).widthIn(min = if (allCount == 1) 66.dp else 96.dp, max = if (allCount == 1) 280.dp else 112.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Column(Modifier.clickable(enabled = enabled, role = Role.Button) { onOpen(bot) }.semantics(mergeDescendants = true) { contentDescription = openLabel }.padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column((if (canOpenBot) Modifier.clickable(enabled = enabled, role = Role.Button) { onOpen(bot) } else Modifier).semantics(mergeDescendants = true) { contentDescription = openLabel }.padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             val colors = GoatTheme.colors
                             BotRosterAvatar(bot, 66.dp, status.needsYou, status.working)
                             Text(bot.name, Modifier.padding(top = 10.dp), color = colors.foreground, fontSize = 14.sp,
@@ -65,7 +65,7 @@ internal fun BotsRosterContent(sections: RosterSections, computer: String, nowMs
                 val status = localizedBotStatus(bot, computer, nowMs)
                 val pinLabel = stringResource(R.string.bot_roster_pin_name, bot.name)
                 val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
-                GoatRosterRow(name = bot.name, subtitle = status.subtitle, openLabel = openLabel, needsYou = status.needsYou, working = status.working, enabled = enabled,
+                GoatRosterRow(name = bot.name, subtitle = status.subtitle, openLabel = openLabel, needsYou = status.needsYou, working = status.working, enabled = enabled, canOpen = canOpenBot,
                     avatar = { BotRosterAvatar(bot, 34.dp, status.needsYou, status.working) },
                     onOpen = { onOpen(bot) }, trailing = {
                         GoatRosterPin(pinLabel, null, enabled && sections.canPinMore) { onPin(bot) }

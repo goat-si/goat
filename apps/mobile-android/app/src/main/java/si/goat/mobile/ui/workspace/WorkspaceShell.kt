@@ -208,8 +208,9 @@ fun GoatWorkspaceApp(
     val botsState = remember(coreClient) { BotsTabState(coreClient,
         FleetPreferences(context.getSharedPreferences("goat.fleet.ui", 0)), scope,
         onOpenPairing = { navigator.openAddEnvironment() },
-        // RN Stack.tsx:815 GoatBot: destination arrives with its feature lane.
-        onOpenBot = { _, _ -> }, appIsActive = { lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }) }
+        onOpenBot = { id, environment -> navigator.selectDetail(si.goat.mobile.navigation.GoatRoute.GoatBot(id, environment)) },
+        appIsActive = { lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
+        canOpenBot = { navigator.canOpen(si.goat.mobile.navigation.GoatRouteName.GoatBot) }) }
     SideEffect { botsState.updateVisibility(selectedTab == WorkspaceTab.BOTS && navigation.stack.isEmpty()) }
 
 
