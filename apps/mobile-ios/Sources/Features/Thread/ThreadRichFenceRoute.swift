@@ -35,14 +35,19 @@ public enum ThreadRichFenceRoute: Equatable, Sendable {
         return title?.isEmpty == false ? title : nil
     }
 
+    // RN codeBlockMarkdown.ts accepts backticks in info but excludes all JS dot line terminators.
+    static func streamingFence(_ line: String) -> FenceOpenerScan.Opener? {
+        FenceOpenerScan.parse(line, indent: .threeSpaces, forbidden: "\n\r\u{2028}\u{2029}")
+    }
+
     /// True when the markdown ends inside a fence that has not closed yet.
     public static func endsInsideOpenFence(_ markdown: String) -> Bool {
         var open: (char: Character, length: Int)?
         for rawLine in markdown.components(separatedBy: "\n") {
-            guard let fence = FenceOpenerScan.parse(rawLine, indent: .threeSpaces, forbidden: "\n\r\u{2028}\u{2029}") else { continue }
+            guard let fence = streamingFence(rawLine) else { continue }
             if let current = open {
                 if fence.marker == current.char, fence.length >= current.length,
-                   FenceOpenerScan.isJSTrimEmpty(fence.info) {
+                   fence.info.unicodeScalars.allSatisfy(isJSWhitespace) {
                     open = nil
                 }
             } else {

@@ -50,6 +50,8 @@ final class FenceOpenerParityTests: XCTestCase {
         XCTAssertFalse(store.isInsideOpenFence)
         store.reset(messageID: "test", initialText: "```x\u{2028}hidden\nbody")
         XCTAssertFalse(store.isInsideOpenFence)
+        store.reset(messageID: "test", initialText: "```swift\ncode\n```\u{FEFF}")
+        XCTAssertFalse(store.isInsideOpenFence)
         store.reset(messageID: "test", initialText: "````swift\nbody")
         _ = store.renderedBlocks
         XCTAssertTrue(store.isInsideOpenFence)
@@ -65,6 +67,18 @@ final class FenceOpenerParityTests: XCTestCase {
         let markdown = "```chart-json\rbad\n{}\n```"
         XCTAssertTrue(RichBlockDetector.detectBlocks(in: markdown).isEmpty)
         XCTAssertFalse(ThreadRichFenceRoute.endsInsideOpenFence("    ```swift\nbody"))
+    }
+
+    func testIndentationAndCloserRulesStayWithTheirCallers() {
+        let example = "```swift\n    ```\n\nbody"
+        XCTAssertEqual(MarkdownBlockParser.splitStablePrefixAndTail(example).stablePrefix, "")
+        XCTAssertTrue(ThreadRichFenceRoute.endsInsideOpenFence(example))
+        XCTAssertFalse(MarkdownBlockParser.isClosingFence("```\u{a0}", char: "`", minLength: 3))
+        XCTAssertTrue(MarkdownBlockParser.isClosingFence("   ````\t", char: "`", minLength: 3))
+        let ref = "[a](goat-context://v1/file/f1)"
+        let fenced = "> ~~~swift\n> " + ref + "\n> ~~~"
+        let pair = fenced + "\n" + ref + "\n"
+        XCTAssertEqual(ThreadPromptLink.promptText(pair + pair), String(repeating: fenced + "\na\n", count: 2))
     }
 
     func testPromptAndImageSkipLongFencedBody() {

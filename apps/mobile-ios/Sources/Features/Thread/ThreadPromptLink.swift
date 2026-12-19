@@ -23,11 +23,14 @@ enum ThreadPromptLink {
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
         let source = text as NSString
         let fences = closedFenceRanges(text)
+        var fenceIndex = 0
         var result = ""
         var cursor = 0
         for match in regex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             let range = match.range
-            if fences.contains(where: { NSIntersectionRange($0, range).length > 0 }) { continue }
+            // Both lists are ordered. Advance past each closed fence only once.
+            while fenceIndex < fences.count, NSMaxRange(fences[fenceIndex]) <= range.location { fenceIndex += 1 }
+            if fenceIndex < fences.count, NSMaxRange(range) > fences[fenceIndex].location { continue }
             let href = source.substring(with: match.range(at: 3))
             guard let kind = contextKind(href) else { continue }
             result += source.substring(with: NSRange(location: cursor, length: range.location - cursor))
@@ -67,8 +70,10 @@ enum ThreadPromptLink {
         var ranges: [NSRange] = []
         var offset = 0
         var open: (char: Character, length: Int, start: Int)?
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if let fence = FenceOpenerScan.parse(String(line), indent: .quoteIndent) {
+        // Swift treats CRLF as one Character. Keep offsets in the original UTF-16 text.
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
+            if let fence = FenceOpenerScan.parse(line, indent: .quoteIndent) {
                 if let current = open {
                     if fence.marker == current.char, fence.length >= current.length,
                        fence.info.allSatisfy({ $0 == " " || $0 == "\t" }) {
@@ -79,7 +84,7 @@ enum ThreadPromptLink {
                     open = (fence.marker, fence.length, offset)
                 }
             }
-            offset += line.utf16.count + 1
+            offset += raw.utf16.count + 1
         }
         return ranges
     }

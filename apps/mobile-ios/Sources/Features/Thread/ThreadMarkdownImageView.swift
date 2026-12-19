@@ -77,8 +77,8 @@ struct ThreadMarkdownImage: Equatable {
         var seen = Set<String>()
         var fence: (marker: Character, length: Int)?
         var counter = MarkdownScanCounter()
-        for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
-            if let marker = FenceOpenerScan.parse(String(line), indent: .spaces),
+        for line in markdown.components(separatedBy: "\n") {
+            if let marker = FenceOpenerScan.parse(line, indent: .spaces),
                marker.info.first != "`", marker.info.first != "~" {
                 if let open = fence {
                     if marker.marker == open.marker, marker.length >= open.length { fence = nil }
@@ -88,7 +88,7 @@ struct ThreadMarkdownImage: Equatable {
                 continue
             }
             guard fence == nil, line.contains("![") else { continue }
-            for match in imageMatches(in: String(line), counter: &counter) {
+            for match in imageMatches(in: line, counter: &counter) {
                 guard seen.insert(match.source).inserted else { continue }
                 images.append(ThreadMarkdownImage(alt: match.alt, source: match.source))
             }
