@@ -98,7 +98,23 @@ class RichContentEvidenceTest {
 
     private val outputDir = File("build/outputs/a12-evidence")
 
-    private enum class Section { TEXT, CHART, LIVE, MEDIA, LIBRARY, FOLLOWUPS, ZIP_ENTRY }
+    private enum class Section {
+        TEXT,
+        CHART,
+        LIVE,
+        MEDIA,
+        LIBRARY,
+        FOLLOWUPS,
+        ZIP_ENTRY,
+        MATH_SETTING,
+        GENUI_LAYOUT,
+        GENUI_DISPLAY,
+        GENUI_INPUTS,
+        GENUI_STREAMING_SKELETON,
+        GENUI_STREAMING_PREVIEW,
+        GENUI_INVALID_FALLBACK,
+        GENUI_OVER_BUDGET,
+    }
 
     @Test
     fun richContentScreensRenderInLightAndDark() {
@@ -213,6 +229,17 @@ class RichContentEvidenceTest {
                 throw AssertionError("The deleted artifact is still in the Library list")
             }
             shot("16-library-after-delete-notice")
+            // GenUI native card evidence shots (zero WebView, before Section.LIVE).
+            show(Section.GENUI_LAYOUT, "a12-genui-layout", "Release layout")
+            ui.click("Dismiss")
+            ui.assertShows("Restore")
+            shot("a12-genui-dismissed")
+            show(Section.GENUI_DISPLAY, "a12-genui-display", "Gate telemetry")
+            show(Section.GENUI_INPUTS, "a12-genui-inputs", "Release controls")
+            show(Section.GENUI_STREAMING_SKELETON, "a12-genui-streaming-skeleton", "Deploy plan - Preparing")
+            show(Section.GENUI_STREAMING_PREVIEW, "a12-genui-streaming-preview", "Streaming preview")
+            show(Section.GENUI_INVALID_FALLBACK, "a12-genui-invalid-fallback", "Genui")
+            show(Section.GENUI_OVER_BUDGET, "a12-genui-over-budget", "Earlier cards (8 of 8 budget used)")
             show(Section.FOLLOWUPS, "17-inline-math-thread-link-file-rows", "can open")
             tapTextIn(activity, "the shared plan")
             ui.settle()
@@ -237,6 +264,8 @@ class RichContentEvidenceTest {
             shot("20-attachment-header-after-failed-load")
             navigatorRef.value!!.goBack()
             ui.settle()
+            // N13-101: the same Markdown with the document's math setting on, then off, under a scope with math on.
+            show(Section.MATH_SETTING, "21-inline-math-setting-on-off", "Math rendering off")
             // Last: once a Robolectric WebView is in the composition, later state changes stop recomposing.
             show(Section.LIVE, "03-feed-live-html", "Latency")
         } catch (failure: AssertionError) {
@@ -249,7 +278,15 @@ class RichContentEvidenceTest {
 
     @Composable
     private fun EvidenceHome(section: MutableState<Section>, host: GoatRichContentHost, navigator: GoatNavigator) {
-        val scope = RichContentScope(host = host, environmentId = MACHINE, threadId = PreviewArtifactFixtures.DEMO_THREAD_ID, machineLabel = MACHINE_LABEL)
+        val scope = RichContentScope(
+            host = host,
+            environmentId = MACHINE,
+            threadId = PreviewArtifactFixtures.DEMO_THREAD_ID,
+            machineLabel = MACHINE_LABEL,
+            onGenUiFollowUp = { _ -> },
+            onGenUiComposerPrefill = { _ -> true },
+            // Leave onGenUiOpenFile null and ThreadFile unregistered so open_file renders disabled in a12-genui-inputs.
+        )
         // RN bumps the browser's refreshKey each time the Library regains focus (LibraryTabScreen.tsx:136-137).
         var refreshKey by remember { mutableIntStateOf(0) }
         val homeFocused = navigator.stack.isEmpty()
@@ -275,6 +312,13 @@ class RichContentEvidenceTest {
                     Section.TEXT -> RichMarkdownDocument(TEXT_MARKDOWN)
                     Section.CHART -> RichMarkdownDocument(CHART_MARKDOWN)
                     Section.LIVE -> RichMarkdownDocument(LIVE_MARKDOWN)
+                    Section.GENUI_LAYOUT -> RichMarkdownDocument(GenUiEvidenceFixtures.LAYOUT_MARKDOWN)
+                    Section.GENUI_DISPLAY -> RichMarkdownDocument(GenUiEvidenceFixtures.DISPLAY_MARKDOWN)
+                    Section.GENUI_INPUTS -> RichMarkdownDocument(GenUiEvidenceFixtures.INPUTS_MARKDOWN)
+                    Section.GENUI_STREAMING_SKELETON -> RichMarkdownDocument(GenUiEvidenceFixtures.STREAMING_SKELETON_MARKDOWN, streaming = true)
+                    Section.GENUI_STREAMING_PREVIEW -> RichMarkdownDocument(GenUiEvidenceFixtures.STREAMING_PREVIEW_MARKDOWN, streaming = true)
+                    Section.GENUI_INVALID_FALLBACK -> RichMarkdownDocument(GenUiEvidenceFixtures.INVALID_FALLBACK_MARKDOWN)
+                    Section.GENUI_OVER_BUDGET -> RichMarkdownDocument(GenUiEvidenceFixtures.OVER_BUDGET_MARKDOWN)
                     Section.MEDIA -> {
                         RichMarkdownDocument(IMAGE_MARKDOWN)
                         TurnArtifactChips(CHIPS)
@@ -289,6 +333,10 @@ class RichContentEvidenceTest {
                         }
                     }
                     Section.ZIP_ENTRY -> Unit
+                    Section.MATH_SETTING -> {
+                        RichMarkdownDocument(mathSettingMarkdown("on"), mathRenderingEnabled = true)
+                        RichMarkdownDocument(mathSettingMarkdown("off"), mathRenderingEnabled = false)
+                    }
                     Section.LIBRARY -> ArtifactsBrowser(
                         host = host,
                         environmentId = MACHINE,
@@ -387,6 +435,21 @@ class RichContentEvidenceTest {
             TurnArtifactTarget("art_demoflow", "art_demoflow", "Pairing flow", 1),
         )
         const val SLOW_ATTACHMENT = "att-slow"
+
+        /** Inline math in a paragraph, a heading, a list, a quote and a table (the blocks N13-101 covers). */
+        fun mathSettingMarkdown(state: String) = """
+            ### Math rendering $state: $\alpha^2$
+
+            The area is $\pi r^2$ and half of it is $\frac{1}{2}\pi r^2$.
+
+            - Each side is $\sqrt{2}$ long
+
+            > The ratio is $\frac{\pi}{4}$
+
+            | Term | Value |
+            |---|---|
+            | Area | $\pi r^2$ |
+        """.trimIndent()
         val FOLLOWUPS_MARKDOWN = """
             The area is $\pi r^2$ and half of it is $\frac{1}{2}\pi r^2$. A dollar amount like $5 stays text.
 

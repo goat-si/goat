@@ -2,6 +2,8 @@ package si.goat.mobile.features.richcontent.media
 
 import java.util.Locale
 import kotlin.math.min
+import si.goat.mobile.features.richcontent.markdown.findSvgOpenTagAttributes
+import si.goat.mobile.features.richcontent.markdown.findSvgSizeAttributes
 
 /**
  * Markdown image syntax detection (`![alt](src "title")`, angle-bracket `<src>`, inline code span
@@ -34,14 +36,6 @@ internal data class ParsedMarkdownImageMatch(
 )
 
 private val SVG_EXTENSION_REGEX = Regex("""\.svg(?:[?#]|$)""", RegexOption.IGNORE_CASE)
-private val SVG_OPEN_TAG_REGEX = Regex(
-    """<svg\b([^>]*)>""",
-    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-)
-private val SVG_ATTR_REGEX = Regex(
-    """\b(width|height|viewBox)\s*=\s*(?:"([^"]*)"|'([^']*)')""",
-    RegexOption.IGNORE_CASE,
-)
 private val SVG_NUMBER_REGEX = Regex("""^\s*(\d+(?:\.\d+)?)(?:px)?\s*$""")
 
 /**
@@ -262,12 +256,12 @@ fun resolveMarkdownImageDisplaySize(
 
 /** Parses intrinsic width/height or `viewBox` from an `<svg>` opening tag (`markdownImageSize.ts:8-30`). */
 fun resolveSvgIntrinsicSize(svgXml: String): MarkdownImageDisplaySize? {
-    val match = SVG_OPEN_TAG_REGEX.find(svgXml) ?: return null
+    // Linear scans (MarkdownLinearScanners.kt) in place of <svg\b([^>]*)> and the attribute regex, which rescanned to
+    // the end from every start on an unterminated tag or quote.
+    val openTag = findSvgOpenTagAttributes(svgXml) ?: return null
     val attrs = mutableMapOf<String, String>()
-    for (attr in SVG_ATTR_REGEX.findAll(match.groupValues[1])) {
-        val key = attr.groupValues[1].lowercase(Locale.US)
-        val value = attr.groupValues[2].ifEmpty { attr.groupValues[3] }
-        attrs[key] = value
+    for (attr in findSvgSizeAttributes(openTag)) {
+        attrs[attr.name.lowercase(Locale.US)] = attr.value
     }
     val width = attrs["width"]?.let { SVG_NUMBER_REGEX.matchEntire(it)?.groupValues?.get(1)?.toFloatOrNull() }
     val height = attrs["height"]?.let { SVG_NUMBER_REGEX.matchEntire(it)?.groupValues?.get(1)?.toFloatOrNull() }

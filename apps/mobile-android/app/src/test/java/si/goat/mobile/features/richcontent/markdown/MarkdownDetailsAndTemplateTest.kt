@@ -38,6 +38,7 @@ class MarkdownDetailsAndTemplateTest {
                 body = "\n\nA long paragraph.\n\n",
                 open = false,
                 sourceOffset = 15,
+                bodyOffset = markdown.indexOf("\n\nA long paragraph."),
             ),
             segments[1],
         )
@@ -116,9 +117,14 @@ class MarkdownDetailsAndTemplateTest {
 
     @Test
     fun unclosedStreamingDetailsFoldsToEndOfMarkdown() {
-        val segments = splitMarkdownDetails("<details>\n<summary>Plan</summary>\n\nStep one")
+        val prefix = "<details>\n<summary>Plan</summary>"
+        val segments = splitMarkdownDetails("$prefix\n\nStep one")
         assertEquals(
-            listOf(MarkdownDetailsSegment.Details("Plan", "\n\nStep one", open = false, sourceOffset = 0)),
+            listOf(
+                MarkdownDetailsSegment.Details(
+                    "Plan", "\n\nStep one", open = false, sourceOffset = 0, bodyOffset = prefix.length,
+                ),
+            ),
             segments,
         )
     }

@@ -7,6 +7,7 @@ import si.goat.mobile.features.richcontent.chart.NativeChartCard
 import si.goat.mobile.features.richcontent.code.CodeFenceRenderer
 import si.goat.mobile.features.richcontent.code.HighlightedCodeBlock
 import si.goat.mobile.features.richcontent.code.codeFenceRenderer
+import si.goat.mobile.features.richcontent.genui.card.GenUiCardHost
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
 import si.goat.mobile.features.richcontent.livehtml.parseLiveVisualFenceMeta
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
@@ -19,6 +20,9 @@ private val MATH_BLANK_LINES = Regex("""\n\s*\n""")
  * - `live-html` -> the live visual web view (`AssistantMarkdownBlocks.tsx:227-244`,
  *   `GoatBotMarkdown.tsx:86-98` passing `onFollowUp` from `RichContentScope.onVisualFollowUp`),
  * - `chart-json` -> the native chart card, with the json code block as its fallback (:198-226),
+ * - `genui` / `interactive-card` -> when budgeted as a card, the native GenUI card host with a
+ *   read-only code block fallback (`AssistantMarkdownBlocks.tsx:245-269`); over-budget fences stay
+ *   ordinary code blocks,
  * - `mermaid` -> the diagram once the fence is complete, the plain fence while it streams
  *   (`EnrichedMarkdownText.tsx:71-75`),
  * - `math` -> when [mathRenderingEnabled] and complete, the native math block (falling back to
@@ -60,6 +64,32 @@ fun RichFenceBlock(
             title = parseLiveVisualFenceMeta(fence.meta).title,
             renderFallback = { code -> HighlightedCodeBlock(code = code, language = "json") },
         )
+        "genui", "interactive-card" -> if (fence.budgetedGenUi) {
+            GenUiCardHost(
+                code = fence.code,
+                isFinal = isFinal,
+                modifier = modifier,
+                title = parseLiveVisualFenceMeta(fence.meta).title,
+                canOperateHost = scope?.canOperateHost,
+                onFollowUp = scope?.onGenUiFollowUp,
+                onComposerPrefill = scope?.onGenUiComposerPrefill,
+                onOpenFile = scope?.onGenUiOpenFile,
+                fallback = {
+                    HighlightedCodeBlock(
+                        code = fence.code,
+                        language = fence.language.ifEmpty { null },
+                        isFinal = true,
+                    )
+                },
+            )
+        } else {
+            HighlightedCodeBlock(
+                code = fence.code,
+                language = fence.language.ifEmpty { null },
+                modifier = modifier,
+                isFinal = isFinal,
+            )
+        }
         else -> when (codeFenceRenderer(fence.language, mathRenderingEnabled)) {
             CodeFenceRenderer.Mermaid -> if (isFinal) {
                 MermaidCodeBlock(code = fence.code, modifier = modifier)
@@ -91,8 +121,11 @@ fun RichFenceBlock(
 
 /**
  * The thread feed's entry point (lane A3 hook): a fenced block from the feed's own Markdown parser, given
- * its info string (`MarkdownBlock.CodeBlock.language`) and code. Use [RichFenceBlock] directly when the
- * parser knows whether the fence closed.
+ * its info string (`MarkdownBlock.CodeBlock.language`), code and whether its closing fence arrived ([closed];
+ * a closed fence in a streaming message is final, RN liveVisualBlocks.ts:229-235). Pass [budgetedGenUi] from a per-message
+ * `budgetedGenUiFenceOffsets(markdown, streaming)` lookup (`sourceOffset in budgetedOffsets`) so GenUI
+ * fences obey the 8-card / 256 KiB message budget. Use [RichFenceBlock] directly when the parser knows
+ * whether the fence closed.
  */
 @Composable
 fun RichFeedFence(
@@ -102,11 +135,29 @@ fun RichFeedFence(
     modifier: Modifier = Modifier,
     sourceOffset: Int = 0,
     mathRenderingEnabled: Boolean = LocalRichContentScope.current?.mathRenderingEnabled ?: true,
+    budgetedGenUi: Boolean = false,
+    closed: Boolean = !streaming,
 ) {
     RichFenceBlock(
-        fence = RichBlock.Fence(info = info.orEmpty(), code = code, closed = !streaming, sourceOffset = sourceOffset),
+        fence = richFeedFenceBlock(info, code, streaming, closed, sourceOffset, budgetedGenUi),
         streaming = streaming,
         modifier = modifier,
         mathRenderingEnabled = mathRenderingEnabled,
     )
 }
+
+/** The block [RichFeedFence] draws: closed when its closing fence arrived or the message stopped streaming. */
+internal fun richFeedFenceBlock(
+    info: String?,
+    code: String,
+    streaming: Boolean,
+    closed: Boolean,
+    sourceOffset: Int,
+    budgetedGenUi: Boolean,
+): RichBlock.Fence = RichBlock.Fence(
+    info = info.orEmpty(),
+    code = code,
+    closed = closed || !streaming,
+    sourceOffset = sourceOffset,
+    budgetedGenUi = budgetedGenUi,
+)

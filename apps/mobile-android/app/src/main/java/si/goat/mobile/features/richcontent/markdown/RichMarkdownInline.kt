@@ -23,19 +23,18 @@ data class InlineMarkdownColors(
 /** An inline image in a paragraph (`![alt](src "title")`), with its place in the text. */
 data class InlineImageMatch(val range: IntRange, val source: String, val alt: String, val title: String?)
 
-private val IMAGE = Regex("""!\[([^\]]*)]\(\s*(<[^>]*>|[^)\s]+)(?:\s+"([^"]*)")?\s*\)""")
 private val AUTOLINK = Regex("""<(https?://[^>\s]+)>|(?<![\w/])(https?://[^\s<>()]+[^\s<>().,;:!?'"])""")
 private val BARE_THREAD_LINK = Regex("""(?<![\w/])(?:goat-thread|t3-thread)://v1/[^\s<>()\[\]'"`]*[^\s<>()\[\]'"`.,;:!?]""")
 
 /** Every inline image of a paragraph, in order. */
-fun findInlineImages(text: String): List<InlineImageMatch> = IMAGE.findAll(text).map { match ->
+fun findInlineImages(text: String): List<InlineImageMatch> = findMarkdownImageSpans(text).map { span ->
     InlineImageMatch(
-        range = match.range,
-        alt = match.groupValues[1],
-        source = match.groupValues[2].removePrefix("<").removeSuffix(">"),
-        title = match.groupValues[3].ifEmpty { null },
+        range = span.range,
+        alt = span.alt,
+        source = span.url.removePrefix("<").removeSuffix(">"),
+        title = span.title.ifEmpty { null },
     )
-}.toList()
+}
 
 /**
  * Inline Markdown to styled text: `**strong**`, `__strong__`, `*em*`, `_em_`, `~~strike~~`, `` `code` ``,

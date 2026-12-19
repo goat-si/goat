@@ -28,6 +28,20 @@ data class RichContentScope(
     /** RN `mathRenderingEnabled` (`AppearancePreferencesProvider.tsx:362`); defaults to true unless turned off. */
     val mathRenderingEnabled: Boolean = true,
     /**
+     * RN GenUI `onFollowUp` (`send_prompt`, `submit_form`), kept separate from [onVisualFollowUp]:
+     * thread replies wire live-html follow-ups without GenUI follow-ups (`AssistantMarkdownContent.tsx:404-415`).
+     */
+    val onGenUiFollowUp: ((String) -> Unit)? = null,
+    /** RN GenUI `onComposerPrefill` (`run_command_proposal`); returns false when the draft was occupied. */
+    val onGenUiComposerPrefill: ((String) -> Boolean)? = null,
+    /**
+     * RN GenUI `onOpenFile` (`open_file`); when null, `GenUiCardHost` falls back to `GoatRoute.ThreadFile`
+     * navigation under the same gating as `MarkdownFileLinks` (`navigator.canOpen(ThreadFile)` + thread scope).
+     */
+    val onGenUiOpenFile: ((relativePath: String, line: Int?) -> Unit)? = null,
+    /** RN `canOperateHost` (`GenUiCardHost.tsx:12`); false disables host-facing GenUI intents. */
+    val canOperateHost: Boolean = true,
+    /**
      * Where the feed's turns place a linked thread (RN `placeFeedTurnThread`, useThreadFeedMarkdown.tsx:160-168): the
      * thread lane supplies it from the turns that started or messaged the thread. Null when the content has no feed.
      */

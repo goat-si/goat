@@ -1,5 +1,13 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import si.goat.mobile.features.richcontent.genui.card.MAX_GENUI_FOLD_DEPTH
+import si.goat.mobile.features.richcontent.genui.card.NO_GENUI_BUDGET
+import si.goat.mobile.features.richcontent.genui.card.budgetAfterLiveSegments
+import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
+import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
+import si.goat.mobile.features.richcontent.livehtml.LiveVisualBlockSegment
+import si.goat.mobile.features.richcontent.livehtml.splitLiveVisualBlocks
+
 /**
  * Block structure of assistant and artifact Markdown, the subset RN's native renderer draws
  * (`SelectableMarkdownText` / `EnrichedMarkdownText.tsx` / `AssistantMarkdownBlocks.tsx`):
@@ -36,65 +44,87 @@ sealed interface RichBlock {
         val code: String,
         val closed: Boolean,
         override val sourceOffset: Int,
+        /** True when this `genui`/`interactive-card` fence fit inside the message's per-message GenUI budget. */
+        val budgetedGenUi: Boolean = false,
     ) : RichBlock {
-        /** The first word of the info string, lower case (CommonMark language). */
-        val language: String get() = info.trim().substringBefore(' ').substringBefore('\t').lowercase()
+        /** The first word of the info string, lower case, split as RN splits it (N17-204). */
+        val language: String get() = fenceInfoLanguage(info)
 
-        /** The info string after the language (live-html and chart-json meta). */
-        val meta: String get() = info.trim().let { t -> t.indexOfFirst { it == ' ' || it == '\t' }.let { if (it < 0) "" else t.substring(it + 1).trim() } }
+        /** The info string after the language (live-html, chart-json and genui meta). */
+        val meta: String get() = fenceInfoMeta(info)
     }
 }
 
-private const val MAX_DETAILS_NESTING_DEPTH = 16
-
-private val FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
-private val HEADING = Regex("""^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$""")
-private val BULLET = Regex("""^ {0,3}([-*+])[ \t]+(.*)$""")
-private val ORDERED = Regex("""^ {0,3}(\d{1,9})[.)][ \t]+(.*)$""")
-private val RULE = Regex("""^ {0,3}((?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$""")
+// Linear-time forms (MarkdownLinearScanners.kt): the regexes these replace backtracked over long lines.
+private val FENCE_OPEN = MARKDOWN_FENCE_OPEN
+private val BULLET = MARKDOWN_BULLET
+private val ORDERED = MARKDOWN_ORDERED
 private val QUOTE = Regex("""^ {0,3}>[ ]?(.*)$""")
-private val TABLE_DIVIDER = Regex("""^ {0,3}\|?[ \t]*:?-{1,}:?[ \t]*(\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$""")
+private val TABLE_DIVIDER = MARKDOWN_TABLE_DIVIDER
 private val DISPLAY_MATH_START = Regex("""^ {0,3}\$\$(.*)$""")
 private val BLANK_LINE_BETWEEN = Regex("""\n[ \t]*\n""")
 
-/** CommonMark closing fence: 0-3 spaces, at least [minLength] of [fenceChar], then only spaces or tabs. */
-internal fun isClosingFence(line: String, fenceChar: Char, minLength: Int): Boolean {
-    var index = 0
-    while (index < line.length && index < 3 && line[index] == ' ') index++
-    var count = 0
-    while (index < line.length && line[index] == fenceChar) {
-        count++
-        index++
-    }
-    if (count < minLength) return false
-    return line.substring(index).all { it == ' ' || it == '\t' }
-}
+private data class ParsedRichBlocks(
+    val blocks: List<RichBlock>,
+    val remainingBudget: GenUiBudget,
+)
 
-/** Splits [markdown] into blocks. An unclosed fence runs to the end, as RN draws a streaming fence. */
-fun parseRichBlocks(markdown: String): List<RichBlock> = parseRichBlocksInternal(markdown, baseOffset = 0, detailsDepth = 0)
+/**
+ * Splits [markdown] into blocks, spending one per-message [genUiBudget] in document order across
+ * top-level blocks, `::artifact-template` splits, and `<details>` folds (stopping fold budget
+ * counting past [MAX_GENUI_FOLD_DEPTH] so a fold at depth >= 8 keeps what remained and everything
+ * after it gets zero, matching RN `splitAssistantMarkdownBlocks`). An unclosed fence runs to the
+ * end, as RN draws a streaming fence.
+ */
+fun parseRichBlocks(
+    markdown: String,
+    streaming: Boolean = false,
+    genUiBudget: GenUiBudget = GENUI_MESSAGE_BUDGET,
+): List<RichBlock> = parseRichBlocksInternal(
+    markdown = markdown,
+    baseOffset = 0,
+    detailsDepth = 0,
+    streaming = streaming,
+    genUiBudget = genUiBudget,
+).blocks
 
-private fun parseRichBlocksInternal(markdown: String, baseOffset: Int, detailsDepth: Int): List<RichBlock> {
-    if (markdown.isEmpty()) return emptyList()
+private fun parseRichBlocksInternal(
+    markdown: String,
+    baseOffset: Int,
+    detailsDepth: Int,
+    streaming: Boolean,
+    genUiBudget: GenUiBudget,
+): ParsedRichBlocks {
+    if (markdown.isEmpty()) return ParsedRichBlocks(emptyList(), genUiBudget)
     val detailSegments = if (detailsDepth < MAX_DETAILS_NESTING_DEPTH) {
         splitMarkdownDetails(markdown)
     } else {
         listOf(MarkdownDetailsSegment.Markdown(markdown, 0))
     }
 
+    var remaining = genUiBudget
     val blocks = mutableListOf<RichBlock>()
     for (segment in detailSegments) {
         when (segment) {
             is MarkdownDetailsSegment.Details -> {
-                val children = parseRichBlocksInternal(
+                val foldBudget = remaining
+                val parsedChildren = parseRichBlocksInternal(
                     markdown = segment.body,
-                    baseOffset = baseOffset + segment.sourceOffset,
+                    baseOffset = baseOffset + segment.bodyOffset,
                     detailsDepth = detailsDepth + 1,
+                    streaming = streaming,
+                    genUiBudget = foldBudget,
                 )
+                remaining = if (detailsDepth >= MAX_GENUI_FOLD_DEPTH) {
+                    NO_GENUI_BUDGET
+                } else {
+                    parsedChildren.remainingBudget
+                }
                 blocks += RichBlock.Details(
                     summary = segment.summary,
                     body = segment.body,
                     open = segment.open,
-                    children = children,
+                    children = parsedChildren.blocks,
                     sourceOffset = baseOffset + segment.sourceOffset,
                 )
             }
@@ -110,17 +140,31 @@ private fun parseRichBlocksInternal(markdown: String, baseOffset: Int, detailsDe
                             )
                         }
                         is CodexArtifactTemplateSegment.Markdown -> {
-                            parseLeafBlocks(tplSegment.markdown, segOffset, blocks)
+                            val liveSegments = splitLiveVisualBlocks(
+                                markdown = tplSegment.markdown,
+                                streaming = streaming,
+                                budget = remaining,
+                            )
+                            val budgetedGenUiOffsets = liveSegments
+                                .filterIsInstance<LiveVisualBlockSegment.GenUi>()
+                                .mapTo(HashSet()) { segOffset + it.sourceOffset }
+                            remaining = budgetAfterLiveSegments(remaining, liveSegments)
+                            parseLeafBlocks(tplSegment.markdown, segOffset, blocks, budgetedGenUiOffsets)
                         }
                     }
                 }
             }
         }
     }
-    return blocks
+    return ParsedRichBlocks(blocks, remaining)
 }
 
-private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableList<RichBlock>) {
+private fun parseLeafBlocks(
+    markdown: String,
+    baseOffset: Int,
+    blocks: MutableList<RichBlock>,
+    budgetedGenUiOffsets: Set<Int>,
+) {
     if (markdown.isEmpty()) return
     val lines = mutableListOf<Pair<String, Int>>()
     var offset = 0
@@ -148,7 +192,13 @@ private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableLi
                 body += lines[i].first
                 i++
             }
-            blocks += RichBlock.Fence(fence.groupValues[2].trim(), body.joinToString("\n"), closed, start)
+            blocks += RichBlock.Fence(
+                info = fence.groupValues[2].trim(),
+                code = body.joinToString("\n"),
+                closed = closed,
+                sourceOffset = start,
+                budgetedGenUi = start in budgetedGenUiOffsets,
+            )
             continue
         }
         val mathMatch = matchDisplayMathBlock(lines, i, closings)
@@ -161,13 +211,13 @@ private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableLi
             i++
             continue
         }
-        val heading = HEADING.matchEntire(line)
+        val heading = matchAtxHeading(line)
         if (heading != null) {
-            blocks += RichBlock.Heading(heading.groupValues[1].length, heading.groupValues[2].trim(), start)
+            blocks += RichBlock.Heading(heading.level, heading.text.trim(), start)
             i++
             continue
         }
-        if (RULE.matches(line)) {
+        if (isThematicBreakLine(line)) {
             blocks += RichBlock.Rule(start)
             i++
             continue
@@ -215,7 +265,7 @@ private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableLi
         i++
         while (i < lines.size) {
             val next = lines[i].first
-            if (next.isBlank() || FENCE_OPEN.matches(next) || HEADING.matches(next) || RULE.matches(next) ||
+            if (next.isBlank() || FENCE_OPEN.matches(next) || matchAtxHeading(next) != null || isThematicBreakLine(next) ||
                 QUOTE.matches(next) || BULLET.matches(next) || ORDERED.matches(next) ||
                 matchDisplayMathBlock(lines, i, closings) != null
             ) {

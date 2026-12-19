@@ -19,12 +19,6 @@ data class ParsedMarkdownFileLink(
 private val WINDOWS_ABSOLUTE_PATH = Regex("""^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)""")
 private val SLASH_WINDOWS_DRIVE = Regex("""^/([A-Za-z]:[\\/])""")
 private val RELATIVE_PATH_PREFIX = Regex("""^(?:~/|\.{1,2}/)""")
-private val RELATIVE_FILE_PATH = Regex(
-    """^(?:[\p{L}\p{M}\p{N}._$+@()\[\]-]+(?: +[\p{L}\p{M}\p{N}._$+@()\[\]-]+)*/)+(?:[\p{L}\p{M}\p{N}._$+@()\[\]-]+(?: +[\p{L}\p{M}\p{N}._$+@()\[\]-]+)*(?::\d+(?::\d+|-\d+)?)?)?$""",
-)
-private val RELATIVE_FILE_NAME = Regex(
-    """^[\p{L}\p{M}\p{N}._$+()\[\]-]+(?: +[\p{L}\p{M}\p{N}._$+()\[\]-]+)*\.[\p{L}\p{M}\p{N}_-]+(?::\d+(?::\d+|-\d+)?)?$""",
-)
 private val EXTERNAL_SCHEME = Regex("""^([A-Za-z][A-Za-z0-9+.-]*):(.*)$""")
 private val POSITION_ONLY = Regex("""^\d+(?::\d+|-\d+)?$""")
 private val POSITION_SUFFIX = Regex(""":(\d+)(?::(\d+)|-(\d+))?$""")
@@ -207,5 +201,5 @@ private fun looksLikeFilePath(path: String, authoredPath: String): Boolean {
     if (WINDOWS_ABSOLUTE_PATH.containsMatchIn(path) || RELATIVE_PATH_PREFIX.containsMatchIn(path)) return true
     if (path.startsWith('/')) return looksLikePosixFilesystemPath(authoredPath)
     if (path in EXTENSIONLESS_FILE_NAMES) return true
-    return RELATIVE_FILE_PATH.matches(authoredPath) || RELATIVE_FILE_NAME.matches(path)
+    return looksLikeRelativeFilePath(authoredPath) || looksLikeRelativeFileName(path)
 }
