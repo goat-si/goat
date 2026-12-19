@@ -1,0 +1,47 @@
+package si.goat.mobile
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.Assert.assertTrue
+import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.settingssuite.SettingsEnvironment
+import si.goat.mobile.features.settingssuite.registerSettingsSuite
+import si.goat.mobile.features.settingssuite.settingsActions
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.core.pairing.ConnectHubIntent
+import si.goat.mobile.features.settingssuite.SettingsSuiteRoutes
+import si.goat.mobile.features.settingssuite.SettingsTarget
+import si.goat.mobile.features.settingssuite.checklistTarget
+import si.goat.mobile.features.settingssuite.SettingsChecklistStep
+import si.goat.mobile.features.settingssuite.machinesPairingTarget
+import si.goat.mobile.features.settingssuite.PAIR_ANOTHER_MACHINE_TARGET
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+
+/** Parity pass 7 rows of lane 12F (N8-201 onward). */
+class Wave12F3Pass7Test {
+    private fun paramsOf(target: SettingsTarget): Map<String, String> {
+        val route = SettingsSuiteRoutes.goatRoute(target) as GoatRoute.SettingsPage
+        assertEquals(GoatRouteName.SettingsEnvironmentNew, route.name)
+        return listOf("intent", "replaceEnvironmentId", "routeFor").mapNotNull { key -> route.params[key]?.let { key to it } }.toMap()
+    }
+
+    @Test
+    fun n8201EveryPairingEntryCarriesTheIntentRnPasses() {
+        // SettingsEnvironmentsRouteScreen.tsx:112-118: Change machine replaces the hub; Pair a machine before one exists.
+        assertEquals(
+            mapOf("intent" to "change-hub", "replaceEnvironmentId" to "env-studio"),
+            paramsOf(machinesPairingTarget(hubEnvironmentId = "env-studio")),
+        )
+        assertEquals(mapOf("intent" to "hub"), paramsOf(machinesPairingTarget(hubEnvironmentId = null)))
+        // :271 Advanced -> Pair another machine.
+        assertEquals(mapOf("intent" to "add-server"), paramsOf(PAIR_ANOTHER_MACHINE_TARGET))
+        // MobileSetupChecklistSection.tsx:191.
+        assertEquals(mapOf("intent" to "hub"), paramsOf(checklistTarget(SettingsChecklistStep.PAIR_MACHINE)))
+        // SettingsEnvironmentDetailRouteScreen.tsx:368 Add connection route.
+        assertEquals(mapOf("routeFor" to "env-build"), paramsOf(SettingsTarget.PairMachine(routeFor = "env-build")))
+        assertEquals(ConnectHubIntent.ADD_SERVER, PAIR_ANOTHER_MACHINE_TARGET.intent)
+    }
+}

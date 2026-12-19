@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
@@ -9,7 +10,16 @@ sealed interface SettingsTarget {
     /** A Settings page; Memory pages carry the host they manage (RN SettingsRouteScreen.tsx:327-332). */
     data class Page(val route: SettingsRoute, val environmentId: String? = null) : SettingsTarget
     data object Diagnostics : SettingsTarget
-    data object PairMachine : SettingsTarget
+    /**
+     * The pairing page (SettingsEnvironmentNew) with what it is for: RN passes `intent` from every entry point
+     * (`hub`, `change-hub` with `replaceEnvironmentId`, `add-server`) and `routeFor` for a new route to one machine
+     * (SettingsEnvironmentsRouteScreen.tsx:112-118,271; SettingsEnvironmentDetailRouteScreen.tsx:368).
+     */
+    data class PairMachine(
+        val intent: ConnectHubIntent? = null,
+        val replaceEnvironmentId: String? = null,
+        val routeFor: String? = null,
+    ) : SettingsTarget
     data class EnvironmentDetail(val environmentId: String) : SettingsTarget
     data class License(val entryKey: String) : SettingsTarget
     data object Legal : SettingsTarget
@@ -33,7 +43,7 @@ class SettingsActions(
 /** The page control effects that leave the page, as targets. */
 fun SettingsActionEffect.External.target(): SettingsTarget? = when {
     key == SettingsControlIds.ABOUT_DIAGNOSTICS -> SettingsTarget.Diagnostics
-    key == SettingsControlIds.PAIR_MACHINE -> SettingsTarget.PairMachine
+    key == SettingsControlIds.PAIR_MACHINE -> SettingsTarget.PairMachine(ConnectHubIntent.HUB)
     key == ScheduledTaskControlIds.NEW_TASK -> SettingsTarget.ScheduledTaskNew
     key.startsWith(ScheduledTaskControlIds.EDIT_TASK_PREFIX) ->
         SettingsTarget.ScheduledTaskEdit(key.removePrefix(ScheduledTaskControlIds.EDIT_TASK_PREFIX))
@@ -92,7 +102,7 @@ object SettingsSuiteRoutes {
             GoatRoute.settingsPageRoute(nameOf(target.route), params)
         }
         SettingsTarget.Diagnostics -> GoatRoute.settingsPageRoute(GoatRouteName.SettingsDiagnostics)
-        SettingsTarget.PairMachine -> GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew)
+        is SettingsTarget.PairMachine -> GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew, pairingParams(target))
         is SettingsTarget.EnvironmentDetail -> GoatRoute.SettingsEnvironmentDetail(target.environmentId)
         is SettingsTarget.License -> GoatRoute.SettingsOpenSourceLicense(target.entryKey)
         SettingsTarget.Legal -> GoatRoute.SettingsLegal
@@ -101,6 +111,15 @@ object SettingsSuiteRoutes {
         is SettingsTarget.ScheduledTaskEdit -> ScheduledTaskRoutes.editTaskRoute(target.taskId, target.environmentId)
         SettingsTarget.ScheduledTaskBranch -> ScheduledTaskRoutes.branchPickerRoute()
         SettingsTarget.ScheduledTaskModel -> ScheduledTaskRoutes.modelPickerRoute()
+    }
+
+    private fun pairingParams(target: SettingsTarget.PairMachine): GoatRouteParams {
+        val values = buildMap {
+            target.intent?.let { put("intent", it.wire) }
+            target.replaceEnvironmentId?.let { put("replaceEnvironmentId", it) }
+            target.routeFor?.let { put("routeFor", it) }
+        }
+        return if (values.isEmpty()) GoatRouteParams.None else GoatRouteParams(values)
     }
 
     /** The host a Memory page manages, read from its route params. */

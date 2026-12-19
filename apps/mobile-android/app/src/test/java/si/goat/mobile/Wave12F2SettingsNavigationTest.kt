@@ -107,7 +107,7 @@ class Wave12F2SettingsNavigationTest {
         assertTrue(actions.canOpen(SettingsTarget.Page(SettingsRoute.ABOUT)))
         assertFalse(actions.canOpen(SettingsTarget.Diagnostics))
         assertFalse(actions.canOpen(SettingsTarget.Legal))
-        assertFalse(actions.canOpen(SettingsTarget.PairMachine))
+        assertFalse(actions.canOpen(SettingsTarget.PairMachine()))
         actions.open(SettingsTarget.Diagnostics)
         assertTrue(navigator.stack.isEmpty())
         val urls = mutableListOf<String>()

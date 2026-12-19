@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import si.goat.mobile.core.pairing.ConnectHubIntent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -222,14 +223,14 @@ internal fun checklistTarget(
     step: SettingsChecklistStep,
     connectedEnvironmentId: String? = null,
 ): SettingsTarget = when (step) {
-    SettingsChecklistStep.PAIR_MACHINE -> SettingsTarget.PairMachine
+    SettingsChecklistStep.PAIR_MACHINE -> SettingsTarget.PairMachine(ConnectHubIntent.HUB)
     SettingsChecklistStep.COMPUTER_USE ->
         if (!connectedEnvironmentId.isNullOrBlank()) {
             SettingsTarget.EnvironmentDetail(connectedEnvironmentId)
         } else {
             SettingsTarget.Page(SettingsRoute.PAIRED_HOSTS)
         }
-    else -> SettingsChecklist.routeFor(step)?.let { SettingsTarget.Page(it) } ?: SettingsTarget.PairMachine
+    else -> SettingsChecklist.routeFor(step)?.let { SettingsTarget.Page(it) } ?: SettingsTarget.PairMachine(ConnectHubIntent.HUB)
 }
 
 private const val MEMORY_ROW_PREFIX = "memory-"

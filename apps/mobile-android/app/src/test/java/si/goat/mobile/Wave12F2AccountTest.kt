@@ -102,7 +102,7 @@ class Wave12F2AccountTest {
 
         // Pair a machine action is gated on SettingsTarget.PairMachine (rule c).
         val closedActions = SettingsActions(canOpen = { false }, open = {}, back = {})
-        val openActions = SettingsActions(canOpen = { it == SettingsTarget.PairMachine }, open = {}, back = {})
+        val openActions = SettingsActions(canOpen = { it is SettingsTarget.PairMachine }, open = {}, back = {})
         assertTrue(visibleControls(machinesPage.sections.first(), closedActions).isEmpty())
         assertEquals(1, visibleControls(machinesPage.sections.first(), openActions).size)
 
