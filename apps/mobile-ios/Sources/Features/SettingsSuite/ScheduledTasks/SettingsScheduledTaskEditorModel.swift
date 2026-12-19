@@ -35,7 +35,14 @@ public final class SettingsScheduledTaskEditorModel {
     @ObservationIgnored private let onDidMutate: (@MainActor (String) async -> Void)?
     @ObservationIgnored private var accessGeneration = 0
     @ObservationIgnored private var connectionGeneration = 0
-    @ObservationIgnored private var syncedMachines: [String: SettingsMachineRecord] = [:]
+    @ObservationIgnored private var connectedIDs: Set<String>?
+    @ObservationIgnored var currentMachines: (@MainActor () -> [SettingsMachineRecord])?
+    @ObservationIgnored private var saveQueued = false
+
+    private func isConnected(_ id: String) -> Bool {
+        if let currentMachines { return currentMachines().contains { $0.id == id && $0.isOnline } }
+        return connectedIDs?.contains(id) ?? true
+    }
     @ObservationIgnored private var isPageActive = true
     @ObservationIgnored private var rotationGeneration = 0
     @ObservationIgnored private var rotationTask: Task<Void, Never>?
@@ -202,15 +209,17 @@ public final class SettingsScheduledTaskEditorModel {
     }
 
     public var canSubmit: Bool {
-        canManage && !isWebhookReadOnly && !isSaving && !environmentUnavailable
+        isPageActive && !didSave && canManage && !isWebhookReadOnly && !isSaving && !environmentUnavailable && isConnected(draft.environmentID)
     }
 
     public func selectEnvironment(_ id: String) {
-        guard !isEnvironmentLocked,
+        guard !isEnvironmentLocked, !isSaving, id != draft.environmentID,
               let target = availableEnvironments.first(where: { $0.id == id }) else { return }
         connectionGeneration += 1
         accessGeneration += 1
-        isEnvironmentDisconnected = false
+        mobileRoutineCrud = nil
+        canWrite = false
+        isEnvironmentDisconnected = !isConnected(id)
         draft.environmentID = target.id
         environmentLabel = target.label
         projects = target.projects
@@ -221,12 +230,12 @@ public final class SettingsScheduledTaskEditorModel {
     /// Synchronously applies a disconnect that happened before or during editor initialization so an immediate
     /// `.task` access refresh cannot mark an offline environment connected.
     public func syncInitialDisconnectIfNeeded(_ machines: [SettingsMachineRecord]) {
+        connectedIDs = Set(machines.filter(\.isOnline).map(\.id))
         let envID = draft.environmentID
         guard let current = machines.first(where: { $0.id == envID }), current.isOnline else {
             handleDisconnect(environmentID: envID)
             return
         }
-        syncedMachines[envID] = current
     }
 
     /// Re-reads `host_status.mobileRoutineCrud` and `settings:write` for the active environment with a generation
@@ -237,15 +246,17 @@ public final class SettingsScheduledTaskEditorModel {
 
     private func refreshAccess(allowingReconnectFor reconnectGeneration: Int?) async {
         guard loadTasks != nil || readRoutineCrud != nil else { return }
-        if reconnectGeneration == nil && isEnvironmentDisconnected {
+        if !isConnected(draft.environmentID) || (reconnectGeneration == nil && isEnvironmentDisconnected) {
             return
         }
         accessGeneration += 1
+        canWrite = false
+        mobileRoutineCrud = nil
         let generation = accessGeneration
         let expectedConnectionGeneration = reconnectGeneration ?? connectionGeneration
         let envID = draft.environmentID
         func isCurrent() -> Bool {
-            accessGeneration == generation
+            isConnected(envID) && !Task.isCancelled && accessGeneration == generation
                 && connectionGeneration == expectedConnectionGeneration
                 && draft.environmentID == envID
                 && (reconnectGeneration != nil || !isEnvironmentDisconnected)
@@ -313,11 +324,17 @@ public final class SettingsScheduledTaskEditorModel {
     /// Reconciles live machine updates and re-reads capability and write permission whenever the active
     /// environment's machine record or workspace state updates, even when connection status is unchanged
     /// (RN `SettingsScheduledTasksRouteScreen.tsx:383`, `state/hostRoutineCrud.ts:65`).
+    func connectionChanged(_ machines: [SettingsMachineRecord]) {
+        handleDisconnect(environmentID: draft.environmentID)
+        let generation = connectionGeneration
+        Task { if generation == connectionGeneration { await syncConnectionStates(machines) } }
+    }
+
     public func syncConnectionStates(_ machines: [SettingsMachineRecord]) async {
         let envID = draft.environmentID
+        connectedIDs = Set(machines.filter(\.isOnline).map(\.id))
         let current = machines.first(where: { $0.id == envID })
         if let current {
-            syncedMachines[envID] = current
             if !current.isOnline {
                 handleDisconnect(environmentID: envID)
             } else {
@@ -329,7 +346,6 @@ public final class SettingsScheduledTaskEditorModel {
                 }
             }
         } else {
-            syncedMachines.removeValue(forKey: envID)
             handleDisconnect(environmentID: envID)
         }
     }
@@ -487,6 +503,20 @@ public final class SettingsScheduledTaskEditorModel {
         webhookSecretOnce = nil
     }
 
+    /// Reserve the tap before leaving the main actor. A different grant or target requires a new tap.
+    @discardableResult
+    func startSave(onSaved: @escaping @MainActor () -> Void) -> Task<Void, Never>? {
+        guard canSubmit, !saveQueued else { return nil }
+        let generation = accessGeneration
+        let id = draft.environmentID
+        saveQueued = true
+        return Task {
+            defer { saveQueued = false }
+            guard generation == accessGeneration, id == draft.environmentID, !Task.isCancelled else { return }
+            await save(onSaved: onSaved)
+        }
+    }
+
     /// Saves create or changed-fields-only edit (RN SettingsScheduledTasksRouteScreen.tsx:619-725,
     /// scheduledTasksMethods.ts:655-732).
     public func save(onSaved: () -> Void) async {
@@ -544,6 +574,10 @@ public final class SettingsScheduledTaskEditorModel {
                 savedTask = try await createTask(draft.environmentID, createInput)
             }
             if let sentPolicy, savedTask.notificationPolicy != sentPolicy {
+                // The create already committed. Keep the requested policy dirty against the returned task.
+                baselineTask = savedTask
+                initialDraft = .edit(environmentID: draft.environmentID, task: savedTask)
+                await onDidMutate?(draft.environmentID)
                 alertError = SettingsScheduledTaskAlertError(
                     title: "Unsupported environment",
                     message: "This environment did not save the notification policy. Update it and try again."

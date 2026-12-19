@@ -21,6 +21,7 @@ public enum SettingsScheduledTasksState: Equatable {
 }
 
 public struct SettingsScheduledTaskPendingDelete: Equatable {
+    private let confirmationID = UUID()
     public let target: SettingsScheduledTasksTarget
     public let task: GoatScheduledTask
     public var title: String { "Delete task?" }
@@ -57,7 +58,13 @@ public final class SettingsScheduledTasksModel {
     public private(set) var actionErrors: [String: String] = [:]
     public var pendingDelete: SettingsScheduledTaskPendingDelete?
     public var alertError: SettingsScheduledTaskAlertError?
-    public var targets: [SettingsScheduledTasksTarget]
+    public var targets: [SettingsScheduledTasksTarget] {
+        didSet {
+            for previous in oldValue where !targets.contains(previous) {
+                handleDisconnect(environmentID: previous.id)
+            }
+        }
+    }
     public var hasAvailableTargets: Bool
 
     @ObservationIgnored private let load: @MainActor (String) async throws -> GoatScheduledTasksResult
@@ -69,7 +76,7 @@ public final class SettingsScheduledTasksModel {
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     @ObservationIgnored private let editorStore: SettingsScheduledTaskEditorStore?
     @ObservationIgnored private var refreshGenerations: [String: Int] = [:]
-    @ObservationIgnored private var syncedMachines: [String: SettingsMachineRecord] = [:]
+    @ObservationIgnored var currentTargets: (@MainActor () -> [SettingsScheduledTasksTarget])?
 
     public convenience init(
         client: any GoatCoreClientProtocol,
@@ -127,6 +134,8 @@ public final class SettingsScheduledTasksModel {
         if case var .loaded(result) = states[environmentID] {
             result.mobileRoutineCrud = nil
             result.canWrite = false
+            result.canToggle = false
+            result.canRunNow = false
             states[environmentID] = .loaded(result)
         }
         if pendingDelete?.target.id == environmentID {
@@ -156,45 +165,57 @@ public final class SettingsScheduledTasksModel {
     /// Reconciles live machine updates and re-reads capability and write permission whenever an online
     /// machine's record or workspace state updates (RN `SettingsScheduledTasksRouteScreen.tsx:221`,
     /// `state/hostRoutineCrud.ts:65`). Fails closed immediately while re-reading or on disconnect.
+    func connectionChanged(_ machines: [SettingsMachineRecord]) {
+        let reads = prepareConnectionRefresh(machines)
+        Task { await finishBatch(reads) }
+    }
+
     public func syncConnectionStates(_ machines: [SettingsMachineRecord]) async {
-        let byID = Dictionary(machines.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let knownIDs = Set(syncedMachines.keys).union(states.keys).union(byID.keys)
-        var refreshIDs: [String] = []
-        for id in knownIDs {
-            let previous = syncedMachines[id]
-            let current = byID[id]
-            if let current {
-                syncedMachines[id] = current
-                if !current.isOnline {
-                    handleDisconnect(environmentID: id)
-                } else if previous != nil || states[id] != nil {
-                    refreshIDs.append(id)
-                }
-            } else {
-                syncedMachines.removeValue(forKey: id)
-                handleDisconnect(environmentID: id)
+        await finishBatch(prepareConnectionRefresh(machines))
+    }
+
+    private func prepareConnectionRefresh(_ machines: [SettingsMachineRecord]) -> [(SettingsScheduledTasksTarget, Int)] {
+        let online = Set(machines.filter(\.isOnline).map(\.id))
+        for id in states.keys where !online.contains(id) { handleDisconnect(environmentID: id) }
+        return targets.filter { online.contains($0.id) }.map { ($0, beginRefresh($0)) }
+    }
+
+    /// Allocate every generation before starting the first request. A queued child cannot
+    /// revive authority after a disconnect or a newer batch.
+    func refreshAll(_ selected: [SettingsScheduledTasksTarget]) async {
+        await finishBatch(selected.map { ($0, beginRefresh($0)) })
+    }
+
+    private func finishBatch(_ reads: [(SettingsScheduledTasksTarget, Int)]) async {
+        await withTaskGroup(of: Void.self) { group in
+            for (target, generation) in reads {
+                group.addTask { await self.finishRefresh(target, generation: generation) }
             }
-        }
-        for id in refreshIDs {
-            await handleConnectionChange(environmentID: id, isConnected: true)
         }
     }
 
-    public func refresh(_ target: SettingsScheduledTasksTarget) async {
+    private func beginRefresh(_ target: SettingsScheduledTasksTarget) -> Int {
         let generation = nextRefreshGeneration(for: target.id)
-        if case .loaded = states[target.id] {
-            // Fail closed while re-reading so stale capability never lingers and no false denied footer flashes.
-            dropCapabilityFailClosed(for: target.id)
-        } else {
-            states[target.id] = .loading
-        }
+        dropCapabilityFailClosed(for: target.id)
+        if case .loaded = states[target.id] { return generation }
+        states[target.id] = .loading
+        return generation
+    }
+
+    public func refresh(_ target: SettingsScheduledTasksTarget) async {
+        guard targets.contains(target) else { return }
+        await finishRefresh(target, generation: beginRefresh(target))
+    }
+
+    private func finishRefresh(_ target: SettingsScheduledTasksTarget, generation: Int) async {
+        guard refreshGenerations[target.id] == generation, !Task.isCancelled else { return }
         do {
             var result = try await load(target.id)
-            guard refreshGenerations[target.id] == generation else { return }
+            guard refreshGenerations[target.id] == generation, !Task.isCancelled else { return }
             if let readRoutineCrud {
                 // Re-read host_status.mobileRoutineCrud on every refresh; explicit false always wins.
                 let hostFlag = (try? await readRoutineCrud(target.id)) ?? nil
-                guard refreshGenerations[target.id] == generation else { return }
+                guard refreshGenerations[target.id] == generation, !Task.isCancelled else { return }
                 result.mobileRoutineCrud = ScheduledTaskCapability.resolveMobileRoutineCrud(
                     hostFlag: hostFlag,
                     loadedFlag: result.mobileRoutineCrud
@@ -205,7 +226,7 @@ public final class SettingsScheduledTasksModel {
                 pendingDelete = nil
             }
         } catch {
-            guard refreshGenerations[target.id] == generation else { return }
+            guard refreshGenerations[target.id] == generation, !Task.isCancelled else { return }
             states[target.id] = .failed(error.localizedDescription)
         }
     }
@@ -233,7 +254,11 @@ public final class SettingsScheduledTasksModel {
 
     /// RN `canManage = canWrite && (!goat2Phone || mobileRoutineCrud === true)` (SettingsScheduledTasksRouteScreen.tsx:1229).
     public func canManage(_ target: SettingsScheduledTasksTarget) -> Bool {
-        isCrudMode(target) && canWrite(target)
+        isCurrent(target) && isCrudMode(target) && canWrite(target)
+    }
+
+    private func isCurrent(_ target: SettingsScheduledTasksTarget) -> Bool {
+        targets.contains(target) && (currentTargets?().contains(target) ?? true)
     }
 
     public var canCreate: Bool {
@@ -275,7 +300,7 @@ public final class SettingsScheduledTasksModel {
 
     private func eligibleEditorEnvironments() -> [SettingsScheduledTaskEditorEnvironment] {
         targets.compactMap { target in
-            guard case let .loaded(result) = states[target.id], result.mobileRoutineCrud == true, result.canWrite else {
+            guard canManage(target), case let .loaded(result) = states[target.id] else {
                 return nil
             }
             return SettingsScheduledTaskEditorEnvironment(
@@ -325,7 +350,7 @@ public final class SettingsScheduledTasksModel {
     }
 
     public func requestDelete(target: SettingsScheduledTasksTarget, task: GoatScheduledTask) {
-        guard canDeleteRow(target) else { return }
+        guard canDeleteRow(target), !isDeleting(target, task), visibleTasks(target).contains(task) else { return }
         pendingDelete = SettingsScheduledTaskPendingDelete(target: target, task: task)
     }
 
@@ -334,14 +359,29 @@ public final class SettingsScheduledTasksModel {
     }
 
     public func confirmDelete() async {
-        guard let pending = pendingDelete else { return }
+        guard let pendingDelete else { return }
+        await startDelete(pendingDelete)?.value
+    }
+
+    /// Capture the displayed confirmation synchronously, before SwiftUI dismisses the alert.
+    @discardableResult
+    func startDelete(_ displayed: SettingsScheduledTaskPendingDelete) -> Task<Void, Never>? {
+        guard pendingDelete == displayed else { return nil }
         pendingDelete = nil
-        let target = pending.target
-        let task = pending.task
+        let target = displayed.target
+        let task = displayed.task
         let id = key(target, task)
-        guard canDeleteRow(target), !deleting.contains(id) else { return }
-        deleting.insert(id)
-        defer { deleting.remove(id) }
+        guard canDeleteRow(target), let generation = refreshGenerations[target.id],
+              deleting.insert(id).inserted else { return nil }
+        return Task {
+            defer { deleting.remove(id) }
+            guard !Task.isCancelled, refreshGenerations[target.id] == generation,
+                  canDeleteRow(target), visibleTasks(target).contains(task) else { return }
+            await performDelete(target: target, task: task)
+        }
+    }
+
+    private func performDelete(target: SettingsScheduledTasksTarget, task: GoatScheduledTask) async {
         do {
             try await delete(target.id, task.id)
             if case var .loaded(result) = states[target.id] {
@@ -358,7 +398,7 @@ public final class SettingsScheduledTasksModel {
 
     public func setEnabled(_ enabled: Bool, target: SettingsScheduledTasksTarget, task: GoatScheduledTask) async {
         let id = key(target, task)
-        guard case let .loaded(result) = states[target.id], result.canToggle, !toggling.contains(id) else { return }
+        guard isCurrent(target), case let .loaded(result) = states[target.id], result.canToggle, !toggling.contains(id) else { return }
         toggling.insert(id)
         actionErrors[id] = nil
         defer { toggling.remove(id) }
@@ -380,7 +420,7 @@ public final class SettingsScheduledTasksModel {
 
     public func runNow(target: SettingsScheduledTasksTarget, task: GoatScheduledTask) async {
         let id = key(target, task)
-        guard case let .loaded(result) = states[target.id], result.canRunNow, !running.contains(id),
+        guard isCurrent(target), case let .loaded(result) = states[target.id], result.canRunNow, !running.contains(id),
               task.schedule != .webhook else { return }
         running.insert(id)
         actionErrors[id] = nil

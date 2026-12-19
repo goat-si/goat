@@ -51,7 +51,7 @@ public struct SettingsScheduledTasksPage: View {
                 }
             }
         }
-        .task(id: model.targets) { for target in model.targets { await model.refresh(target) } }
+        .task(id: model.targets) { await model.refreshAll(model.targets) }
         .onAppear { visible = true; now = Date() }
         .onDisappear { visible = false }
         .onReceive(clock) { if visible && scenePhase == .active { now = $0 } }
@@ -64,7 +64,7 @@ public struct SettingsScheduledTasksPage: View {
         .alert(model.pendingDelete?.title ?? "", isPresented: Binding(
             get: { model.pendingDelete != nil }, set: { if !$0 { model.cancelDelete() } }
         ), presenting: model.pendingDelete) { pending in
-            Button(pending.confirmLabel, role: .destructive) { Task { await model.confirmDelete() } }
+            Button(pending.confirmLabel, role: .destructive) { model.startDelete(pending) }
             Button(pending.cancelLabel, role: .cancel) { model.cancelDelete() }
         } message: { pending in Text(pending.message) }
         .alert(model.alertError?.title ?? "", isPresented: Binding(

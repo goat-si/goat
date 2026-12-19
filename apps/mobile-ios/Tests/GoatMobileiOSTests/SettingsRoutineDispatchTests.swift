@@ -85,7 +85,9 @@ struct SettingsRoutineDispatchTests {
             setEnabled: { _, _, _ in }, runNow: { _, _ in }, deleteTask: { id, task in deletes.append(id + task) })
         await model.refresh(a)
         model.requestDelete(target: a, task: task)
-        let action = Task { await model.confirmDelete() }
+        let displayed = try #require(model.pendingDelete)
+        let action = try #require(model.startDelete(displayed))
+        #expect(model.startDelete(displayed) == nil)
         model.cancelDelete()
         await action.value
         #expect(deletes == ["asaved"])
@@ -118,5 +120,63 @@ struct SettingsRoutineDispatchTests {
         #expect(creates == 1)
         #expect(updates == [.init(id: "server-id", notificationPolicy: "failed_runs_only")])
         #expect(dismissals == 1 && model.didSave && !model.canSubmit)
+    }
+}
+
+extension SettingsRoutineDispatchTests {
+    @Test func registeredListRoutesToEditorsAndRechecksMembershipAtDispatch() async throws {
+        let client = PreviewGoatCoreClient()
+        let workspace = WorkspaceViewModel(client: client, identity: .preview)
+        let navigator = workspace.navigator
+        GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
+        await workspace.refresh()
+        let listRoute = try #require(GoatRoute.settingsPageRoute(.settingsScheduledTasks))
+        #expect(navigator.navigate(listRoute))
+        #expect(navigator.registry.view(for: listRoute) != nil)
+        @MainActor final class Fleet { var records: [SettingsMachineRecord] = [] }
+        let fleet = Fleet()
+        fleet.records = (workspace.snapshot?.machines ?? []).map { SettingsMachineRecord(hubMachine: .init(summary: $0)) }
+        let context = SettingsPageContext(client: workspace.client, preferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
+            identity: .preview, machines: { fleet.records }, hostedByNavigator: true,
+            canOpenExternal: { GoatRouteName(rawValue: $0.rawValue).map { navigator.canOpen($0) } ?? false },
+            scope: SettingsScopeStore())
+        let store = SettingsScheduledTaskEditorStore()
+        let list = SettingsPageDestinations.scheduledTasksModel(context,
+            scope: { .resolve(machines: context.machines(), selection: context.scope.selection) },
+            editorStore: store, onOpen: { GoatAppDestinations.openSettingsRoute($0, in: navigator) })
+        await list.refreshAll(list.targets)
+        let target = try #require(list.targets.first)
+        let first = try #require(list.visibleTasks(target).first)
+        list.startEditTask(target: target, task: first)
+        let edit = try #require(navigator.path.last)
+        #expect(edit.name == .settingsScheduledTaskEdit)
+        #expect(navigator.registry.view(for: edit) != nil)
+        let editing = await SettingsScheduledTaskEditorRouteHost.resolveModel(
+            mode: .edit, store: store, client: workspace.client, machines: context.machines)
+        #expect(editing?.baselineTask?.id == first.id)
+        navigator.goBack()
+        list.startNewTask()
+        let create = try #require(navigator.path.last)
+        #expect(create.name == .settingsScheduledTaskNew)
+        #expect(navigator.registry.view(for: create) != nil)
+        let resolved = await SettingsScheduledTaskEditorRouteHost.resolveModel(
+            mode: .create, store: store, client: workspace.client, machines: context.machines)
+        let editor = try #require(resolved)
+        await editor.refreshAccess()
+        editor.draft.title = "Check"
+        editor.draft.prompt = "Review"
+        let save = try #require(editor.startSave { Issue.record("Removed machine must not save") })
+        #expect(editor.startSave {} == nil)
+        list.requestDelete(target: target, task: first)
+        let confirmation = try #require(list.pendingDelete)
+        let deletion = try #require(list.startDelete(confirmation))
+        fleet.records.removeAll { $0.id == target.id }
+        await save.value
+        await deletion.value
+        #expect(!editor.canSubmit && !list.canManage(target))
+        let remaining = try await client.loadScheduledTasks(environmentID: target.id)
+        #expect(remaining.tasks == list.visibleTasks(target))
+        #expect(remaining.tasks.contains(first))
+        #expect(!remaining.tasks.contains { $0.title == "Check" })
     }
 }

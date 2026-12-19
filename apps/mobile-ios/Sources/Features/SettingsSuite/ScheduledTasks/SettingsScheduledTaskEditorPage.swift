@@ -347,7 +347,7 @@ public struct SettingsScheduledTaskEditorPage: View {
     private var submitSection: some View {
         Section {
             Button {
-                Task { await model.save { performDismiss() } }
+                model.startSave { performDismiss() }
             } label: {
                 HStack {
                     Spacer()

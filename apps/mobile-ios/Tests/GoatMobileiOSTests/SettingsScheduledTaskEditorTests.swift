@@ -45,7 +45,11 @@ struct SettingsScheduledTaskEditorTests {
             ),
             createTask: create,
             updateTask: { _, _ in fatalError("Unexpected update during create test") },
-            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate during create test") }
+            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate during create test") },
+            loadTasks: { id in
+                .init(tasks: [], projects: id == "mini" ? env2.projects : env1.projects, timeZone: "UTC",
+                      canToggle: true, canRunNow: true, mobileRoutineCrud: mobileRoutineCrud, canWrite: canWrite)
+            }
         )
     }
 
@@ -76,6 +80,8 @@ struct SettingsScheduledTaskEditorTests {
         #expect(model.draft.projectID == "p2")
 
         model.selectEnvironment("mini")
+        #expect(!model.canSubmit)
+        await model.refreshAccess()
         #expect(model.draft.environmentID == "mini")
         #expect(model.draft.projectID == "p3")
 

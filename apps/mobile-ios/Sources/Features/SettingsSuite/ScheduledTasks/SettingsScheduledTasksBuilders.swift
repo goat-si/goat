@@ -30,15 +30,8 @@ extension SettingsPageDestinations {
         let editorStore = SettingsScheduledTaskEditorStore()
         return [
             .settingsScheduledTasks: { _, open in
-                let initial = scope()
-                return AnyView(SettingsStatefulPage(SettingsScheduledTasksModel(
-                    client: context.client,
-                    targets: initial.targets,
-                    hasAvailableTargets: initial.hasAvailableTargets,
-                    editorStore: editorStore,
-                    canOpen: { name in name == .settingsScheduledTaskNew || name == .settingsScheduledTaskEdit },
-                    onOpen: open
-                )) { model in SettingsScheduledTasksScopedPage(
+                let model = scheduledTasksModel(context, scope: scope, editorStore: editorStore, onOpen: open)
+                return AnyView(SettingsStatefulPage(model) { model in SettingsScheduledTasksScopedPage(
                     model: model,
                     scope: scope,
                     machines: context.machines,
@@ -63,6 +56,25 @@ extension SettingsPageDestinations {
             },
         ]
     }
+
+    @MainActor
+    static func scheduledTasksModel(
+        _ context: SettingsPageContext,
+        scope: @escaping @MainActor () -> SettingsScheduledTasksScope,
+        editorStore: SettingsScheduledTaskEditorStore,
+        onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
+    ) -> SettingsScheduledTasksModel {
+        let initial = scope()
+        let model = SettingsScheduledTasksModel(
+            client: context.client, targets: initial.targets, hasAvailableTargets: initial.hasAvailableTargets,
+            editorStore: editorStore,
+            canOpen: { name in context.hostedByNavigator ? context.canOpenExternal(name)
+                : name == .settingsScheduledTaskNew || name == .settingsScheduledTaskEdit },
+            onOpen: onOpen
+        )
+        model.currentTargets = { scope().targets }
+        return model
+    }
 }
 
 private struct SettingsScheduledTasksScopedPage: View {
@@ -82,10 +94,10 @@ private struct SettingsScheduledTasksScopedPage: View {
                 model.hasAvailableTargets = next.hasAvailableTargets
             }
             .onChange(of: currentMachines, initial: true) { _, next in
-                Task { await model.syncConnectionStates(next) }
+                model.connectionChanged(next)
             }
             .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
-                Task { await model.syncConnectionStates(machines()) }
+                model.connectionChanged(machines())
             }
     }
 }
@@ -132,11 +144,11 @@ struct SettingsScheduledTaskEditorRouteHost: View {
         }
         .onChange(of: currentMachines) { _, next in
             guard let model else { return }
-            Task { await model.syncConnectionStates(next) }
+            model.connectionChanged(next)
         }
         .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
             guard let model else { return }
-            Task { await model.syncConnectionStates(machines()) }
+            model.connectionChanged(machines())
         }
         .onDisappear {
             store.clear()
@@ -164,7 +176,7 @@ struct SettingsScheduledTaskEditorRouteHost: View {
         mode: SettingsScheduledTaskEditorRouteMode,
         store: SettingsScheduledTaskEditorStore,
         client: any GoatCoreClientProtocol,
-        machines: @MainActor () -> [SettingsMachineRecord]
+        machines: @escaping @MainActor () -> [SettingsMachineRecord]
     ) async -> SettingsScheduledTaskEditorModel? {
         if let handoff = store.consume(matchingEdit: mode == .edit) {
             let resolved = SettingsScheduledTaskEditorModel(
@@ -172,6 +184,7 @@ struct SettingsScheduledTaskEditorRouteHost: View {
                 client: client,
                 onDidMutate: handoff.onDidMutate
             )
+            resolved.currentMachines = machines
             resolved.syncInitialDisconnectIfNeeded(machines())
             return resolved
         }
@@ -211,6 +224,7 @@ struct SettingsScheduledTaskEditorRouteHost: View {
             client: client,
             onDidMutate: nil
         )
+        resolved.currentMachines = machines
         resolved.syncInitialDisconnectIfNeeded(machines())
         return resolved
     }
