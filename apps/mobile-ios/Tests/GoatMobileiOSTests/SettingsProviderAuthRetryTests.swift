@@ -5,6 +5,7 @@ import Testing
 @MainActor
 private final class RetryAuthSource: SettingsProviderAuthServing {
     var attempts = 0
+    func logout(environmentID: String, instanceID: String) async throws {}
     func watch(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error> {
         attempts += 1
         if attempts == 1 { throw GoatCoreError.rpcFailure(message: "offline") }
