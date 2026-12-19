@@ -8,7 +8,9 @@ import org.junit.Test
 import si.goat.mobile.features.richcontent.genui.GenUiCardSpec
 import si.goat.mobile.features.richcontent.genui.GenUiIntent
 import si.goat.mobile.features.richcontent.genui.GenUiNode
+import si.goat.mobile.features.richcontent.genui.GenUiParseResult
 import si.goat.mobile.features.richcontent.genui.GenUiStateValue
+import si.goat.mobile.features.richcontent.genui.parseGenUiCard
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.livehtml.MAX_GENUI_SOURCE_BYTES_PER_MESSAGE
@@ -152,6 +154,149 @@ class GenUiCardLogicAndBudgetTest {
     }
 
     @Test
+    fun sliderStepValueHandlesExtremeRangesNonFiniteAndDegenerateBounds() {
+        // Extreme range [-1e308, 1e308]: raw - min overflows Double, must stay finite and accurate.
+        assertEquals(-1e308, genUiSliderStepValue(-1e308, min = -1e308, max = 1e308, step = 1.0), 0.0)
+        assertEquals(0.0, genUiSliderStepValue(0.0, min = -1e308, max = 1e308, step = 1.0), 0.0)
+        assertEquals(1e308, genUiSliderStepValue(1e308, min = -1e308, max = 1e308, step = 1.0), 0.0)
+        // Midpoint with tiny step: (0.0 - (-1e308)) / 1e-10 overflows to Infinity -> must not jump to max.
+        assertEquals(0.0, genUiSliderStepValue(0.0, min = -1e308, max = 1e308, step = 1e-10), 0.0)
+        // Step offset overflow with negative min: round(1.6) * 1e308 = Infinity -> must resolve to 1e308, not max 1.5e308.
+        assertEquals(1e308, genUiSliderStepValue(0.6e308, min = -1e308, max = 1.5e308, step = 1e308), 0.0)
+        // NaN raw must never survive coerceIn.
+        val fromNan = genUiSliderStepValue(Double.NaN, min = 0.0, max = 5.0, step = 1.0)
+        assertTrue("NaN raw must clamp to a finite value", fromNan.isFinite())
+        assertEquals(0.0, fromNan, 0.0)
+        // Degenerate bounds: min == max and min > max must not throw or produce NaN.
+        assertEquals(5.0, genUiSliderStepValue(3.0, min = 5.0, max = 5.0, step = 1.0), 0.0)
+        assertEquals(10.0, genUiSliderStepValue(7.0, min = 10.0, max = 5.0, step = 1.0), 0.0)
+        // Step larger than range.
+        assertEquals(0.0, genUiSliderStepValue(2.0, min = 0.0, max = 5.0, step = 10.0), 0.0)
+        assertEquals(5.0, genUiSliderStepValue(10.0, min = 0.0, max = 5.0, step = 10.0), 0.0)
+    }
+
+    @Test
+    fun sliderFractionTapAndStepByNeverProduceNaNOrInfinityOnExtremeAndDegenerateRanges() {
+        // Validator accepts [-1e308, 1e308] and rejects min == max / min > max (GenUiNodeValidator.kt:302-306).
+        val extremeCard = """{"version":1,"cardId":"s1","initialState":{"v":1e308},"root":{"type":"slider","id":"s","label":"Wide","stateKey":"v","min":-1e308,"max":1e308,"step":1}}"""
+        assertTrue(parseGenUiCard(extremeCard) is GenUiParseResult.Ok)
+        val equalCard = """{"version":1,"cardId":"s2","root":{"type":"slider","id":"s","label":"Eq","stateKey":"v","min":5,"max":5}}"""
+        assertTrue(parseGenUiCard(equalCard) is GenUiParseResult.Failure)
+        val invertedCard = """{"version":1,"cardId":"s3","root":{"type":"slider","id":"s","label":"Inv","stateKey":"v","min":10,"max":5}}"""
+        assertTrue(parseGenUiCard(invertedCard) is GenUiParseResult.Failure)
+
+        // Extreme range [-1e308, 1e308]: min, mid, max fractions are finite and exact.
+        assertEquals(0f, genUiSliderFraction(-1e308, -1e308, 1e308), 0f)
+        assertEquals(0.5f, genUiSliderFraction(0.0, -1e308, 1e308), 1e-6f)
+        assertEquals(1f, genUiSliderFraction(1e308, -1e308, 1e308), 0f)
+        assertEquals(0.25f, genUiSliderFraction(-0.5e308, -1e308, 1e308), 1e-6f)
+        assertEquals(0.5f, genUiSliderFraction(0.0, -Double.MAX_VALUE, Double.MAX_VALUE), 1e-6f)
+
+        // Track tap at 0, 0.5, 1 and non-finite fractions on [-1e308, 1e308].
+        assertEquals(-1e308, genUiSliderValueForFraction(0f, -1e308, 1e308, 1.0), 0.0)
+        assertEquals(0.0, genUiSliderValueForFraction(0.5f, -1e308, 1e308, 1.0), 0.0)
+        assertEquals(1e308, genUiSliderValueForFraction(1f, -1e308, 1e308, 1.0), 0.0)
+        assertEquals(-1e308, genUiSliderValueForFraction(Float.NaN, -1e308, 1e308, 1.0), 0.0)
+        assertEquals(-1e308, genUiSliderValueForFraction(Float.POSITIVE_INFINITY, -1e308, 1e308, 1.0), 0.0)
+        assertEquals(-1e308, genUiSliderValueForFraction(Float.NEGATIVE_INFINITY, -1e308, 1e308, 1.0), 0.0)
+
+        // min == max, min > max, non-finite inputs.
+        assertEquals(0f, genUiSliderFraction(5.0, 5.0, 5.0), 0f)
+        assertEquals(0f, genUiSliderFraction(7.0, 10.0, 5.0), 0f)
+        assertEquals(0f, genUiSliderFraction(Double.NaN, 0.0, 5.0), 0f)
+        assertEquals(0f, genUiSliderFraction(Double.POSITIVE_INFINITY, 0.0, 5.0), 0f)
+        assertEquals(5.0, genUiSliderValueForFraction(0.5f, 5.0, 5.0, 1.0), 0.0)
+        assertEquals(10.0, genUiSliderValueForFraction(0.5f, 10.0, 5.0, 1.0), 0.0)
+
+        // Value outside [min, max] in state.
+        assertEquals(0f, genUiSliderFraction(-50.0, 0.0, 5.0), 0f)
+        assertEquals(1f, genUiSliderFraction(50.0, 0.0, 5.0), 0f)
+        assertEquals(5.0, genUiSliderStepBy(50.0, -1, 0.0, 5.0, 1.0), 0.0)
+        assertEquals(0.0, genUiSliderStepBy(-50.0, +1, 0.0, 5.0, 1.0), 0.0)
+        assertEquals(0.0, genUiSliderDisplayValue(GenUiStateValue.Number(Double.NaN), 0.0, 5.0), 0.0)
+        assertEquals(100.0, genUiSliderDisplayValue(GenUiStateValue.Number(100.0), 0.0, 5.0), 0.0)
+
+        // Step larger than range & -/+ buttons at extreme bounds never overflow.
+        assertEquals(5.0, genUiSliderStepBy(0.0, +1, 0.0, 5.0, 10.0), 0.0)
+        assertEquals(0.0, genUiSliderStepBy(5.0, -1, 0.0, 5.0, 10.0), 0.0)
+        assertEquals(1e308, genUiSliderStepBy(1e308, +1, -1e308, 1e308, 1e308), 0.0)
+        assertEquals(0.0, genUiSliderStepBy(1e308, -1, -1e308, 1e308, 1e308), 0.0)
+        assertEquals(-1e308, genUiSliderStepBy(-1e308, -1, -1e308, 1e308, 1e308), 0.0)
+        assertEquals(1e308, genUiSliderStepBy(0.0, Int.MAX_VALUE, -1e308, 1e308, 1e308), 0.0)
+        assertEquals(-1e308, genUiSliderStepBy(0.0, Int.MIN_VALUE, -1e308, 1e308, 1e308), 0.0)
+    }
+
+    @Test
+    fun progressRangePercentAndTableDimensionsStayFiniteForAllExtremeInputs() {
+        // Normal range preserves exact Float bounds.
+        val normal = genUiSafeProgressRange(2.0, 0.0, 5.0)
+        assertFalse(normal.isNormalized)
+        assertEquals(0f, normal.start, 0f)
+        assertEquals(5f, normal.end, 0f)
+        assertEquals(2f, normal.current, 0f)
+
+        // Extreme Double range overflows Float -> normalizes to finite 0f..1f.
+        val extreme = genUiSafeProgressRange(1e308, -1e308, 1e308)
+        assertTrue(extreme.isNormalized)
+        assertEquals(0f, extreme.start, 0f)
+        assertEquals(1f, extreme.end, 0f)
+        assertEquals(1f, extreme.current, 0f)
+        assertTrue(extreme.current.isFinite() && extreme.start.isFinite() && extreme.end.isFinite())
+
+        val midExtreme = genUiSafeProgressRange(0.0, -1e308, 1e308)
+        assertTrue(midExtreme.isNormalized)
+        assertEquals(0.5f, midExtreme.current, 1e-6f)
+
+        // Float-precision-collapsed range (min.toFloat() == max.toFloat()) normalizes cleanly.
+        val collapsed = genUiSafeProgressRange(1e8 + 1.0, 1e8, 1e8 + 2.0)
+        assertTrue(collapsed.isNormalized)
+        assertEquals(0.5f, collapsed.current, 1e-6f)
+
+        // Progress with NaN/Infinity/huge values.
+        val nanProg = genUiSafeProgressRange(Double.NaN, 0.0, 100.0)
+        assertEquals(0f, nanProg.current, 0f)
+        assertEquals(100, genUiProgressPercent(1e308, 1e-300))
+        assertEquals(100, genUiProgressPercent(1e308, 1e308))
+        assertEquals(0, genUiProgressPercent(Double.NaN, 100.0))
+        assertEquals(0, genUiProgressPercent(Double.POSITIVE_INFINITY, 100.0))
+        assertEquals(0.5f, genUiProgressFraction(50), 0f)
+        assertEquals(1f, genUiProgressFraction(999), 0f)
+        assertEquals(0f, genUiProgressFraction(-5), 0f)
+
+        // Table dimensions guard Dp.Infinity and overflow.
+        val (totalNormal, colNormal) = genUiTableDimensionsDp(columnCount = 2, availableWidthDp = 400f)
+        assertEquals(400f, totalNormal, 0f)
+        assertEquals(200f, colNormal, 0f)
+        val (totalScroll, colScroll) = genUiTableDimensionsDp(columnCount = 4, availableWidthDp = 300f)
+        assertEquals(448f, totalScroll, 0f)
+        assertEquals(112f, colScroll, 0f)
+        val (totalInf, colInf) = genUiTableDimensionsDp(columnCount = 3, availableWidthDp = Float.POSITIVE_INFINITY)
+        assertTrue(totalInf.isFinite() && colInf.isFinite())
+        assertEquals(336f, totalInf, 0f)
+        assertEquals(112f, colInf, 0f)
+        val (totalNan, colNan) = genUiTableDimensionsDp(columnCount = 0, availableWidthDp = Float.NaN)
+        assertTrue(totalNan.isFinite() && colNan.isFinite())
+        assertEquals(112f, totalNan, 0f)
+        assertEquals(112f, colNan, 0f)
+    }
+
+    @Test
+    fun horizontalStackClassifiesBlockVsInlineNodesForRowWeighting() {
+        assertFalse(genUiNodeExpandsInRow(GenUiNode.Button(id = "b", label = "Go", intentId = "i")))
+        assertFalse(genUiNodeExpandsInRow(GenUiNode.Badge(id = "bg", label = "OK")))
+        assertFalse(genUiNodeExpandsInRow(GenUiNode.Text(id = "t", text = "hi")))
+        assertFalse(genUiNodeExpandsInRow(GenUiNode.Spacer(id = "sp")))
+
+        assertTrue(genUiNodeExpandsInRow(GenUiNode.Metric(id = "m", label = "L", value = "1")))
+        assertTrue(genUiNodeExpandsInRow(GenUiNode.Stack(id = "st", children = emptyList())))
+        assertTrue(genUiNodeExpandsInRow(GenUiNode.Grid(id = "g", columns = 2, children = emptyList())))
+        assertTrue(genUiNodeExpandsInRow(GenUiNode.TextInput(id = "ti", label = "In", stateKey = "k")))
+        assertTrue(genUiNodeExpandsInRow(GenUiNode.Progress(id = "p", value = 10.0)))
+        assertTrue(genUiNodeExpandsInRow(GenUiNode.Slider(id = "sl", label = "S", stateKey = "k", min = 0.0, max = 1.0)))
+        assertTrue(genUiNodeExpandsInRow(GenUiNode.Heading(id = "h", text = "H")))
+    }
+
+    @Test
     fun progressPercentClampsAndFormatsNumbersCleanly() {
         assertEquals(80, genUiProgressPercent(80.0, 100.0))
         assertEquals(100, genUiProgressPercent(150.0, 100.0))
@@ -239,17 +384,21 @@ class GenUiCardLogicAndBudgetTest {
         assertNull(genUiWorkspaceRelativePathOrNull("~/file.txt"))
     }
 
-    // Review 8: every open_file handler, the caller's and the scope's included, needs the file context
-    // (ThreadFile registered and a scope with environment and thread); without it the button is disabled.
+    // N17-202: RN gates open_file on the handler only (GenUiCardHost.tsx:53-60, 81-82);
+    // explicit and scope handlers work without the ThreadFile route context; only the default
+    // ThreadFile navigation requires fileContext.
     @Test
-    fun openFileHasNoHandlerWithoutTheFileContextWhoeverSuppliesIt() {
+    fun openFileGatesOnlyDefaultHandlerOnFileContext() {
         val explicit = "explicit"
         val fromScope = "scope"
-        assertNull(selectGenUiOpenFileHandler(false, explicit, fromScope) { "default" })
-        assertNull(selectGenUiOpenFileHandler(false, null, fromScope) { "default" })
-        assertNull(selectGenUiOpenFileHandler(false, null, null) { "default" })
-        assertEquals(explicit, selectGenUiOpenFileHandler(true, explicit, fromScope) { "default" })
-        assertEquals(fromScope, selectGenUiOpenFileHandler(true, null, fromScope) { "default" })
-        assertEquals("default", selectGenUiOpenFileHandler(true, null, null) { "default" })
+        var defaultCalls = 0
+        assertEquals(explicit, selectGenUiOpenFileHandler(false, explicit, fromScope) { defaultCalls++; "default" })
+        assertEquals(fromScope, selectGenUiOpenFileHandler(false, null, fromScope) { defaultCalls++; "default" })
+        assertNull(selectGenUiOpenFileHandler(false, null, null) { defaultCalls++; "default" })
+        assertEquals(0, defaultCalls)
+        assertEquals(explicit, selectGenUiOpenFileHandler(true, explicit, fromScope) { defaultCalls++; "default" })
+        assertEquals(fromScope, selectGenUiOpenFileHandler(true, null, fromScope) { defaultCalls++; "default" })
+        assertEquals("default", selectGenUiOpenFileHandler(true, null, null) { defaultCalls++; "default" })
+        assertEquals(1, defaultCalls)
     }
 }

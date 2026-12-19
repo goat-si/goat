@@ -300,7 +300,7 @@ class GenUiCardSurfaceRobolectricTest {
     @Test
     fun rejectsUnsafeOpenFilePathsAndRendersFallback() {
         val navigator = makeNavigator(registerThreadFile = false)
-        for (unsafe in listOf("../x", "/etc/passwd", "file:x", "mailto:x", "~/secret")) {
+        for (unsafe in listOf("../x", "/etc/passwd", "file:x", "C:foo", "a/./b", "~/secret")) {
             val opened = mutableListOf<String>()
             val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             try {
