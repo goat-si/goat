@@ -15,6 +15,7 @@
 
 pub mod aside;
 pub mod chrome;
+pub mod chrome_authorizer;
 pub mod cli_adapter;
 mod mcp_stdio;
 pub mod port;

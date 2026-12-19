@@ -420,6 +420,25 @@ pub fn detect_sensitive_surface_leak(
     guard: &DenylistPolicyGuard,
     detail: &Value,
 ) -> Option<SensitiveSurfaceLeak> {
+    detect_sensitive_surface_leak_inner(guard, detail, true)
+}
+
+/// Same fail-closed checks as [`detect_sensitive_surface_leak`] (including malformed surface
+/// fields, secure overlays, Recents previews, split-screen sensitive windows, and notification
+/// shade leaks), omitting only the `surfaceAttested: false` rejection so wait/observe retry paths
+/// can distinguish a proven Android mid-transition scan from a real leak or malformed payload.
+pub(crate) fn detect_sensitive_surface_leak_excluding_unattested(
+    guard: &DenylistPolicyGuard,
+    detail: &Value,
+) -> Option<SensitiveSurfaceLeak> {
+    detect_sensitive_surface_leak_inner(guard, detail, false)
+}
+
+fn detect_sensitive_surface_leak_inner(
+    guard: &DenylistPolicyGuard,
+    detail: &Value,
+    reject_explicit_false_attestation: bool,
+) -> Option<SensitiveSurfaceLeak> {
     let obj = detail.as_object()?;
     if has_malformed_surface_field(obj) {
         return Some(SensitiveSurfaceLeak {
@@ -427,7 +446,7 @@ pub fn detect_sensitive_surface_leak(
             reason: "surface metadata field had a null or unexpected JSON type",
         });
     }
-    if has_explicit_false_surface_attestation(obj) {
+    if reject_explicit_false_attestation && has_explicit_false_surface_attestation(obj) {
         return Some(SensitiveSurfaceLeak {
             code: "surface_metadata_invalid",
             reason: "surface metadata was explicitly reported as unattested",

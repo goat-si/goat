@@ -77,7 +77,7 @@ class Wave12F2AutomationsTest {
     fun n310GoatBotPageHasInteractiveHomeMembersAndBackupConfirm() = runTest(dispatcher) {
         val studio = SettingsEnvironment(
             id = "env-studio",
-            label = "Studio Mac",
+            label = "Mac Studio (Office)",
             kind = SettingsEnvironmentKind.GOAT2,
             supportsHome = true,
             connected = true,
@@ -92,7 +92,7 @@ class Wave12F2AutomationsTest {
         val snapshot = SettingsSuiteFixtures.snapshot().copy(
             environments = listOf(studio, offline),
             goatBot = SettingsGoatBotPrefs(
-                homeComputer = "Studio Mac",
+                homeComputer = "Mac Studio (Office)",
                 model = "GPT-5",
                 backupModels = listOf(SettingsBackupModel("claude-sonnet", "Claude Sonnet 4", "Anthropic", allowed = false)),
                 members = listOf(SettingsBotMember("bot-docs", "Docs Bot", archived = false)),
@@ -102,8 +102,8 @@ class Wave12F2AutomationsTest {
         val controls = page.sections.flatMap { it.controls }
         val actions = controls.filterIsInstance<SettingsControl.Action>()
 
-        val currentHome = actions.firstOrNull { it.label == "Studio Mac" }
-        assertNotNull("Expected interactive home computer row for Studio Mac", currentHome)
+        val currentHome = actions.firstOrNull { it.label == "Mac Studio (Office)" }
+        assertNotNull("Expected interactive home computer row for Mac Studio (Office)", currentHome)
         assertEquals("Current home", currentHome!!.subtitle)
 
         val offlineHome = actions.firstOrNull { it.label == "Laptop" }
@@ -137,7 +137,7 @@ class Wave12F2AutomationsTest {
     @Test
     fun n310ChannelsPageExposesInteractiveConnectDisconnectAndRefresh() = runTest(dispatcher) {
         val snapshot = SettingsSuiteFixtures.snapshot().copy(
-            goatBot = SettingsGoatBotPrefs(homeComputer = "Studio Mac"),
+            goatBot = SettingsGoatBotPrefs(homeComputer = "Mac Studio (Office)"),
             channels = listOf(
                 SettingsChannel(SettingsChannelPlatform.SLACK, connected = true, workspaceLabel = "Acme HQ"),
                 SettingsChannel(SettingsChannelPlatform.DISCORD, connected = false),
@@ -184,13 +184,13 @@ class Wave12F2AutomationsTest {
 
     @Test
     fun n310GoatBotFullFlowsHomePermissionProfileModelResetsAndArchive() = runTest(dispatcher) {
-        val studio = SettingsEnvironment("env-studio", "Studio Mac", SettingsEnvironmentKind.GOAT2, supportsHome = true, connected = true)
+        val studio = SettingsEnvironment("env-studio", "Mac Studio (Office)", SettingsEnvironmentKind.GOAT2, supportsHome = true, connected = true)
         val readOnly = SettingsEnvironment("env-ro", "Shared Mini", SettingsEnvironmentKind.GOAT2, supportsHome = true, connected = true)
-        val build = SettingsEnvironment("env-build", "Build Box", SettingsEnvironmentKind.GOAT2, supportsHome = true, connected = true)
+        val build = SettingsEnvironment("env-build", "cc-03 (Linux Builder)", SettingsEnvironmentKind.GOAT2, supportsHome = true, connected = true)
         val snapshot = SettingsSuiteFixtures.snapshot().copy(
             environments = listOf(studio, readOnly, build),
             goatBot = SettingsGoatBotPrefs(
-                homeComputer = "Studio Mac",
+                homeComputer = "Mac Studio (Office)",
                 homeEnvironmentId = "env-studio",
                 writableEnvironmentIds = setOf("env-studio", "env-build"),
                 model = "GPT-5",
@@ -211,10 +211,10 @@ class Wave12F2AutomationsTest {
         vm.load()
         advanceUntilIdle()
 
-        // Switch home to writable Build Box
+        // Switch home to writable cc-03 (Linux Builder)
         vm.apply(SettingsMutation.Act(SettingsControlIds.GOAT_BOT_HOME_PREFIX + "env-build"))
         advanceUntilIdle()
-        assertEquals("Build Box", (vm.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot.goatBot.homeComputer)
+        assertEquals("cc-03 (Linux Builder)", (vm.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot.goatBot.homeComputer)
 
         // Edit profile
         vm.apply(SettingsMutation.UpdateBotProfile("Chief Goat", "Triage daily PRs"))
@@ -256,7 +256,7 @@ class Wave12F2AutomationsTest {
     @Test
     fun n310ChannelsFiltersCountAndDisconnect() = runTest(dispatcher) {
         val snapshot = SettingsSuiteFixtures.snapshot().copy(
-            goatBot = SettingsGoatBotPrefs(homeComputer = "Studio Mac"),
+            goatBot = SettingsGoatBotPrefs(homeComputer = "Mac Studio (Office)"),
             channels = listOf(
                 SettingsChannel(SettingsChannelPlatform.SLACK, connected = true, workspaceLabel = "Acme", connectionId = "slack-1"),
                 SettingsChannel(SettingsChannelPlatform.TELEGRAM, connected = true, workspaceLabel = "@avery", connectionId = "tg-1"),
@@ -342,7 +342,7 @@ class Wave12F2AutomationsTest {
                 SettingsArchivedThread(
                     id = "t-old",
                     title = "Fix gradle lock",
-                    machine = "Studio Mac",
+                    machine = "Mac Studio (Office)",
                     archivedAtMillis = 1000L,
                     environmentId = "env-studio",
                     projectTitle = "goat",
@@ -351,7 +351,7 @@ class Wave12F2AutomationsTest {
                 SettingsArchivedThread(
                     id = "t-new",
                     title = "Ship Android parity",
-                    machine = "Build Box",
+                    machine = "cc-03 (Linux Builder)",
                     archivedAtMillis = 2000L,
                     environmentId = "env-build",
                     projectTitle = "goat",
@@ -415,8 +415,8 @@ class Wave12F2AutomationsTest {
     @Test
     fun n311ProjectOverviewScopeHintsRenamePinArchiveCheckoutsAndRemove() = runTest(dispatcher) {
         val checkouts = listOf(
-            SettingsProjectCheckout("chk-1", "env-studio", "Studio Mac", "/Users/avery/goat", "studio.local"),
-            SettingsProjectCheckout("chk-2", "env-build", "Build Box", "/home/build/goat"),
+            SettingsProjectCheckout("chk-1", "env-studio", "Mac Studio (Office)", "/Users/avery/goat", "studio.local"),
+            SettingsProjectCheckout("chk-2", "env-build", "cc-03 (Linux Builder)", "/home/build/goat"),
         )
         val group = SettingsProjectGroup(
             key = "proj-goat",

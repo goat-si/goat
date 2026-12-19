@@ -2,6 +2,20 @@
 
 use super::*;
 
+fn upload_resolve_refusal(error: crate::assets::uploads::ResolveError) -> SurfaceResult {
+    use crate::assets::uploads::ResolveError;
+    let reason = match error {
+        ResolveError::NotUploaded => crate::api::Reason::AttachmentNotUploaded,
+        ResolveError::Storage => crate::api::Reason::Internal,
+        ResolveError::TooMany
+        | ResolveError::ImagesTooLarge
+        | ResolveError::Duplicate
+        | ResolveError::Mismatch
+        | ResolveError::OtherThread => crate::api::Reason::InvalidRequest,
+    };
+    command_surface(Err(crate::api::command_error(reason, error.to_string())))
+}
+
 impl McpSurface {
     /// The [McpHost::html_render] effect.
     pub(super) async fn mcp_html_render(
@@ -442,6 +456,16 @@ impl McpSurface {
         if let Err(error) = attachment_target(self, caller, args.thread_id.as_ref()) {
             return (*error).into();
         }
+        if let Some(target) = args
+            .thread_id
+            .as_ref()
+            .filter(|target| *target != &caller.thread_id)
+            .cloned()
+        {
+            return self
+                .mcp_cross_thread_send_attachments(caller, args, target)
+                .await;
+        }
         let fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
@@ -489,6 +513,112 @@ impl McpSurface {
                 "runId": value.run_id,
             })),
             Err(error) => command_surface(Err(error)),
+        }
+    }
+
+    /// Copy caller-owned staged uploads to another local thread through thread.send. Source and
+    /// target upload locks are never held together, and thread.send drops the caller fence before
+    /// awaiting the target actor for this staged-send path.
+    async fn mcp_cross_thread_send_attachments(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadSendAttachmentsArgs,
+        target: ThreadId,
+    ) -> SurfaceResult {
+        use goat2_contracts::ChatAttachmentTypeKnown;
+        use goat2_contracts::limits::{ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES};
+
+        // The blob's generated filename is admitted below. Apply the same policy to the original
+        // name and declared type as well, so restoring its metadata cannot widen those checks.
+        for attachment in &args.attachments {
+            if crate::assets::agent_files::is_secret_path(std::path::Path::new(&attachment.name)) {
+                let error = crate::assets::agent_files::AdmitError::Secret;
+                return err(
+                    ErrorCode::PermissionDenied,
+                    error.reason(),
+                    error.message(&attachment.name),
+                );
+            }
+            let limit = match attachment.kind {
+                ChatAttachmentTypeKnown::Image => ATTACHMENT_IMAGE_MAX_BYTES,
+                ChatAttachmentTypeKnown::File => ATTACHMENT_FILE_MAX_BYTES,
+            };
+            if attachment.size_bytes > limit {
+                let error = crate::assets::agent_files::AdmitError::TooLarge { limit };
+                return err(
+                    ErrorCode::InvalidRequest,
+                    error.reason(),
+                    error.message(&attachment.name),
+                );
+            }
+        }
+
+        let request_key =
+            mcp_command_key(caller, "thread.send_attachments", &args.client_request_id);
+        let source_attachments: Vec<goat2_contracts::ChatAttachment> =
+            args.attachments.iter().cloned().map(Into::into).collect();
+        let sources = {
+            let uploads = self.files_state().uploads().clone();
+            let thread = caller.thread_id.clone();
+            let caller_id = caller.thread_id.clone();
+            let sent = source_attachments.clone();
+            let key = request_key.clone();
+            tokio::task::spawn_blocking(move || {
+                uploads.cross_thread_sources(&thread, &caller_id, &sent, &key)
+            })
+            .await
+        };
+        let sources = match sources {
+            Ok(Ok(sources)) => sources,
+            Ok(Err(error)) => return upload_resolve_refusal(error),
+            Err(error) => return internal(error),
+        };
+        let paths = sources
+            .iter()
+            .map(|source| source.path.to_string_lossy().into_owned())
+            .collect();
+        let sent = self
+            .mcp_thread_send_with_staged(
+                caller,
+                ThreadSendArgs {
+                    thread_id: target.clone(),
+                    host: None,
+                    text: args.message.clone().unwrap_or_default(),
+                    mode: None,
+                    client_request_id: Some(request_key.clone()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
+                    reply_to: None,
+                    attachments: Some(paths),
+                },
+                Some(args.attachments.clone()),
+            )
+            .await;
+        let value = match sent {
+            SurfaceResult::Ok { value, .. } => value,
+            other => return other,
+        };
+
+        // The target accepted its input. Mark only the caller's records now, after every target
+        // actor wait and target upload lock have ended. Replaying the same key is idempotent.
+        let marked = {
+            let uploads = self.files_state().uploads().clone();
+            let thread = caller.thread_id.clone();
+            let key = request_key.clone();
+            let sent = source_attachments.clone();
+            tokio::task::spawn_blocking(move || {
+                uploads.resolve_for_send(Some(&thread), &sent, true, Some(&key))
+            })
+            .await
+        };
+        match marked {
+            Ok(Ok(_)) => SurfaceResult::ok(json!({
+                "threadId": value["threadId"].clone(),
+                "inputId": value["inputId"].clone(),
+                "runId": value["runId"].clone(),
+            })),
+            Ok(Err(error)) => upload_resolve_refusal(error),
+            Err(error) => internal(error),
         }
     }
 

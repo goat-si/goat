@@ -1,48 +1,53 @@
 package si.goat.mobile.features.git
 
+import androidx.annotation.StringRes
 import java.text.Normalizer
 import java.text.NumberFormat
 import java.util.Locale
+import si.goat.mobile.R
 import si.goat.mobile.core.GitBranchRef
 import si.goat.mobile.core.GitSourceControlProviderKind
 import si.goat.mobile.core.GitStackedAction
 import si.goat.mobile.core.GitThreadStatusSnapshot
 
 /** Verbatim RN `GIT_PULL_UNAVAILABLE_HINT` (`features/threads/git/gitPullAvailability.ts:9`). */
-const val GIT_PULL_UNAVAILABLE_HINT =
-    "Branch is behind upstream. Pull or rebase in a terminal first."
+val GIT_PULL_UNAVAILABLE_HINT: GitText = GitText.Res(R.string.a8_git_pull_unavailable_hint)
 
 /** Verbatim RN `worktreeMoveBusy` (`state/use-selected-thread-git-actions.ts:59-60`). */
-const val WORKTREE_MOVE_BUSY_MESSAGE =
-    "This thread has a turn running, and moving it to another worktree would end it. Wait for the turn to finish, or press Stop, then try again."
+val WORKTREE_MOVE_BUSY_MESSAGE: GitText = GitText.Res(R.string.a8_git_worktree_move_busy)
 
 /** Verbatim RN `ChangeRequestTerminology` (`packages/goat2-client/runtime/sourceControlClients.ts`). */
 data class ChangeRequestTerminology(
-    val shortLabel: String,
-    val shortLabelWithArticle: String,
-    val singular: String,
-    val plural: String,
-)
+    @StringRes val shortLabelRes: Int,
+    @StringRes val shortLabelWithArticleRes: Int,
+    @StringRes val singularRes: Int,
+    @StringRes val pluralRes: Int,
+) {
+    val shortLabel: GitText get() = GitText.Res(shortLabelRes)
+    val shortLabelWithArticle: GitText get() = GitText.Res(shortLabelWithArticleRes)
+    val singular: GitText get() = GitText.Res(singularRes)
+    val plural: GitText get() = GitText.Res(pluralRes)
+}
 
 fun changeRequestTerminologyFor(kind: GitSourceControlProviderKind?): ChangeRequestTerminology =
     when (kind) {
         GitSourceControlProviderKind.GITLAB -> ChangeRequestTerminology(
-            shortLabel = "MR",
-            shortLabelWithArticle = "an MR",
-            singular = "merge request",
-            plural = "merge requests",
+            shortLabelRes = R.string.a8_git_term_mr_short,
+            shortLabelWithArticleRes = R.string.a8_git_term_mr_short_article,
+            singularRes = R.string.a8_git_term_mr_singular,
+            pluralRes = R.string.a8_git_term_mr_plural,
         )
         GitSourceControlProviderKind.UNKNOWN -> ChangeRequestTerminology(
-            shortLabel = "change request",
-            shortLabelWithArticle = "a change request",
-            singular = "change request",
-            plural = "change requests",
+            shortLabelRes = R.string.a8_git_term_cr_short,
+            shortLabelWithArticleRes = R.string.a8_git_term_cr_short_article,
+            singularRes = R.string.a8_git_term_cr_singular,
+            pluralRes = R.string.a8_git_term_cr_plural,
         )
         else -> ChangeRequestTerminology(
-            shortLabel = "PR",
-            shortLabelWithArticle = "a PR",
-            singular = "pull request",
-            plural = "pull requests",
+            shortLabelRes = R.string.a8_git_term_pr_short,
+            shortLabelWithArticleRes = R.string.a8_git_term_pr_short_article,
+            singularRes = R.string.a8_git_term_pr_singular,
+            pluralRes = R.string.a8_git_term_pr_plural,
         )
     }
 
@@ -60,7 +65,7 @@ enum class GitDialogAction { COMMIT, PUSH, CREATE_PR }
 /** Mirrors RN `GitActionMenuItem` (`packages/goat2-client/runtime/state/gitActions.ts:8-15`). */
 data class GitActionMenuItem(
     val id: GitMenuItemId,
-    val label: String,
+    val label: GitText,
     val disabled: Boolean,
     val icon: GitMenuItemIcon,
     val kind: GitMenuItemKind,
@@ -99,7 +104,7 @@ fun buildGitMenuItems(
     return listOf(
         GitActionMenuItem(
             id = GitMenuItemId.COMMIT,
-            label = "Commit",
+            label = GitText.Res(R.string.a8_git_action_commit),
             disabled = !canCommit,
             icon = GitMenuItemIcon.COMMIT,
             kind = GitMenuItemKind.OPEN_DIALOG,
@@ -107,7 +112,7 @@ fun buildGitMenuItems(
         ),
         GitActionMenuItem(
             id = GitMenuItemId.PUSH,
-            label = "Push",
+            label = GitText.Res(R.string.a8_git_action_push),
             disabled = !canPush,
             icon = GitMenuItemIcon.PUSH,
             kind = GitMenuItemKind.OPEN_DIALOG,
@@ -116,7 +121,7 @@ fun buildGitMenuItems(
         if (hasOpenPr) {
             GitActionMenuItem(
                 id = GitMenuItemId.PR,
-                label = "View ${terminology.shortLabel}",
+                label = GitText.Res(R.string.a8_git_action_view_cr, terminology.shortLabel),
                 disabled = !canOpenPr,
                 icon = GitMenuItemIcon.PR,
                 kind = GitMenuItemKind.OPEN_PR,
@@ -124,7 +129,7 @@ fun buildGitMenuItems(
         } else {
             GitActionMenuItem(
                 id = GitMenuItemId.PR,
-                label = "Create ${terminology.shortLabel}",
+                label = GitText.Res(R.string.a8_git_action_create_cr, terminology.shortLabel),
                 disabled = !canCreatePr,
                 icon = GitMenuItemIcon.PR,
                 kind = GitMenuItemKind.OPEN_DIALOG,
@@ -140,10 +145,10 @@ fun getGitActionDisabledReason(
     gitStatus: GitThreadStatusSnapshot?,
     isBusy: Boolean,
     hasOriginRemote: Boolean,
-): String? {
+): GitText? {
     if (!item.disabled) return null
-    if (isBusy) return "Git action in progress."
-    if (gitStatus == null) return "Git status is unavailable."
+    if (isBusy) return GitText.Res(R.string.a8_git_disabled_in_progress)
+    if (gitStatus == null) return GitText.Res(R.string.a8_git_disabled_status_unavailable)
 
     val hasBranch = gitStatus.refName != null
     val hasChanges = gitStatus.hasWorkingTreeChanges
@@ -154,75 +159,84 @@ fun getGitActionDisabledReason(
 
     if (item.id == GitMenuItemId.COMMIT) {
         return if (!hasChanges) {
-            "Worktree is clean. Make changes before committing."
+            GitText.Res(R.string.a8_git_disabled_worktree_clean)
         } else {
-            "Commit is currently unavailable."
+            GitText.Res(R.string.a8_git_disabled_commit_unavailable)
         }
     }
 
     if (item.id == GitMenuItemId.PUSH) {
         return when {
-            !hasBranch -> "Detached HEAD: checkout a branch before pushing."
-            hasChanges -> "Commit or stash local changes before pushing."
-            isBehind -> "Branch is behind upstream. Pull/rebase before pushing."
-            !gitStatus.hasUpstream && !hasOriginRemote -> "Add an \"origin\" remote before pushing."
-            !isAhead -> "No local commits to push."
-            else -> "Push is currently unavailable."
+            !hasBranch -> GitText.Res(R.string.a8_git_disabled_detached_head_push)
+            hasChanges -> GitText.Res(R.string.a8_git_disabled_changes_before_push)
+            isBehind -> GitText.Res(R.string.a8_git_disabled_behind_push)
+            !gitStatus.hasUpstream && !hasOriginRemote -> GitText.Res(R.string.a8_git_disabled_no_origin_push)
+            !isAhead -> GitText.Res(R.string.a8_git_disabled_no_commits_push)
+            else -> GitText.Res(R.string.a8_git_disabled_push_unavailable)
         }
     }
 
     return when {
-        hasOpenPr -> "View ${terminology.shortLabel} is currently unavailable."
-        !hasBranch -> "Detached HEAD: checkout a branch before creating ${terminology.shortLabelWithArticle}."
+        hasOpenPr -> GitText.Res(R.string.a8_git_disabled_view_cr_unavailable, terminology.shortLabel)
+        !hasBranch -> GitText.Res(R.string.a8_git_disabled_detached_head_create_cr, terminology.shortLabelWithArticle)
         !gitStatus.hasUpstream && !hasOriginRemote ->
-            "Add an \"origin\" remote before creating ${terminology.shortLabelWithArticle}."
+            GitText.Res(R.string.a8_git_disabled_no_origin_create_cr, terminology.shortLabelWithArticle)
         (gitStatus.aheadOfDefaultCount ?: gitStatus.aheadCount) <= 0 ->
-            "No local commits to include in ${terminology.shortLabelWithArticle}."
-        isBehind -> "Branch is behind upstream. Pull/rebase before creating ${terminology.shortLabelWithArticle}."
-        else -> "Create ${terminology.shortLabel} is currently unavailable."
+            GitText.Res(R.string.a8_git_disabled_no_commits_create_cr, terminology.shortLabelWithArticle)
+        isBehind -> GitText.Res(R.string.a8_git_disabled_behind_create_cr, terminology.shortLabelWithArticle)
+        else -> GitText.Res(R.string.a8_git_disabled_create_cr_unavailable, terminology.shortLabel)
     }
 }
 
 /** Mirrors RN `statusSummary` (`features/threads/git/gitSheetComponents.tsx:62-101`). */
-fun gitStatusSummary(gitStatus: GitThreadStatusSnapshot?): String {
-    if (gitStatus == null) return "Loading branch status\u2026"
-    if (!gitStatus.isRepo) return "Not a git repository"
+fun gitStatusSummary(gitStatus: GitThreadStatusSnapshot?): GitText {
+    if (gitStatus == null) return GitText.Res(R.string.a8_git_status_loading)
+    if (!gitStatus.isRepo) return GitText.Res(R.string.a8_git_status_not_a_repo)
 
-    val parts = mutableListOf<String>()
+    val parts = mutableListOf<GitText>()
     if (gitStatus.hasWorkingTreeChanges) {
         val fileCount = gitStatus.workingTreeFiles.size
-        parts += "$fileCount file${if (fileCount == 1) "" else "s"} changed"
+        parts += GitText.Res(
+            if (fileCount == 1) R.string.a8_git_status_file_changed_one else R.string.a8_git_status_file_changed_other,
+            fileCount,
+        )
     } else {
-        parts += "Clean"
+        parts += GitText.Res(R.string.a8_git_status_clean)
     }
-    if (gitStatus.aheadCount > 0) parts += "${gitStatus.aheadCount} ahead"
-    if (gitStatus.behindCount > 0) parts += "${gitStatus.behindCount} behind"
+    if (gitStatus.aheadCount > 0) parts += GitText.Res(R.string.a8_git_status_ahead, gitStatus.aheadCount)
+    if (gitStatus.behindCount > 0) parts += GitText.Res(R.string.a8_git_status_behind, gitStatus.behindCount)
     val pr = gitStatus.pr
     if (pr != null && pr.state == "open") {
         val shortLabel = changeRequestTerminologyFor(gitStatus.sourceControlProviderKind).shortLabel
-        parts += "$shortLabel #${pr.number} open"
+        parts += GitText.Res(R.string.a8_git_status_pr_open, shortLabel, pr.number)
     }
-    return parts.joinToString(" \u00b7 ")
+    return if (parts.size == 1) parts.first() else GitText.Joined(" \u00b7 ", parts)
 }
 
 /** Mirrors RN `rowStatusDetail` (`features/threads/git/GitOverviewSheet.tsx:224-243`). */
 fun gitOverviewRowStatusDetail(
     item: GitActionMenuItem,
     status: GitThreadStatusSnapshot?,
-): String? {
+): GitText? {
     if (status == null) return null
     val shortLabel = changeRequestTerminologyFor(status.sourceControlProviderKind).shortLabel
     return when {
         item.dialogAction == GitDialogAction.COMMIT && status.hasWorkingTreeChanges -> {
             val fileCount = status.workingTreeFiles.size
-            "$fileCount file${if (fileCount == 1) "" else "s"} changed"
+            GitText.Res(
+                if (fileCount == 1) R.string.a8_git_status_file_changed_one else R.string.a8_git_status_file_changed_other,
+                fileCount,
+            )
         }
         item.dialogAction == GitDialogAction.PUSH && status.aheadCount > 0 -> {
             val ahead = status.aheadCount
-            "$ahead commit${if (ahead == 1) "" else "s"} ahead"
+            GitText.Res(
+                if (ahead == 1) R.string.a8_git_status_commit_ahead_one else R.string.a8_git_status_commit_ahead_other,
+                ahead,
+            )
         }
         item.kind == GitMenuItemKind.OPEN_PR && status.pr != null -> {
-            "$shortLabel #${status.pr.number} ${status.pr.state}"
+            GitText.Res(R.string.a8_git_status_pr_state, shortLabel, status.pr.number, status.pr.state)
         }
         else -> null
     }
@@ -230,7 +244,7 @@ fun gitOverviewRowStatusDetail(
 
 /** Mirrors RN `PullLatestRow` (`features/threads/git/gitPullAvailability.ts:11-33`). */
 data class PullLatestRowState(
-    val description: String,
+    val description: GitText,
     val disabled: Boolean,
 )
 
@@ -242,7 +256,7 @@ fun pullLatestRow(
     gitPullSupported: Boolean,
 ): PullLatestRowState = when {
     !canWriteSourceControl -> PullLatestRowState(
-        description = "This connection cannot change source control.",
+        description = GitText.Res(R.string.a8_git_cannot_change_source_control),
         disabled = true,
     )
     !gitPullSupported -> PullLatestRowState(
@@ -250,7 +264,10 @@ fun pullLatestRow(
         disabled = true,
     )
     else -> PullLatestRowState(
-        description = "$behindCount commit${if (behindCount == 1) "" else "s"} behind upstream",
+        description = GitText.Res(
+            if (behindCount == 1) R.string.a8_git_pull_behind_one else R.string.a8_git_pull_behind_other,
+            behindCount,
+        ),
         disabled = busy || !isRepo,
     )
 }
@@ -285,9 +302,9 @@ fun requiresDefaultBranchConfirmation(
 
 /** Mirrors RN `DefaultBranchActionDialogCopy` (`gitActions.ts:24-28, 299-335`). */
 data class DefaultBranchActionDialogCopy(
-    val title: String,
-    val description: String,
-    val continueLabel: String,
+    val title: GitText,
+    val description: GitText,
+    val continueLabel: GitText,
 )
 
 fun resolveDefaultBranchActionDialogCopy(
@@ -296,35 +313,34 @@ fun resolveDefaultBranchActionDialogCopy(
     includesCommit: Boolean,
     terminology: ChangeRequestTerminology,
 ): DefaultBranchActionDialogCopy {
-    val suffix = " on \"$branchName\". You can continue on this branch or create a feature branch and run the same action there."
     val shortLabel = terminology.shortLabel
     val shortLabelWithArticle = terminology.shortLabelWithArticle
     if (action == GitStackedAction.PUSH || action == GitStackedAction.COMMIT_PUSH) {
         return if (includesCommit) {
             DefaultBranchActionDialogCopy(
-                title = "Commit & push to default branch?",
-                description = "This action will commit and push changes$suffix",
-                continueLabel = "Commit & push to $branchName",
+                title = GitText.Res(R.string.a8_git_confirm_commit_push_title),
+                description = GitText.Res(R.string.a8_git_confirm_commit_push_desc, branchName),
+                continueLabel = GitText.Res(R.string.a8_git_confirm_commit_push_continue, branchName),
             )
         } else {
             DefaultBranchActionDialogCopy(
-                title = "Push to default branch?",
-                description = "This action will push local commits$suffix",
-                continueLabel = "Push to $branchName",
+                title = GitText.Res(R.string.a8_git_confirm_push_title),
+                description = GitText.Res(R.string.a8_git_confirm_push_desc, branchName),
+                continueLabel = GitText.Res(R.string.a8_git_confirm_push_continue, branchName),
             )
         }
     }
     return if (includesCommit) {
         DefaultBranchActionDialogCopy(
-            title = "Commit, push & create $shortLabel from default branch?",
-            description = "This action will commit, push, and create $shortLabelWithArticle$suffix",
-            continueLabel = "Commit, push & create $shortLabel",
+            title = GitText.Res(R.string.a8_git_confirm_commit_push_cr_title, shortLabel),
+            description = GitText.Res(R.string.a8_git_confirm_commit_push_cr_desc, shortLabelWithArticle, branchName),
+            continueLabel = GitText.Res(R.string.a8_git_confirm_commit_push_cr_continue, shortLabel),
         )
     } else {
         DefaultBranchActionDialogCopy(
-            title = "Push & create $shortLabel from default branch?",
-            description = "This action will push local commits and create $shortLabelWithArticle$suffix",
-            continueLabel = "Push & create $shortLabel",
+            title = GitText.Res(R.string.a8_git_confirm_push_cr_title, shortLabel),
+            description = GitText.Res(R.string.a8_git_confirm_push_cr_desc, shortLabelWithArticle, branchName),
+            continueLabel = GitText.Res(R.string.a8_git_confirm_push_cr_continue, shortLabel),
         )
     }
 }

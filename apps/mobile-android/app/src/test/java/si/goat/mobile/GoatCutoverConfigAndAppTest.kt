@@ -18,6 +18,8 @@ import si.goat.mobile.core.PenChannel
 import si.goat.mobile.cutover.KeyStoreLookup
 import si.goat.mobile.cutover.LegacyExpoSecureStoreMigrator
 import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider
+import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.PrivateKey
 import java.security.SecureRandom
@@ -41,15 +43,64 @@ class GoatCutoverConfigAndAppTest {
             "dev" -> {
                 assertEquals("si.goat.goat2.native.dev", BuildConfig.APPLICATION_ID)
                 assertEquals(PenChannel.DEV, PenChannel.fromBuildConfig())
+                assertEquals("goat2-native-dev", SubscriptionUsageWidgetProvider.defaultWidgetAppScheme())
+            }
+
+            "devCutover" -> {
+                assertEquals("si.goat.goat2.mobile.dev", BuildConfig.APPLICATION_ID)
+                assertEquals(PenChannel.DEV, PenChannel.fromBuildConfig())
+                assertEquals("goat2-dev", SubscriptionUsageWidgetProvider.defaultWidgetAppScheme())
             }
 
             "production" -> {
                 assertEquals("si.goat.goat2.mobile", BuildConfig.APPLICATION_ID)
                 assertEquals(PenChannel.RELEASE, PenChannel.fromBuildConfig())
+                assertEquals("goat2", SubscriptionUsageWidgetProvider.defaultWidgetAppScheme())
             }
 
             else -> error("Unexpected GOAT_APP_CHANNEL '${BuildConfig.GOAT_APP_CHANNEL}'")
         }
+    }
+
+    @Test
+    fun cutoverApplicationIdsRejectMismatchedPenChannels() {
+        assertEquals(
+            PenChannel.RELEASE,
+            PenChannel.fromBuildConfigForApplication("release", PenChannel.PRODUCTION_CUTOVER_APP_ID),
+        )
+        assertEquals(
+            PenChannel.DEV,
+            PenChannel.fromBuildConfigForApplication("dev", PenChannel.DEV_CUTOVER_APP_ID),
+        )
+        assertEquals("goat2-dev", SubscriptionUsageWidgetProvider.defaultWidgetAppScheme("devCutover"))
+        assertEquals("goat2", SubscriptionUsageWidgetProvider.defaultWidgetAppScheme("production"))
+
+        val prodRejected = runCatching {
+            PenChannel.fromBuildConfigForApplication("dev", PenChannel.PRODUCTION_CUTOVER_APP_ID)
+        }.exceptionOrNull()
+        assertTrue(prodRejected is IllegalArgumentException)
+
+        val devCutoverRejected = runCatching {
+            PenChannel.fromBuildConfigForApplication("release", PenChannel.DEV_CUTOVER_APP_ID)
+        }.exceptionOrNull()
+        assertTrue(devCutoverRejected is IllegalArgumentException)
+    }
+
+    @Test
+    fun buildGradleDeclaresIsolatedDevCutoverAndProductionFlavors() {
+        val gradleFile = listOf(
+            File("app/build.gradle.kts"),
+            File("build.gradle.kts"),
+            File("../app/build.gradle.kts"),
+        ).firstOrNull { it.isFile && it.readText().contains("productFlavors") }
+            ?: error("Could not locate apps/mobile-android/app/build.gradle.kts from ${File(".").absolutePath}")
+        val text = gradleFile.readText()
+        assertTrue(text.contains("create(\"devCutover\")"))
+        assertTrue(text.contains("applicationId = \"si.goat.goat2.mobile.dev\""))
+        assertTrue(text.contains("manifestPlaceholders[\"appScheme\"] = \"goat2-dev\""))
+        assertTrue(text.contains("buildConfigField(\"String\", \"GOAT_APP_CHANNEL\", \"\\\"devCutover\\\"\")"))
+        assertTrue(text.contains("withFlavor(\"channel\" to \"devCutover\").withBuildType(\"debug\")"))
+        assertTrue(text.contains("testDevCutoverDebugUnitTest"))
     }
 
     @Test

@@ -1,0 +1,13 @@
+{
+  "chatApprovalBinding": {
+    "approvalContentHash": "sha256:0123",
+    "cardRevision": 1797600000000,
+    "expiresAtMs": 1797600600000,
+    "requestId": "example"
+  },
+  "clientRequestId": "example",
+  "reqId": "example",
+  "text": "yes",
+  "threadId": "example",
+  "type": "send_chat_approval"
+}

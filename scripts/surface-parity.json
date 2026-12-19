@@ -476,6 +476,9 @@
         "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
         "mobile": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives"
       },
+      "client:send_chat_approval": {
+        "mobile": "tracked:#6422"
+      },
       "client:set_machine_enabled": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },

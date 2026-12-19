@@ -6,7 +6,6 @@ import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import {
   CARD_STYLE,
   disabledStyle,
-  MONO_TEXT,
   SECONDARY_BUTTON,
   SELECT_STYLE,
   StatusPill,
@@ -23,7 +22,14 @@ import {
   type RoutineLastRunStatus,
   type RoutinesMutationResult,
   type UpdateRoutineInput,
+  type WebhookDeliveriesListResult,
 } from "./types.ts";
+import { WebhookRoutinePanel } from "./WebhookRoutinePanel.tsx";
+import type {
+  WebhookDeliveryRecord,
+  WebhookSecretRotateResult,
+  WebhookTestEventResult,
+} from "./webhookPresets.ts";
 
 const TABULAR_VALUE: CSSProperties = {
   ...text(12, INK),
@@ -72,6 +78,32 @@ export interface RoutineRowCardProps {
   readonly bots?: readonly RoutineBotOption[];
   /** Moves the routine to another bot's chat, or to no bot (a new thread per run). */
   readonly onChangeBot?: (id: string, input: UpdateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onRotateWebhookSecret?: (
+    id: string,
+  ) => Promise<RoutinesMutationResult<WebhookSecretRotateResult>>;
+  readonly onReplaceWebhookSigningSecret?: (
+    id: string,
+    secret: string,
+  ) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onToggleCaptureMode?: (
+    id: string,
+    captureMode: boolean,
+  ) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onSendWebhookTestEvent?: (
+    id: string,
+  ) => Promise<RoutinesMutationResult<WebhookTestEventResult>>;
+  readonly onListWebhookDeliveries?: (
+    id: string,
+    limit?: number,
+  ) => Promise<WebhookDeliveriesListResult>;
+  readonly onGetWebhookDelivery?: (
+    id: string,
+    deliveryId: string,
+  ) => Promise<RoutinesMutationResult<WebhookDeliveryRecord>>;
+  readonly onReplayWebhookDelivery?: (
+    id: string,
+    deliveryId: string,
+  ) => Promise<RoutinesMutationResult<WebhookDeliveryRecord>>;
   /** Optional single mount slot for routine pre-check configuration (`GateScriptSection`). */
   readonly preCheckSlot?: ReactNode;
 }
@@ -86,6 +118,13 @@ export function RoutineRowCard({
   onOpenThread,
   bots = [],
   onChangeBot,
+  onRotateWebhookSecret,
+  onReplaceWebhookSigningSecret,
+  onToggleCaptureMode,
+  onSendWebhookTestEvent,
+  onListWebhookDeliveries,
+  onGetWebhookDelivery,
+  onReplayWebhookDelivery,
   preCheckSlot,
 }: RoutineRowCardProps) {
   const [togglePending, setTogglePending] = useState(false);
@@ -372,31 +411,23 @@ export function RoutineRowCard({
       {preCheckSlot ?? null}
 
       {routine.schedule.type === "webhook" ? (
-        <div style={{ ...SUBTLE_BOX_STYLE, gap: 4 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <StatusPill
-              label={
-                routine.schedule.signatureSet
-                  ? copy.webhookSignatureSet
-                  : copy.webhookSignatureNone
-              }
-              tone={routine.schedule.signatureSet ? "ready" : "muted"}
-              dot
-            />
-            {routine.schedule.signatureHeader ? (
-              <span style={{ ...text(12, MUTED), ...MONO_TEXT }}>
-                <CardPreview text={routine.schedule.signatureHeader} />
-              </span>
-            ) : null}
-          </div>
-          {routine.schedule.webhookUrl ? (
-            <div style={{ ...text(12, INK), ...MONO_TEXT }}><CardPreview text={routine.schedule.webhookUrl} /></div>
-          ) : routine.schedule.webhookUrlUnavailableReason ? (
-            <div style={{ ...text(12, MUTED), maxWidth: "65ch" }}>
-              <CardPreview text={routine.schedule.webhookUrlUnavailableReason} />
-            </div>
-          ) : null}
-        </div>
+        <WebhookRoutinePanel
+          routine={routine}
+          schedule={routine.schedule}
+          locale={locale}
+          copy={copy}
+          disabled={busy}
+          {...(onRotateWebhookSecret ? { onRotateSecret: onRotateWebhookSecret } : {})}
+          {...(onReplaceWebhookSigningSecret
+            ? { onReplaceSigningSecret: onReplaceWebhookSigningSecret }
+            : {})}
+          {...(onToggleCaptureMode ? { onToggleCaptureMode } : {})}
+          {...(onSendWebhookTestEvent ? { onSendTestEvent: onSendWebhookTestEvent } : {})}
+          {...(onListWebhookDeliveries ? { onListDeliveries: onListWebhookDeliveries } : {})}
+          {...(onGetWebhookDelivery ? { onGetDelivery: onGetWebhookDelivery } : {})}
+          {...(onReplayWebhookDelivery ? { onReplayDelivery: onReplayWebhookDelivery } : {})}
+          {...(onOpenThread ? { onOpenThread } : {})}
+        />
       ) : null}
 
       {routine.lastRunStatus === "failed" && routine.lastRunError ? (

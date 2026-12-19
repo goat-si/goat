@@ -22,6 +22,7 @@ import {
 } from "./extensionOriginBarrier.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import { BridgeOperationError, toErrorMessage } from "./protocol.ts";
+import { assertSensitiveSurfaceAllowed } from "./sensitiveSurface.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import {
   isCredentialForwardingCdpCommand,
@@ -436,6 +437,13 @@ export async function executeSendCommandLocked(
 
   const target: ChromeDebuggee =
     sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
+
+  await assertSensitiveSurfaceAllowed(
+    (probeMethod, probeParams) => ctx.api.sendCommand(target, probeMethod, probeParams),
+    tab.url,
+    method,
+    params,
+  );
 
   const isInputMethod = method.startsWith("Input.");
   if (isInputMethod) {

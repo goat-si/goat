@@ -154,6 +154,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
 
     if let Some(peer_host) = remote_host {
+        if let Some(why) = crate::bot::tools::remote_refusal(host, &caller.thread_id) {
+            return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
+        }
         // A keyed launch's receipt on this machine decides first (a finished one answers before
         // its files are read).
         let sent = match SentLaunch::check(
@@ -587,11 +590,23 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         // durable before the binding, so a recovered launch keeps it.
         let (o, t) = (caller.thread_id.clone(), card.id.clone());
         let wake = Some(ReportDeliveryMode::Wake);
-        if (args.notify_on_completion == Some(true) || args.report_delivery == wake)
+        let inbox = report_delivery == ReportDeliveryMode::Inbox;
+        if ((args.notify_on_completion == Some(true) && !inbox) || args.report_delivery == wake)
             && let Err(e) = host.board().with_store(move |st| st.pin_wake(&o, &t)).await
         {
             let message = format!("Could not keep this launch's wake request: {e}");
             return SurfaceResult::err(ErrorCode::Internal, "internal", message, true);
+        }
+        // B-14: an inbox launch reports to the launcher's board (made when it has none), durable
+        // before the binding, so its routine reports and completed run ends never wake it.
+        if inbox {
+            let partition = |t| crate::bot::capabilities::board_partition(host, t);
+            let parts = (partition(&card.id), partition(&caller.thread_id));
+            let (o, t) = (caller.thread_id.clone(), card.id.clone());
+            if let Err(e) = host.board().enrol_inbox_child(o, t, parts).await {
+                let message = format!("Could not open the launcher's inbox: {e}");
+                return SurfaceResult::err(ErrorCode::Internal, "internal", message, true);
+            }
         }
         {
             let mut guard = host
@@ -648,7 +663,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             card.id.clone(),
             caller.thread_id.clone(),
             correlation_id.clone(),
-            completion_wakes(notify_on_completion, report_delivery),
+            completion_delivered(notify_on_completion, report_delivery),
             None,
         );
     }

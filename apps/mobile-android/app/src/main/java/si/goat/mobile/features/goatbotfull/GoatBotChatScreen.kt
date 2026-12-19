@@ -73,8 +73,16 @@ fun GoatBotChatScreen(
     onBack: () -> Unit,
     /** Opens RN ArtifactViewer; null while that screen is not registered, and artifact rows are then inert. */
     onOpenArtifact: ((artifactId: String, version: Int?) -> Unit)?,
-    /** Opens RN Edit bot sheet; null when no Edit bot destination is registered (control stays hidden). */
+    /** Opens RN Edit bot; null for main bot or when no Edit destination is registered (control stays hidden). */
     onEditBot: (() -> Unit)? = null,
+    /** Opens Customize target from Home Suggested (`SettingsGoatBot` for main bot, Edit for member). */
+    onCustomize: (() -> Unit)? = null,
+    /** Opens Pair a computer from Home Suggested (`SettingsEnvironmentNew`); null when unregistered. */
+    onPairComputer: (() -> Unit)? = null,
+    /** Whether a followed thread or task work thread can be drawn on the navigator. */
+    canOpenThread: (environmentId: String, threadId: String) -> Boolean = { _, _ -> false },
+    /** Opens a followed thread or task work thread; null when Thread is unregistered. */
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -91,6 +99,10 @@ fun GoatBotChatScreen(
     val headerVis = GoatBotHeaderVisibility.resolve(snapshot, hasEditBotDestination = onEditBot != null)
     val selectedMatchEntryId = state.findMatchEntryIds.getOrNull(state.findSelectedIndex)
 
+    val canDraftRoutine = snapshot?.isOnline == true &&
+        snapshot.refusedBy == null &&
+        snapshot.availability == GoatBotAvailability.READY
+
     if (state.homeSheetOpen) {
         GoatBotHomeSheet(
             state = state,
@@ -105,7 +117,26 @@ fun GoatBotChatScreen(
             } else {
                 null
             },
-            onNewRoutine = viewModel::requestNewRoutineDraft,
+            onNewRoutine = if (canDraftRoutine) viewModel::requestNewRoutineDraft else null,
+            onCustomize = onCustomize?.let { act ->
+                {
+                    viewModel.closeHomeSheet()
+                    act()
+                }
+            },
+            onPairComputer = onPairComputer?.let { act ->
+                {
+                    viewModel.closeHomeSheet()
+                    act()
+                }
+            },
+            canOpenThread = canOpenThread,
+            onOpenThread = onOpenThread?.let { open ->
+                { envId, threadId ->
+                    viewModel.closeHomeSheet()
+                    open(envId, threadId)
+                }
+            },
         )
     }
     GoatBotRunConfirmationDialog(state = state, viewModel = viewModel)

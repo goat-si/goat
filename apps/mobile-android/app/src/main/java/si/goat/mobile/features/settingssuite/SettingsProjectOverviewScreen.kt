@@ -43,7 +43,7 @@ internal fun SettingsProjectOverviewScreen(
 ) {
     val colors = GoatTheme.colors
     var scopeOpen by remember { mutableStateOf(false) }
-    val resolved = SettingsProjectOverviewLogic.resolve(snapshot, state.scope)
+    val resolved = SettingsProjectOverviewLogic.resolve(snapshot, state.effectiveScope)
 
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -53,8 +53,8 @@ internal fun SettingsProjectOverviewScreen(
         ) {
             val envIds = snapshot.environments.map { it.id }.toSet()
             val scopeSummary = listOf(
-                SettingsScopeFilter.environmentsActionTitle(state.scope.selectedEnvironmentIds?.size, envIds.size),
-                SettingsScopeFilter.projectTitle(state.scope.selectedProjectKey, snapshot.projectGroups),
+                SettingsScopeFilter.environmentsActionTitle(state.effectiveScope.selectedEnvironmentIds?.size, envIds.size),
+                SettingsScopeFilter.projectTitle(state.effectiveScope.selectedProjectKey, snapshot.projectGroups),
             ).joinToString(" \u00b7 ")
             Text(
                 text = scopeSummary,
@@ -78,15 +78,15 @@ internal fun SettingsProjectOverviewScreen(
                     )
                     DropdownMenuItem(
                         text = { Text("All environments") },
-                        onClick = { viewModel.setScope(state.scope.copy(selectedEnvironmentIds = null)) },
+                        onClick = { viewModel.setScope(state.effectiveScope.copy(selectedEnvironmentIds = null)) },
                     )
                     snapshot.environments.forEach { env ->
-                        val selected = state.scope.selectedEnvironmentIds ?: envIds
+                        val selected = state.effectiveScope.selectedEnvironmentIds ?: envIds
                         DropdownMenuItem(
                             text = { Text((if (env.id in selected) "\u2713 " else "") + env.label) },
                             onClick = {
                                 val next = if (env.id in selected) selected - env.id else selected + env.id
-                                viewModel.setScope(SettingsScopeFilter.select(state.scope, next, envIds))
+                                viewModel.setScope(SettingsScopeFilter.select(state.effectiveScope, next, envIds))
                             },
                         )
                     }
@@ -94,7 +94,7 @@ internal fun SettingsProjectOverviewScreen(
                     DropdownMenuItem(
                         text = { Text("All projects") },
                         onClick = {
-                            viewModel.setScope(state.scope.copy(selectedProjectKey = null))
+                            viewModel.setScope(state.effectiveScope.copy(selectedProjectKey = null))
                             scopeOpen = false
                         },
                     )
@@ -102,7 +102,7 @@ internal fun SettingsProjectOverviewScreen(
                         DropdownMenuItem(
                             text = { Text(SettingsScopeFilter.projectTitle(group.key, snapshot.projectGroups)) },
                             onClick = {
-                                viewModel.setScope(state.scope.copy(selectedProjectKey = group.key))
+                                viewModel.setScope(state.effectiveScope.copy(selectedProjectKey = group.key))
                                 scopeOpen = false
                             },
                         )

@@ -13,7 +13,7 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
-same_layer_deps = ["goat2-host-skills"]
+same_layer_deps = ["goat2-host-skills", "goat2-host-gateway"]
 [features]
 # Test hooks the goat2-host facade tests reach (providers::settings::save_hook).
 test-support = []
@@ -28,6 +28,8 @@ goat2-engine-cursor.workspace = true
 goat2-engine-sdk.workspace = true
 goat2-engine-opencode.workspace = true
 goat2-host-kit.workspace = true
+# B-08: the bot API stamp check at engine launch (providers::bot_api_confined).
+goat2-host-gateway.workspace = true
 goat2-host-skills.workspace = true
 goat2-host-store.workspace = true
 goat2-secret-redaction.workspace = true

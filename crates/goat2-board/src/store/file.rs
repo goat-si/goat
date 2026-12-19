@@ -253,6 +253,30 @@ impl FileBoardStore {
         Ok(Some((caller, (!posted).then_some(input))))
     }
 
+    /// The principal `child` posts on `owner`'s board with: its active membership there, on a
+    /// writable board. None when the board does not exist, is read only, or `child` is not an
+    /// active member. Creates nothing.
+    pub fn member_principal(
+        &self,
+        owner: &ThreadId,
+        child: &ThreadId,
+    ) -> BoardResult<Option<AuthenticatedPrincipal>> {
+        let Some(handle) = self.handle(&BoardId::for_owner(owner))? else {
+            return Ok(None);
+        };
+        let handle = handle.lock().map_err(poisoned)?;
+        let member = (handle.state.thread_members.get(child))
+            .and_then(|id| handle.state.members.get(id))
+            .filter(|member| member.active);
+        Ok(match (member, handle.ensure_writable()) {
+            (Some(member), Ok(())) => Some(AuthenticatedPrincipal::thread(
+                child.clone(),
+                member.trust_partition,
+            )),
+            _ => None,
+        })
+    }
+
     /// Owners of every board under the threads folder, for the host's startup reconciliation. Reads
     /// folder entries only; opens and creates nothing.
     pub fn board_owners(&self) -> BoardResult<Vec<ThreadId>> {

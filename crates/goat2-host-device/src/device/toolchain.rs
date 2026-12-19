@@ -627,12 +627,23 @@ pub fn resolve_node_executable() -> Option<PathBuf> {
 }
 
 pub use super::android_env::{
-    AndroidSdkInfo, android_avds_available, device_host_env_overrides_os, find_android_java_home,
-    find_android_sdk,
+    AndroidSdkDiscovery, AndroidSdkInfo, AndroidTool, android_avds_available,
+    device_host_env_overrides_os, discover_android_sdk, find_android_java_home, find_android_sdk,
 };
 
 pub fn find_android_sdk_root() -> Option<PathBuf> {
     find_android_sdk().map(|s| s.root)
+}
+
+pub(crate) fn android_platform_availability_from(
+    discovery: &AndroidSdkDiscovery,
+) -> DevicePlatformAvailability {
+    let available = discovery.sdk.is_some();
+    DevicePlatformAvailability {
+        platform: DevicePlatform::Android,
+        available,
+        reason: (!available).then(|| discovery.missing_tool_message(AndroidTool::Adb)),
+    }
 }
 
 /// Evaluate platform availability matching v1 `LocalDeviceHost.ts:108-122`.
@@ -659,10 +670,7 @@ pub fn platform_availability(platform: DevicePlatform) -> DevicePlatformAvailabi
                 reason: None,
             }
         }
-        DevicePlatform::Android => {
-            let available = find_android_sdk().is_some();
-            DevicePlatformAvailability { platform, available, reason: (!available).then(|| "Android SDK Platform-Tools were not found. Install them with Android Studio or set ANDROID_HOME to your SDK directory.".to_owned()) }
-        }
+        DevicePlatform::Android => android_platform_availability_from(&discover_android_sdk()),
     }
 }
 
@@ -1022,5 +1030,30 @@ mod tests {
         let found = resolve_helper_paths(&hub);
         assert!(found.serve_sim_ax_settings.is_some());
         assert!(found.serve_sim_cli.is_some());
+    }
+
+    #[test]
+    fn android_platform_availability_reports_missing_adb_and_places_tried() {
+        let missing = AndroidSdkDiscovery {
+            sdk: None,
+            env_hints: vec![("ANDROID_HOME", None), ("ANDROID_SDK_ROOT", None)],
+            adb_tried: vec![PathBuf::from(
+                "/Users/mini/Library/Android/sdk/platform-tools/adb",
+            )],
+            emulator_tried: Vec::new(),
+            avdmanager_tried: Vec::new(),
+            path_dir_count: 2,
+            platform: "macos",
+        };
+        let avail = android_platform_availability_from(&missing);
+        assert!(!avail.available);
+        let reason = avail
+            .reason
+            .expect("unavailable Android must include reason");
+        assert!(reason.contains("adb"), "{reason}");
+        assert!(
+            reason.contains("/Users/mini/Library/Android/sdk/platform-tools/adb"),
+            "{reason}"
+        );
     }
 }

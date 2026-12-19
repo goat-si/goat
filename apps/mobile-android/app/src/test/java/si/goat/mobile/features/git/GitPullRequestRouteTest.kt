@@ -45,11 +45,31 @@ class GitPullRequestRouteTest {
         assertNull(resolveThreadPullRequestRoute(calls(CoreValueResult.Success(listOf(link(null)))), ref, url))
         assertNull(
             resolveThreadPullRequestRoute(
-                calls(CoreValueResult.Success(listOf(link("proj-1", "https://github.com/goat-si/goat/pull/7")))),
+                calls(CoreValueResult.Success(listOf(link("proj-1", "https://github.com/goat-si/pen/pull/7").copy(repository = "goat-si/pen")))),
                 ref,
                 url,
             ),
         )
         assertNull(resolveThreadPullRequestRoute(calls(CoreValueResult.Failure("not attached")), ref, url))
+    }
+
+    @Test
+    fun aPullRequestOfTheThreadsRepositoryOpensInAppEvenWhenNotLinked() = runTest {
+        // RN nativePullRequestDestination resolves any change request URL of the thread's project repository
+        // (resolveChangeRequestLinkTarget with the thread's project), not only linked ones.
+        val linked = link("proj-1", "https://github.com/goat-si/goat/pull/7")
+        val route = resolveThreadPullRequestRoute(
+            calls(CoreValueResult.Success(listOf(linked))),
+            ref,
+            "https://github.com/goat-si/goat/pull/6550",
+        )
+        assertEquals(GoatRoute.PullRequest("env-1", "proj-1", "goat-si/goat", 6550), route)
+        // Another repository, or a URL that is not a pull request, still goes to the browser.
+        assertNull(
+            resolveThreadPullRequestRoute(calls(CoreValueResult.Success(listOf(linked))), ref, "https://github.com/goat-si/pen/pull/812"),
+        )
+        assertNull(
+            resolveThreadPullRequestRoute(calls(CoreValueResult.Success(listOf(linked))), ref, "https://github.com/goat-si/goat/issues/3"),
+        )
     }
 }

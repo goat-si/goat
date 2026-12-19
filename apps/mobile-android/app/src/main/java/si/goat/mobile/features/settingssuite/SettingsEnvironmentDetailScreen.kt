@@ -135,12 +135,12 @@ internal fun SettingsEnvironmentDetailContent(
                     if (hubCandidate != null) {
                         item { EnvironmentHubRoleSection(hubCandidate, state, viewModel) }
                     }
-                    if (actions.canOpen(SettingsTarget.PairMachine)) {
+                    if (actions.canOpen(SettingsTarget.PairMachine(routeFor = detail.environmentId))) {
                         item {
                             DetailSectionCard("Connection routes") {
                                 DetailActionRow(
                                     label = "Add connection route",
-                                    onClick = { actions.open(SettingsTarget.PairMachine) },
+                                    onClick = { actions.open(SettingsTarget.PairMachine(routeFor = detail.environmentId)) },
                                 )
                             }
                         }

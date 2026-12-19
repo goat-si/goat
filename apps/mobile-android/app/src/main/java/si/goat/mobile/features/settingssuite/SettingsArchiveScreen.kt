@@ -1,42 +1,69 @@
 package si.goat.mobile.features.settingssuite
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
+/** Swipe actions available on an operable archived thread row (RN ArchivedThreadsScreen.tsx:261-283). */
+internal enum class ArchivedThreadSwipeAction { UNARCHIVE, DELETE }
+
+/** Maps a Material 3 [SwipeToDismissBoxValue] to an archived-thread action when the row is operable. */
+internal fun archivedThreadSwipeAction(
+    value: SwipeToDismissBoxValue,
+    canOperate: Boolean,
+    isRemoteMachine: Boolean,
+): ArchivedThreadSwipeAction? = when {
+    !canOperate || isRemoteMachine -> null
+    value == SwipeToDismissBoxValue.StartToEnd -> ArchivedThreadSwipeAction.UNARCHIVE
+    value == SwipeToDismissBoxValue.EndToStart -> ArchivedThreadSwipeAction.DELETE
+    else -> null
+}
+
 /**
  * Interactive Archived threads screen (RN features/archive/ArchivedThreadsScreen.tsx:54-420).
  * Wires `viewModel.setArchivedQuery`, `viewModel.setArchivedNewestFirst`, environment filter,
- * Android header menu refresh, and per-row Unarchive with TalkBack label `"Unarchive {title}"`.
+ * Android header menu refresh, and per-row Unarchive + confirmed Delete (buttons and Material 3
+ * `SwipeToDismissBox` swipe actions).
  */
 @Composable
 internal fun SettingsArchiveScreen(
@@ -170,15 +197,20 @@ internal fun SettingsArchiveScreen(
                             Column(Modifier.fillMaxWidth()) {
                                 threads.forEachIndexed { index, thread ->
                                     if (index > 0) HorizontalDivider(color = colors.divider)
-                                    ArchivedThreadRowItem(
-                                        thread = thread,
-                                        busy = state.isMutating,
-                                        onUnarchive = {
-                                            viewModel.apply(
-                                                SettingsMutation.Act(SettingsControlIds.ARCHIVED_UNARCHIVE_PREFIX + thread.id),
-                                            )
-                                        },
-                                    )
+                                    key("${thread.environmentId}:${thread.id}") {
+                                        ArchivedThreadRowItem(
+                                            thread = thread,
+                                            busy = state.isMutating,
+                                            onUnarchive = {
+                                                viewModel.apply(
+                                                    SettingsMutation.Act(SettingsControlIds.ARCHIVED_UNARCHIVE_PREFIX + thread.id),
+                                                )
+                                            },
+                                            onDelete = {
+                                                viewModel.request(SettingsArchiveLogic.deleteConfirmation(thread))
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -189,11 +221,96 @@ internal fun SettingsArchiveScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ArchivedThreadRowItem(
     thread: SettingsArchivedThread,
     busy: Boolean,
     onUnarchive: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val operable = thread.canOperate && !thread.isRemoteMachine
+    if (!operable) {
+        ArchivedThreadRowContent(thread = thread, busy = busy, operable = false, onUnarchive = onUnarchive, onDelete = onDelete)
+        return
+    }
+    val currentBusy by rememberUpdatedState(busy)
+    val currentOnUnarchive by rememberUpdatedState(onUnarchive)
+    val currentOnDelete by rememberUpdatedState(onDelete)
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { target ->
+            if (!currentBusy) {
+                when (archivedThreadSwipeAction(target, thread.canOperate, thread.isRemoteMachine)) {
+                    ArchivedThreadSwipeAction.UNARCHIVE -> currentOnUnarchive()
+                    ArchivedThreadSwipeAction.DELETE -> currentOnDelete()
+                    null -> Unit
+                }
+            }
+            // Snap back while the host mutation runs or the Delete confirmation dialog is shown.
+            false
+        },
+    )
+    SwipeToDismissBox(
+        state = dismissState,
+        gesturesEnabled = !busy,
+        backgroundContent = { ArchivedThreadSwipeBackground(dismissState.dismissDirection) },
+    ) {
+        ArchivedThreadRowContent(
+            thread = thread,
+            busy = busy,
+            operable = true,
+            onUnarchive = onUnarchive,
+            onDelete = onDelete,
+        )
+    }
+}
+
+@Composable
+private fun ArchivedThreadSwipeBackground(direction: SwipeToDismissBoxValue) {
+    val colors = GoatTheme.colors
+    val background = when (direction) {
+        SwipeToDismissBoxValue.StartToEnd -> colors.groupedCard
+        SwipeToDismissBoxValue.EndToStart -> colors.dangerSurface
+        SwipeToDismissBoxValue.Settled -> Color.Transparent
+    }
+    val alignment = when (direction) {
+        SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
+        else -> Alignment.CenterStart
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(background)
+            .padding(horizontal = 20.dp),
+        contentAlignment = alignment,
+    ) {
+        when (direction) {
+            SwipeToDismissBoxValue.StartToEnd -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = null, tint = colors.foreground)
+                Text("Unarchive", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+            }
+            SwipeToDismissBoxValue.EndToStart -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Delete", style = MaterialTheme.typography.labelLarge, color = colors.danger)
+                Icon(Icons.Outlined.Delete, contentDescription = null, tint = colors.danger)
+            }
+            SwipeToDismissBoxValue.Settled -> Unit
+        }
+    }
+}
+
+@Composable
+private fun ArchivedThreadRowContent(
+    thread: SettingsArchivedThread,
+    busy: Boolean,
+    operable: Boolean,
+    onUnarchive: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val colors = GoatTheme.colors
     val subtitle = listOfNotNull(
@@ -201,15 +318,15 @@ private fun ArchivedThreadRowItem(
         thread.branch?.takeIf { it.isNotBlank() },
     ).joinToString(" \u00b7 ")
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(colors.card)
             .heightIn(min = GoatTokens.MinTouchTarget)
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = thread.title,
                 style = MaterialTheme.typography.bodyLarge,
@@ -234,13 +351,26 @@ private fun ArchivedThreadRowItem(
                 )
             }
         }
-        if (thread.canOperate && !thread.isRemoteMachine) {
-            AutomationPillButton(
-                label = "Unarchive",
-                accessibilityLabel = SettingsArchiveLogic.unarchiveAccessibility(thread.title),
-                enabled = !busy,
-                onClick = onUnarchive,
-            )
+        if (operable) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AutomationPillButton(
+                    label = "Unarchive",
+                    accessibilityLabel = SettingsArchiveLogic.unarchiveAccessibility(thread.title),
+                    enabled = !busy,
+                    onClick = onUnarchive,
+                )
+                AutomationPillButton(
+                    label = "Delete",
+                    accessibilityLabel = SettingsArchiveLogic.deleteAccessibility(thread.title),
+                    destructive = true,
+                    enabled = !busy,
+                    onClick = onDelete,
+                )
+            }
         }
     }
 }

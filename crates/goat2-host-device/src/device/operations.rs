@@ -351,12 +351,20 @@ pub async fn list_devices_with_avds(
         details.push(bound_diagnostics(&msg));
     }
 
+    let discovery = super::android_env::discover_android_sdk();
     let mut android_discovery_incomplete = false;
     // An adb server setting GOAT cannot follow is a refusal on every list, never a quiet fall back to 5037.
     if android_available && let Err(message) = super::android_env::adb_server_addr() {
         android_discovery_incomplete = true;
         details.push(message);
     }
+    append_missing_android_tool_details(
+        &hub_list.errors,
+        android_available,
+        avds_available,
+        &discovery,
+        &mut details,
+    );
     if android_available && needs_own_adb_listing(&hub_list.errors) {
         if let Some((found, notes)) = super::android_adb::list_adb_devices(host_id).await {
             for device in found {
@@ -377,7 +385,12 @@ pub async fn list_devices_with_avds(
         } else {
             android_discovery_incomplete = true;
             details.push("Could not list Android devices (adb devices -l).".into());
-            if let Some(problem) = super::android_adb::adb_server_problem().await
+            if discovery.sdk.is_none() {
+                let msg = discovery.missing_tool_message(super::android_env::AndroidTool::Adb);
+                if !details.contains(&msg) {
+                    details.push(msg);
+                }
+            } else if let Some(problem) = super::android_adb::adb_server_problem().await
                 && !details.contains(&problem)
             {
                 details.push(problem);
@@ -414,6 +427,18 @@ pub async fn list_devices_with_avds(
                 details.push(bound_diagnostics(&format!(
                     "Could not list Android virtual devices (exit {code:?}): {error}"
                 )));
+                if discovery
+                    .sdk
+                    .as_ref()
+                    .and_then(|s| s.emulator.as_ref())
+                    .is_none()
+                {
+                    let msg =
+                        discovery.missing_tool_message(super::android_env::AndroidTool::Emulator);
+                    if !details.contains(&msg) {
+                        details.push(msg);
+                    }
+                }
             }
         }
     }
@@ -441,6 +466,35 @@ fn needs_own_adb_listing(errors: &[HubErrorEntry]) -> bool {
     errors
         .iter()
         .any(|e| e.message.starts_with("[android-utils] "))
+}
+
+/// Appends actionable missing-tool diagnostics to host status details when Android discovery
+/// failed because a required tool was not found (#6582).
+fn append_missing_android_tool_details(
+    hub_errors: &[HubErrorEntry],
+    android_available: bool,
+    avds_available: bool,
+    discovery: &super::android_env::AndroidSdkDiscovery,
+    details: &mut Vec<String>,
+) {
+    if android_available
+        && avds_available
+        && hub_errors
+            .iter()
+            .any(|e| e.message.starts_with(AVDMANAGER_LIST_FAILED))
+        && discovery
+            .sdk
+            .as_ref()
+            .and_then(|s| s.avdmanager.as_ref())
+            .is_none()
+    {
+        let msg = bound_diagnostics(
+            &discovery.missing_tool_message(super::android_env::AndroidTool::AvdManager),
+        );
+        if !details.contains(&msg) {
+            details.push(msg);
+        }
+    }
 }
 
 /// Whether adb's output says it could not reach or start its server.
@@ -761,17 +815,66 @@ pub async fn erase_device(
     Ok(())
 }
 
-/// Capture a PNG screenshot from the device hub, falling back to `xcrun simctl io` on iOS `hub_rejected`.
+/// Capture a PNG screenshot from the device hub, falling back to `xcrun simctl io` (iOS) or
+/// `adb exec-out screencap -p` (Android) when the hub rejects the request (`hub_rejected`).
 pub async fn screenshot(
     http: &reqwest::Client,
     origin: &str,
     device: &DeviceSummary,
 ) -> Result<DeviceScreenshot, DeviceError> {
-    let udid = device.id.clone();
+    let device_id = device.id.clone();
+    let platform = device.platform;
     screenshot_with_fallback(http, origin, device, move || async move {
-        simctl_screenshot_fallback(&udid).await
+        match platform {
+            DevicePlatform::Ios => simctl_screenshot_fallback(&device_id).await,
+            DevicePlatform::Android => {
+                super::actions_android::screencap_png_result(&device_id).await
+            }
+        }
     })
     .await
+}
+
+const MAX_HUB_ERROR_BODY_BYTES: usize = 4096;
+const HUB_ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn read_bounded_error_body(mut resp: reqwest::Response) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let deadline = tokio::time::Instant::now() + HUB_ERROR_BODY_TIMEOUT;
+    while buf.len() < MAX_HUB_ERROR_BODY_BYTES {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                let take = chunk.len().min(MAX_HUB_ERROR_BODY_BYTES - buf.len());
+                buf.extend_from_slice(&chunk[..take]);
+            }
+            _ => break,
+        }
+    }
+    buf
+}
+
+fn extract_hub_error_detail(body: &[u8]) -> Option<String> {
+    if body.is_empty() {
+        return None;
+    }
+    let slice = &body[..body.len().min(MAX_HUB_ERROR_BODY_BYTES)];
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(slice) {
+        for key in ["error", "message"] {
+            if let Some(msg) = json.get(key).and_then(serde_json::Value::as_str) {
+                let trimmed = msg.trim().trim_end_matches('.');
+                if !trimmed.is_empty() {
+                    return Some(bound_diagnostics(trimmed));
+                }
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(slice);
+    let trimmed = text.trim().trim_end_matches('.');
+    (!trimmed.is_empty()).then(|| bound_diagnostics(trimmed))
 }
 
 async fn screenshot_with_fallback<F, Fut>(
@@ -802,15 +905,22 @@ where
                     )
                 })
             }
-            Ok(Ok(resp)) => Err(DeviceError::operation_failed(
-                "screenshot",
-                "hub_rejected",
-                format!(
-                    "Device hub rejected screenshot with HTTP {}.",
-                    resp.status()
-                ),
-                true,
-            )),
+            Ok(Ok(resp)) => {
+                let status = resp.status();
+                let body = read_bounded_error_body(resp).await;
+                let message = match extract_hub_error_detail(&body) {
+                    Some(detail) => {
+                        format!("Device hub rejected screenshot with HTTP {status}: {detail}.")
+                    }
+                    None => format!("Device hub rejected screenshot with HTTP {status}."),
+                };
+                Err(DeviceError::operation_failed(
+                    "screenshot",
+                    "hub_rejected",
+                    message,
+                    true,
+                ))
+            }
             Ok(Err(err)) => Err(DeviceError::operation_failed(
                 "screenshot",
                 "request_failed",
@@ -825,14 +935,48 @@ where
             )),
         };
 
-    let raw_bytes = match hub_result {
-        Ok(bytes) => bytes,
-        Err(err) if device.platform == DevicePlatform::Ios && err.reason == "hub_rejected" => {
-            fallback().await?
+    match hub_result {
+        Ok(bytes) => screenshot_from_png_bytes(&bytes),
+        Err(hub_err)
+            if matches!(
+                device.platform,
+                DevicePlatform::Ios | DevicePlatform::Android
+            ) && hub_err.reason == "hub_rejected" =>
+        {
+            let fallback_name = match device.platform {
+                DevicePlatform::Ios => "simctl",
+                DevicePlatform::Android => "adb screencap",
+            };
+            let bytes = match fallback().await {
+                Ok(bytes) => bytes,
+                Err(fallback_err) => {
+                    let fb_msg = fallback_err.message.trim().trim_end_matches('.');
+                    return Err(DeviceError::operation_failed(
+                        "screenshot",
+                        "hub_rejected",
+                        format!(
+                            "{} Direct {fallback_name} fallback also failed: {fb_msg}. Verify the device is booted and reachable, then retry.",
+                            hub_err.message
+                        ),
+                        true,
+                    ));
+                }
+            };
+            screenshot_from_png_bytes(&bytes).map_err(|_| {
+                DeviceError::operation_failed(
+                    "screenshot",
+                    "hub_rejected",
+                    format!(
+                        "{} Direct {fallback_name} fallback returned {} bytes without a complete PNG. Verify the device is booted and unlocked, then retry.",
+                        hub_err.message,
+                        bytes.len()
+                    ),
+                    true,
+                )
+            })
         }
-        Err(err) => return Err(err),
-    };
-    screenshot_from_png_bytes(&raw_bytes)
+        Err(err) => Err(err),
+    }
 }
 
 pub(crate) fn screenshot_from_png_bytes(raw_bytes: &[u8]) -> Result<DeviceScreenshot, DeviceError> {
@@ -937,6 +1081,52 @@ mod tests {
         assert!(!needs_own_adb_listing(&[entry(
             "[apple-utils] Failed to run `xcrun simctl list devices`"
         )]));
+    }
+
+    /// #6582: when the hub fails `avdmanager list avd` and GOAT could not find `avdmanager`
+    /// anywhere, host status details name `avdmanager` and the places tried.
+    #[test]
+    fn hub_avdmanager_failure_reports_missing_avdmanager_places_tried() {
+        let discovery = super::super::android_env::AndroidSdkDiscovery {
+            sdk: Some(super::super::android_env::AndroidSdkInfo {
+                root: PathBuf::from("/Users/studio/Library/Android/sdk"),
+                adb: PathBuf::from("/Users/studio/Library/Android/sdk/platform-tools/adb"),
+                emulator: Some(PathBuf::from(
+                    "/Users/studio/Library/Android/sdk/emulator/emulator",
+                )),
+                avdmanager: None,
+                has_sdk_root: true,
+            }),
+            env_hints: vec![
+                (
+                    "ANDROID_HOME",
+                    Some(PathBuf::from("/Users/studio/Library/Android/sdk")),
+                ),
+                ("ANDROID_SDK_ROOT", None),
+            ],
+            adb_tried: Vec::new(),
+            emulator_tried: Vec::new(),
+            avdmanager_tried: vec![
+                PathBuf::from(
+                    "/Users/studio/Library/Android/sdk/cmdline-tools/latest/bin/avdmanager",
+                ),
+                PathBuf::from("/opt/homebrew/bin/avdmanager"),
+            ],
+            path_dir_count: 2,
+            platform: "macos",
+        };
+        let hub_errors = vec![HubErrorEntry {
+            message: "[android-utils] Failed to run `avdmanager list avd`:".to_owned(),
+            error: Some("spawn avdmanager ENOENT".to_owned()),
+        }];
+        let mut details = Vec::new();
+        append_missing_android_tool_details(&hub_errors, true, true, &discovery, &mut details);
+        let joined = details.join("\n");
+        assert!(joined.contains("avdmanager"), "{joined}");
+        assert!(
+            joined.contains("/opt/homebrew/bin/avdmanager"),
+            "must include Homebrew path tried: {joined}"
+        );
     }
 
     #[test]
@@ -1071,6 +1261,181 @@ mod tests {
         assert_eq!(
             (fallback_shot.width, fallback_shot.height),
             (Some(320), Some(640))
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn android_hub_503_screenshot_falls_back_to_adb_and_preserves_hub_reason_on_failure() {
+        let app = Router::new().route(
+            "/vendor/serve-emu/api/screenshot",
+            post(|| async {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "ok": false,
+                        "error": "ffmpeg not found or unusable (tried \"ffmpeg\"): spawn ffmpeg ENOENT"
+                    })),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let origin = format!("http://{addr}");
+        let http = reqwest::Client::new();
+        let android_dev = DeviceSummary {
+            host_id: "local".to_owned(),
+            id: "emulator-5690".to_owned(),
+            name: "goat-dev".to_owned(),
+            version: "Android 15.0".to_owned(),
+            platform: DevicePlatform::Android,
+            booted: true,
+            physical: false,
+            transport: None,
+            locked: None,
+            allow_control: None,
+            paused: None,
+            wait_auth: None,
+        };
+
+        let fallback_png = minimal_png(1080, 2400);
+        let shot =
+            screenshot_with_fallback(
+                &http,
+                &origin,
+                &android_dev,
+                || async move { Ok(fallback_png) },
+            )
+            .await
+            .expect("Android hub_rejected 503 should fall back to adb screencap");
+        assert_eq!(shot.mime_type, "image/png");
+        assert_eq!((shot.width, shot.height), (Some(1080), Some(2400)));
+
+        let err = screenshot_with_fallback(&http, &origin, &android_dev, || async move {
+            Err(DeviceError::operation_failed(
+                "screenshot",
+                "command_failed",
+                "adb screencap failed: device offline",
+                true,
+            ))
+        })
+        .await
+        .expect_err("double failure must report why hub rejected and what to do");
+        assert!(
+            err.message.contains("ffmpeg not found"),
+            "missing hub error detail: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("adb screencap failed"),
+            "missing fallback detail: {}",
+            err.message
+        );
+        assert!(
+            !err.message.contains(".."),
+            "must not emit double periods: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("Verify the device is booted"),
+            "missing actionable guidance: {}",
+            err.message
+        );
+
+        let empty_err =
+            screenshot_with_fallback(&http, &origin, &android_dev, || async move { Ok(vec![]) })
+                .await
+                .expect_err("empty fallback output must fail");
+        assert!(
+            empty_err.message.contains("ffmpeg not found"),
+            "empty fallback dropped hub reason: {}",
+            empty_err.message
+        );
+        assert!(
+            empty_err
+                .message
+                .contains("adb screencap fallback returned 0 bytes"),
+            "empty fallback misattributed cause: {}",
+            empty_err.message
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn hub_error_detail_extraction_and_screencap_serial_validation_are_bounded_and_safe() {
+        assert_eq!(extract_hub_error_detail(b""), None);
+        assert_eq!(
+            extract_hub_error_detail(br#"{"message":"stream unavailable."}"#).as_deref(),
+            Some("stream unavailable")
+        );
+        assert_eq!(
+            extract_hub_error_detail(b"plain text failure.").as_deref(),
+            Some("plain text failure")
+        );
+        let oversized = vec![b'x'; MAX_HUB_ERROR_BODY_BYTES + 512];
+        let bounded = extract_hub_error_detail(&oversized).expect("oversized text bounded");
+        assert!(bounded.len() <= 2048);
+
+        for bad in ["-flag", "../bad", "emulator 5690", ""] {
+            let err = super::super::actions_android::screencap_png_result(bad)
+                .await
+                .expect_err("invalid serial must be rejected");
+            assert_eq!(err.code, "invalid_input", "{bad}: {err:?}");
+        }
+
+        let app = Router::new().route(
+            "/vendor/serve-emu/api/screenshot",
+            post(|| async move {
+                let mut body = b"{\"ok\":false,\"error\":\"".to_vec();
+                body.extend(std::iter::repeat_n(b'z', MAX_HUB_ERROR_BODY_BYTES * 3));
+                body.extend_from_slice(b"\"}");
+                (StatusCode::SERVICE_UNAVAILABLE, body)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind oversized 503 hub");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("http client");
+        let origin = format!("http://{addr}");
+        let android_dev = DeviceSummary {
+            host_id: "local".to_owned(),
+            id: "emulator-5690".to_owned(),
+            name: "goat-dev".to_owned(),
+            version: "Android 15.0".to_owned(),
+            platform: DevicePlatform::Android,
+            booted: true,
+            physical: false,
+            transport: None,
+            locked: None,
+            allow_control: None,
+            paused: None,
+            wait_auth: None,
+        };
+        let err = screenshot_with_fallback(&http, &origin, &android_dev, || async move {
+            Err(DeviceError::operation_failed(
+                "screenshot",
+                "command_failed",
+                "adb failed",
+                true,
+            ))
+        })
+        .await
+        .expect_err("double failure returns bounded error");
+        assert!(
+            err.message.len() < MAX_HUB_ERROR_BODY_BYTES,
+            "oversized hub error body was not bounded: len={}",
+            err.message.len()
         );
         server.abort();
     }

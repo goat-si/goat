@@ -122,3 +122,41 @@ Observed at `7b5f762981`, one fresh run of `:app:testDebugUnitTest :app:assemble
 | `contactSheetPreviewDebug` | 21 | 21 | 0 | 0 |
 
 `check-discipline` 0 findings. NOT RUN: emulator or device; live host calls.
+
+## Follow-up after #6656 landed (trunk a29569620c)
+
+One commit per row: evidence (`fdbfee2622`, corrected by `6f14d92677`), N8-306 `eb79dff337`, N8-304 `eef5591f33`,
+N8-307 `75579103c8` + `230e95b0fe`, N8-308 `f53e0c00bf` + `42f9d362be`, N10-101 `a0625c51ac`, N8-501 `476f9482a4` +
+`af5530ff3c`.
+
+- Evidence: `13-attachment-picker` equalled `09-thread` because the shot was taken while the DropdownMenu popup was still
+  transparent at the start of its enter animation (probe: 0 drawn pixels at once, 10,367 after three seconds of
+  frames). Robolectric draws it; the walk now settles first and also captures the question card's menu. The earlier
+  note that this was a headless limit was wrong.
+- N8-501: the Git overview's linked pull requests now come from lane A7's `ThreadPullRequestsStateHolder` and
+  `LinkedPullRequestRow` (RN uses the same components in both places); A8's copy in the git status is gone.
+- Review (Codex `gpt-6.1-terra` xhigh, two rounds): round 1 found 3 P1. Fixed: per-question attachments
+  (`42f9d362be`) and the Link row gate (`af5530ff3c`). Kept: question attachments, like every A8 host call, wait for
+  the live client (M3-INT); the reviewer accepted this in round 2. Round 2 VERDICT: ship.
+- Dependencies: RN's multi-question request submission needs lane A3's ask model (answers keyed per question, one
+  submission, a two-card test). The Git control's place in the top header waits for lane A3's header. The draft
+  screen's + menu (N8-506) waits for lane A9's NewTaskDraftScreen. Preview: lane A7's demo pull request store knows
+  env-office and env-laptop, not the demo threads' host-mac-lan.
+- Open P2: camera capture ownership and MediaStore work on the main thread (AttachmentPickerLauncher); the linked
+  list's load effect is not keyed on the holder; lane A3 thread files over 600 lines grew.
+
+Observed at `af5530ff3c` (one fresh `:app:testDebugUnitTest :app:assemblePreviewDebug`, BUILD SUCCESSFUL): each of
+dev, production and preview 179 classes, 1119 tests, 0 failed, 6 skipped; `contactSheetPreviewDebug` 22/22;
+check-discipline 0 findings. NOT RUN: emulator or device; live host calls.
+
+### Delta on #6700 (keeper walk at 9983a66ffe)
+
+- In-app pull requests in the demo: the resolver also resolves an unlinked pull request of the thread's repository,
+  as RN nativePullRequestDestination does (`0524121f63`), and the demo branch PR #6436, unknown to lane A7's
+  fixtures, became #6541 (`b9d14fc83b`). The #6547 row the keeper saw came from A8's old git-status copy, which
+  #6700 removes; after #6700 and A7's #6701 the linked rows come from A7's fixtures.
+- Media Studio "Library": the only Library control is the prompt capsule's + menu item, and it works like RN
+  (Choose image mode with the Images filter). A tap-through render pins it (`9acecfdd03`). Not reproduced
+  headless; the keeper's emulator walk is the check.
+- Observed at `9acecfdd03`: each flavor 179 classes, 1120 tests, 0 failed, 6 skipped; contactSheetPreviewDebug 22/22;
+  check-discipline 0. NOT RUN: emulator.

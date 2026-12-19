@@ -32,6 +32,15 @@ pub enum TurnCompleteNotificationMode {
     Always,
 }
 
+/// Which agents may produce notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentNotificationScope {
+    #[default]
+    AllAgents,
+    OwnedAgentsOnly,
+}
+
 /// Optional wall-clock quiet hours window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -88,6 +97,10 @@ impl QuietHoursSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HostNotificationSettings {
+    /// Scope of agent notifications; absent keeps the existing all-agents behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_scope: Option<AgentNotificationScope>,
     /// Optional quiet hours window evaluated across host doorbell and desktop notifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -127,6 +140,7 @@ fn default_held_escalation_secs() -> u32 {
 impl Default for HostNotificationSettings {
     fn default() -> Self {
         Self {
+            agent_scope: None,
             quiet_hours: None,
             turn_complete_mode: TurnCompleteNotificationMode::default(),
             phone_only_when_away: true,
@@ -138,6 +152,10 @@ impl Default for HostNotificationSettings {
 }
 
 impl HostNotificationSettings {
+    pub fn agent_scope(&self) -> AgentNotificationScope {
+        self.agent_scope.unwrap_or_default()
+    }
+
     pub fn normalized(mut self) -> Self {
         self.quiet_hours = self.quiet_hours.map(QuietHoursSettings::normalized);
         self.away_after_secs = self
@@ -171,6 +189,27 @@ pub enum NotificationDismissReason {
 /// Capability in `phone_hello`: the host decides phone alerts itself and sends each one it lets through to the
 /// phone's live socket (`HostFrame::PhoneAlert`), whether or not it also reached the push relay.
 pub const PHONE_ALERTS_CAPABILITY: &str = "phone_alerts/1";
+
+#[cfg(test)]
+mod agent_scope_tests {
+    use super::*;
+
+    #[test]
+    fn agent_scope_defaults_and_round_trips() {
+        let old: HostNotificationSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.agent_scope(), AgentNotificationScope::AllAgents);
+        let settings: HostNotificationSettings =
+            serde_json::from_str(r#"{"agentScope":"owned_agents_only"}"#).unwrap();
+        assert_eq!(
+            settings.agent_scope(),
+            AgentNotificationScope::OwnedAgentsOnly
+        );
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["agentScope"],
+            "owned_agents_only"
+        );
+    }
+}
 
 /// What a phone alert is about (the push doorbell kinds that alert; a silent dismiss is never one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

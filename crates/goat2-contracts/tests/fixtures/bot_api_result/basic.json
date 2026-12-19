@@ -1,0 +1,14 @@
+{
+  "kind": "status",
+  "status": {
+    "botId": "bot_main",
+    "enabled": true,
+    "keyId": "1b4e28ba-2fa1-41d2-883f-0016d3cca427",
+    "keyHint": "gbak_AbCd",
+    "keyGeneration": 2,
+    "actsAsOwner": false,
+    "permissionVersion": 3,
+    "issuedAt": "2026-12-18T10:00:00Z",
+    "path": "/v1/bots/bot_main/messages"
+  }
+}

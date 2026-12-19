@@ -47,6 +47,62 @@ pub fn sensitive_surface_refusal_code(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Allowlisted observation subcode that `agent-iphone` may embed inside a `policy_denied` receipt's
+/// `detail.code` or `"policy denied (<code>): ..."` error prefix.
+///
+/// Requires an explicit `detail.code` or the exact `"policy denied (<code>)"` prefix so untrusted
+/// UI text inside another error message can never spoof a transition refusal code.
+pub fn extract_embedded_policy_subcode(detail: &serde_json::Value) -> Option<&'static str> {
+    let allowlisted = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
+        "window_offscreen_transition" => Some("window_offscreen_transition"),
+        "window_not_ready" => Some("window_not_ready"),
+        "uiautomation_connect_failed" => Some("uiautomation_connect_failed"),
+        "uiautomation_busy" => Some("uiautomation_busy"),
+        "accessibility_busy" => Some("accessibility_busy"),
+        _ => None,
+    };
+    if let Some(code) = detail
+        .get("code")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return allowlisted(code);
+    }
+    for key in ["error", "reason"] {
+        let Some(text) = detail.get(key).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let lower = text.trim().to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("policy denied (")
+            && let Some((token, tail)) = rest.split_once(')')
+            && (tail.is_empty() || tail.starts_with(':'))
+            && let Some(matched) = allowlisted(token)
+        {
+            return Some(matched);
+        }
+    }
+    None
+}
+
+/// Returns `true` when an observation refusal code indicates a transient mid-animation window
+/// transition that wait/observe loops may poll past (never bypassing security checks).
+pub(crate) fn is_transient_transition_observe_code(code: &str) -> bool {
+    matches!(code, "window_offscreen_transition" | "window_not_ready")
+}
+
+/// Normalizes a `policy_denied` observation receipt's error code using
+/// [`extract_embedded_policy_subcode`] when an allowlisted structured subcode is present.
+pub(crate) fn normalize_policy_denied_receipt(receipt: &mut crate::protocol::CommandReceipt) {
+    if receipt.verdict == crate::protocol::CommandVerdict::Refused
+        && receipt.effect == crate::protocol::ActionEffect::NotSent
+        && receipt.error_code.as_deref() == Some("policy_denied")
+        && let Some(subcode) = extract_embedded_policy_subcode(&receipt.detail)
+    {
+        receipt.error_code = Some(subcode.to_owned());
+    }
+}
+
 /// The receipt code of a [`crate::PhoneError::PolicyDenied`] with this inner code.
 pub(crate) fn policy_denied_code(code: &str) -> &'static str {
     match code {

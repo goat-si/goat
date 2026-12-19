@@ -444,6 +444,9 @@ pub struct TurnSkillContext<'a> {
     /// Workspace root (`cwd`) used to confine workspace-local skill roots strictly within
     /// canonical `cwd`, blocking symlink escapes to host files outside the workspace.
     pub workspace_boundary: Option<&'a Path>,
+    /// The skills the session may load (a bot's limits, B-14), checked against each skill's own
+    /// name (its frontmatter name, else its folder) after it is resolved: none = all.
+    pub skill_scope: Option<&'a goat2_engine_api::SkillScope>,
 }
 
 /// Returns the user's home directory from `HOME` (Unix) or `USERPROFILE` (Windows) without
