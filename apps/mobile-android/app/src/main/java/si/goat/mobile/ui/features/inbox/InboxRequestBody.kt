@@ -86,7 +86,7 @@ fun InboxRequestBody(
                         }
                     }
                     if (question.allowCustomAnswer) GoatInboxCustomAnswer(draft.custom.orEmpty(), question.text,
-                        stringResource(R.string.inbox_queue_custom_answer), canAnswer) { actions.custom(item, question, it) }
+                        stringResource(R.string.inbox_queue_custom_answer), canAnswer, multiline = question.initialAnswer != null) { actions.custom(item, question, it) }
                 }
                 GoatInboxActionPill(stringResource(if (busy) R.string.inbox_queue_waiting_update else R.string.inbox_queue_submit_answers),
                     primary = canAnswer && actions.answers(item) != null, enabled = canAnswer && actions.answers(item) != null,

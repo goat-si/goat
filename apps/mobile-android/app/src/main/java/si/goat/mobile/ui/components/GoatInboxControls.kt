@@ -85,11 +85,11 @@ fun GoatInboxQuestionOption(label: String, detail: String?, selected: Boolean, m
 
 /** RN InboxTabScreen.tsx:1159-1173, 1499-1522. */
 @Composable
-fun GoatInboxCustomAnswer(value: String, label: String, placeholder: String, enabled: Boolean, onChange: (String) -> Unit) {
+fun GoatInboxCustomAnswer(value: String, label: String, placeholder: String, enabled: Boolean, multiline: Boolean, onChange: (String) -> Unit) {
     val colors = GoatTheme.colors
     Surface(shape = RoundedCornerShape(16.dp), color = colors.screen,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border), modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else .5f)) {
-        BasicTextField(value = value, onValueChange = onChange, enabled = enabled,
+        BasicTextField(value = value, onValueChange = onChange, enabled = enabled, singleLine = !multiline,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = label }
                 .padding(horizontal = 14.dp, vertical = 12.dp),
