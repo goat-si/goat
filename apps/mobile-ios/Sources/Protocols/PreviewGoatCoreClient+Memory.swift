@@ -21,6 +21,14 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    /// Simulates a host forget acknowledgement in Preview only; the operation ID fences stale acknowledgements.
+    func confirmPreviewLegacyMemoryForget(environmentID: String, memorySpaceID: String, memoryID: String, expectedOperationID: String) throws {
+        try checkForcedError()
+        try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .write) {
+            try legacyMemory.confirmForget(environmentID: environmentID, memorySpaceID: memorySpaceID, memoryID: memoryID, expectedOperationID: expectedOperationID)
+        }
+    }
+
     /// Simulates a host acknowledgement in Preview only; the revision fences newer writes.
     func confirmPreviewLegacyMemorySync(environmentID: String, memorySpaceID: String, memoryID: String, expectedRevision: String) throws {
         try checkForcedError()

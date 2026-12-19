@@ -80,6 +80,13 @@ final class PreviewLegacyMemoryCollection: @unchecked Sendable {
             if changed { emit("invalidate", memoryID) }
         }
     }
+    func confirmForget(environmentID: String, memorySpaceID: String, memoryID: String, expectedOperationID: String) throws {
+        try lock.withLock {
+            try validate(environmentID, memorySpaceID)
+            let changed = try record(memoryID).confirmForget(environmentID: environmentID, memorySpaceID: memorySpaceID, expectedOperationID: expectedOperationID)
+            if changed { emit("forget", memoryID) }
+        }
+    }
     func pendingCount(environmentID: String) throws -> Int {
         try lock.withLock { try validate(environmentID, space); return try records.values.reduce(0) { try $0 + $1.pendingCount(environmentID: environmentID) } }
     }

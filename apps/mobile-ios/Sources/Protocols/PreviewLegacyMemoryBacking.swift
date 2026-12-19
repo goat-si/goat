@@ -162,7 +162,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                 deletedAtUtc: "2026-10-15T00:00:00.000Z", suppressedSourceKeys: [], suppressedContent: [], sourceExclusions: [])
             let availability = GoatCoreLegacyMemoryAvailability(exposure: "forgotten", reasons: [], deferred: [], cleanupPending: false)
             return GoatCoreLegacyMemoryItem(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
-                pendingSync: true, localAvailability: availability, status: "forgotten", tombstone: tombstone)
+                pendingSync: pendingSync, localAvailability: availability, status: "forgotten", tombstone: tombstone)
         }
         guard let payload else { throw GoatCoreError.rpcFailure(message: "Preview memory body is unavailable") }
         let availability = GoatCoreLegacyMemoryAvailability(exposure: "visible", reasons: [], deferred: [], cleanupPending: false)
@@ -236,6 +236,19 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             }
             guard !forgotten else { throw GoatCoreLegacyMemoryError(code: .forgotten) }
             guard revision == expectedRevision else { throw GoatCoreLegacyMemoryError(code: .revisionChanged) }
+            let changed = pendingSync
+            pendingSync = false
+            return changed
+        }
+    }
+
+    func confirmForget(environmentID: String, memorySpaceID: String, expectedOperationID: String) throws -> Bool {
+        try lock.withLock {
+            guard environmentID == "synthetic-selected-tunnel", memorySpaceID == "00000000-0000-4000-8000-000000000001" else {
+                throw GoatCoreLegacyMemoryError(code: .unavailable)
+            }
+            guard forgotten else { throw GoatCoreLegacyMemoryError(code: .notFound) }
+            guard deleteOperationId == expectedOperationID else { throw GoatCoreLegacyMemoryError(code: .revisionChanged) }
             let changed = pendingSync
             pendingSync = false
             return changed
