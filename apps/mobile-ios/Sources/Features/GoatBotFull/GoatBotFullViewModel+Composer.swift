@@ -97,16 +97,21 @@ extension GoatBotFullViewModel {
             Task { await resetSession() }
             return
         }
-        guard canSubmit, let bot, let chatID else { return }
+        guard canSubmit else { return }
+        enqueueMessage(text, attachments: attachments)
+        composerText = ""
+        attachments = []
+    }
+
+    /// Card replies use the same delivery and retry path without consuming the composer's draft.
+    func enqueueMessage(_ text: String, attachments sent: [ComposerAttachmentItem]) {
+        guard chatCanSend, let bot, let chatID else { return }
         nextClientKey += 1
         let key = "local-\(nextClientKey)"
-        let sent = attachments
         let row = GoatBotChatRow(id: key, kind: .user, text: text, createdAt: now(), delivery: .sending)
         var next = rows
         next.append(row)
         replaceRows(next)
-        composerText = ""
-        attachments = []
         dispatch(text: text, attachments: sent, key: key, botID: bot.id, chatID: chatID)
     }
 

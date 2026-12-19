@@ -105,7 +105,7 @@ public struct GoatBotRouteScreen: View {
         state: GoatBotRouteState,
         openURL: @escaping @MainActor (URL) -> Void
     ) -> GoatBotFullNavigation {
-        GoatBotFullNavigation(
+        var navigation = GoatBotFullNavigation(
             openArtifact: { [weak workspace] artifact in
                 // RN opens nothing without the chat's machine (environmentId === null).
                 guard let workspace, workspace.navigator.canOpen(.artifactViewer),
@@ -138,6 +138,14 @@ public struct GoatBotRouteScreen: View {
             },
             scheduledTasksAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsScheduledTasks) ?? false }
         )
+        navigation.fileOpener = { [weak workspace] ref in
+            guard let navigator = workspace?.navigator, navigator.canOpen(.threadFile) else { return nil }
+            return { [weak navigator] path, line in
+                guard let navigator, navigator.canOpen(.threadFile) else { return }
+                navigator.navigate(.threadFile(GoatFilesContext(ref), path: path, line: line))
+            }
+        }
+        return navigation
     }
 
     /// The machine an artifact opens on: its machine id (its own, or the chat's). A name is never identity: machines can
