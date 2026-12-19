@@ -23,7 +23,7 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, shot, _ -> ui.click("Pull Requests"); ui.assertShows("fix(relay): tighten reconnect backoff jitter"); shot("05-pull-requests") },
     { ui, shot, _ -> ui.click("#6436"); ui.assertShows("Inspect Diff (18 files)"); shot("06-pull-request-detail") },
     { ui, shot, _ -> ui.click("Inspect Diff (18 files)"); ui.assertShows("Changed files"); shot("07-diff-viewer") },
-    { ui, shot, back -> back(); ui.click("Archive"); ui.assertShows("Legacy SecureStore AES-GCM key verification"); shot("08-archive") },
+    { ui, shot, back -> back(); back(); ui.click("Archive"); ui.assertShows("Legacy SecureStore AES-GCM key verification"); shot("08-archive") },
     { ui, shot, _ -> ui.click("Account and connections"); ui.assertShows("Pair a machine"); shot("14-pairing") },
     { ui, _, back -> back(); ui.assertShows("Load older threads") },
 )
