@@ -314,4 +314,59 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await ensureCutoverAllowed(operation: "loading memory dream providers")
         return try await underlying.loadMemoryDreamProviders(environmentID: environmentID)
     }
+
+    public func readMemoryFile(environmentID: String, path: String, includeHistory: Bool) async throws -> GoatCoreMemoryFileDocument {
+        try await ensureCutoverAllowed(operation: "reading memory file")
+        return try await underlying.readMemoryFile(environmentID: environmentID, path: path, includeHistory: includeHistory)
+    }
+
+    public func listMemoryHistoryRuns(environmentID: String, limit: Int) async throws -> [GoatCoreMemoryHistoryRun] {
+        try await ensureCutoverAllowed(operation: "listing memory history")
+        return try await underlying.listMemoryHistoryRuns(environmentID: environmentID, limit: limit)
+    }
+
+    public func loadMemoryEffectivePrompt(environmentID: String) async throws -> GoatCoreMemoryEffectivePrompt {
+        try await ensureCutoverAllowed(operation: "loading memory effective prompt")
+        return try await underlying.loadMemoryEffectivePrompt(environmentID: environmentID)
+    }
+
+    public func writeMemoryFile(environmentID: String, path: String, content: String, baseRevision: String) async throws -> GoatCoreMemoryEditResult {
+        try await ensureCutoverAllowed(operation: "writing memory file")
+        return try await underlying.writeMemoryFile(environmentID: environmentID, path: path, content: content, baseRevision: baseRevision)
+    }
+
+    public func removeMemoryFile(environmentID: String, path: String, baseRevision: String) async throws -> GoatCoreMemoryRemoveResult {
+        try await ensureCutoverAllowed(operation: "removing memory file")
+        return try await underlying.removeMemoryFile(environmentID: environmentID, path: path, baseRevision: baseRevision)
+    }
+
+    public func forgetMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryForgetResult {
+        try await ensureCutoverAllowed(operation: "forgetting memory file")
+        return try await underlying.forgetMemoryFile(environmentID: environmentID, path: path)
+    }
+
+    public func subscribeMemoryStatus(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemoryLiveStatus, any Error> {
+        try await ensureCutoverAllowed(operation: "subscribing to memory status")
+        return try await underlying.subscribeMemoryStatus(environmentID: environmentID)
+    }
+
+    public func listMemoryFiles(environmentID: String, includeConflicts: Bool) async throws -> [GoatCoreMemoryFileEntry] {
+        try await ensureCutoverAllowed(operation: "listing memory files")
+        return try await underlying.listMemoryFiles(environmentID: environmentID, includeConflicts: includeConflicts)
+    }
+
+    public func searchMemory(environmentID: String, query: String) async throws -> GoatCoreMemoryFullSearchResult {
+        try await ensureCutoverAllowed(operation: "searching memory")
+        return try await underlying.searchMemory(environmentID: environmentID, query: query)
+    }
+
+    public func resetBotMemory(environmentID: String, botID: String) async throws -> GoatCoreMemoryBotResetResult {
+        try await ensureCutoverAllowed(operation: "resetting bot memory")
+        return try await underlying.resetBotMemory(environmentID: environmentID, botID: botID)
+    }
+
+    public func loadMemoryExternalSources(environmentID: String) async throws -> GoatCoreMemoryExternalSources {
+        try await ensureCutoverAllowed(operation: "loading external memory sources")
+        return try await underlying.loadMemoryExternalSources(environmentID: environmentID)
+    }
 }

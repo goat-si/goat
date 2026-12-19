@@ -20,4 +20,48 @@ public extension GoatCoreClientProtocol {
     func loadMemoryDreamProviders(environmentID: String) async throws -> [GoatCoreMemoryDreamProvider] {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadMemoryDreamProviders")
     }
+
+    func readMemoryFile(environmentID: String, path: String, includeHistory: Bool) async throws -> GoatCoreMemoryFileDocument {
+        throw GoatCoreError.coreBindingNotAttached(operation: "readMemoryFile")
+    }
+
+    func listMemoryHistoryRuns(environmentID: String, limit: Int) async throws -> [GoatCoreMemoryHistoryRun] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "listMemoryHistoryRuns")
+    }
+
+    func loadMemoryEffectivePrompt(environmentID: String) async throws -> GoatCoreMemoryEffectivePrompt {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadMemoryEffectivePrompt")
+    }
+
+    func writeMemoryFile(environmentID: String, path: String, content: String, baseRevision: String) async throws -> GoatCoreMemoryEditResult {
+        throw GoatCoreError.coreBindingNotAttached(operation: "writeMemoryFile")
+    }
+
+    func removeMemoryFile(environmentID: String, path: String, baseRevision: String) async throws -> GoatCoreMemoryRemoveResult {
+        throw GoatCoreError.coreBindingNotAttached(operation: "removeMemoryFile")
+    }
+
+    func forgetMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryForgetResult {
+        throw GoatCoreError.coreBindingNotAttached(operation: "forgetMemoryFile")
+    }
+
+    func subscribeMemoryStatus(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemoryLiveStatus, any Error> {
+        throw GoatCoreError.coreBindingNotAttached(operation: "subscribeMemoryStatus")
+    }
+
+    func listMemoryFiles(environmentID: String, includeConflicts: Bool) async throws -> [GoatCoreMemoryFileEntry] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "listMemoryFiles")
+    }
+
+    func searchMemory(environmentID: String, query: String) async throws -> GoatCoreMemoryFullSearchResult {
+        throw GoatCoreError.coreBindingNotAttached(operation: "searchMemory")
+    }
+
+    func resetBotMemory(environmentID: String, botID: String) async throws -> GoatCoreMemoryBotResetResult {
+        throw GoatCoreError.coreBindingNotAttached(operation: "resetBotMemory")
+    }
+
+    func loadMemoryExternalSources(environmentID: String) async throws -> GoatCoreMemoryExternalSources {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadMemoryExternalSources")
+    }
 }

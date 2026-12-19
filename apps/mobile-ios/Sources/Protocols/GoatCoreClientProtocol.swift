@@ -82,6 +82,17 @@ public protocol GoatCoreClientProtocol: Sendable {
     func subscribeMemorySettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemorySettingsState, any Error>
     func updateMemorySettings(environmentID: String, patch: GoatCoreMemorySettingsPatch) async throws
     func loadMemoryDreamProviders(environmentID: String) async throws -> [GoatCoreMemoryDreamProvider]
+    func readMemoryFile(environmentID: String, path: String, includeHistory: Bool) async throws -> GoatCoreMemoryFileDocument
+    func listMemoryHistoryRuns(environmentID: String, limit: Int) async throws -> [GoatCoreMemoryHistoryRun]
+    func loadMemoryEffectivePrompt(environmentID: String) async throws -> GoatCoreMemoryEffectivePrompt
+    func writeMemoryFile(environmentID: String, path: String, content: String, baseRevision: String) async throws -> GoatCoreMemoryEditResult
+    func removeMemoryFile(environmentID: String, path: String, baseRevision: String) async throws -> GoatCoreMemoryRemoveResult
+    func forgetMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryForgetResult
+    func subscribeMemoryStatus(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemoryLiveStatus, any Error>
+    func listMemoryFiles(environmentID: String, includeConflicts: Bool) async throws -> [GoatCoreMemoryFileEntry]
+    func searchMemory(environmentID: String, query: String) async throws -> GoatCoreMemoryFullSearchResult
+    func resetBotMemory(environmentID: String, botID: String) async throws -> GoatCoreMemoryBotResetResult
+    func loadMemoryExternalSources(environmentID: String) async throws -> GoatCoreMemoryExternalSources
 }
 
 public extension GoatCoreClientProtocol {
