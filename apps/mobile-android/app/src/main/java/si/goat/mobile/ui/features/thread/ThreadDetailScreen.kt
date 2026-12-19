@@ -46,7 +46,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.richcontent.ProvideRichContent
-import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
@@ -146,13 +145,10 @@ fun ThreadDetailScreen(
         ThreadRouteHeader(ref, state, workspace, feed.presentation, wave11f, onNavigateBack, destinations)
         Wave11FAutomationStripSlot(wave11f)
 
-        val richScope = remember(coreClient, environmentId, threadId, state.environmentName) {
-            RichContentScope(
-                host = coreClient,
-                environmentId = environmentId,
-                threadId = rawId,
-                machineLabel = state.environmentName,
-            )
+        val navigator = si.goat.mobile.navigation.LocalGoatNavigator.current
+        val online = !state.isOffline && !workspace.isOffline
+        val richScope = remember(coreClient, ref, state.environmentName, feed.canOperateThread, online, navigator) {
+            threadRichScope(coreClient, ref, state.environmentName, feed.canOperateThread, online, navigator)
         }
         ProvideRichContent(richScope) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {

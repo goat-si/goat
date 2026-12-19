@@ -4,6 +4,9 @@ import androidx.compose.foundation.background
 import si.goat.mobile.core.MessageAttachmentRef
 import si.goat.mobile.core.TurnArtifactTarget
 import si.goat.mobile.features.richcontent.TurnArtifactChips
+import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.richcontent.ProvideRichContent
+import androidx.compose.runtime.remember
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import androidx.compose.foundation.layout.Arrangement
@@ -188,7 +191,11 @@ internal fun ThreadAssistantMessageRow(
 private fun ThreadReplyBody(item: ThreadFeedItem, delta: State<String>?) {
     val markdown = item.body + delta?.value.orEmpty()
     if (markdown.isNotBlank()) {
-        RichMarkdownDocument(markdown = markdown, streaming = item.isStreaming, visualScopeId = item.id)
+        val parent = checkNotNull(LocalRichContentScope.current)
+        val scope = remember(parent, item.isStreaming) { parent.forReply(item.isStreaming) }
+        ProvideRichContent(scope) {
+            RichMarkdownDocument(markdown = markdown, streaming = item.isStreaming, visualScopeId = item.id)
+        }
     }
 }
 
