@@ -363,9 +363,13 @@ fun ComposerAttachmentMenuButton(
                 if (!current.supported || current.disabled) return
                 val nextEnabled = !current.enabled
                 scope.launch {
-                    val result = hostCalls.setThreadPersistenceEnabled(threadId, nextEnabled)
-                    if (result is CoreValueResult.Success) {
-                        persistenceState = result.value
+                    when (val result = hostCalls.setThreadPersistenceEnabled(threadId, nextEnabled)) {
+                        is CoreValueResult.Success -> persistenceState = result.value
+                        // The host refused: say so instead of leaving the toggle silently unchanged.
+                        is CoreValueResult.Failure -> activeDialog = ComposerAttachDialogState(
+                            title = "Persistence mode",
+                            message = result.message,
+                        )
                     }
                 }
             }
