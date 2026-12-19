@@ -1,524 +1,556 @@
 import Foundation
 import Observation
 
-/// Observable MainActor ViewModel for the GOAT 2 Native iOS Media Studio surface.
+/// Observable MainActor ViewModel implementing RN `MobileMediaStudioScreen` + `useMobileMediaStudio`.
 @Observable
 @MainActor
 public final class MediaStudioViewModel {
-    public let client: any MediaStudioClientProtocol
-    private let nowProvider: @Sendable () -> UInt64
+    public let environmentId: String
+    public private(set) var client: any MediaStudioClientProtocol
+    private let nowProvider: @Sendable () -> Int64
+    private let pageSize: Int
+    private let requestIdGenerator: @Sendable () -> String
 
-    public private(set) var loadState: MediaStudioLoadState = .idle
-    public private(set) var assets: [MediaAsset] = []
-    public private(set) var jobs: [MediaGenerationJob] = []
-    public private(set) var cacheStats: MediaPreviewCacheStats = MediaPreviewCacheStats()
+    public private(set) var filter: MediaLibraryFilter = .all
+    public private(set) var items: [MediaLibraryItem] = []
+    public private(set) var status: MediaStudioLoadStatus = .idle
+    public private(set) var errorMessage: String?
+    public private(set) var nextCursor: String?
+    public private(set) var total: Int = 0
+    public private(set) var loadingMore: Bool = false
+    public private(set) var pendingJobs: [MediaPendingJob] = []
+    public private(set) var lastCreatedId: String?
 
-    public var filter: MediaGalleryFilter = MediaGalleryFilter()
-    public var selectedAssetForPreview: MediaAsset?
+    public internal(set) var capabilitiesStatus: MediaCapabilitiesStatus = .idle
+    public internal(set) var capabilities: MediaCapabilitiesResponse?
+    public private(set) var capabilitiesError: String?
 
-    public var isGenerateSheetPresented: Bool = false
-    public var generationDraft: MediaGenerationDraft = MediaGenerationDraft()
-    public private(set) var isSubmittingJob: Bool = false
-    public private(set) var generationErrorMessage: String?
+    public var draft: MediaStudioDraft = .empty
+    public var viewerItemId: String?
+    public var isPickingReference: Bool = false
+    public var isProvidersSheetPresented: Bool = false
+    public var activeOptionSheet: MediaStudioOptionKind?
+    public var capsuleHint: String?
+    public private(set) var nowMs: Int64
 
-    public private(set) var deleteConfirmation: MediaDeleteConfirmationState = .none
-    public private(set) var lastDeletePlan: MediaDeletePlan?
-    public private(set) var actionBanner: MediaStudioActionBanner?
-    public private(set) var lastError: MediaStudioDomainError?
+    public internal(set) var busyProviderId: String?
+    public internal(set) var providerErrorMessage: String?
+    /// Monotonically increases whenever library refresh invalidates expiring media URLs.
+    public private(set) var mediaURLGeneration: UInt64 = 0
 
-    private var loadGeneration: UInt64 = 0
-    private var activeLoadTask: Task<Void, Never>?
-    private var stableLoadStateBeforeLoading: MediaStudioLoadState = .idle
-    /// Monotonic epoch incremented on preview switches, filter changes, and catalog invalidations
-    /// so SwiftUI confirmationDialog dismissal never races a confirmed delete while stale targets fail closed.
-    public private(set) var deleteConfirmationEpoch: UInt64 = 0
+    private var listEpoch: UInt64 = 0
+    private var listTask: Task<Void, Never>?
+    private var capabilitiesTask: Task<Void, Never>?
+    private var generationTasks: [String: Task<Void, Never>] = [:]
+    private var resolvedFileURLsByPath: [String: URL] = [:]
+    var disposed = false
 
     public init(
+        environmentId: String = "env-mac-studio",
         client: any MediaStudioClientProtocol,
-        nowProvider: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) }
+        pageSize: Int = 60,
+        nowProvider: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
+        requestIdGenerator: @escaping @Sendable () -> String = { "mg-\(UUID().uuidString.prefix(12).lowercased())" }
     ) {
+        self.environmentId = environmentId
         self.client = client
+        self.pageSize = pageSize
         self.nowProvider = nowProvider
+        self.requestIdGenerator = requestIdGenerator
+        self.nowMs = nowProvider()
     }
 
-    public var activeJobs: [MediaGenerationJob] {
-        jobs.filter { !$0.status.isTerminal }
+    // MARK: - Derived State
+
+    public var hasProviders: Bool {
+        !(capabilities?.providers.isEmpty ?? true)
     }
 
-    public var filteredAssets: [MediaAsset] {
-        assets.filter { filter.matches($0) }
+    public var configuredModels: [MediaModelCapability] {
+        MediaStudioLogic.filterConfiguredModels(capabilities, operation: draft.mode.operation)
     }
 
-    public var isEmptyAfterLoad: Bool {
-        if case .loaded = loadState {
-            return filteredAssets.isEmpty && activeJobs.isEmpty
+    public var resolvedModel: MediaModelCapability? {
+        MediaStudioLogic.resolveModel(capabilities: capabilities, draft: draft)
+    }
+
+    public var canGenerate: Bool {
+        guard let model = resolvedModel, model.configured else { return false }
+        return !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var availableRatios: [String] {
+        MediaStudioLogic.availableRatios(model: resolvedModel)
+    }
+
+    public var activeRatio: String? {
+        if let chosen = draft.aspectRatio, availableRatios.contains(chosen) {
+            return chosen
         }
-        return false
+        return availableRatios.first
     }
 
-    /// Cancels any in-flight search/filter load task and schedules a fresh load for the current filter.
-    public func scheduleFilterLoad() {
-        cancelStalePendingDeleteConfirmation()
-        activeLoadTask?.cancel()
-        activeLoadTask = Task { [weak self] in
-            await self?.load()
+    public var activeResolution: String? {
+        guard let model = resolvedModel, !model.resolutions.isEmpty else { return nil }
+        if let chosen = draft.resolution, model.resolutions.contains(chosen) {
+            return chosen
         }
+        return model.resolutions.first
     }
 
-    /// Cancels any in-flight load task so stale responses are dropped and restores a stable loadState.
-    public func cancelPendingLoads() {
-        loadGeneration &+= 1
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        if case .loading = loadState {
-            loadState = stableLoadStateBeforeLoading
+    public var activeDurationSeconds: Int? {
+        guard let model = resolvedModel, !model.durationsSeconds.isEmpty else { return nil }
+        if let chosen = draft.durationSeconds, model.durationsSeconds.contains(chosen) {
+            return chosen
         }
+        return model.durationsSeconds.first
     }
 
-    public func load() async {
-        guard !Task.isCancelled else { return }
-        loadGeneration &+= 1
-        let expectedGen = loadGeneration
-        let requestedFilter = filter
-        if case .loading = loadState {
-            // Preserve the last non-loading state captured before overlapping loads started.
-        } else {
-            stableLoadStateBeforeLoading = loadState
-        }
-        loadState = .loading
-        lastError = nil
-        do {
-            let snapshot = try await client.loadSnapshot(filter: requestedFilter)
-            guard !Task.isCancelled, expectedGen == loadGeneration else {
-                if expectedGen == loadGeneration, case .loading = loadState {
-                    loadState = stableLoadStateBeforeLoading
-                }
-                return
-            }
-            assets = snapshot.assets
-            jobs = snapshot.jobs
-            cacheStats = snapshot.cacheStats
-            if let openId = selectedAssetForPreview?.assetId {
-                selectedAssetForPreview = snapshot.assets.first(where: { $0.assetId == openId })
-            }
-            if case .pending(let pending) = deleteConfirmation {
-                let stillPresent = snapshot.assets.contains(where: { $0.assetId == pending.assetId })
-                let previewStillMatches = selectedAssetForPreview == nil
-                    || selectedAssetForPreview?.assetId == pending.assetId
-                if !stillPresent || !previewStillMatches {
-                    deleteConfirmationEpoch &+= 1
-                    deleteConfirmation = .none
-                }
-            }
-            stableLoadStateBeforeLoading = .loaded
-            loadState = .loaded
-        } catch is CancellationError {
-            if expectedGen == loadGeneration, case .loading = loadState {
-                loadState = stableLoadStateBeforeLoading
-            }
-            return
-        } catch let error as MediaStudioDomainError {
-            guard !Task.isCancelled, expectedGen == loadGeneration else {
-                if expectedGen == loadGeneration, case .loading = loadState {
-                    loadState = stableLoadStateBeforeLoading
-                }
-                return
-            }
-            handleDomainError(error, updateLoadState: true)
-            stableLoadStateBeforeLoading = loadState
-        } catch {
-            guard !Task.isCancelled, expectedGen == loadGeneration else {
-                if expectedGen == loadGeneration, case .loading = loadState {
-                    loadState = stableLoadStateBeforeLoading
-                }
-                return
-            }
-            loadState = .failed(error.localizedDescription)
-            stableLoadStateBeforeLoading = loadState
+    public var hasRunningJobs: Bool {
+        pendingJobs.contains { $0.status == .running }
+    }
+
+    public var masonryColumns: [[MediaLibraryItem]] {
+        MediaStudioLogic.balanceMasonryColumns(items, columnCount: 2) { item in
+            MediaStudioLogic.aspectRatio(ratio: item.aspectRatio, width: item.width, height: item.height)
         }
     }
 
-    public func applyFilter(_ nextFilter: MediaGalleryFilter? = nil) async {
-        if let nextFilter {
-            filter = nextFilter
-        }
-        cancelStalePendingDeleteConfirmation()
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        await load()
+    public var isFiltered: Bool {
+        filter != .all
     }
 
-    public func setKindFilter(_ kind: MediaAssetKind?) async {
-        filter.kind = kind
-        cancelStalePendingDeleteConfirmation()
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        await load()
+    public func tickClock() {
+        nowMs = nowProvider()
     }
 
-    public func setSourceFilter(_ source: MediaAssetSource?) async {
-        filter.source = source
-        cancelStalePendingDeleteConfirmation()
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        await load()
+    public func item(withId id: String) -> MediaLibraryItem? {
+        items.first { $0.id == id }
     }
 
-    public func setSearchQuery(_ query: String) async {
-        filter.query = query
-        cancelStalePendingDeleteConfirmation()
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        await load()
-    }
-
-    public func clearFilters() async {
-        filter = MediaGalleryFilter()
-        cancelStalePendingDeleteConfirmation()
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        await load()
-    }
-
-    public func openPreview(for asset: MediaAsset) {
-        if selectedAssetForPreview?.assetId != asset.assetId {
-            deleteConfirmationEpoch &+= 1
-        }
-        selectedAssetForPreview = asset
-        switch deleteConfirmation {
-        case .deleted:
-            deleteConfirmation = .none
-        case .pending(let pending) where pending.assetId != asset.assetId:
-            deleteConfirmation = .none
-        case .none, .pending, .deleting:
-            break
+    /// Re-attaches the active transport client when a cached per-environment session is reopened.
+    public func attachClient(_ next: any MediaStudioClientProtocol) {
+        client = next
+        if status == .notAttached && !environmentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            status = .idle
+            capabilitiesStatus = .idle
         }
     }
 
-    public func closePreview() {
-        deleteConfirmationEpoch &+= 1
-        selectedAssetForPreview = nil
-        if case .pending = deleteConfirmation {
-            deleteConfirmation = .none
-        }
+    /// Clears cached host-resolved URLs and bumps `mediaURLGeneration` so open tiles/viewer re-resolve.
+    public func invalidateResolvedURLs() {
+        resolvedFileURLsByPath.removeAll()
+        mediaURLGeneration &+= 1
     }
 
-    public func openGenerateSheet() {
-        generationErrorMessage = nil
-        isGenerateSheetPresented = true
-    }
-
-    public func closeGenerateSheet() {
-        isGenerateSheetPresented = false
-        generationErrorMessage = nil
-    }
-
-    @discardableResult
-    public func enqueueGeneration() async -> MediaGenerationJob? {
-        generationErrorMessage = nil
-        lastError = nil
-        isSubmittingJob = true
-        defer { isSubmittingJob = false }
-
-        do {
-            let job = try await client.enqueueGenerationJob(
-                provider: generationDraft.provider,
-                modelId: generationDraft.modelId,
-                kind: generationDraft.kind,
-                aspectRatio: generationDraft.aspectRatio,
-                prompt: generationDraft.prompt,
-                nowMs: nowProvider()
-            )
-            upsertLocalJob(job)
-            generationDraft.prompt = ""
-            isGenerateSheetPresented = false
-            actionBanner = MediaStudioActionBanner(
-                message: "Queued \(job.kind.label.lowercased()) generation (\(job.aspectRatio)).",
-                tone: .success
-            )
-            return job
-        } catch is CancellationError {
-            return nil
-        } catch let error as MediaStudioDomainError {
-            generationErrorMessage = error.localizedDescription
-            handleDomainError(error, updateLoadState: isOfflineError(error))
-            return nil
-        } catch {
-            generationErrorMessage = error.localizedDescription
-            actionBanner = MediaStudioActionBanner(message: error.localizedDescription, tone: .danger)
-            return nil
-        }
-    }
-
-    @discardableResult
-    public func updateJobProgress(
-        jobId: String,
-        nextStatus: MediaJobStatus,
-        progressPercent: Int,
-        outputAssetId: String? = nil,
-        errorMessage: String? = nil
-    ) async -> MediaGenerationJob? {
-        lastError = nil
-        do {
-            let updated = try await client.updateJobProgress(
-                jobId: jobId,
-                nextStatus: nextStatus,
-                progressPercent: progressPercent,
-                outputAssetId: outputAssetId,
-                errorMessage: errorMessage,
-                nowMs: nowProvider()
-            )
-            guard !Task.isCancelled else { return nil }
-            upsertLocalJob(updated)
-            if updated.status == .completed {
-                actionBanner = MediaStudioActionBanner(
-                    message: "Generation job \(updated.jobId) completed.",
-                    tone: .success
-                )
-            } else if updated.status == .failed {
-                actionBanner = MediaStudioActionBanner(
-                    message: updated.errorMessage ?? "Generation job \(updated.jobId) failed.",
-                    tone: .danger
-                )
-            } else if updated.status == .cancelled {
-                actionBanner = MediaStudioActionBanner(
-                    message: "Cancelled job \(updated.jobId).",
-                    tone: .neutral
-                )
-            }
-            return updated
-        } catch is CancellationError {
-            return nil
-        } catch let error as MediaStudioDomainError {
-            handleDomainError(error, updateLoadState: isOfflineError(error))
-            return nil
-        } catch {
-            actionBanner = MediaStudioActionBanner(message: error.localizedDescription, tone: .danger)
-            return nil
-        }
-    }
-
-    @discardableResult
-    public func cancelJob(jobId: String) async -> MediaGenerationJob? {
-        let currentProgress = jobs.first(where: { $0.jobId == jobId })?.progressPercent ?? 0
-        return await updateJobProgress(
-            jobId: jobId,
-            nextStatus: .cancelled,
-            progressPercent: currentProgress,
-            outputAssetId: nil,
-            errorMessage: nil
-        )
-    }
-
-    @discardableResult
-    public func exportAsset(assetId: String, destination: String = "Photos Library") async -> MediaAsset? {
-        lastError = nil
-        let trimmedDestination = destination.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedDestination.isEmpty {
-            updateLocalAssetExportState(assetId: assetId, state: .exporting(destination: trimmedDestination))
-        }
-        do {
-            let updated = try await client.exportAsset(assetId: assetId, destination: destination)
-            guard !Task.isCancelled else { return nil }
-            replaceLocalAsset(updated)
-            switch updated.exportState {
-            case .exported(let dest):
-                actionBanner = MediaStudioActionBanner(message: "Exported to \(dest).", tone: .success)
-            case .failed(let reason):
-                actionBanner = MediaStudioActionBanner(message: "Export failed: \(reason)", tone: .danger)
-            case .exporting(let dest):
-                actionBanner = MediaStudioActionBanner(message: "Exporting to \(dest)...", tone: .neutral)
-            case .idle:
-                break
-            }
-            return updated
-        } catch is CancellationError {
-            return nil
-        } catch let error as MediaStudioDomainError {
-            updateLocalAssetExportState(assetId: assetId, state: .failed(reason: error.localizedDescription))
-            handleDomainError(error, updateLoadState: isOfflineError(error))
-            return nil
-        } catch {
-            updateLocalAssetExportState(assetId: assetId, state: .failed(reason: error.localizedDescription))
-            actionBanner = MediaStudioActionBanner(message: error.localizedDescription, tone: .danger)
-            return nil
-        }
-    }
-
-    public func requestDeleteConfirmation(for asset: MediaAsset) {
-        guard assets.contains(where: { $0.assetId == asset.assetId }) else {
-            deleteConfirmationEpoch &+= 1
-            deleteConfirmation = .none
-            actionBanner = MediaStudioActionBanner(
-                message: "Asset \(asset.assetId) is no longer available in the current gallery.",
-                tone: .warning
-            )
-            return
-        }
-        if let preview = selectedAssetForPreview, preview.assetId != asset.assetId {
-            deleteConfirmationEpoch &+= 1
-            deleteConfirmation = .none
-            return
-        }
-        deleteConfirmationEpoch &+= 1
-        deleteConfirmation = .pending(asset)
-    }
-
-    public func cancelDeleteConfirmation() {
-        if case .pending = deleteConfirmation {
-            deleteConfirmation = .none
-        }
-    }
-
-    /// Confirms deletion bound strictly to the pending asset's immutable ID (and optional `expectedAssetId`).
-    /// Accepts an optional synchronously captured `(asset, epoch)` so SwiftUI dialog dismissal cannot race a confirmed tap,
-    /// while always rejecting stale epochs and failing closed on any preview switch, filter change, or catalog reload.
-    @discardableResult
-    public func confirmDeleteAsset(
-        expectedAssetId: String? = nil,
-        capturedAsset: MediaAsset? = nil,
-        confirmationEpoch: UInt64? = nil
-    ) async -> MediaDeletePlan? {
-        if let confirmationEpoch, confirmationEpoch != deleteConfirmationEpoch {
-            actionBanner = MediaStudioActionBanner(
-                message: "Delete cancelled because the confirmation expired.",
-                tone: .warning
-            )
-            return nil
-        }
-        let asset: MediaAsset
-        if case .pending(let pending) = deleteConfirmation {
-            asset = pending
-        } else if let capturedAsset,
-                  let confirmationEpoch,
-                  confirmationEpoch == deleteConfirmationEpoch
+    /// Resolves a host-relative `/api/media-gen/file/...` path through the paired host transport (`environmentMediaUri.ts`).
+    public func resolveFileURL(path: String) async -> URL? {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let direct = URL(string: trimmed),
+           let scheme = direct.scheme?.lowercased(),
+           (scheme == "https" || scheme == "http" || scheme == "file")
         {
-            asset = capturedAsset
-        } else {
-            return nil
+            return direct
         }
-
-        let targetId = asset.assetId
-        if let expectedAssetId, expectedAssetId != targetId {
-            deleteConfirmationEpoch &+= 1
-            deleteConfirmation = .none
-            actionBanner = MediaStudioActionBanner(
-                message: "Delete cancelled because the selected asset changed.",
-                tone: .warning
-            )
-            return nil
+        if let cached = resolvedFileURLsByPath[trimmed] {
+            return cached
         }
-        let stillInCatalog = assets.contains(where: { $0.assetId == targetId })
-        let stillMatchesFilter = filter.matches(asset)
-        let previewMatches = selectedAssetForPreview == nil || selectedAssetForPreview?.assetId == targetId
-        guard stillInCatalog, stillMatchesFilter, previewMatches else {
-            deleteConfirmationEpoch &+= 1
-            deleteConfirmation = .none
-            actionBanner = MediaStudioActionBanner(
-                message: "Delete cancelled because the gallery selection or active filter changed.",
-                tone: .warning
-            )
-            return nil
-        }
-
-        lastError = nil
-        deleteConfirmationEpoch &+= 1
-        deleteConfirmation = .deleting(assetId: targetId)
+        guard !disposed else { return nil }
         do {
-            let plan = try await client.deleteAsset(assetId: targetId)
-            guard !Task.isCancelled else {
-                deleteConfirmation = .none
-                return nil
-            }
-            assets.removeAll { $0.assetId == targetId }
-            if selectedAssetForPreview?.assetId == targetId {
-                selectedAssetForPreview = nil
-            }
-            cacheStats = try await client.previewCacheStats()
-            lastDeletePlan = plan
-            deleteConfirmation = .deleted(plan)
-            let suffix = plan.evictedLocalPath != nil ? " and cleared local preview cache." : "."
-            actionBanner = MediaStudioActionBanner(
-                message: "Deleted asset \(targetId)\(suffix)",
-                tone: .neutral
-            )
-            return plan
-        } catch is CancellationError {
-            deleteConfirmation = .none
-            return nil
-        } catch let error as MediaStudioDomainError {
-            deleteConfirmation = .none
-            handleDomainError(error, updateLoadState: isOfflineError(error))
-            return nil
+            let resolved = try await client.resolveMediaFileURL(environmentId: environmentId, path: trimmed)
+            guard !disposed else { return nil }
+            resolvedFileURLsByPath[trimmed] = resolved
+            return resolved
         } catch {
-            deleteConfirmation = .none
-            actionBanner = MediaStudioActionBanner(message: error.localizedDescription, tone: .danger)
             return nil
         }
     }
 
-    private func cancelStalePendingDeleteConfirmation() {
-        // Always bump epoch on filter changes even if dialog dismissal already cleared `.pending`.
-        deleteConfirmationEpoch &+= 1
-        if case .pending = deleteConfirmation {
-            deleteConfirmation = .none
+    // MARK: - Lifecycle & Library Loading
+
+    public func loadInitial() async {
+        guard !environmentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            status = .notAttached
+            return
         }
+        async let caps: Void = loadCapabilities(force: false)
+        async let lib: Void = (status == .idle ? refresh() : refreshIfStaleAsync())
+        _ = await (caps, lib)
     }
 
-    public func dismissBanner() {
-        actionBanner = nil
-    }
+    public func loadCapabilities(force: Bool = false) async {
+        guard !disposed else { return }
+        if !force && capabilitiesStatus == .ready { return }
+        capabilitiesTask?.cancel()
+        capabilitiesStatus = .loading
+        capabilitiesError = nil
 
-    private func upsertLocalJob(_ job: MediaGenerationJob) {
-        if let index = jobs.firstIndex(where: { $0.jobId == job.jobId }) {
-            jobs[index] = job
-        } else {
-            jobs.append(job)
-        }
-        jobs.sort { lhs, rhs in
-            if lhs.createdAtMs != rhs.createdAtMs {
-                return lhs.createdAtMs < rhs.createdAtMs
+        let previous = capabilities
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let fetched = try await self.client.fetchMediaCapabilities(environmentId: self.environmentId)
+                guard !Task.isCancelled, !self.disposed else { return }
+                self.pinImplicitModelBeforeCapabilitiesChange(previous: previous)
+                self.capabilities = fetched
+                self.capabilitiesStatus = .ready
+                self.capabilitiesError = nil
+            } catch is CancellationError {
+                return
+            } catch let coreError as GoatCoreError where Self.isNotAttached(coreError) {
+                guard !Task.isCancelled, !self.disposed else { return }
+                self.status = .notAttached
+                self.capabilitiesStatus = .error
+                self.capabilities = nil
+            } catch {
+                guard !Task.isCancelled, !self.disposed else { return }
+                self.pinImplicitModelBeforeCapabilitiesChange(previous: previous)
+                self.capabilities = nil
+                self.capabilitiesStatus = .error
+                self.capabilitiesError = error.localizedDescription
             }
-            return lhs.jobId < rhs.jobId
+        }
+        capabilitiesTask = task
+        await task.value
+    }
+
+    public func setFilter(_ nextFilter: MediaLibraryFilter) {
+        if nextFilter == filter && status != .idle { return }
+        filter = nextFilter
+        items = items.filter { MediaStudioLogic.itemMatchesFilter($0, filter: nextFilter) }
+        nextCursor = nil
+        status = .loading
+        errorMessage = nil
+        listTask?.cancel()
+        listTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.loadFirstPage(limit: self.pageSize)
         }
     }
 
-    private func replaceLocalAsset(_ asset: MediaAsset) {
-        if let index = assets.firstIndex(where: { $0.assetId == asset.assetId }) {
-            assets[index] = asset
-        }
-        if selectedAssetForPreview?.assetId == asset.assetId {
-            selectedAssetForPreview = asset
+    public func refresh() async {
+        listTask?.cancel()
+        listTask = nil
+        await loadFirstPage(limit: pageSize)
+    }
+
+    /// Awaits the currently scheduled filter/stale-refresh task if one is running (deterministic test/lifecycle seam).
+    public func awaitActiveListLoad() async {
+        await listTask?.value
+    }
+
+    /// Awaits all currently running generation tasks to finish (deterministic test/lifecycle seam).
+    public func awaitPendingGenerations() async {
+        let tasks = Array(generationTasks.values)
+        for task in tasks {
+            await task.value
         }
     }
 
-    private func updateLocalAssetExportState(assetId: String, state: MediaExportState) {
-        if let index = assets.firstIndex(where: { $0.assetId == assetId }) {
-            assets[index].exportState = state
-        }
-        if var preview = selectedAssetForPreview, preview.assetId == assetId {
-            preview.exportState = state
-            selectedAssetForPreview = preview
+    public func refreshIfStale() {
+        if status == .ready && MediaStudioLogic.urlsStale(items, nowMs: nowProvider()) {
+            let limit = min(100, max(pageSize, items.count))
+            listTask?.cancel()
+            listTask = Task { @MainActor [weak self] in
+                await self?.loadFirstPage(limit: limit)
+            }
         }
     }
 
-    private func isOfflineError(_ error: MediaStudioDomainError) -> Bool {
-        if case .offline = error { return true }
+    private func refreshIfStaleAsync() async {
+        if status == .ready && MediaStudioLogic.urlsStale(items, nowMs: nowProvider()) {
+            let limit = min(100, max(pageSize, items.count))
+            await loadFirstPage(limit: limit)
+        }
+    }
+
+    public func loadMore() async {
+        guard let cursor = nextCursor, !loadingMore, status == .ready, !disposed else { return }
+        let expectedEpoch = listEpoch
+        let currentFilter = filter
+        loadingMore = true
+        do {
+            let page = try await client.fetchMediaLibrary(
+                environmentId: environmentId,
+                query: MediaLibraryQuery(filter: currentFilter, cursor: cursor, limit: pageSize)
+            )
+            guard expectedEpoch == listEpoch, !disposed else { return }
+            items = MediaStudioLogic.mergeLibraryItems(current: items, incoming: page.items)
+            nextCursor = page.nextCursor
+            total = page.total
+            loadingMore = false
+        } catch is CancellationError {
+            if expectedEpoch == listEpoch { loadingMore = false }
+        } catch {
+            guard expectedEpoch == listEpoch, !disposed else { return }
+            loadingMore = false
+            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: "Could not load more.")
+        }
+    }
+
+    private func loadFirstPage(limit: Int) async {
+        guard !disposed, !Task.isCancelled else { return }
+        guard !environmentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            status = .notAttached
+            return
+        }
+        listEpoch &+= 1
+        let expectedEpoch = listEpoch
+        let requestedFilter = filter
+        let previousStatus = status
+        status = (!items.isEmpty && status == .ready) ? .ready : .loading
+        errorMessage = nil
+
+        do {
+            let page = try await client.fetchMediaLibrary(
+                environmentId: environmentId,
+                query: MediaLibraryQuery(filter: requestedFilter, cursor: nil, limit: limit)
+            )
+            guard expectedEpoch == listEpoch, !Task.isCancelled, !disposed else { return }
+            items = page.items
+            nextCursor = page.nextCursor
+            total = page.total
+            status = .ready
+            errorMessage = nil
+            loadingMore = false
+            // Renew cached file links when the library refreshes so expiring host links stay fresh.
+            resolvedFileURLsByPath.removeAll()
+            mediaURLGeneration &+= 1
+        } catch is CancellationError {
+            if expectedEpoch == listEpoch && status == .loading {
+                status = previousStatus == .idle ? .idle : previousStatus
+            }
+        } catch let coreError as GoatCoreError where Self.isNotAttached(coreError) {
+            guard expectedEpoch == listEpoch, !disposed else { return }
+            status = .notAttached
+            errorMessage = nil
+        } catch {
+            guard expectedEpoch == listEpoch, !Task.isCancelled, !disposed else { return }
+            status = .error
+            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: "Could not load the library.")
+        }
+    }
+
+    // MARK: - Library Mutations (Optimistic with Rollback)
+
+    public func toggleSaved(itemId: String) async {
+        guard let existing = items.first(where: { $0.id == itemId }) else { return }
+        await setSaved(itemId: itemId, saved: !existing.saved)
+    }
+
+    public func setSaved(itemId: String, saved: Bool) async {
+        guard let before = items.first(where: { $0.id == itemId }) else { return }
+        let expectedEpoch = listEpoch
+        if filter == .saved && !saved {
+            items.removeAll { $0.id == itemId }
+            total = max(0, total - 1)
+        } else if let idx = items.firstIndex(where: { $0.id == itemId }) {
+            items[idx].saved = saved
+        }
+        do {
+            let fresh = try await client.updateMediaLibraryItem(environmentId: environmentId, itemId: itemId, saved: saved)
+            guard !disposed else { return }
+            if MediaStudioLogic.itemMatchesFilter(fresh, filter: filter),
+               let idx = items.firstIndex(where: { $0.id == itemId })
+            {
+                items[idx] = fresh
+            }
+        } catch {
+            guard !disposed else { return }
+            if expectedEpoch == listEpoch && MediaStudioLogic.itemMatchesFilter(before, filter: filter) {
+                let wasRemoved = !items.contains(where: { $0.id == itemId })
+                items = MediaStudioLogic.mergeLibraryItems(current: items.filter { $0.id != itemId }, incoming: [before])
+                if wasRemoved { total += 1 }
+            }
+            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: "Could not update the item.")
+        }
+    }
+
+    public func remove(itemId: String) async {
+        let before = items.first(where: { $0.id == itemId })
+        let expectedEpoch = listEpoch
+        if before != nil {
+            items.removeAll { $0.id == itemId }
+            total = max(0, total - 1)
+        }
+        do {
+            try await client.deleteMediaLibraryItem(environmentId: environmentId, itemId: itemId)
+        } catch {
+            guard !disposed, let before else { return }
+            if expectedEpoch == listEpoch && MediaStudioLogic.itemMatchesFilter(before, filter: filter) {
+                items = MediaStudioLogic.mergeLibraryItems(current: items, incoming: [before])
+                total += 1
+            }
+            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: "Could not delete the item.")
+        }
+    }
+
+    // MARK: - Prompt & Generation
+
+    @discardableResult
+    public func submitGeneration() -> MediaStudioBuildResult {
+        capsuleHint = nil
+        let result = MediaStudioLogic.buildRequest(draft: draft, model: resolvedModel)
+        switch result {
+        case .failure(let issue):
+            capsuleHint = issue.capsuleHint
+            return result
+        case .ok(let request, let count):
+            let parallelCount = request.operation == .generateVideo ? 1 : max(1, min(MediaStudioDraft.maxCount, count))
+            for _ in 0..<parallelCount {
+                startJob(request: request, reuseId: nil)
+            }
+            return result
+        }
+    }
+
+    public func cancelJob(id: String) {
+        generationTasks.removeValue(forKey: id)?.cancel()
+        pendingJobs.removeAll { $0.id == id }
+    }
+
+    public func dismissJob(id: String) {
+        pendingJobs.removeAll { $0.id == id }
+    }
+
+    @discardableResult
+    public func retryJob(id: String) -> String? {
+        guard let job = pendingJobs.first(where: { $0.id == id && $0.status == .failed }) else {
+            return nil
+        }
+        pendingJobs.removeAll { $0.id == id }
+        return startJob(request: job.request, reuseId: job.id)
+    }
+
+    @discardableResult
+    private func startJob(request: MediaGenerateRequest, reuseId: String?) -> String {
+        let jobId = reuseId ?? requestIdGenerator()
+        let sentRequest = request.withClientRequestId(jobId)
+        let startedAt = nowProvider()
+        nowMs = startedAt
+        let job = MediaPendingJob(
+            id: jobId,
+            kind: request.kind,
+            request: request,
+            prompt: request.prompt,
+            aspectRatio: request.aspectRatio,
+            startedAtMs: startedAt,
+            status: .running,
+            error: nil
+        )
+        pendingJobs.insert(job, at: 0)
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await self.client.generateMedia(environmentId: self.environmentId, request: sentRequest)
+                self.generationTasks.removeValue(forKey: jobId)
+                guard !Task.isCancelled, !self.disposed else { return }
+                self.pendingJobs.removeAll { $0.id == jobId }
+                if let createdId = result.libraryItemId {
+                    self.lastCreatedId = createdId
+                }
+                await self.refresh()
+            } catch is CancellationError {
+                self.generationTasks.removeValue(forKey: jobId)
+                return
+            } catch {
+                self.generationTasks.removeValue(forKey: jobId)
+                guard !Task.isCancelled, !self.disposed else { return }
+                if let idx = self.pendingJobs.firstIndex(where: { $0.id == jobId }) {
+                    self.pendingJobs[idx].status = .failed
+                    self.pendingJobs[idx].error = MediaStudioLogic.sanitizeError(
+                        error.localizedDescription,
+                        fallback: "Generation failed"
+                    )
+                }
+            }
+        }
+        generationTasks[jobId] = task
+        return jobId
+    }
+
+    // MARK: - References & Item Actions
+
+    public func uploadReference(data: Data, mimeType: String, previewURL: String? = nil) async -> Bool {
+        guard MediaStudioLogic.supportedUploadMimeTypes.contains(mimeType) else {
+            capsuleHint = "Could not add image"
+            return false
+        }
+        do {
+            let uploaded = try await client.uploadMediaInput(environmentId: environmentId, data: data, mimeType: mimeType)
+            guard !disposed else { return false }
+            let reference = MediaStudioReference(
+                path: uploaded.path,
+                previewUrl: previewURL,
+                itemId: nil,
+                previewImageData: data
+            )
+            draft.references.append(reference)
+            return true
+        } catch {
+            capsuleHint = "Could not add image"
+            return false
+        }
+    }
+
+    public func removeReference(at index: Int) {
+        guard draft.references.indices.contains(index) else { return }
+        draft.references.remove(at: index)
+    }
+
+    public func beginPickingFromLibrary() {
+        setFilter(.images)
+        isPickingReference = true
+    }
+
+    public func cancelPickingFromLibrary() {
+        isPickingReference = false
+    }
+
+    public func handleTileTap(_ item: MediaLibraryItem) {
+        if isPickingReference {
+            draft = MediaStudioLogic.draftFromItem(draft: draft, item: item, intent: .reference)
+            isPickingReference = false
+        } else {
+            viewerItemId = item.id
+        }
+    }
+
+    public func applyEditFromViewer(_ item: MediaLibraryItem) {
+        draft = MediaStudioLogic.draftFromItem(draft: draft, item: item, intent: .edit)
+        viewerItemId = nil
+    }
+
+    public func applyReuseFromViewer(_ item: MediaLibraryItem) {
+        draft = MediaStudioLogic.draftFromItem(draft: draft, item: item, intent: .reuse)
+        viewerItemId = nil
+    }
+
+    public func applyStarterPrompt(_ prompt: String) {
+        capsuleHint = nil
+        draft.prompt = prompt
+    }
+
+    public func dispose() {
+        disposed = true
+        listTask?.cancel()
+        capabilitiesTask?.cancel()
+        for task in generationTasks.values { task.cancel() }
+        generationTasks.removeAll()
+    }
+
+    private func pinImplicitModelBeforeCapabilitiesChange(previous: MediaCapabilitiesResponse?) {
+        guard let previous, draft.modelId == nil else { return }
+        if let active = MediaStudioLogic.resolveModel(capabilities: previous, draft: draft) {
+            draft.provider = active.provider
+            draft.modelId = active.modelId
+        }
+    }
+
+    private static func isNotAttached(_ error: GoatCoreError) -> Bool {
+        if case .coreBindingNotAttached = error { return true }
         return false
-    }
-
-    private func handleDomainError(_ error: MediaStudioDomainError, updateLoadState: Bool) {
-        lastError = error
-        if case .offline(let reason) = error {
-            if updateLoadState {
-                loadState = .offline(reason)
-            }
-            actionBanner = MediaStudioActionBanner(message: reason, tone: .warning)
-        } else {
-            if updateLoadState {
-                loadState = .failed(error.localizedDescription)
-            }
-            actionBanner = MediaStudioActionBanner(message: error.localizedDescription, tone: .danger)
-        }
     }
 }

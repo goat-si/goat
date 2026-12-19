@@ -1,0 +1,249 @@
+import SwiftUI
+
+/// The body of the selected Library segment (RN `LibraryTabScreen.tsx:451-701`).
+struct LibrarySegmentContent: View {
+    @Environment(\.goatPalette) private var palette
+    let segment: LibrarySegment
+    let machine: MachineSummary?
+    let model: LibraryTabModel
+    let libraryClient: any GoatLibraryClientProtocol
+    let artifactsClient: any GoatArtifactsClientProtocol
+    let artifactRefreshKey: Int
+    let onSelectSegment: (LibrarySegment) -> Void
+    /// nil while the route has no registered screen: rows show without a tap target.
+    let onOpenProject: ((LibraryProject) -> Void)?
+    let onOpenArtifact: ((ArtifactViewerRoute) -> Void)?
+    /// nil while Add Environment is unregistered: the pair card shows no button.
+    let onAddEnvironment: (() -> Void)?
+
+    var body: some View {
+        switch segment {
+        case .memory:
+            memory
+        case .files:
+            scroll { files }
+        case .artifacts:
+            scroll { artifacts }
+        }
+    }
+
+    private func scroll<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) { content() }
+                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+                .padding(.top, 4)
+                .padding(.bottom, 16)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    /// RN `renderPairMachineCard` (`LibraryTabScreen.tsx:298-318`).
+    private func pairCard(title: String, body: String) -> some View {
+        LibraryMessageCard(title: title, message: body, spacing: 4) {
+            if let onAddEnvironment {
+                LibraryCapsuleButton(
+                    "Scan QR code",
+                    accessibilityLabel: "Scan pairing QR code",
+                    isPrimary: true,
+                    systemImage: "qrcode.viewfinder",
+                    isFullWidth: true,
+                    action: onAddEnvironment
+                )
+                .padding(.top, 12)
+            }
+        }
+    }
+
+    // MARK: - Files (`LibraryTabScreen.tsx:547-634`)
+
+    @ViewBuilder
+    private var files: some View {
+        let all = model.machineProjects(machine)
+        let rows = model.filteredProjects(machine)
+        let query = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if model.isSwitchingProjects(to: machine) {
+            // RN `TransitionRows`: placeholder rows while the machine's projects arrive.
+            VStack(spacing: 0) {
+                ForEach(0..<3, id: \.self) { _ in
+                    LibraryListRow(symbol: "folder.fill", title: "Project name", lines: ["~/Developer/project · 0 threads"])
+                }
+            }
+            .redacted(reason: .placeholder)
+            .accessibilityHidden(true)
+        } else if !rows.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(rows) { project in
+                    let row = LibraryListRow(
+                        symbol: "folder.fill",
+                        title: project.title,
+                        lines: ["\(project.workspaceRoot) · \(LibraryTabModel.threadCountLabel(project.activeThreadCount))"],
+                        showsDisclosure: onOpenProject != nil
+                    )
+                    if let onOpenProject {
+                        Button { onOpenProject(project) } label: { row }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Browse \(project.title)")
+                    } else {
+                        row.accessibilityElement(children: .combine)
+                    }
+                    Rectangle().fill(palette.border.color).frame(height: GoatTokens.Layout.hairlineWidth)
+                }
+            }
+        } else if !all.isEmpty, !query.isEmpty {
+            LibraryMessageCard(
+                title: "No matching folders",
+                message: "No workspace folders match “\(query)”.",
+                spacing: 4
+            )
+        } else if let machine {
+            LibraryMessageCard(
+                title: "No workspace folders yet",
+                message: "Projects opened on \(machine.name) will appear here.",
+                spacing: 4
+            )
+        } else {
+            pairCard(
+                title: "Pair a machine to browse files",
+                body: "Scan your desktop QR code to inspect workspace folders and files from your phone."
+            )
+        }
+    }
+
+    // MARK: - Memory (`LibraryTabScreen.tsx:451-478,636-698`)
+
+    @ViewBuilder
+    private var memory: some View {
+        switch model.memoryRoute(machine: machine) {
+        case .pairMachine:
+            scroll {
+                pairCard(
+                    title: "Memory lives on your machine",
+                    body: "Pair a machine to view workspace folders and machine memory."
+                )
+            }
+        case .browser(let connected, let supported):
+            if let machine {
+                LibraryMemoryHost(
+                    machine: machine,
+                    client: libraryClient,
+                    connected: connected,
+                    supported: supported,
+                    searchQuery: model.searchQuery,
+                    onBrowseFiles: { onSelectSegment(.files) }
+                )
+                .id(machine.id)
+            }
+        case .denied:
+            scroll {
+                LibraryMessageCard(
+                    title: "Memory is managed on \(machine?.name ?? "")",
+                    message: "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders."
+                ) {
+                    LibraryCapsuleButton("Browse files") { onSelectSegment(.files) }
+                }
+                .accessibilityIdentifier("host-memory-unavailable")
+            }
+        }
+    }
+
+    // MARK: - Artifacts (`LibraryTabScreen.tsx:511-546`)
+
+    @ViewBuilder
+    private var artifacts: some View {
+        if let machine {
+            LibraryArtifactsHost(
+                machine: machine,
+                client: artifactsClient,
+                searchQuery: model.searchQuery,
+                refreshKey: artifactRefreshKey,
+                onOpenArtifact: onOpenArtifact
+            )
+            .id(machine.id)
+        } else {
+            pairCard(
+                title: "Artifacts live on your machine",
+                body: "Pair a machine to read the pages, diagrams and reports your agents saved there."
+            )
+        }
+    }
+}
+
+/// One memory browser per machine (RN `key={environmentId}`, `HostMemoryBrowser.tsx:126-128`).
+struct LibraryMemoryHost: View {
+    @State private var model: HostMemoryBrowserModel
+    let connected: Bool
+    let supported: Bool
+    let searchQuery: String
+    let onBrowseFiles: () -> Void
+
+    init(
+        machine: MachineSummary,
+        client: any GoatLibraryClientProtocol,
+        connected: Bool,
+        supported: Bool,
+        searchQuery: String,
+        onBrowseFiles: @escaping () -> Void
+    ) {
+        _model = State(initialValue: HostMemoryBrowserModel(client: client, machineID: machine.id, machineLabel: machine.name))
+        self.connected = connected
+        self.supported = supported
+        self.searchQuery = searchQuery
+        self.onBrowseFiles = onBrowseFiles
+    }
+
+    var body: some View {
+        HostMemoryBrowserView(
+            model: model,
+            connected: connected,
+            supported: supported,
+            searchQuery: searchQuery,
+            onBrowseFiles: onBrowseFiles
+        )
+    }
+}
+
+/// One artifacts list per machine (RN `ScopedArtifacts key={environmentId}`, `ArtifactsBrowser.tsx:233`).
+struct LibraryArtifactsHost: View {
+    @State private var model: ArtifactsBrowserModel
+    let machine: MachineSummary
+    let searchQuery: String
+    let refreshKey: Int
+    let onOpenArtifact: ((ArtifactViewerRoute) -> Void)?
+
+    init(
+        machine: MachineSummary,
+        client: any GoatArtifactsClientProtocol,
+        searchQuery: String,
+        refreshKey: Int,
+        onOpenArtifact: ((ArtifactViewerRoute) -> Void)?
+    ) {
+        _model = State(initialValue: ArtifactsBrowserModel(client: client, machineID: machine.id, machineLabel: machine.name))
+        self.machine = machine
+        self.searchQuery = searchQuery
+        self.refreshKey = refreshKey
+        self.onOpenArtifact = onOpenArtifact
+    }
+
+    var body: some View {
+        ArtifactsBrowserView(
+            model: model,
+            connected: LibraryTabModel.isConnected(machine),
+            connecting: LibraryTabModel.isConnecting(machine),
+            searchQuery: searchQuery,
+            refreshKey: refreshKey,
+            onOpenArtifact: onOpenArtifact.map { open in { record in open(route(record, actions: false)) } },
+            onOpenActions: onOpenArtifact.map { open in { record in open(route(record, actions: true)) } }
+        )
+    }
+
+    private func route(_ record: ArtifactRecord, actions: Bool) -> ArtifactViewerRoute {
+        ArtifactRecordCache.shared.remember(record, machineID: machine.id)
+        return ArtifactViewerRoute(
+            machineID: machine.id,
+            machineLabel: machine.name,
+            artifactID: record.artifactId,
+            record: record,
+            showActions: actions
+        )
+    }
+}

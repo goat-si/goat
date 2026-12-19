@@ -7,6 +7,7 @@ pub use goat2_host_core::control::{
 };
 
 pub mod decommission;
+pub mod exec_approval;
 pub mod fleet_http;
 pub mod gate;
 pub mod machine;

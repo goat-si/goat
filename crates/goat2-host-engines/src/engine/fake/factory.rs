@@ -17,6 +17,43 @@ use super::{FakeCall, FakeEngine, FakeSession, wait_for_release};
 
 #[async_trait]
 impl EngineFactory for FakeEngine {
+    fn supports_cache_keepwarm(&self) -> bool {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cache_keepwarm
+    }
+    async fn cache_keepwarm_ping(
+        &self,
+        _engine_ref: &goat2_contracts::EngineRef,
+    ) -> Result<crate::engine::CacheKeepwarmUsage, EngineError> {
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !shared.cache_keepwarm {
+            return Err(EngineError::Unsupported("cache keepwarm ping".into()));
+        }
+        shared.cache_requests.0 += 1;
+        Ok(crate::engine::CacheKeepwarmUsage {
+            cache_read_tokens: 100_000,
+            ..Default::default()
+        })
+    }
+    async fn cache_expiry_compact(
+        &self,
+        _engine_ref: &goat2_contracts::EngineRef,
+    ) -> Result<(), EngineError> {
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !shared.cache_keepwarm {
+            return Err(EngineError::Unsupported("cache expiry compaction".into()));
+        }
+        shared.cache_requests.1 += 1;
+        Ok(())
+    }
     fn supports_plan_mode(&self, _: &goat2_contracts::ProviderProbeResult) -> bool {
         self.shared.lock().expect("fake").supports_plan_mode
     }

@@ -186,6 +186,8 @@ pub struct PeerRpcClient {
     pub supports_remote_decisions: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DIAGNOSTICS].
     pub supports_remote_diagnostics: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP].
+    pub supports_remote_repo_bootstrap: bool,
     pub supports_ui_start: bool,
     pub supports_ui_start_interaction: bool,
     pub supports_ui_new_thread_options: bool,

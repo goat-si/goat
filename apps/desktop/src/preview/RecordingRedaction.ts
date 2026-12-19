@@ -24,6 +24,7 @@
 // the tab private (onPrivate(true)) until it is verified again. cleanup() runs after stopScreencast and undoes all.
 import { isSensitiveField, redactText } from "@goat2/secret-redaction";
 import { AsyncLock } from "./asyncLock.ts";
+import { buildWorkletSafeAutoAttach } from "./cdpAutoAttach.ts";
 import {
   CAPTURE_REDACTION_COMMAND_TIMEOUT_MS,
   CAPTURE_REDACTION_DOCUMENT_TIMEOUT_MS,
@@ -59,12 +60,7 @@ const SCAN_EVERY_TICKS = 4;
 const MAX_FRAME_FAILURES = 3;
 const WORLD_NAME = "goat2-recording-redaction";
 const OBJECT_GROUP = "goat2-recording-redaction";
-const AUTO_ATTACH = {
-  autoAttach: true,
-  waitForDebuggerOnStart: true,
-  flatten: true,
-  filter: [{ type: "iframe", exclude: false }, { exclude: true }],
-};
+const AUTO_ATTACH = buildWorkletSafeAutoAttach(true);
 
 /** Main's clear-only decision for the live candidates of one frame, from the shared ruleset plus any filled secrets. */
 export const decideLive = (

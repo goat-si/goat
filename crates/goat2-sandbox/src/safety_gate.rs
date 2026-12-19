@@ -46,6 +46,12 @@ const PROHIBITED_BYPASS_ARG_KEYS: &[&str] = &[
     "disable_credential_masking",
     "bypassSandbox",
     "bypass_sandbox",
+    "autoPromoteAfterRejects",
+    "auto_promote_after_rejects",
+    "autoEscalateOnReject",
+    "auto_escalate_on_reject",
+    "escalateAfterRejections",
+    "escalate_after_rejections",
 ];
 
 /// Structured violation produced by [`ImmutableSafetyGate`].
@@ -76,6 +82,7 @@ pub struct ImmutableSafetyGate {
     require_sealed_oauth_store: bool,
     require_safety_classifier_ceiling: bool,
     require_core_dumps_disabled: bool,
+    require_no_auto_escalate_on_reject: bool,
 }
 
 impl ImmutableSafetyGate {
@@ -88,6 +95,7 @@ impl ImmutableSafetyGate {
             require_sealed_oauth_store: true,
             require_safety_classifier_ceiling: true,
             require_core_dumps_disabled: true,
+            require_no_auto_escalate_on_reject: true,
         }
     }
 
@@ -113,6 +121,8 @@ impl ImmutableSafetyGate {
                 || other.require_safety_classifier_ceiling,
             require_core_dumps_disabled: self.require_core_dumps_disabled
                 || other.require_core_dumps_disabled,
+            require_no_auto_escalate_on_reject: self.require_no_auto_escalate_on_reject
+                || other.require_no_auto_escalate_on_reject,
         }
     }
 
@@ -138,6 +148,10 @@ impl ImmutableSafetyGate {
 
     pub const fn requires_core_dumps_disabled(&self) -> bool {
         self.require_core_dumps_disabled
+    }
+
+    pub const fn requires_no_auto_escalate_on_reject(&self) -> bool {
+        self.require_no_auto_escalate_on_reject
     }
 
     /// Verify that `policy` does not attempt to weaken any invariant sealed in `self`.

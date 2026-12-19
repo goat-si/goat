@@ -1,0 +1,434 @@
+import CoreGraphics
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+public final class ThreadReviewViewModel {
+    public let thread: GoatThreadRef
+    public let client: any GoatCoreClientProtocol
+    public let preferences: SettingsPreferences
+    public let reviewSelection: ThreadReviewSelection
+    public let selectionStore: ThreadReviewSelectionStore
+    public let commentStore: ThreadReviewCommentSelectionStore
+    public let feedbackStore: ThreadGitActionFeedbackStore
+    public let sheetID: Int
+
+    public private(set) var storedSectionID: String?
+    public private(set) var sections: [ThreadReviewSectionPayload] = []
+    public private(set) var gitStatus: ThreadGitStatusSnapshot?
+    public private(set) var pendingReviewCommentCount: Int = 0
+    public private(set) var isEnvironmentConnected: Bool = true
+    public private(set) var environmentLabel: String = "Environment"
+    public private(set) var isLoading: Bool = false
+    public private(set) var isRefreshing: Bool = false
+    public private(set) var isRunningGitAction: Bool = false
+    public private(set) var hasLoadedOnce: Bool = false
+    public private(set) var errorMessage: String?
+
+    public var selectedFileID: String?
+    public var isChangedFilesPresented: Bool = false
+    public var pendingExternalPRURL: URL?
+
+    public init(
+        thread: GoatThreadRef,
+        client: any GoatCoreClientProtocol,
+        preferences: SettingsPreferences = .app,
+        reviewSelection: ThreadReviewSelection = .shared,
+        selectionStore: ThreadReviewSelectionStore = .shared,
+        commentStore: ThreadReviewCommentSelectionStore = .shared,
+        feedbackStore: ThreadGitActionFeedbackStore = .shared
+    ) {
+        self.thread = thread
+        self.client = client
+        self.preferences = preferences
+        self.reviewSelection = reviewSelection
+        self.selectionStore = selectionStore
+        self.commentStore = commentStore
+        self.feedbackStore = feedbackStore
+        self.sheetID = commentStore.nextSheetID()
+        self.storedSectionID = reviewSelection.selectedSectionID(for: thread)
+    }
+
+    // MARK: - Derived State
+
+    public var selectedSectionID: String? {
+        ThreadReviewSelectionStore.resolveSectionID(storedSectionID: storedSectionID, sections: sections)
+    }
+
+    public var selectedSection: ThreadReviewSectionPayload? {
+        guard let id = selectedSectionID else { return nil }
+        return sections.first { $0.id == id }
+    }
+
+    public var sectionMenu: ReviewSectionMenu {
+        ReviewSectionMenu.build(from: sections)
+    }
+
+    public var hideTestFiles: Bool {
+        preferences.document.resolvedPullRequestHideTestFiles
+    }
+
+    public var wordWrap: Bool {
+        preferences.document.resolvedCodeWordBreak
+    }
+
+    public var codeFontSize: CGFloat {
+        CGFloat(preferences.document.resolvedCodeFontSize)
+    }
+
+    public var parsedDiff: ReviewParsedDiff {
+        ReviewDiffParser.parse(diff: selectedSection?.diff, section: selectedSection)
+    }
+
+    public var visibleParsedDiff: ReviewParsedDiff {
+        guard case .files(let files, _, _, _, let notice) = parsedDiff, hideTestFiles else {
+            return parsedDiff
+        }
+        let filtered = files.filter { !ReviewChangedFileClassifier.isTestFile($0.path) }
+        let additions = filtered.reduce(0) { $0 + $1.additions }
+        let deletions = filtered.reduce(0) { $0 + $1.deletions }
+        return .files(
+            files: filtered,
+            fileCount: filtered.count,
+            additions: additions,
+            deletions: deletions,
+            notice: notice
+        )
+    }
+
+    public var visibleFiles: [ReviewRenderableFile] {
+        visibleParsedDiff.files
+    }
+
+    public var hiddenTestFileCount: Int {
+        guard hideTestFiles else { return 0 }
+        return parsedDiff.files.reduce(0) { total, file in
+            total + (ReviewChangedFileClassifier.isTestFile(file.path) ? 1 : 0)
+        }
+    }
+
+    public var allFilesHidden: Bool {
+        visibleFiles.isEmpty && hiddenTestFileCount > 0
+    }
+
+    public var showConnectionNotice: Bool {
+        hasLoadedOnce && !isEnvironmentConnected && selectedSection?.diff == nil
+    }
+
+    public var showSectionToolbar: Bool {
+        !showConnectionNotice || sections.contains(where: { $0.diff != nil })
+    }
+
+    public var showChangedFilesToggle: Bool {
+        !showConnectionNotice && selectedSection != nil && !visibleFiles.isEmpty
+    }
+
+    public var headerTitle: String {
+        selectedSection?.title ?? "Review changes"
+    }
+
+    public var headerSubtitle: String {
+        var parts: [String] = []
+        if case .files(_, _, let additions, let deletions, _) = visibleParsedDiff {
+            parts.append("+\(ThreadGitActionsLogic.formatDiffCount(additions))")
+            parts.append("-\(ThreadGitActionsLogic.formatDiffCount(deletions))")
+        }
+        if pendingReviewCommentCount > 0 {
+            let suffix = pendingReviewCommentCount == 1 ? "" : "s"
+            parts.append("\(pendingReviewCommentCount) comment\(suffix)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    public var commentScope: ReviewCommentSelectionScope? {
+        guard let section = selectedSection else { return nil }
+        return ReviewCommentSelectionScope(
+            sheetID: sheetID,
+            thread: thread,
+            sectionID: section.id,
+            contentKey: section.diffHash ?? section.diff
+        )
+    }
+
+    public var activeCommentTarget: ReviewCommentTarget? {
+        commentStore.target(in: commentScope)
+    }
+
+    public var pendingCommentRange: PendingReviewCommentRange? {
+        commentStore.pending(in: commentScope)
+    }
+
+    public var hasRangeTarget: Bool {
+        activeCommentTarget?.isRange == true
+    }
+
+    public var selectionActionTitle: String? {
+        if let target = activeCommentTarget, target.isRange {
+            return "Comment on \(ReviewCommentFormatter.formatSelectedRangeLabel(target))"
+        }
+        if pendingCommentRange != nil {
+            return "Select range end"
+        }
+        return nil
+    }
+
+    public var canOpenRangeComment: Bool {
+        hasRangeTarget
+    }
+
+    public var selectedLineIDs: Set<String> {
+        if let target = activeCommentTarget, target.isRange {
+            return Set(target.selectedLines.map(\.id))
+        }
+        if let pending = pendingCommentRange {
+            return [pending.rowId]
+        }
+        return []
+    }
+
+    public var quickGitAction: GitSheetQuickAction {
+        ThreadGitActionsLogic.resolveQuickAction(
+            status: gitStatus,
+            isBusy: isRunningGitAction,
+            isDefaultBranch: gitStatus?.isDefaultRef ?? false,
+            hasOriginRemote: gitStatus?.hasPrimaryRemote ?? true
+        )
+    }
+
+    public var gitBranchLabel: String {
+        gitStatus?.refName ?? "Detached HEAD"
+    }
+
+    public var gitStatusSummary: String {
+        ThreadGitActionsLogic.statusSummary(gitStatus)
+    }
+
+    // MARK: - Loading & Refreshing
+
+    public func load() async {
+        storedSectionID = reviewSelection.selectedSectionID(for: thread)
+        if !hasLoadedOnce {
+            isLoading = true
+        }
+        errorMessage = nil
+        defer { isLoading = false }
+        await fetchSnapshot()
+    }
+
+    public func refresh() async {
+        storedSectionID = reviewSelection.selectedSectionID(for: thread)
+        isRefreshing = true
+        errorMessage = nil
+        defer { isRefreshing = false }
+        await fetchSnapshot()
+    }
+
+    private func fetchSnapshot() async {
+        do {
+            let snapshot = try await client.loadThreadReview(thread: thread)
+            guard !Task.isCancelled else { return }
+            sections = snapshot.sections
+            gitStatus = snapshot.gitStatus
+            pendingReviewCommentCount = snapshot.pendingReviewCommentCount
+            isEnvironmentConnected = snapshot.isEnvironmentConnected
+            environmentLabel = snapshot.environmentLabel
+            hasLoadedOnce = true
+            errorMessage = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            hasLoadedOnce = true
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Section, Filter & File Selection
+
+    public func selectSection(_ id: String) {
+        storedSectionID = id
+        reviewSelection.select(sectionID: id, for: thread)
+        selectionStore.selectSection(thread: thread, sectionId: id)
+        selectedFileID = nil
+        commentStore.clear()
+    }
+
+    public func toggleHideTestFiles() {
+        let next = !hideTestFiles
+        preferences.update { $0.pullRequestHideTestFiles = next }
+        if next, let current = selectedFileID, !visibleFiles.contains(where: { $0.id == current }) {
+            selectedFileID = nil
+        }
+    }
+
+    public func showAllFiles() {
+        preferences.update { $0.pullRequestHideTestFiles = false }
+    }
+
+    public func isFileExpanded(_ fileID: String) -> Bool {
+        guard let sectionID = selectedSection?.id else { return true }
+        return !selectionStore.isFileCollapsed(fileID, sectionID: sectionID)
+    }
+
+    public func toggleFileExpanded(_ fileID: String) {
+        guard let sectionID = selectedSection?.id else { return }
+        selectionStore.toggleFileCollapsed(fileID, sectionID: sectionID)
+    }
+
+    public func isLargeDiffRevealed(_ fileID: String) -> Bool {
+        selectionStore.isLargeFileRevealed(fileID)
+    }
+
+    public func revealLargeDiff(_ fileID: String) {
+        selectionStore.revealLargeFile(fileID)
+    }
+
+    public func selectFile(_ fileID: String?) {
+        commentStore.clear()
+        guard let fileID, selectedFileID != fileID else {
+            selectedFileID = nil
+            return
+        }
+        selectedFileID = fileID
+        if let sectionID = selectedSection?.id,
+           selectionStore.isFileCollapsed(fileID, sectionID: sectionID) {
+            selectionStore.setFileCollapsed(fileID, collapsed: false, sectionID: sectionID)
+        }
+    }
+
+    // MARK: - Line Tap & Range Selection (U5-03)
+
+    /// Returns `true` when the tap selects a single line and the screen should present `.threadReviewComment`.
+    @discardableResult
+    public func tapLine(file: ReviewRenderableFile, lineIndex: Int) -> Bool {
+        guard let section = selectedSection,
+              let scope = commentScope,
+              file.lineRows.indices.contains(lineIndex)
+        else { return false }
+
+        if let pending = commentStore.pending(in: scope), pending.filePath == file.path {
+            let target = ReviewCommentFormatter.buildTarget(
+                sectionId: section.id,
+                sectionTitle: section.title,
+                filePath: file.path,
+                lines: file.lineRows,
+                anchorIndex: pending.lineIndex,
+                lineIndex: lineIndex
+            )
+            commentStore.completeRange(scope: scope, target: target)
+            return false
+        }
+
+        let target = ReviewCommentTarget(
+            sectionId: section.id,
+            sectionTitle: section.title,
+            filePath: file.path,
+            lines: file.lineRows,
+            startIndex: lineIndex,
+            endIndex: lineIndex
+        )
+        commentStore.setTarget(scope: scope, target: target)
+        return true
+    }
+
+    public func longPressLine(file: ReviewRenderableFile, lineIndex: Int) {
+        guard let section = selectedSection,
+              let scope = commentScope,
+              file.lineRows.indices.contains(lineIndex)
+        else { return }
+
+        let row = file.lineRows[lineIndex]
+        commentStore.startRange(
+            scope: scope,
+            pending: PendingReviewCommentRange(
+                sectionId: section.id,
+                sectionTitle: section.title,
+                filePath: file.path,
+                lines: file.lineRows,
+                lineIndex: lineIndex,
+                rowId: row.id
+            )
+        )
+    }
+
+    public func clearCommentSelection() {
+        commentStore.clear()
+    }
+
+    // MARK: - Git Quick Action
+
+    public func runQuickGitAction(navigator: GoatNavigator?) async {
+        let quick = quickGitAction
+        guard !quick.disabled else { return }
+
+        switch quick.kind {
+        case .showHint:
+            return
+        case .openPR:
+            if let urlString = gitStatus?.pr?.url, let url = URL(string: urlString) {
+                pendingExternalPRURL = url
+            }
+        case .runPull:
+            guard gitStatus?.capabilities.canWriteSourceControl == true else {
+                feedbackStore.recordFailure(
+                    title: "Pull failed",
+                    description: ThreadGitActionsLogic.readOnlySourceControlReason,
+                    for: thread
+                )
+                return
+            }
+            guard gitStatus?.capabilities.gitPullSupported == true else {
+                feedbackStore.recordFailure(
+                    title: "Pull failed",
+                    description: ThreadGitActionsLogic.pullUnavailableHint,
+                    for: thread
+                )
+                return
+            }
+            isRunningGitAction = true
+            defer { isRunningGitAction = false }
+            do {
+                let outcome = try await client.pullThreadGitBranch(thread: thread)
+                gitStatus = outcome.updatedStatus
+                feedbackStore.dismiss(for: thread)
+            } catch is CancellationError {
+                return
+            } catch {
+                feedbackStore.recordFailure(
+                    title: "Pull failed",
+                    description: error.localizedDescription,
+                    for: thread
+                )
+            }
+        case .runAction:
+            guard let action = quick.action else { return }
+            let isDefault = gitStatus?.isDefaultRef ?? false
+            if ThreadGitActionsLogic.requiresDefaultBranchConfirmation(action: action, isDefaultBranch: isDefault),
+               let confirmAction = action.confirmAction {
+                if let navigator, navigator.canOpen(.gitConfirm) {
+                    navigator.navigate(.gitConfirm(thread, confirmAction: confirmAction))
+                }
+                return
+            }
+            isRunningGitAction = true
+            defer { isRunningGitAction = false }
+            do {
+                let outcome = try await client.runThreadGitAction(
+                    thread: thread,
+                    input: ThreadGitActionRequest(action: action)
+                )
+                gitStatus = outcome.updatedStatus
+                feedbackStore.dismiss(for: thread)
+            } catch is CancellationError {
+                return
+            } catch {
+                feedbackStore.recordFailure(
+                    title: "\(quick.label) failed",
+                    description: error.localizedDescription,
+                    for: thread
+                )
+            }
+        }
+    }
+}

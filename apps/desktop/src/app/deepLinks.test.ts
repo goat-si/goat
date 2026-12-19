@@ -117,7 +117,8 @@ describe("deepLinks", () => {
     assert.equal(describe("goat2-nightly://app/inbox"), "deep link goat2-nightly://app: app page");
     assert.equal(describe("goat2-nightly://settings/providers"), "deep link goat2-nightly://settings: settings");
     assert.equal(describe("goat2-nightly://unknown/x?token=t0k"), "deep link goat2-nightly://unknown: ignored");
-    assert.equal(describe("goat2://oauth/callback?state=s3cret&handoff=h4ndoff"), "deep link goat2://oauth: oauth callback");
+    assert.equal(describe("goat2-nightly://oauth/callback?state=s3cret&handoff=h4ndoff"), "deep link goat2-nightly://oauth: oauth callback");
+    assert.equal(describe("goat2://oauth/callback?state=s3cret&handoff=h4ndoff"), "deep link goat2://oauth: ignored");
     assert.equal(describe("goat-thread://v1/thr_1"), "deep link goat-thread://v1: thread");
     assert.equal(describe("https://example.com/private?token=x"), "deep link https: ignored");
     // argv values that are not URLs (the executable, flags) are not links and are not logged.
@@ -168,15 +169,17 @@ describe("deepLinks", () => {
       kind: "app",
       url: "goat2-nightly://app/settings/channels#state=s&channel_oauth=h",
     });
-    // An OAuth callback is still an OAuth callback.
-    assert.equal(settings("goat2://oauth/callback?state=s&handoff=h")?.kind, "oauth_callback");
+    // An OAuth callback is still an OAuth callback when it matches the running app's own scheme.
+    assert.equal(settings("goat2-nightly://oauth/callback?state=s&handoff=h")?.kind, "oauth_callback");
+    // Cross-channel OAuth callback scheme is refused.
+    assert.equal(settings("goat2://oauth/callback?state=s&handoff=h"), null);
     // A desktop served from a dev server (http) has no settings scheme of its own.
     assert.equal(classifyIncomingDeepLink("http://settings/providers", "http://localhost:5733/"), null);
   });
 
-  it("classifies and routes valid goat2://oauth/callback links and rejects invalid schemes, paths, or duplicate params", () => {
-    const appUrl = "goat2://app/";
+  it("classifies and routes valid goat2://oauth/callback links for own custom scheme only and rejects cross-channel or malformed links", () => {
     for (const scheme of ["goat2", "goat2-nightly", "goat2-dev", "goat2-preview"] as const) {
+      const appUrl = `${scheme}://app/`;
       const raw = `${scheme}://oauth/callback?state=st_123&handoff=hd_456&platform=discord`;
       const classified = classifyIncomingDeepLink(raw, appUrl);
       assert.deepEqual(classified, {
@@ -192,7 +195,17 @@ describe("deepLinks", () => {
       }
       assert.equal(
         buildOAuthCallbackAppUrl(classified, appUrl),
-        "goat2://app/settings/channels#state=st_123&channel_oauth=hd_456&platform=discord",
+        `${scheme}://app/settings/channels#state=st_123&channel_oauth=hd_456&platform=discord`,
+      );
+      // Cross-channel scheme mismatch must be rejected
+      const otherScheme = scheme === "goat2" ? "goat2-dev" : "goat2";
+      assert.equal(
+        classifyIncomingDeepLink(`${otherScheme}://oauth/callback?state=st_123&handoff=hd_456`, appUrl),
+        null,
+      );
+      assert.equal(
+        buildOAuthCallbackAppUrl({ ...classified, scheme: otherScheme }, appUrl),
+        null,
       );
     }
 
@@ -223,7 +236,7 @@ describe("deepLinks", () => {
       "goat2://oauth/callback?state=&handoff=h",
     ]) {
       assert.equal(parseOAuthCallbackDeepLink(bad), null, `expected null for ${bad}`);
-      assert.equal(classifyIncomingDeepLink(bad, appUrl), null, `expected null classification for ${bad}`);
+      assert.equal(classifyIncomingDeepLink(bad, "goat2://app/"), null, `expected null classification for ${bad}`);
     }
   });
 

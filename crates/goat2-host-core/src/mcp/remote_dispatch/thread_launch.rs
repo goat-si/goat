@@ -352,7 +352,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             );
         }
     }
+    let managed_repo_root = match resolve_managed_repo_root(
+        &host.inner.opts.data_dir,
+        args.workspace_strategy.as_ref(),
+    ) {
+        Ok(root) => root,
+        Err(refusal) => return refusal,
+    };
     if outside_client.is_some()
+        && managed_repo_root.is_none()
         && args.project_id.is_none()
         && args.cwd.is_none()
         && args.scratch != Some(true)
@@ -368,18 +376,20 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     // An explicit cwd files the thread under the project that holds it; the caller's project
     // applies only without one (docs/lanes/MCP-T3.md S6).
     let scratch = args.scratch == Some(true);
-    let placed = match scratch {
+    let placed = match scratch || managed_repo_root.is_some() {
         true => Ok(None),
         false => place_project(host, args.project_id, args.cwd.as_deref()),
     };
     let project_id = match placed {
-        Ok(None) if args.cwd.is_none() && !scratch => {
+        Ok(None) if args.cwd.is_none() && !scratch && managed_repo_root.is_none() => {
             caller_card.as_ref().and_then(|c| c.project_id.clone())
         }
         Ok(placed) => placed,
         Err(refused) => return *refused,
     };
-    let mut cwd = args.cwd.clone();
+    let mut cwd = managed_repo_root
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| args.cwd.clone());
     if let Some(pid) = &project_id
         && let Ok(projects) = host.inner.forge.projects()
     {

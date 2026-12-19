@@ -213,7 +213,8 @@ export function createInspectActions(ctx: InspectContext) {
           tab.emulation = next;
           tab.emulationMustClear = false;
           setAgentMedia(state.webContentsId, next);
-          const ran = await runEmulationPlan(session, steps, dialogOpen);
+          const zoom = ctx.tabs.zoomControl?.(ref.tabId) ?? undefined;
+          const ran = await runEmulationPlan(session, steps, dialogOpen, undefined, zoom);
           if (ran !== "ok") throw new Error("emulation " + ran);
         },
         options?.deadlineAt,

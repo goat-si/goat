@@ -54,8 +54,19 @@ public final class SettingsLegalViewModel {
         errorDetail = description.isEmpty ? "The page could not be loaded." : description
     }
 
+    /// Every navigation, including redirects and the first load, is checked the same way (tsx:138-143).
+    public func allowsNavigation(to url: URL) -> Bool { shouldStartLoad(url) }
+
+    /// RN onHttpError (tsx:161-165): only a status >= 400 on a legal URL is an error. Returns whether the web view
+    /// should show the response.
+    public func allowsResponse(status: Int, url: URL) -> Bool {
+        guard status >= 400, LegalDocumentURL.isAllowed(url) else { return true }
+        loadHTTPError(status: status, url: url)
+        return false
+    }
+
     public func loadHTTPError(status: Int, url: URL) {
-        guard LegalDocumentURL.isAllowed(url) else { return }
+        guard status >= 400, LegalDocumentURL.isAllowed(url) else { return }
         progress = 0
         errorDetail = "The server returned status \(status)."
     }

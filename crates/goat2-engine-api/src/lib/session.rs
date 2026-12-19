@@ -219,6 +219,15 @@ pub struct EngineGoalControlResult {
     pub resumed_turn_id: Option<String>,
 }
 
+/// What one [EngineFactory::cache_keepwarm_ping] cost, as the provider reported it (B-13).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheKeepwarmUsage {
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
 #[async_trait]
 pub trait EngineSession: Send + Sync {
     /// Live negotiated capabilities, or None to use the factory's static capabilities.

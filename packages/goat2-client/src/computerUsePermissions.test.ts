@@ -93,21 +93,26 @@ describe("HostCapabilityFeed", () => {
     const feed = new HostCapabilityFeed((frame) => sent.push(frame), () => "s1");
     const seen: Array<boolean | null> = [];
     const apps: Array<boolean | null> = [];
+    const turnEconomy: Array<boolean | null> = [];
     const stop = feed.watch((v) => seen.push(v));
     const stopApps = feed.watch((v) => apps.push(v), "computerUseApps");
+    const stopTurnEconomy = feed.watch((v) => turnEconomy.push(v), "botTurnEconomy");
     expect(sent).toEqual([]);
     feed.onOpen();
     expect(sent).toEqual([{ type: "subscribe_host_status", subId: "s1" }]);
-    expect(feed.onFrame(status({ computerUsePermissions: true }))).toBe(true);
+    expect(feed.onFrame(status({ computerUsePermissions: true, botTurnEconomy: true }))).toBe(true);
     expect(feed.onFrame({ ...status({ computerUsePermissions: true }), subId: "other" } as HostFrame)).toBe(false);
     expect(seen.at(-1)).toBe(true);
     expect(apps.at(-1)).toBe(false);
+    expect(turnEconomy.at(-1)).toBe(true);
     feed.onFrame({ type: "error", subId: "s1", code: "x", reason: "y", message: "z", retryable: false } as unknown as HostFrame);
     expect(seen.at(-1)).toBe(false);
     expect(apps.at(-1)).toBeNull();
+    expect(turnEconomy.at(-1)).toBeNull();
     stop();
     expect(sent).toHaveLength(1);
     stopApps();
+    stopTurnEconomy();
     expect(sent.at(-1)).toEqual({ type: "unsubscribe", subId: "s1" });
   });
 
