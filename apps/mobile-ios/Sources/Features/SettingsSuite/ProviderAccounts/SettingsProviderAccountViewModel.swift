@@ -117,15 +117,18 @@ final class SettingsProviderAccountViewModel {
     }
     func respond(_ response: SettingsProviderAuthResponse) async -> Bool {
         guard let flowID = state?.flowID, let interactionID = state?.interaction?.id else { return false }
+        let submittedValues = values
         let succeeded = await run { try await auth.respond(environmentID: environmentID, instanceID: instanceID,
                                                            flowID: flowID, interactionID: interactionID, response: response) }
-        if succeeded { values = [:] }
+        if succeeded && state?.flowID == flowID && state?.interaction?.id == interactionID && values == submittedValues { values = [:] }
         return succeeded
     }
     func complete(callback: String) async {
         guard let flowID = state?.flowID, !callback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let interactionID = state?.interaction?.id
+        let submittedValues = values
         let succeeded = await run { try await auth.complete(environmentID: environmentID, instanceID: instanceID, flowID: flowID, callbackURL: callback) }
-        if succeeded { values = [:] }
+        if succeeded && state?.flowID == flowID && state?.interaction?.id == interactionID && values == submittedValues { values = [:] }
     }
     func cancelSignIn() async {
         guard let flowID = state?.flowID else { return }

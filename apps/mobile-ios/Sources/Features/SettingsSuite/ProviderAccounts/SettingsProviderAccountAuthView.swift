@@ -119,19 +119,19 @@ struct SettingsProviderAccountAuthView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 256)
             if model.active {
-                SecureField("Terminal response", text: value("input", limit: 4_095)).providerUncorrectedInput()
+                SecureField("Terminal response", text: value("input", limit: 4_095)).providerUncorrectedInput().disabled(disabled)
                 Button("Send response", systemImage: "arrow.up") { Task { _ = await model.respond(.terminal("\(model.values["input"] ?? "")\r")) } }.disabled(disabled)
             }
         case let .credentials(_, fields):
             ForEach(fields) { field in
-                if field.secret { SecureField(field.label, text: value(field.name)).providerUncorrectedInput() }
-                else { TextField(field.label, text: value(field.name)).providerUncorrectedInput() }
+                if field.secret { SecureField(field.label, text: value(field.name)).providerUncorrectedInput().disabled(disabled) }
+                else { TextField(field.label, text: value(field.name)).providerUncorrectedInput().disabled(disabled) }
             }
             Button("Connect", systemImage: "person.crop.circle") { Task { _ = await model.respond(.credentials(model.values)) } }.disabled(disabled)
         default: EmptyView()
         }
         if signInURL != nil && acceptsCallback {
-            TextField("Final localhost URL", text: value("callback")).providerUncorrectedInput()
+            TextField("Final localhost URL", text: value("callback")).providerUncorrectedInput().disabled(disabled)
             Button("Continue", systemImage: "arrow.right") { Task { await model.complete(callback: model.values["callback"] ?? "") } }
                 .disabled(disabled || (model.values["callback"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
