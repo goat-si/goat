@@ -3,9 +3,8 @@ package si.goat.mobile.ui.workspace
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import si.goat.mobile.core.FleetPreferences
@@ -21,19 +20,12 @@ import si.goat.mobile.ui.components.fleet.MachinePill
 import si.goat.mobile.ui.features.pairing.openAddEnvironment
 
 /** Lane A2's fleet selection (RN fleetModel.ts:523-812), observable by the shell. */
-internal class WorkspaceFleet(private val store: FleetSelectionStore) {
-    var selection: FleetSelectionState by mutableStateOf(store.state)
-        private set
-
-    fun select(id: String?) {
-        store.select(id)
-        selection = store.state
-    }
-
-    fun togglePin(id: String) {
-        store.togglePin(id)
-        selection = store.state
-    }
+internal class WorkspaceFleet(
+    val store: FleetSelectionStore,
+    val selection: FleetSelectionState,
+) {
+    fun select(id: String?) = store.select(id)
+    fun togglePin(id: String) = store.togglePin(id)
 }
 
 /**
@@ -46,9 +38,11 @@ internal val LocalWorkspaceFleet = staticCompositionLocalOf<WorkspaceFleet?> { n
 @Composable
 internal fun rememberWorkspaceFleet(): WorkspaceFleet {
     val context = LocalContext.current.applicationContext
-    return remember(context) {
-        WorkspaceFleet(FleetSelectionStore(FleetPreferences(context.getSharedPreferences("goat.fleet.ui", Context.MODE_PRIVATE))))
+    val store = remember(context) {
+        FleetSelectionStore(FleetPreferences(context.getSharedPreferences("goat.fleet.ui", Context.MODE_PRIVATE)))
     }
+    val selection by store.stateFlow.collectAsStateWithLifecycle()
+    return remember(store, selection) { WorkspaceFleet(store, selection) }
 }
 
 /**
