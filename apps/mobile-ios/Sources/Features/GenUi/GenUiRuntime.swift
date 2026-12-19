@@ -53,19 +53,21 @@ enum GenUiRuntime {
         if value == 0 { return "0" }
         let described = String(describing: abs(value))
         let parts = described.split(separator: "e", maxSplits: 1)
-        let mantissa = parts[0].split(separator: ".", maxSplits: 1)
-        let whole = String(mantissa[0]), fraction = mantissa.count > 1 ? String(mantissa[1]) : ""
+        guard let significand = parts.first else { return "" }
+        let mantissa = significand.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let whole = mantissa.first.map(String.init) ?? "", fraction = mantissa.count > 1 ? String(mantissa[1]) : ""
         var digits = Array(whole + fraction)
         var point = whole.count + (parts.count > 1 ? Int(parts[1]) ?? 0 : 0)
         while digits.first == "0" { digits.removeFirst(); point -= 1 }
         while digits.last == "0" { digits.removeLast() }
+        guard let leading = digits.first else { return "0" }
         let sign = value < 0 ? "-" : ""
         let k = digits.count, n = point
         if k <= n, n <= 21 { return sign + String(digits) + String(repeating: "0", count: n - k) }
         if n > 0, n <= 21 { return sign + String(digits[..<n]) + "." + String(digits[n...]) }
         if n > -6, n <= 0 { return sign + "0." + String(repeating: "0", count: -n) + String(digits) }
         let exponent = n - 1
-        let head = k == 1 ? String(digits) : String(digits[0]) + "." + String(digits[1...])
+        let head = k == 1 ? String(leading) : String(leading) + "." + String(digits.dropFirst())
         return sign + head + "e" + (exponent < 0 ? "-" : "+") + String(abs(exponent))
     }
 
@@ -171,7 +173,7 @@ enum GenUiRuntime {
         case "-Infinity": return -.infinity
         default: break
         }
-        let lower = trimmed.lowercased()
+        let lower = GenUiValidator.asciiLowercased(trimmed)
         for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] where lower.hasPrefix(prefix) {
             return radixNumber(lower.dropFirst(2), bitsPerDigit: radix == 16 ? 4 : radix == 8 ? 3 : 1)
         }

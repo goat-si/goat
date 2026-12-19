@@ -135,31 +135,59 @@ enum GenUiValidator {
             let ok = (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 95 || unit == 45 || unit == 46
             if !ok { return false }
         }
-        return !forbiddenKeys.contains(string.lowercased())
+        return !forbiddenKeys.contains(asciiLowercased(string))
+    }
+
+    /// Lowercases A-Z only, as the contract's `to_ascii_lowercase` (validate.rs:125). A Unicode or locale-aware fold could turn
+    /// U+0130 or U+212A into ASCII letters and change what a marker or host check sees.
+    static func asciiLowercased(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
+            (65...90).contains(scalar.value) ? Unicode.Scalar(UInt8(scalar.value + 32)) : scalar
+        }))
     }
 
     static func identifier(_ field: String, _ value: Any?) throws -> String {
         guard let string = value as? String, !string.isEmpty, string.utf16.count <= 64 else {
             throw reject("invalid_identifier", "\(field) must be 1..=64 ASCII characters")
         }
-        if forbiddenKeys.contains(string.lowercased()) { throw reject("forbidden_key", "\(field) uses a forbidden key") }
+        if forbiddenKeys.contains(asciiLowercased(string)) { throw reject("forbidden_key", "\(field) uses a forbidden key") }
         if !isValidIdentifier(string) { throw reject("invalid_identifier", "\(field) contains disallowed characters") }
         return string
     }
 
-    private static let protocolRelativeURL = try! NSRegularExpression(
-        pattern: #"(?:^|[\s("'=])//(?:localhost(?:[:/]|$)|\[::1\](?:[:/]|$)|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[:/]|$))"#)
+    /// The contract's `has_protocol_relative_url` (validate.rs:79-110) on ASCII-lowercased text: `//` at the start or after
+    /// whitespace, `(`, a quote or `=`, then the ASCII host characters; a host with a dot, `localhost`, `localhost:` or `[::1]`
+    /// is refused. It refuses every host RN's pattern (validate.ts:137) refuses, plus hosts RN misses, such as `//a.b c`.
+    static func hasProtocolRelativeURL(_ lower: String) -> Bool {
+        let bytes = Array(lower.utf8)
+        var index = 0
+        while index + 2 < bytes.count {
+            defer { index += 1 }
+            guard bytes[index] == UInt8(ascii: "/"), bytes[index + 1] == UInt8(ascii: "/") else { continue }
+            let boundary = index == 0 || [UInt8(ascii: " "), 9, 10, 13, UInt8(ascii: "("), UInt8(ascii: "\""), UInt8(ascii: "'"),
+                                          UInt8(ascii: "=")].contains(bytes[index - 1])
+            guard boundary else { continue }
+            let hostBytes = bytes[(index + 2)...].prefix { byte in
+                (48...57).contains(byte) || (97...122).contains(byte) || (65...90).contains(byte)
+                    || [UInt8(ascii: "."), UInt8(ascii: "-"), UInt8(ascii: "["), UInt8(ascii: "]"), UInt8(ascii: ":")].contains(byte)
+            }
+            let host = String(decoding: hostBytes, as: UTF8.self)
+            if !host.isEmpty, host.contains(".") || host == "localhost" || host.hasPrefix("localhost:") || host.hasPrefix("[::1]") {
+                return true
+            }
+        }
+        return false
+    }
 
     static func safeText(_ field: String, _ value: Any?) throws -> String {
         guard let string = value as? String else { throw reject("invalid_string", "\(field) must be a string") }
         if string.utf16.count > maxStringChars { throw reject("string_too_long", "\(field) exceeds \(maxStringChars) chars") }
         if string.contains("\u{0}") { throw reject("invalid_control_char", "\(field) contains NUL byte") }
-        let lower = string.lowercased()
+        let lower = asciiLowercased(string)
         for marker in egressAndScriptMarkers where lower.contains(marker) {
             throw reject("egress_or_script_blocked", "\(field) contains disallowed token \(marker)")
         }
-        let range = NSRange(lower.startIndex..., in: lower)
-        if protocolRelativeURL.firstMatch(in: lower, range: range) != nil {
+        if hasProtocolRelativeURL(lower) {
             throw reject("egress_or_script_blocked", "\(field) contains protocol-relative URL marker")
         }
         return string
@@ -187,14 +215,15 @@ enum GenUiValidator {
     /// The workspace-relative path of an `open_file` intent: no traversal, scheme, drive, home or encoded separator
     /// (RN `validateGenUiRelativePath`).
     static func relativePath(_ value: Any?) throws -> String {
-        guard let raw = value as? String, !raw.isEmpty, raw.utf16.count <= 512 else {
-            throw reject("invalid_path", "relativePath must be 1..=512 characters")
+        // RN counts UTF-16 units (validate.ts:168), the contract UTF-8 bytes (validate.rs:153); UTF-8 is never shorter.
+        guard let raw = value as? String, !raw.isEmpty, raw.utf16.count <= 512, raw.utf8.count <= 512 else {
+            throw reject("invalid_path", "relativePath must be 1..=512 bytes")
         }
         if raw.utf16.contains(where: { $0 < 0x20 || $0 == 0x7f }) {
             throw reject("invalid_path", "relativePath contains control characters")
         }
         let normalized = raw.replacingOccurrences(of: "\\", with: "/")
-        let lower = normalized.lowercased()
+        let lower = asciiLowercased(normalized)
         let hasScheme = lower.range(of: #"^[a-z][a-z0-9+.-]*:"#, options: .regularExpression) != nil
         if normalized.hasPrefix("/") || lower.hasPrefix("file:") || hasScheme
             || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {

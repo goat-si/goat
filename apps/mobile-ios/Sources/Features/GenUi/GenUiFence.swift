@@ -77,11 +77,11 @@ enum GenUiFence {
                 continue
             }
             let fence = currentNS.substring(with: open.range(at: 1))
-            let fenceChar = fence.first!
+            guard let fenceChar = fence.first else { cursor = next; continue }
             let info = currentNS.substring(with: open.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
             if fenceChar == "`", info.contains("`") { cursor = next; continue }
             let firstSpace = info.firstIndex(where: { $0.isWhitespace })
-            let language = String(firstSpace.map { info[..<$0] } ?? Substring(info)).lowercased()
+            let language = GenUiValidator.asciiLowercased(String(firstSpace.map { info[..<$0] } ?? Substring(info)))
             guard language == "genui" || language == "interactive-card" else {
                 outer = (fenceChar, fence.count)
                 cursor = next
