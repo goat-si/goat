@@ -29,8 +29,12 @@ class PreviewGoatCoreClient private constructor(
     NotesHostCalls by PreviewNotesHostCalls(),
     MediaHostCalls by PreviewMediaHostCalls(),
     ThreadsTerminalClient, ThreadsListClient, ThreadsListActionsClient,
+    GoatRemoteMachinesSource,
+    GoatLibraryClient by PreviewLibraryStore(), GoatMemoryClient by PreviewLibraryStore(),
+    GoatBotLibraryClient by PreviewBotLibraryStore(),
     ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
     constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
+    override val remoteMachines: StateFlow<Map<String, String>> = MutableStateFlow(mapOf("remote-preview" to "Remote preview"))
     private val previewCreation = PreviewBotCreation()
     override fun botCreationCapabilities(environmentId: String) = previewCreation.capabilities
     override fun botCreationModels(environmentId: String) = previewCreation.models

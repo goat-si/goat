@@ -23,7 +23,7 @@ fun computeFleetCounts(machines: List<FleetMachine>) = FleetCounts(
 )
 
 private fun FleetMachine.isOffline() = status in setOf(FleetStatus.OFFLINE, FleetStatus.SLEEPING, FleetStatus.SWITCHED_OFF, FleetStatus.ERROR)
-private fun FleetMachine.rank() = when {
+internal fun FleetMachine.rank() = when {
     waitingCount > 0 -> 0
     status == FleetStatus.ONLINE -> 1
     status == FleetStatus.ERROR -> 3

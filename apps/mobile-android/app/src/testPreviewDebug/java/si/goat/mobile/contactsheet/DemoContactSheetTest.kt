@@ -70,40 +70,36 @@ class DemoContactSheetTest {
     private fun captureWalk(theme: AppThemeMode): List<Pair<String, File>> {
         val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
             .putExtra(DemoLaunch.EXTRA_DEMO, true)
-        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
-        val activity = controller.get()
-        runBlocking { activity.activeCoreClient.updateAppTheme(theme) }
-        val ui = ComposeWindowDriver()
-        ui.settle()
-        // Robolectric windows are not in touch mode, so Compose gives the first text field initial
-        // keyboard focus. A phone does not, so drop it before the first capture.
-        activity.window.decorView.findFocus()?.clearFocus()
-        ui.settle()
-        val suffix = theme.name.lowercase()
-        val metrics = Resources.getSystem().displayMetrics
-        val shots = mutableListOf<Pair<String, File>>()
-        fun shot(name: String) {
-            val file = File(outputDir, "$name-$suffix.png")
-            ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), file)
-            shots += "$name-$suffix" to file
-        }
-        fun back() {
-            activity.onBackPressedDispatcher.onBackPressed()
-            ui.settle()
-        }
-
-        WALK.forEachIndexed { index, step ->
+        val frames = DeterministicWindowRecomposer()
+        return frames.withFrames {
+            val controller = Robolectric.buildActivity(MainActivity::class.java, intent)
             try {
-                step(ui, ::shot, ::back)
-            } catch (failure: AssertionError) {
-                // Keep what the screen showed when the step failed, for diagnosis.
-                val file = File(outputDir, "FAILED-step${index + 1}-$suffix.png")
-                ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), file)
-                throw AssertionError("Walk step ${index + 1} ($suffix) failed: ${failure.message}", failure)
-            }
+                controller.setup()
+                val activity = controller.get()
+                runBlocking { activity.activeCoreClient.updateAppTheme(theme) }
+                val ui = ComposeWindowDriver(frames.clock)
+                ui.settle()
+                // Robolectric windows are not in touch mode, so Compose gives the first text field initial
+                // keyboard focus. A phone does not, so drop it before the first capture.
+                activity.window.decorView.findFocus()?.clearFocus()
+                ui.settle()
+                val suffix = theme.name.lowercase()
+                val metrics = Resources.getSystem().displayMetrics
+                val shots = mutableListOf<Pair<String, File>>()
+                fun shot(name: String) {
+                    val file = File(outputDir, "$name-$suffix.png")
+                    ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), file)
+                    shots += "$name-$suffix" to file
+                }
+                fun back() {
+                    activity.onBackPressedDispatcher.onBackPressed()
+                    ui.settle()
+                }
+
+                WALK.forEach { step -> step(ui, ::shot, ::back) }
+                shots
+            } finally { controller.pause().stop().destroy() }
         }
-        controller.pause().stop().destroy()
-        return shots
     }
 
     /** Two rows of thumbnails at 1/[divisor] size: with both themes, Light on top and Dark below. */

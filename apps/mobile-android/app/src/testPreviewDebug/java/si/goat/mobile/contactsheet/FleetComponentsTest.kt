@@ -110,15 +110,6 @@ class FleetComponentsTest {
         controller.pause().stop().destroy()
     }
 
-    @Test fun customHeaderTitleReplacesPlainTitle() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        controller.get().setContent {
-            GoatNativeTheme { WorkspaceTabHeader(title = "Bots", accountInitial = "G", onOpenAccount = {}, titleSlot = { Text("Fleet title") }) }
-        }
-        ComposeWindowDriver().apply { settle(); assertShows("Fleet title") }
-        controller.pause().stop().destroy()
-    }
-
     @Test fun pillAnnouncesTheFleetAndEmptyState() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()

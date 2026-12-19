@@ -18,19 +18,7 @@ internal fun buildInitialWorkspace(): WorkspaceSnapshot {
         bots = PreviewFixtures.initialBots,
         threads = threads,
         inboxItems = inbox,
-        librarySections = listOf(
-            LibrarySectionSummary(LibrarySectionId.NOTES, "Notes", "Shared project notes and drafts", 4),
-            LibrarySectionSummary(LibrarySectionId.ARTIFACTS, "Artifacts", "Saved reports, diagrams, and previews", 7),
-            LibrarySectionSummary(LibrarySectionId.PULL_REQUESTS, "Pull Requests", "Open reviews and merge checks", 2),
-            LibrarySectionSummary(LibrarySectionId.MEDIA_STUDIO, "Media Studio", "Generated images and captures", 3),
-            LibrarySectionSummary(LibrarySectionId.USAGE, "Usage", "Provider quotas and token ledger", null),
-            LibrarySectionSummary(
-                LibrarySectionId.ARCHIVE,
-                "Archive",
-                "Archived threads across environments",
-                threads.count { it.isArchived },
-            ),
-        ),
+        librarySections = emptyList(),
         hosts = PreviewFixtures.initialHosts,
         threadPagination = ThreadPageCursor(nextCursor = "page-2", hasMore = true),
         cacheSummary = ClientCacheSummary(
