@@ -336,6 +336,7 @@ extension LiveGoatCoreClient {
                     return (activeMatch, pendingMatch, pairedMachines[envID] != nil)
                 }
                 if wasActive {
+                    frames.botSettings.cancelHostStatusWaiters(for: envID)
                     failPendingRPCs(for: envID, error: GoatCoreError.environmentOffline(environmentID: envID))
                 }
                 if wasActive || wasPending {
