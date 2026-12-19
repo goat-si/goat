@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.update
 internal class PreviewNewTaskStore(
     hosts: List<HostConnectionSummary>,
     private val createThread: suspend (title: String) -> String?,
-    private val sendFirstMessage: suspend (NewTaskStartRequest, String) -> CoreActionResult,
+    private val sendFirstMessage: suspend (threadId: String, text: String, selection: ComposerSelection, attachments: List<ComposerAttachment>) -> CoreActionResult,
     private val placeThread: (threadId: String, environmentId: String, environmentName: String, projectName: String) -> Unit,
 ) {
     private val projects = listOf(
@@ -21,6 +21,8 @@ internal class PreviewNewTaskStore(
         project("host-mac-lan", "goat-fix-relay", "fix-relay", "/Users/dev/.goat2/worktrees/goat/fix-relay", null),
         project("host-cc03-ts", "goat", "goat", "/home/dev/goat", "github.com/goat-si/goat"),
         project("host-cc03-ts", "pen", "pen", "/home/dev/pen", "github.com/goat-si/pen"),
+        // A machine of the Mac's fleet, reached through the Mac.
+        project(STUDIO_FLEET_ID, "goat", "goat", "/Users/studio/goat", "github.com/goat-si/goat"),
     )
 
     private val _catalog = MutableStateFlow(
@@ -34,7 +36,12 @@ internal class PreviewNewTaskStore(
                     label = it.name,
                     phase = if (it.isOnline) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE,
                 )
-            },
+            } + NewTaskEnvironment(
+                environmentId = STUDIO_FLEET_ID,
+                label = "Studio 2",
+                phase = NewTaskConnectionPhase.CONNECTED,
+                fleet = NewTaskFleetMachine("host-mac-lan", NewTaskFleetStatus.ONLINE),
+            ),
             projects = projects,
             threadProjects = mapOf(
                 "thread-m3b" to NewTaskProjectRef("host-mac-lan", "goat"),
@@ -60,15 +67,18 @@ internal class PreviewNewTaskStore(
         return CoreValueResult.Success(NewTaskModelCatalog(models, ComposerSelection()))
     }
 
-    fun branches(environmentId: String, projectId: String): CoreValueResult<List<NewTaskBranch>> {
+    fun branches(environmentId: String, projectId: String, query: String, cursor: String?): CoreValueResult<NewTaskBranchPage> {
         val project = find(environmentId, projectId)
             ?: return CoreValueResult.Failure("This project is not on that environment.")
         val current = currentBranches[project.environmentId + "/" + project.id] ?: "goat2"
         val names = listOf("main", "goat2", "goat2_native_android_trunk", "feature/new-task-drafts")
-        return CoreValueResult.Success(
-            names.map { NewTaskBranch(name = it, current = it == current, isDefault = it == "main") } +
-                NewTaskBranch(name = "origin/main", isRemote = true),
-        )
+        val all = names.map { NewTaskBranch(name = it, current = it == current, isDefault = it == "main") } +
+            NewTaskBranch(name = "origin/main", isRemote = true)
+        val matching = all.filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }
+        val start = cursor?.toIntOrNull() ?: 0
+        val page = matching.drop(start).take(PAGE_SIZE)
+        val next = (start + PAGE_SIZE).takeIf { it < matching.size }?.toString()
+        return CoreValueResult.Success(NewTaskBranchPage(page, next))
     }
 
     fun checkout(environmentId: String, projectId: String, branch: String): CoreValueResult<NewTaskBranch> {
@@ -85,7 +95,7 @@ internal class PreviewNewTaskStore(
         val threadId = createThread(title) ?: return CoreValueResult.Failure("The host returned no thread ID.")
         val projectName = find(request.environmentId, request.projectId)?.title ?: "No project"
         placeThread(threadId, environment.environmentId, environment.label, projectName)
-        return when (val sent = sendFirstMessage(request, threadId)) {
+        return when (val sent = sendFirstMessage(threadId, request.text, request.selection, request.attachments)) {
             CoreActionResult.Accepted -> CoreValueResult.Success(NewTaskStarted(environment.environmentId, threadId))
             is CoreActionResult.QueuedOffline -> CoreValueResult.Success(NewTaskStarted(environment.environmentId, threadId, queued = true))
             is CoreActionResult.Unavailable -> CoreValueResult.Failure(sent.reason, isUnavailable = true)
@@ -98,7 +108,59 @@ internal class PreviewNewTaskStore(
         return CoreActionResult.Accepted
     }
 
+    /** Demo Reconnect now: the machine comes back. */
+    fun reconnect(environmentId: String): CoreActionResult {
+        _catalog.update { catalog ->
+            catalog.copy(environments = catalog.environments.map { if (it.environmentId == environmentId) it.copy(phase = NewTaskConnectionPhase.CONNECTED, connectionError = null) else it })
+        }
+        return CoreActionResult.Accepted
+    }
+
+    /** Demo fleet machine options: its projects are already in the catalog. */
+    fun openFleetMachine(machineEnvironmentId: String): CoreValueResult<Unit> =
+        if (_catalog.value.environment(machineEnvironmentId)?.fleet != null) {
+            CoreValueResult.Success(Unit)
+        } else {
+            CoreValueResult.Failure("That machine is not in this host's fleet.")
+        }
+
+    /** Demo uploads: every attachment gets a relay reference. */
+    fun uploadForFleet(attachments: List<ComposerAttachment>): CoreValueResult<List<NewTaskUploadedAttachment>> =
+        CoreValueResult.Success(attachments.map { NewTaskUploadedAttachment(it.id, "relay/" + it.id) })
+
+    /** Demo relayed start: a demo thread on the relaying host's side with its first message. */
+    suspend fun startOnFleet(request: NewTaskFleetStartRequest): NewTaskFleetStartResult {
+        val transport = _catalog.value.environment(request.transportEnvironmentId)
+            ?: return NewTaskFleetStartResult.Refused("That machine's relay is not paired with this device.")
+        val title = request.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(80) ?: "New thread"
+        val threadId = createThread(title) ?: return NewTaskFleetStartResult.UnknownOutcome("The relay did not answer.")
+        placeThread(threadId, transport.environmentId, transport.label, find(request.machineEnvironmentId, request.projectId)?.title ?: "No project")
+        val attachments = request.uploadedAttachments.map {
+            ComposerAttachment(it.attachmentId, it.attachmentId, AttachmentKind.FILE, "")
+        }
+        return when (val sent = sendFirstMessage(threadId, request.text, request.selection, attachments)) {
+            CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> NewTaskFleetStartResult.Started(threadId)
+            is CoreActionResult.Unavailable -> NewTaskFleetStartResult.UnknownOutcome(sent.reason)
+            is CoreActionResult.Rejected -> NewTaskFleetStartResult.Refused(sent.message)
+        }
+    }
+
+    /** Demo: thread-m3b on the Mac is linked to goat-si/goat#6423. */
+    fun pullRequestThread(environmentId: String, repository: String, number: Int): CoreValueResult<String?> =
+        CoreValueResult.Success("thread-m3b".takeIf { environmentId == "host-mac-lan" && repository == "goat-si/goat" && number == 6423 })
+
+    /** Demo: goat-si/goat pull requests have a head branch; other repositories are not found. */
+    fun pullRequestHead(repository: String, number: Int): CoreValueResult<NewTaskPullRequestHead> =
+        if (repository == "goat-si/goat") {
+            CoreValueResult.Success(NewTaskPullRequestHead("pr-$number", "https://github.com/$repository/pull/$number"))
+        } else {
+            CoreValueResult.Failure("Pull request #$number was not found.")
+        }
+
     private companion object {
+        const val PAGE_SIZE = 50
+        const val STUDIO_FLEET_ID = "fleet:host-mac-lan:studio2"
+
         fun project(environmentId: String, id: String, title: String, root: String, repository: String?) = NewTaskProject(
             environmentId = environmentId,
             id = id,

@@ -1,7 +1,9 @@
 package si.goat.mobile.features.newtask
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,7 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,18 +42,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NewTaskConnectionPhase
+import si.goat.mobile.core.NewTaskFleetStatus
 import si.goat.mobile.core.NewTaskProjectRef
 import si.goat.mobile.core.NewTaskWorkspaceMode
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.theme.GoatTheme
+
+/** RN BRANCH_SEARCH_DEBOUNCE_MS (NewTaskContextPickerScreens.tsx:70). */
+private const val BRANCH_SEARCH_DEBOUNCE_MS = 150L
 
 /** The draft a picker serves: the nearest draft thread below the picker (RN useNewTaskFlow of that route). */
 internal fun GoatNavigator.draftBelowTop(): GoatThreadDraft? =
@@ -74,69 +81,58 @@ internal fun NewTaskConnectionPhase.statusText(): String = when (this) {
     NewTaskConnectionPhase.UNSUPPORTED -> "Client not supported"
 }
 
-/** RN NewTaskEnvironmentPickerRouteScreen (NewTaskContextPickerScreens.tsx:259-330): the draft's machine. */
-@Composable
-fun NewTaskEnvironmentScreen(coreClient: GoatCoreClient, store: NewTaskFlowStore) {
-    val navigator = LocalGoatNavigator.current
-    val colors = GoatTheme.colors
-    val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
-    val draft = navigator.draftBelowTop()
-    val project = draft?.projectRef()?.let { resolveDraftProject(catalog, it) }
-    Column(Modifier.fillMaxSize().background(colors.screen)) {
-        NewTaskScreenHeader(title = "Environment", onBack = { navigator.goBack() })
-        LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), contentPadding = PaddingValues(16.dp)) {
-            item("environments") {
-                NewTaskGroupedCard {
-                    catalog.environments.forEachIndexed { index, environment ->
-                        if (index > 0) NewTaskRowDivider()
-                        val status = environment.statusText.ifEmpty { environment.phase.statusText() }
-                        NewTaskSelectionRow(
-                            title = environment.label,
-                            subtitle = status,
-                            selected = environment.environmentId == draft?.environmentId,
-                            leading = { Icon(Icons.Outlined.Computer, null, tint = colors.foregroundMuted, modifier = Modifier.size(20.dp)) },
-                            trailing = { NewTaskStatusDot(environment.phase == NewTaskConnectionPhase.CONNECTED) },
-                            onClick = {
-                                navigator.goBack()
-                                if (draft == null || environment.environmentId == draft.environmentId) return@NewTaskSelectionRow
-                                val target = project?.let { projectOnEnvironment(catalog, it, environment.environmentId) }
-                                    ?: noProjectStartLocation(environment.environmentId)
-                                store.resetWorkspace(draft.requestId)
-                                navigator.navigate(
-                                    GoatRoute.Thread(GoatThreadTarget.Draft(draft.copy(environmentId = target.environmentId, projectId = target.id))),
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 /** RN NewTaskBranchPickerRouteScreen + BranchPickerScreen (NewTaskContextPickerScreens.tsx:332-635). */
 @Composable
-fun NewTaskBranchScreen(coreClient: GoatCoreClient, store: NewTaskFlowStore) {
+fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
-    val scope = rememberCoroutineScope()
-    val controller = remember(coreClient, store, scope) { NewTaskDraftController(coreClient, store, scope) }
+    val store = flow.store
+    val controller = flow.controller
     val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
     val drafts by store.all.collectAsStateWithLifecycle()
     val draft = navigator.draftBelowTop()
     val project = draft?.projectRef()?.let { resolveDraftProject(catalog, it) }
     val state = draft?.let { drafts[it.requestId] ?: store.get(it.requestId) }
     var query by rememberSaveable { mutableStateOf("") }
-    var switching by remember { mutableStateOf<String?>(null) }
     var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
+    val pickerSession = rememberSaveable { java.util.UUID.randomUUID().toString() }
     val worktree = state?.workspaceMode == NewTaskWorkspaceMode.WORKTREE
-    val branches = filterNewTaskBranches(state?.availableBranches.orEmpty(), query)
+    // RN usePaginatedBranches: the host searches the typed query (debounced) and pages; the list shows that search.
+    val searchQuery = branchSearchQuery(query)
+    LaunchedEffect(searchQuery, project?.ref) {
+        val requestId = draft?.requestId ?: return@LaunchedEffect
+        val ref = project?.ref ?: return@LaunchedEffect
+        val current = store.get(requestId).branchSearch
+        if (current != null && current.project == ref && current.query == searchQuery && current.load !is NewTaskLoad.Failed) return@LaunchedEffect
+        if (current != null && current.query != searchQuery) delay(BRANCH_SEARCH_DEBOUNCE_MS)
+        controller.searchBranches(requestId, ref, searchQuery)
+    }
+    val search = state?.branchSearch?.takeIf { it.project == project?.ref && it.query == searchQuery }
+    val branches = filterNewTaskBranches(search?.branches.orEmpty(), query)
     val selectedName = state?.effectiveBranch
+    // RN usePreventRemove while the checkout runs: Back, the back gesture and the header arrow all wait for it.
+    val checkingOut = draft != null && state?.branchCheckout is BranchCheckout.Running && controller.isCheckingOut(draft.requestId)
+    val switching = (state?.branchCheckout as? BranchCheckout.Running)?.branch?.takeIf { checkingOut }
+    BackHandler(enabled = checkingOut) {}
+    LaunchedEffect(state?.branchCheckout) {
+        val requestId = draft?.requestId ?: return@LaunchedEffect
+        when (val checkout = state?.branchCheckout) {
+            is BranchCheckout.Done -> {
+                controller.consumeCheckout(requestId)
+                if (checkout.sessionToken == pickerSession && navigator.topRoute is GoatRoute.NewTaskBranch) navigator.goBack()
+            }
+            is BranchCheckout.Failed -> {
+                controller.consumeCheckout(requestId)
+                if (checkout.sessionToken == pickerSession) alert = NewTaskAlert("Could not switch branch", checkout.message)
+            }
+            else -> Unit
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(colors.screen)) {
         NewTaskScreenHeader(
             title = if (worktree) "Base branch" else "Branch",
-            onBack = { navigator.goBack() },
+            onBack = { if (!checkingOut) navigator.goBack() },
             below = {
                 GoatSearchField(query = query, placeholder = "Find a branch", onQueryChange = { query = it }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             },
@@ -161,21 +157,29 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, store: NewTaskFlowStore) {
             }
             if (branches.isEmpty()) {
                 item("empty") {
-                    BranchEmptyState(state?.branches, query.isNotBlank()) {
-                        if (draft != null && project != null) controller.loadBranches(draft.requestId, project.ref)
+                    BranchEmptyState(search?.load ?: NewTaskLoad.Loading, query.isNotBlank()) {
+                        if (draft != null && project != null) controller.searchBranches(draft.requestId, project.ref, searchQuery)
                     }
                 }
             } else {
                 itemsIndexed(branches, key = { _, branch -> (if (branch.isRemote) "remote:" else "local:") + branch.name + ":" + branch.worktreePath.orEmpty() }) { index, branch ->
+                    // RN onEndReached: the last row asks for the next page while there is one.
+                    if (index == branches.lastIndex && search?.nextCursor != null) {
+                        LaunchedEffect(search.nextCursor) {
+                            if (draft != null && project != null) controller.loadMoreBranches(draft.requestId, project.ref)
+                        }
+                    }
                     val top = if (index == 0) NewTaskCardRadius else 0.dp
                     val bottom = if (index == branches.lastIndex) NewTaskCardRadius else 0.dp
+                    val pick = project?.let { planNewTaskBranchPick(catalog, it, branch, state?.workspaceMode ?: NewTaskWorkspaceMode.LOCAL) }
                     Column(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom)).background(colors.groupedCard)) {
                         if (index > 0) NewTaskRowDivider()
                         NewTaskSelectionRow(
                             title = branch.name,
                             subtitle = newTaskBranchBadge(branch, project?.workspaceRoot),
                             selected = branch.name == selectedName,
-                            enabled = switching == null,
+                            // RN returns at once for a checkout this device may not write; the row says so by being off.
+                            enabled = !checkingOut && pick != BranchPick.NotAllowed,
                             leading = { Icon(Icons.AutoMirrored.Rounded.CallSplit, null, tint = colors.foregroundMuted, modifier = Modifier.size(18.dp)) },
                             trailing = if (switching == branch.name) {
                                 { CircularProgressIndicator(color = colors.foregroundMuted, strokeWidth = 2.dp, modifier = Modifier.size(16.dp)) }
@@ -184,14 +188,23 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, store: NewTaskFlowStore) {
                             },
                             onClick = {
                                 if (draft == null || project == null) return@NewTaskSelectionRow
-                                switching = branch.name
-                                scope.launch {
-                                    val error = controller.selectBranch(draft.requestId, project, branch)
-                                    switching = null
-                                    if (error == null) navigator.goBack() else alert = NewTaskAlert("Could not switch branch", error)
+                                when (pick) {
+                                    is BranchPick.FleetStaysOnBranch -> alert = NewTaskAlert(
+                                        "${pick.machineLabel} stays on its branch",
+                                        "Start in a new worktree from this branch, or switch branches on ${pick.machineLabel} first.",
+                                    )
+                                    BranchPick.Select, BranchPick.Checkout -> controller.checkoutBranch(draft.requestId, project, branch, pickerSession)
+                                    BranchPick.NotAllowed, null -> Unit
                                 }
                             },
                         )
+                    }
+                }
+                if (search?.loadingMore == true) {
+                    item("more") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = colors.foregroundMuted, modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }

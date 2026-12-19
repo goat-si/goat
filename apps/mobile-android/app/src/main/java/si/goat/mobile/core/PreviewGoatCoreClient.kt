@@ -120,7 +120,7 @@ class PreviewGoatCoreClient private constructor(
     private val newTaskStore = PreviewNewTaskStore(
         hosts = PreviewFixtures.initialHosts,
         createThread = { title -> createThread(title = title).second },
-        sendFirstMessage = { request, threadId -> sendMessageWithOptions(threadId, request.text, request.selection, request.attachments) },
+        sendFirstMessage = { threadId, text, selection, attachments -> sendMessageWithOptions(threadId, text, selection, attachments) },
         placeThread = { threadId, environmentId, environmentName, projectName ->
             _workspace.update { ws ->
                 ws.copy(
@@ -132,12 +132,14 @@ class PreviewGoatCoreClient private constructor(
         },
     )
 
+    override val supportsNewTaskCatalog: Boolean = true
+
     override val newTaskCatalog: StateFlow<NewTaskCatalog> get() = newTaskStore.catalog
 
     override suspend fun loadNewTaskModels(environmentId: String, projectId: String) = newTaskStore.models(environmentId, projectId)
 
-    override suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String) =
-        newTaskStore.branches(environmentId, projectId)
+    override suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String, cursor: String?) =
+        newTaskStore.branches(environmentId, projectId, query, cursor)
 
     override suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String) =
         newTaskStore.checkout(environmentId, projectId, branch)
@@ -145,6 +147,24 @@ class PreviewGoatCoreClient private constructor(
     override suspend fun startNewTask(request: NewTaskStartRequest) = newTaskStore.start(request)
 
     override suspend fun rememberNewTaskProject(ref: NewTaskProjectRef) = newTaskStore.remember(ref)
+
+    override suspend fun findPullRequestThread(environmentId: String, projectId: String, repository: String, number: Int) =
+        newTaskStore.pullRequestThread(environmentId, repository, number)
+
+    override suspend fun loadPullRequestHead(environmentId: String, projectId: String, repository: String, number: Int) =
+        newTaskStore.pullRequestHead(repository, number)
+
+    override suspend fun prepareFleetStartAttachments(transportEnvironmentId: String, requestId: String, attachments: List<ComposerAttachment>) =
+        newTaskStore.uploadForFleet(attachments)
+
+    override suspend fun startFleetThread(request: NewTaskFleetStartRequest) = newTaskStore.startOnFleet(request)
+
+    override suspend fun reconnectNewTaskEnvironment(environmentId: String) = newTaskStore.reconnect(environmentId)
+
+    override suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String) =
+        newTaskStore.openFleetMachine(machineEnvironmentId)
+
+    override suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String) = CoreActionResult.Accepted
 
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
         threadStore.observeStreamingDelta(threadId)

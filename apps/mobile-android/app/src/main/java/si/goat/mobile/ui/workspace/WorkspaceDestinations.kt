@@ -1,7 +1,12 @@
 package si.goat.mobile.ui.workspace
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import android.widget.Toast
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
+import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.features.newtask.NewTaskListFilters
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.devicepreview.DevicePreviewDestination
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
@@ -49,7 +54,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     register(GoatRouteName.Thread) { route ->
         val target = (route as GoatRoute.Thread).target
         if (target is GoatThreadTarget.Draft) {
-            NewTaskDraftDestination(target.draft, coreClient, isPreviewDemoActive)
+            NewTaskDraftDestination(target.draft, coreClient)
             return@register
         }
         val navigator = LocalGoatNavigator.current
@@ -65,7 +70,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
                 ?.let { sheet -> { navigator.navigate(sheet) } },
         )
     }
-    registerNewTaskDestinations(coreClient)
+    registerNewTaskDestinations(coreClient, draftStore)
     registerPairingDestinations(coreClient)
     registerUsageDestinations(coreClient)
     registerPullRequestDestinations(coreClient, draftStore)
@@ -126,18 +131,51 @@ internal fun rememberWorkspaceComposerHooks(
     navigator: GoatNavigator,
     coreClient: GoatCoreClient,
     selectedMachineId: String?,
+    machineName: String?,
 ): WorkspaceComposerHooks {
-    val canStartNewTask = navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))) &&
-        navigator.canOpen(GoatRouteName.NewTaskProject)
-    return remember(navigator, coreClient, canStartNewTask, selectedMachineId) {
-        WorkspaceComposerHooks(
-            startNewTask = if (canStartNewTask) {
-                { navigator.startNewTask(coreClient.newTaskCatalog.value) }
-            } else {
-                null
-            },
-            selectedMachineId = selectedMachineId,
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val canStart = navigator.canOpen(GoatRouteName.Thread) && (!coreClient.supportsNewTaskCatalog ||
+        (navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))) &&
+            navigator.canOpen(GoatRouteName.NewTaskProject)))
+    return WorkspaceComposerHooks(
+        startNewTask = if (!canStart) null else ({
+            scope.launch {
+                startWorkspaceThread(navigator, coreClient, machineName) { message ->
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }),
+        selectedMachineId = selectedMachineId,
+    )
+}
+
+/** Pick the action from the capability at tap time. A catalog error must never create a host thread. */
+internal suspend fun startWorkspaceThread(
+    navigator: GoatNavigator,
+    client: GoatCoreClient,
+    machineName: String?,
+    notice: (String) -> Unit,
+) {
+    if (client.supportsNewTaskCatalog) {
+        navigator.startNewTask(
+            client.newTaskCatalog.value,
+            NewTaskListFilters(machineName = machineName),
+            currentThread = navigator.stack.asReversed().firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef },
         )
+        return
+    }
+    val (result, id) = client.createThread()
+    when (result) {
+        CoreActionResult.Accepted -> if (id.isNullOrBlank()) {
+            notice("Could not create thread: host returned no thread ID.")
+        } else {
+            val ref = threadRefFor(id, client.workspace.value)
+            navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(ref)))
+        }
+        is CoreActionResult.QueuedOffline -> notice(result.message)
+        is CoreActionResult.Unavailable -> notice(result.reason)
+        is CoreActionResult.Rejected -> notice(result.message)
     }
 }
 

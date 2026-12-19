@@ -31,8 +31,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,10 +52,11 @@ import si.goat.mobile.core.NewTaskProject
 import si.goat.mobile.core.NewTaskWorkspaceMode
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadDraft
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.thread.ComposerModelPickerSheet
 import si.goat.mobile.ui.features.thread.ThreadComposerBar
 import si.goat.mobile.ui.features.thread.ThreadUiState
 import si.goat.mobile.ui.theme.GoatTheme
@@ -69,32 +68,38 @@ import si.goat.mobile.ui.theme.GoatTheme
  * draft then becomes that thread in place.
  */
 @Composable
-fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store: NewTaskFlowStore, isPreviewDemoActive: Boolean) {
+fun NewTaskDraftScreen(
+    draft: GoatThreadDraft,
+    coreClient: GoatCoreClient,
+    flow: NewTaskFlow,
+    onThreadStarted: ((GoatThreadRef) -> Unit)? = null,
+) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val requestId = draft.requestId
+    val store = flow.store
+    val controller = flow.controller
     val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
     val drafts by store.all.collectAsStateWithLifecycle()
     val state = drafts[requestId] ?: store.get(requestId)
-    val scope = rememberCoroutineScope()
-    val controller = remember(coreClient, store, scope) { NewTaskDraftController(coreClient, store, scope) }
     val project = draft.projectRef()?.let { resolveDraftProject(catalog, it) }
     var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
-    var showModelPicker by rememberSaveable { mutableStateOf(false) }
     val isTop = (navigator.topRoute as? GoatRoute.Thread)?.target == GoatThreadTarget.Draft(draft)
 
     DisposableEffect(requestId) {
         store.activeRequestId = requestId
         onDispose { if (store.activeRequestId == requestId) store.activeRequestId = null }
     }
-    // RN useInitialNewTaskProject: a draft whose project is gone returns to the project chooser.
+    // RN useInitialNewTaskProject: a draft whose project is gone returns to the project chooser, which hands the
+    // chosen project to this same draft (draftId), so its text stays.
     LaunchedEffect(project == null, catalog.hasLoadedProjects, isTop) {
         if (project == null && catalog.attached && catalog.hasLoadedProjects && isTop) {
-            navigator.replace(GoatRoute.NewTaskProject())
+            navigator.replace(GoatRoute.NewTaskProject(params = GoatRouteParams(mapOf("draftId" to requestId))))
         }
     }
     LaunchedEffect(project?.ref) {
         val ready = project ?: return@LaunchedEffect
+        if (state.project != ready.ref) store.update(requestId) { it.copy(project = ready.ref) }
         controller.ensureLoaded(requestId, ready)
         // RN useRememberThreadProject: a registered project becomes the next New thread's default.
         if (catalog.project(ready.ref) != null) coreClient.rememberNewTaskProject(ready.ref)
@@ -103,6 +108,20 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store
         val notice = state.pendingNotice?.takeIf { it.isReady } ?: return@LaunchedEffect
         alert = NewTaskAlert("Prompt from a link", notice.text)
         controller.consumeNotice(requestId)
+    }
+    // The send runs in the flow's scope; its outcome opens the thread in place or shows RN's refusal.
+    LaunchedEffect(state.startResult) {
+        when (val outcome = state.startResult) {
+            is NewTaskStartOutcome.Started -> {
+                onThreadStarted?.invoke(outcome.thread) ?: navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(outcome.thread)))
+                controller.finishStart(requestId)
+            }
+            is NewTaskStartOutcome.Refused -> {
+                alert = NewTaskAlert(outcome.title, outcome.message)
+                controller.consumeStartResult(requestId)
+            }
+            NewTaskStartOutcome.Ignored, null -> Unit
+        }
     }
     // RN usePreventRemove while the first message is being saved.
     BackHandler(enabled = state.submitting) {}
@@ -116,20 +135,27 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store
         }
         val environment = catalog.environment(project.environmentId)
         val environmentLabel = environment?.label ?: "Environment"
-        val connected = environment?.phase == NewTaskConnectionPhase.CONNECTED
+        // A fleet machine uses its relaying host's connection, and reads as offline while it cannot be picked.
+        val connected = catalog.connectionOf(environment)?.phase == NewTaskConnectionPhase.CONNECTED &&
+            environment?.fleet?.status?.selectable != false
         val chooseProject = { if (!state.submitting) navigator.navigate(GoatRoute.NewTaskProject()) }
         val environmentControl: @Composable () -> Unit = {
             NewTaskInlineControl(
                 label = "on $environmentLabel",
-                accessibilityLabel = draftEnvironmentAccessibilityLabel(environmentLabel, environment?.phase),
+                accessibilityLabel = draftEnvironmentAccessibilityLabel(
+                    environmentLabel,
+                    if (connected) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE,
+                ),
                 icon = Icons.Outlined.Computer,
                 enabled = !state.submitting && navigator.canOpen(GoatRouteName.NewTaskEnvironment),
                 onClick = { navigator.navigate(GoatRoute.NewTaskEnvironment) },
                 trailing = if (connected) null else ({ NewTaskStatusDot(connected = false) }),
             )
         }
-        val modelsSettled = state.models is NewTaskLoad.Loaded || state.models is NewTaskLoad.Failed
-        if (state.selection == null && modelsSettled) {
+        val modelsForProject = state.modelsFor == project.ref
+        val effectiveSelection = state.resolveEffectiveSelection(project.ref)
+        val modelsSettled = modelsForProject && (state.models is NewTaskLoad.Loaded || state.models is NewTaskLoad.Failed)
+        if (effectiveSelection == null && modelsSettled) {
             NoModelDraft(state.text, newTaskModelUnavailableMessage(connected, environmentLabel), environmentControl) {
                 controller.setText(requestId, it)
             }
@@ -140,7 +166,7 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store
             if (!draftContextIsCompact(maxHeight.value)) {
                 Column(Modifier.fillMaxSize().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Spacer(Modifier.weight(1f))
-                    DraftHero(project, chooseProject, environmentControl)
+                    DraftHero(project, !state.submitting, chooseProject, environmentControl)
                     Spacer(Modifier.weight(2f))
                 }
             } else {
@@ -153,6 +179,7 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store
                         label = label,
                         accessibilityLabel = label,
                         icon = Icons.Outlined.Folder,
+                        enabled = !state.submitting,
                         onClick = chooseProject,
                         modifier = Modifier.weight(1f, fill = false),
                     )
@@ -165,7 +192,9 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store
                 navigator.navigate(GoatRoute.NewTaskBranch)
             }
         }
-        newTaskSetupBlockReason(state.submitting, state.workspaceMode, state.effectiveBranch, project.isGitRepo)?.let { reason ->
+        // RN disables Send while a guard blocks the start and says why (review finding 8, pass 6 N7-201).
+        val sendGate = newTaskSendGate(state, project, catalog)
+        sendGate.reason?.let { reason ->
             Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp))
         }
         ThreadComposerBar(
@@ -177,44 +206,33 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store
                 isSending = state.submitting,
                 draftText = state.text,
                 attachments = state.attachments,
-                composerSelection = state.selection ?: ComposerSelection(),
-                availableModels = state.availableModels,
-                hasSnapshot = state.selection != null,
+                composerSelection = effectiveSelection ?: ComposerSelection(),
+                availableModels = if (modelsForProject) state.availableModels else emptyList(),
+                // A draft has no thread feed to wait for: it takes typing while its models load (RN keeps the editor
+                // live); Send waits for a model through the send gate.
+                hasSnapshot = true,
             ),
-            onDraftChange = { controller.setText(requestId, it) },
-            onSend = {
-                scope.launch {
-                    when (val outcome = controller.start(requestId, project)) {
-                        is NewTaskStartOutcome.Started ->
-                            navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(outcome.thread)))
-                        is NewTaskStartOutcome.Refused -> alert = NewTaskAlert(outcome.title, outcome.message)
-                        NewTaskStartOutcome.Ignored -> Unit
-                    }
-                }
-            },
+            onDraftChange = { if (!state.submitting) controller.setText(requestId, it) },
+            onSend = { controller.send(requestId, project) },
             onStop = {},
-            onOpenModelPicker = { showModelPicker = true },
-            // As on lane A9's head: the legacy attach picker is gone with lane A8's composer menu.
+            // RN: the model pill opens the registered NewTaskThreadSettings sheet (NewTaskDraftScreen.tsx:1323-1324).
+            onOpenModelPicker = { if (!state.submitting) navigator.navigate(GoatRoute.NewTaskThreadSettings) },
+            // RN's draft attaches photos and files (NewTaskDraftScreen.tsx:1193, 1295); the native imports belong to
+            // lanes A8 (photos) and A6 (files), so the control stays hidden until they exist.
             onOpenAttachPicker = null,
-            onRemoveAttachment = { controller.removeAttachment(requestId, it) },
+            onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
+            sendAllowed = sendGate.allowed,
+            sendBlockedReason = sendGate.reason,
+            placeholder = "Ask anything",
         )
     }
 
-    val selection = state.selection
-    if (showModelPicker && selection != null) {
-        ComposerModelPickerSheet(
-            models = state.availableModels,
-            selection = selection,
-            onSelect = { controller.setSelection(requestId, it) },
-            onDismiss = { showModelPicker = false },
-        )
-    }
     alert?.let { NewTaskAlertDialog(it) { alert = null } }
 }
 
 /** RN hero (NewTaskDraftScreen.tsx:1052-1110): "What should we build in {project}?" or, with no project, "What should we work on?". */
 @Composable
-private fun DraftHero(project: NewTaskProject, onChooseProject: () -> Unit, environmentControl: @Composable () -> Unit) {
+private fun DraftHero(project: NewTaskProject, enabled: Boolean, onChooseProject: () -> Unit, environmentControl: @Composable () -> Unit) {
     val colors = GoatTheme.colors
     val heroStyle = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp, fontWeight = FontWeight.Medium)
     Column(
@@ -225,7 +243,7 @@ private fun DraftHero(project: NewTaskProject, onChooseProject: () -> Unit, envi
         if (project.isScratch) {
             Text("What should we work on?", style = heroStyle, color = colors.foreground, textAlign = TextAlign.Center)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                NewTaskInlineControl(label = "No project", accessibilityLabel = "No project", icon = Icons.Outlined.Folder, onClick = onChooseProject)
+                NewTaskInlineControl(label = "No project", accessibilityLabel = "No project", icon = Icons.Outlined.Folder, enabled = enabled, onClick = onChooseProject)
                 environmentControl()
             }
         } else {
@@ -236,13 +254,13 @@ private fun DraftHero(project: NewTaskProject, onChooseProject: () -> Unit, envi
                     Text(
                         text = project.title,
                         style = heroStyle.copy(textDecoration = TextDecoration.Underline),
-                        color = colors.foreground,
+                        color = if (enabled) colors.foreground else colors.foregroundTertiary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .widthIn(max = 250.dp)
                             .semantics { contentDescription = project.title }
-                            .clickable(role = Role.Button, onClickLabel = "Opens the project picker", onClick = onChooseProject),
+                            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Opens the project picker", onClick = onChooseProject),
                     )
                     Text("?", style = heroStyle, color = colors.foreground)
                 }
@@ -267,7 +285,7 @@ private fun WorkspaceControls(
     val branchLabel = when {
         loading -> "Loading branches..."
         branch == null -> "Choose branch"
-        else -> newTaskBranchLabel(branch, state.startFromOrigin, state.workspaceMode)
+        else -> newTaskBranchLabel(branch, state.startFromOrigin, state.workspaceMode, state.pullRequestReference)
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         NewTaskInlineControl(

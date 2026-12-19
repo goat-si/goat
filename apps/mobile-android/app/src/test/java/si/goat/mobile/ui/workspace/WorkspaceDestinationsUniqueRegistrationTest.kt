@@ -6,10 +6,10 @@ import org.junit.Test
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.domainkit.registerGitNotesMediaDestinations
 import si.goat.mobile.features.goatbotfull.registerGoatBot
+import si.goat.mobile.features.newtask.registerNewTaskDestinations
 import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
 import si.goat.mobile.features.richcontent.registerRichContentDestinations
 import si.goat.mobile.features.settingssuite.registerSettingsSuite
-import si.goat.mobile.features.newtask.registerNewTaskDestinations
 import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRouteName
@@ -31,8 +31,8 @@ class WorkspaceDestinationsUniqueRegistrationTest {
                 GoatRouteName.ThreadBrowserPreview,
                 GoatRouteName.ThreadDevicePreview,
             ),
-            "new task" to names { registerNewTaskDestinations(coreClient) },
             "pairing" to names { registerPairingDestinations(coreClient) },
+            "new task" to names { registerNewTaskDestinations(coreClient, ThreadDraftStore()) },
             "usage" to names { registerUsageDestinations(coreClient) },
             "pull requests" to names { registerPullRequestDestinations(coreClient, ThreadDraftStore()) },
             "settings" to names { registerSettingsSuite(coreClient) },
@@ -65,8 +65,8 @@ class WorkspaceDestinationsUniqueRegistrationTest {
         }
         val expected = buildSet {
             add(GoatRouteName.Thread)
-            addAll(names { registerNewTaskDestinations(coreClient) })
             addAll(names { registerPairingDestinations(coreClient) })
+            addAll(names { registerNewTaskDestinations(coreClient, ThreadDraftStore()) })
             addAll(names { registerUsageDestinations(coreClient) })
             addAll(names { registerPullRequestDestinations(coreClient, ThreadDraftStore()) })
             addAll(names { registerSettingsSuite(coreClient) })

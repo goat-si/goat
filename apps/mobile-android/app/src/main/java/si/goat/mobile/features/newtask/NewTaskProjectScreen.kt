@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -34,16 +35,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.UUID
+import kotlinx.coroutines.launch
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NewTaskCatalog
 import si.goat.mobile.core.NewTaskProject
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatSearchField
+import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.theme.GoatTheme
 
 /**
@@ -52,7 +56,12 @@ import si.goat.mobile.ui.theme.GoatTheme
  * right below, moves that draft to it. A prompt link (`goat2://new?prompt=...`) resolves here.
  */
 @Composable
-fun NewTaskProjectScreen(route: GoatRoute.NewTaskProject, coreClient: GoatCoreClient, store: NewTaskFlowStore) {
+fun NewTaskProjectScreen(
+    route: GoatRoute.NewTaskProject,
+    coreClient: GoatCoreClient,
+    store: NewTaskFlowStore,
+    threadDrafts: ThreadDraftStore,
+) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
@@ -66,16 +75,32 @@ fun NewTaskProjectScreen(route: GoatRoute.NewTaskProject, coreClient: GoatCoreCl
         ?.let { (it as? GoatRoute.Thread)?.target as? GoatThreadTarget.Draft }?.draft
         ?.takeIf { !route.defaultMachine && route.params["draftId"] == null }
     val connectedIds = catalog.connectedEnvironments.mapTo(HashSet()) { it.environmentId }
-    val selectedEnvironmentId = draftBelow?.environmentId
-        ?: if (route.defaultMachine) catalog.connectedEnvironments.firstOrNull()?.environmentId else null
-    val startTarget = catalog.connectedEnvironments.firstOrNull { it.environmentId == selectedEnvironmentId }
-        ?: catalog.connectedEnvironments.firstOrNull()
+    val chooser = projectChooserScope(catalog, route, draftBelow)
+    // The machine being chosen counts as reachable, so its copy of a project is the one picked (RN :413-415).
+    chooser.choosingOn?.let { connectedIds += it.environmentId }
+    val preferredEnvironmentId = chooser.preferredEnvironmentId
+    val startTarget = chooser.startTarget
     val labels = catalog.environments.associate { it.environmentId to it.label }
-    val rows = buildProjectPickerRows(pickableProjectScopes(catalog), labels) {
-        projectScopeSelectionTarget(it, selectedEnvironmentId, connectedIds).environmentId
+    val rows = buildProjectPickerRows(chooser.pickable(pickableProjectScopes(catalog)), labels) {
+        projectScopeSelectionTarget(it, preferredEnvironmentId, connectedIds).environmentId
     }
     val visibleRows = filterProjectPickerRows(rows, search)
-    val canAddProject = catalog.hasReadyEnvironment && navigator.canOpen(GoatRouteName.AddProject)
+    val addProject = GoatRoute.AddProject(
+        chooser.addProjectEnvironmentId?.let { GoatRouteParams(mapOf("environmentId" to it)) } ?: GoatRouteParams.None,
+    )
+    // RN addProject (NewTaskRouteScreen.tsx:336-351): a phone adds projects only on machines it is paired with, so on
+    // a fleet machine (the draft's, or the one being chosen on) Add project says where to do it instead.
+    val fleetLabel = newTaskAddProjectFleetLabel(catalog, chooser, draftBelow?.environmentId ?: route.params["draftId"]?.let { store.get(it).project?.environmentId })
+    val onAddProject: (() -> Unit)? = when {
+        fleetLabel != null -> ({
+            alert = NewTaskAlert(
+                "Add the project on $fleetLabel from a computer",
+                "This phone adds projects only on machines it is paired with. Add it on $fleetLabel from GOAT on a computer, or pair this phone with $fleetLabel.",
+            )
+        })
+        catalog.hasReadyEnvironment && navigator.canOpen(GoatRouteName.AddProject) -> ({ navigator.push(addProject) })
+        else -> null
+    }
 
     fun selectProject(project: NewTaskProject) {
         if (draftBelow != null) {
@@ -85,20 +110,17 @@ fun NewTaskProjectScreen(route: GoatRoute.NewTaskProject, coreClient: GoatCoreCl
             navigator.navigate(GoatRoute.Thread(GoatThreadTarget.Draft(draftBelow.copy(environmentId = project.environmentId, projectId = project.id))))
             return
         }
-        navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft(environmentId = project.environmentId, projectId = project.id))))
+        navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(chosenProjectDraft(route, store, project))))
     }
 
-    PromptLinkEffect(route, catalog, workspace.threads, store, navigator) { alert = it }
+    PromptLinkEffect(route, catalog, workspace.threads, PromptLinkTargets(coreClient, store, threadDrafts, navigator)) { alert = it }
 
     Column(Modifier.fillMaxSize().background(colors.screen)) {
         NewTaskScreenHeader(
             title = "Choose project",
+            subtitle = chooser.subtitle,
             onBack = { navigator.goBack() },
-            actions = if (canAddProject) {
-                listOf(NewTaskHeaderAction(Icons.Rounded.Add, "Add project") { navigator.push(GoatRoute.AddProject) })
-            } else {
-                emptyList()
-            },
+            actions = listOfNotNull(onAddProject?.let { NewTaskHeaderAction(Icons.Rounded.Add, "Add project", it) }),
             below = {
                 GoatSearchField(query = search, placeholder = "Search projects", onQueryChange = { search = it }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             },
@@ -129,7 +151,7 @@ fun NewTaskProjectScreen(route: GoatRoute.NewTaskProject, coreClient: GoatCoreCl
             }
             when {
                 rows.isEmpty() -> item("empty") {
-                    ProjectEmptyCard(catalog, startTarget?.label, navigator, canAddProject)
+                    ProjectEmptyCard(catalog, startTarget?.label, navigator, onAddProject)
                 }
                 visibleRows.isEmpty() -> item("no-match") {
                     EmptyMessage("No matching projects", "Try a project name, folder or machine.")
@@ -142,7 +164,7 @@ fun NewTaskProjectScreen(route: GoatRoute.NewTaskProject, coreClient: GoatCoreCl
                                 title = row.title,
                                 subtitle = row.subtitle,
                                 leading = { Icon(Icons.Outlined.Folder, null, tint = colors.foregroundMuted, modifier = Modifier.size(22.dp)) },
-                                onClick = { selectProject(projectScopeSelectionTarget(row.projects, selectedEnvironmentId, connectedIds)) },
+                                onClick = { selectProject(projectScopeSelectionTarget(row.projects, preferredEnvironmentId, connectedIds)) },
                             )
                         }
                     }
@@ -174,7 +196,7 @@ fun NewTaskProjectScreen(route: GoatRoute.NewTaskProject, coreClient: GoatCoreCl
 }
 
 @Composable
-private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, navigator: GoatNavigator, canAddProject: Boolean) {
+private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, navigator: GoatNavigator, onAddProject: (() -> Unit)?) {
     val colors = GoatTheme.colors
     val empty = deriveProjectEmptyState(catalog)
     val onMachine = startMachine != null && !empty.loading
@@ -189,16 +211,16 @@ private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, nav
             detail = if (onMachine) "Start with No project or a folder path, or add a project." else empty.detail,
         )
         // RN Android: Add new project with a ready machine, else the hub entry (NewTaskRouteScreen.tsx:575-590).
-        val (label, target) = if (catalog.hasReadyEnvironment) {
-            "Add new project" to GoatRoute.AddProject.takeIf { canAddProject }
+        val (label, action) = if (catalog.hasReadyEnvironment) {
+            "Add new project" to onAddProject
         } else {
             val hasHub = catalog.environments.isNotEmpty()
             (if (hasHub) "Change hub" else "Connect hub") to
-                GoatRoute.ConnectionsNew().takeIf { navigator.canOpen(GoatRouteName.ConnectionsNew) }
+                GoatRoute.ConnectionsNew().takeIf { navigator.canOpen(GoatRouteName.ConnectionsNew) }?.let { route -> { navigator.navigate(route); Unit } }
         }
-        if (target != null) {
+        if (action != null) {
             Button(
-                onClick = { navigator.navigate(target) },
+                onClick = action,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
             ) { Text(label) }
         }
@@ -218,34 +240,49 @@ private fun EmptyMessage(title: String, detail: String) {
     }
 }
 
+/** Where a resolved prompt link writes and goes. */
+private class PromptLinkTargets(
+    val coreClient: GoatCoreClient,
+    val store: NewTaskFlowStore,
+    val threadDrafts: ThreadDraftStore,
+    val navigator: GoatNavigator,
+)
+
 /**
  * RN usePromptLinkResolver: once the machines have answered, a `goat2://new?prompt=...` link opens a draft with
- * the prompt, or explains why it cannot. It runs once per link.
+ * the prompt, or the pull request's thread, or explains why it cannot. It runs once per link.
  */
 @Composable
 private fun PromptLinkEffect(
     route: GoatRoute.NewTaskProject,
     catalog: NewTaskCatalog,
     threads: List<si.goat.mobile.core.ThreadSummary>,
-    store: NewTaskFlowStore,
-    navigator: GoatNavigator,
+    targets: PromptLinkTargets,
     onAlert: (NewTaskAlert) -> Unit,
 ) {
     val linkParams = promptLinkParams(route.params.values) ?: return
     var handled by rememberSaveable(linkParams) { mutableStateOf(false) }
-    val waiting = catalog.isLoadingConnections ||
-        (catalog.environments.any { it.phase == si.goat.mobile.core.NewTaskConnectionPhase.CONNECTING } && !catalog.hasLoadedProjects)
+    val waiting = promptLinkWaitsForMachines(catalog)
+    val scope = rememberCoroutineScope()
+    val navigator = targets.navigator
     LaunchedEffect(linkParams, waiting, handled) {
         if (handled || waiting) return@LaunchedEffect
         handled = true
-        fun open(resolution: PromptLinkResolution.OpenDraft) {
-            val requestId = UUID.randomUUID().toString()
-            store.prefill(requestId, resolution.request.prompt?.text.orEmpty(), resolution.request.notice())
-            val draft = GoatThreadDraft(requestId, resolution.project.environmentId, resolution.project.id, defaultMachine = false)
-            navigator.push(GoatRoute.Thread(GoatThreadTarget.Draft(draft)))
+        suspend fun open(resolution: PromptLinkResolution.OpenDraft) {
+            when (val plan = planPullRequestLink(targets.coreClient, catalog, resolution)) {
+                is PullRequestLinkPlan.OpenThread -> openLinkedThread(plan, targets, onAlert)
+                is PullRequestLinkPlan.OpenDraft -> {
+                    val requestId = UUID.randomUUID().toString()
+                    plan.prefill(targets.store, requestId)
+                    val draft = GoatThreadDraft(requestId, plan.project.environmentId, plan.project.id, defaultMachine = false)
+                    navigator.push(GoatRoute.Thread(GoatThreadTarget.Draft(draft)))
+                }
+            }
         }
         when (val resolution = resolvePromptLink(linkParams, catalog, threads)) {
             is PromptLinkResolution.Refused -> onAlert(NewTaskAlert("Could not open link", resolution.message))
+            is PromptLinkResolution.OpenCachedThread ->
+                openLinkedThread(PullRequestLinkPlan.OpenThread(resolution.thread, resolution.prompt), targets, onAlert)
             is PromptLinkResolution.OpenDraft -> open(resolution)
             PromptLinkResolution.NoProjectUnavailable -> onAlert(
                 NewTaskAlert("Could not start without a project", "No connected environment offers threads without a project."),
@@ -261,13 +298,60 @@ private fun PromptLinkEffect(
                         message = null,
                         buttons = listOfNotNull(
                             NewTaskAlertButton("Cancel"),
-                            withoutProject?.let { NewTaskAlertButton("Use without project") { open(it) } },
-                            clone?.let { NewTaskAlertButton("Clone") { navigator.push(it) } },
+                            withoutProject?.let { NewTaskAlertButton("Use without project") { scope.launch { open(it) } } },
+                            clone?.let { destination ->
+                                NewTaskAlertButton("Clone") {
+                                    val notice = promptLinkCloneNotice(request)
+                                    if (notice != null) {
+                                        val pushClone = { navigator.push(destination); Unit }
+                                        onAlert(
+                                            NewTaskAlert(
+                                                "Prompt from a link",
+                                                notice,
+                                                listOf(NewTaskAlertButton("OK") { pushClone() }),
+                                                onDismiss = { pushClone() },
+                                            ),
+                                        )
+                                    } else {
+                                        navigator.push(destination)
+                                    }
+                                }
+                            },
                         ),
                     ),
                 )
             }
         }
+    }
+}
+
+/**
+ * RN openThread + applyLinkedPromptToThreadDraft (prompt-link-actions.ts:16-36): the prompt fills an empty thread
+ * draft, an equal one stays, and a different one asks "Replace draft?"; then the thread opens in the chooser's place.
+ */
+private fun openLinkedThread(plan: PullRequestLinkPlan.OpenThread, targets: PromptLinkTargets, onAlert: (NewTaskAlert) -> Unit) {
+    val open = { targets.navigator.replace(GoatRoute.Thread(GoatThreadTarget.Existing(plan.thread))) }
+    val prompt = plan.prompt ?: return run { open() }
+    val notice = promptLinkNotice(prompt.hiddenCharacters)
+    val threadId = plan.thread.threadId
+    when (linkedThreadDraftAction(targets.threadDrafts.get(threadId).draftText, prompt.text)) {
+        LinkedThreadDraftAction.FILL -> {
+            fillThreadDraft(targets.threadDrafts, threadId, prompt.text)
+            onAlert(NewTaskAlert("Prompt from a link", notice, listOf(NewTaskAlertButton("OK") { open() }), onDismiss = { open() }))
+        }
+        LinkedThreadDraftAction.KEEP ->
+            onAlert(NewTaskAlert("Prompt from a link", notice, listOf(NewTaskAlertButton("OK") { open() }), onDismiss = { open() }))
+        LinkedThreadDraftAction.ASK -> onAlert(
+            NewTaskAlert(
+                title = "Linked prompt ready. Replace draft?",
+                message = notice,
+                buttons = listOf(
+                    NewTaskAlertButton("Keep mine") { open() },
+                    NewTaskAlertButton("Replace") { fillThreadDraft(targets.threadDrafts, threadId, prompt.text); open() },
+                ),
+                onDismiss = { open() },
+            ),
+        )
     }
 }
 

@@ -120,7 +120,8 @@ fun GoatWorkspaceApp(
 
     val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
     val fleet = rememberWorkspaceFleet()
-    val hooks = rememberWorkspaceComposerHooks(navigator, coreClient, fleet.selection.selectedMachineId)
+    val threadsState by tabs.threads.uiState.collectAsStateWithLifecycle()
+    val hooks = rememberWorkspaceComposerHooks(navigator, coreClient, fleet.selection.selectedMachineId, threadsState.selectedMachine)
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     // What the phone dock covers at the bottom, for the dictation pill's floor (0 without a dock).
     var dockCovers by remember { mutableStateOf(0.dp) }
@@ -363,7 +364,7 @@ private fun openAccountMenuRow(navigator: GoatNavigator, row: AccountMenuRow, me
 }
 
 /** RN thread routes name the machine; the native list rows pass only the thread id. */
-private fun threadRefFor(threadId: String, snapshot: WorkspaceSnapshot): GoatThreadRef =
+internal fun threadRefFor(threadId: String, snapshot: WorkspaceSnapshot): GoatThreadRef =
     GoatThreadRef(
         environmentId = snapshot.threads.firstOrNull { it.id == threadId }?.environmentId.orEmpty(),
         threadId = threadId,

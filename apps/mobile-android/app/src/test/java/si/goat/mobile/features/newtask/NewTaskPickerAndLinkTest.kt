@@ -141,7 +141,7 @@ class NewTaskPickerAndLinkTest {
         assertEquals(PromptLinkRepository("goat-si", "pen"), (missing as PromptLinkResolution.MissingRepository).repository)
         val pr = resolvePromptLink(mapOf("pr" to "goat-si/goat/9"), linkCatalog, threads) as PromptLinkResolution.OpenDraft
         assertEquals("PR #9", pr.title)
-        assertEquals(9, pr.request.notice().pullRequestUnavailable)
+        assertEquals(9, pr.request.pullRequestNumber)
     }
 
     @Test

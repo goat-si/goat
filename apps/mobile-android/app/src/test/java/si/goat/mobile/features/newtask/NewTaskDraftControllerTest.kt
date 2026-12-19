@@ -46,6 +46,8 @@ class NewTaskDraftControllerTest {
         val created = client.workspace.value.threads.first { it.id == outcome.thread.threadId }
         assertEquals("Port the draft screen", created.title)
         assertEquals("host-mac-lan", created.environmentId)
+        assertEquals(outcome, store.get("r1").startResult)
+        controller.finishStart("r1")
         assertTrue("r1" !in store.all.value)
     }
 
@@ -69,7 +71,18 @@ class NewTaskDraftControllerTest {
         val project = noProjectStartLocation("env-1")
         controller.ensureLoaded("r1", project)
         assertTrue(store.get("r1").models is NewTaskLoad.Failed)
-        store.update("r1") { it.copy(selection = si.goat.mobile.core.ComposerSelection(), text = "hello") }
+        val staleSelection = si.goat.mobile.core.ComposerSelection()
+        store.update("r1") { it.copy(selection = staleSelection, text = "hello") }
+        assertEquals(NewTaskStartOutcome.Ignored, controller.start("r1", project))
+        val loadedModel = ComposerModelOption(staleSelection.modelId, "Model", "Acme", emptyList(), emptyList())
+        store.update("r1") {
+            it.copy(
+                models = NewTaskLoad.Loaded(listOf(loadedModel)),
+                modelsFor = project.ref,
+                selection = staleSelection,
+                text = "hello",
+            )
+        }
         val refused = controller.start("r1", project) as NewTaskStartOutcome.Refused
         assertEquals("Could not queue task", refused.title)
         assertEquals(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON, refused.message)

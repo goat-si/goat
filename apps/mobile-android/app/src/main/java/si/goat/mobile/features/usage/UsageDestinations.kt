@@ -1,12 +1,14 @@
 package si.goat.mobile.features.usage
 
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.newtask.startNewTask
 import si.goat.mobile.core.UsageLimitWindowKind
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
+import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -24,6 +26,7 @@ internal data class UsageFleetNavigationActions(
  */
 internal fun resolveUsageFleetNavigationActions(
     navigator: GoatNavigator,
+    coreClient: GoatCoreClient? = null,
 ): UsageFleetNavigationActions {
     val onOpenConnections: (() -> Unit)? = when {
         navigator.canOpen(GoatRouteName.SettingsEnvironments) -> {
@@ -75,14 +78,27 @@ internal fun resolveUsageFleetNavigationActions(
         null
     }
 
-    // N7-202: never construct an empty GoatThreadDraft() with null environmentId/projectId.
-    // Route through NewTaskProject(defaultMachine = true) (RN AdaptiveWorkspaceLayout.tsx:561-563)
-    // until A9's startNewTask helper lands on trunk.
+    // N7-202 / N14-102 / N18-201: RN UsageFleetSection.tsx:60,180 invokes useAdaptiveWorkspaceLayout().startNewTask
+    // (AdaptiveWorkspaceLayout.tsx:504-567), opening a project-scoped draft or NewTaskProject(defaultMachine = true)
+    // and never an empty GoatThreadDraft(). When coreClient does not yet attach newTaskCatalog (LiveGoatCoreClient
+    // today, supportsNewTaskCatalog = false), hide Usage's New thread just like trunk so it never pushes
+    // NewTaskProject ("Connect your hub"). Without coreClient, keep A13's registry-only fallback.
+    val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))
     val newTaskProjectRoute = GoatRoute.NewTaskProject(defaultMachine = true)
-    val onNewThread: (() -> Unit)? = if (navigator.canDraw(newTaskProjectRoute)) {
-        { navigator.navigate(newTaskProjectRoute) }
-    } else {
-        null
+    val onNewThread: (() -> Unit)? = when {
+        coreClient != null -> {
+            if (coreClient.supportsNewTaskCatalog &&
+                (navigator.canDraw(draftRoute) || navigator.canDraw(newTaskProjectRoute))
+            ) {
+                { navigator.startNewTask(coreClient.newTaskCatalog.value) }
+            } else {
+                null
+            }
+        }
+        navigator.canDraw(newTaskProjectRoute) -> {
+            { navigator.navigate(newTaskProjectRoute) }
+        }
+        else -> null
     }
 
     return UsageFleetNavigationActions(
@@ -101,7 +117,7 @@ internal fun GoatDestinationRegistry.registerUsageDestinations(coreClient: GoatC
     register(GoatRouteName.SettingsUsage) { route ->
         val navigator = LocalGoatNavigator.current
         val tabParam = (route as? GoatRoute.SettingsPage)?.params?.get("tab")
-        val fleetActions = resolveUsageFleetNavigationActions(navigator)
+        val fleetActions = resolveUsageFleetNavigationActions(navigator, coreClient)
         UsageScreen(
             coreClient = coreClient,
             initialTabParam = tabParam,

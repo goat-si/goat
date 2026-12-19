@@ -47,7 +47,8 @@ fun ThreadsScreen(
     val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
 
-    if (state.allThreads.isEmpty()) {
+    val pendingDrafts = si.goat.mobile.features.newtask.rememberNewTaskPendingDrafts(coreClient)
+    if (state.allThreads.isEmpty() && pendingDrafts.isEmpty()) {
         ThreadsEmptyState(
             connectionState = state.connectionState,
             isLoading = state.isLoading,
@@ -76,15 +77,22 @@ fun ThreadsScreen(
         contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = maxOf(16.dp, LocalWorkspaceDockClearance.current)),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item(key = "threads-filters", contentType = "filters") {
-            ThreadsFilterHeader(
-                state = state,
-                onSearchChange = activeViewModel::updateSearchQuery,
-                onSelectGrouping = activeViewModel::setGroupingMode,
-                onSelectStatus = activeViewModel::setStatusFilter,
-                onSelectMachine = activeViewModel::selectMachine,
-                onToggleOwnedOnly = activeViewModel::toggleOwnedAgentsOnly,
-            )
+        if (state.allThreads.isNotEmpty()) {
+            item(key = "threads-filters", contentType = "filters") {
+                ThreadsFilterHeader(
+                    state = state,
+                    onSearchChange = activeViewModel::updateSearchQuery,
+                    onSelectGrouping = activeViewModel::setGroupingMode,
+                    onSelectStatus = activeViewModel::setStatusFilter,
+                    onSelectMachine = activeViewModel::selectMachine,
+                    onToggleOwnedOnly = activeViewModel::toggleOwnedAgentsOnly,
+                )
+            }
+        }
+        if (pendingDrafts.isNotEmpty()) {
+            item(key = "threads-pending-drafts", contentType = "pending-drafts") {
+                si.goat.mobile.features.newtask.NewTaskPendingDraftSection(coreClient, pendingDrafts)
+            }
         }
 
         val connectionBanner = resolveThreadsConnectionBanner(state.connectionState)
@@ -123,7 +131,16 @@ fun ThreadsScreen(
             }
         }
 
-        if (state.flatThreads.isEmpty()) {
+        if (state.allThreads.isEmpty()) {
+            item(key = "threads-empty-card", contentType = "empty") {
+                ThreadsEmptyCard(
+                    connectionState = state.connectionState,
+                    isLoading = state.isLoading,
+                    onOpenPairing = onOpenPairing,
+                    onRetry = activeViewModel::refresh,
+                )
+            }
+        } else if (state.flatThreads.isEmpty()) {
             item(key = "threads-filtered-empty", contentType = "empty") {
                 GoatStateCard(
                     icon = Icons.Outlined.Forum,

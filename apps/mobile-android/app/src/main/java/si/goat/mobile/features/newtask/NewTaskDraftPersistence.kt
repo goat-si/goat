@@ -1,0 +1,143 @@
+package si.goat.mobile.features.newtask
+
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import si.goat.mobile.core.AttachmentKind
+import si.goat.mobile.core.ComposerAttachment
+import si.goat.mobile.core.ComposerSelection
+import si.goat.mobile.core.NewTaskInteractionMode
+import si.goat.mobile.core.NewTaskProjectRef
+import si.goat.mobile.core.NewTaskRuntimeMode
+import si.goat.mobile.core.NewTaskWorkspaceMode
+import si.goat.mobile.navigation.GoatThreadRef
+
+/**
+ * Where new-thread drafts outlive the process (RN persists composer drafts and hydrates them on launch,
+ * state/use-composer-drafts.ts:976-1053). Saved drafts come back with their order; [order] is the save sequence.
+ */
+interface NewTaskDraftPersistence {
+    fun load(): List<Pair<NewTaskDraftState, Long>>
+
+    fun save(draft: NewTaskDraftState, order: Long)
+
+    fun remove(requestId: String)
+
+    /** Keeps drafts in memory only (previews and tests that do not care). */
+    object None : NewTaskDraftPersistence {
+        override fun load(): List<Pair<NewTaskDraftState, Long>> = emptyList()
+        override fun save(draft: NewTaskDraftState, order: Long) = Unit
+        override fun remove(requestId: String) = Unit
+    }
+}
+
+/** The draft content that is saved: loads, in-flight work and refusals start over in a new process. */
+internal fun NewTaskDraftState.persistable(): NewTaskDraftState = copy(
+    models = NewTaskLoad.Idle,
+    modelsFor = null,
+    branches = NewTaskLoad.Idle,
+    branchesFor = null,
+    submitting = false,
+    branchCheckout = null,
+    fleetOpen = null,
+    branchSearch = null,
+    startResult = startResult as? NewTaskStartOutcome.Started,
+)
+
+/** One JSON value per draft under `draft:<requestId>`; an unreadable entry is dropped. */
+class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferences) : NewTaskDraftPersistence {
+    override fun load(): List<Pair<NewTaskDraftState, Long>> {
+        val broken = ArrayList<String>()
+        val drafts = prefs.all.mapNotNull { (key, value) ->
+            if (!key.startsWith(PREFIX)) return@mapNotNull null
+            runCatching { decode(JSONObject(value as String)) }.getOrElse { broken += key; null }
+        }
+        if (broken.isNotEmpty()) prefs.edit().apply { broken.forEach(::remove) }.apply()
+        return drafts.sortedBy { it.second }
+    }
+
+    override fun save(draft: NewTaskDraftState, order: Long) {
+        prefs.edit().putString(PREFIX + draft.requestId, encode(draft, order).toString()).apply()
+    }
+
+    override fun remove(requestId: String) {
+        prefs.edit().remove(PREFIX + requestId).apply()
+    }
+
+    private fun encode(draft: NewTaskDraftState, order: Long) = JSONObject().apply {
+        put("requestId", draft.requestId)
+        put("commandId", draft.commandId)
+        put("order", order)
+        draft.project?.let { put("environmentId", it.environmentId); put("projectId", it.projectId) }
+        put("workspaceMode", draft.workspaceMode.name)
+        putOpt("selectedBranch", draft.selectedBranch)
+        putOpt("worktreePath", draft.worktreePath)
+        put("startFromOrigin", draft.startFromOrigin)
+        putOpt("pullRequestReference", draft.pullRequestReference)
+        draft.selection?.let {
+            put("selection", JSONObject().put("modelId", it.modelId).put("modelLabel", it.modelLabel).put("effort", it.effort).put("mode", it.mode))
+        }
+        put("text", draft.text)
+        put("runtimeMode", draft.runtimeMode.wire)
+        put("interactionMode", draft.interactionMode.wire)
+        put("attachments", JSONArray(draft.attachments.map { JSONObject().put("id", it.id).put("name", it.name).put("kind", it.kind.name).put("size", it.sizeLabel) }))
+        put("nextAttachmentSeq", draft.nextAttachmentSeq)
+        draft.pendingNotice?.let {
+            put(
+                "notice",
+                JSONObject().put("hidden", it.hiddenCharacters).putOpt("provider", it.provider).putOpt("model", it.model)
+                    .putOpt("pullRequest", it.pullRequestUnavailable).put("modelUnavailable", it.modelUnavailable),
+            )
+        }
+        (draft.startResult as? NewTaskStartOutcome.Started)?.let {
+            put("started", JSONObject().put("environmentId", it.thread.environmentId).put("threadId", it.thread.threadId))
+        }
+    }
+
+    private fun JSONObject.optText(key: String): String? = if (has(key) && !isNull(key)) getString(key) else null
+
+    private fun decode(json: JSONObject): Pair<NewTaskDraftState, Long> {
+        val environmentId = json.optText("environmentId")
+        val projectId = json.optText("projectId")
+        val draft = NewTaskDraftState(
+            requestId = json.getString("requestId"),
+            commandId = json.optText("commandId") ?: java.util.UUID.randomUUID().toString(),
+            project = if (environmentId != null && projectId != null) NewTaskProjectRef(environmentId, projectId) else null,
+            workspaceMode = NewTaskWorkspaceMode.valueOf(json.getString("workspaceMode")),
+            selectedBranch = json.optText("selectedBranch"),
+            worktreePath = json.optText("worktreePath"),
+            startFromOrigin = json.getBoolean("startFromOrigin"),
+            pullRequestReference = json.optText("pullRequestReference"),
+            selection = json.optJSONObject("selection")?.let {
+                ComposerSelection(it.getString("modelId"), it.getString("modelLabel"), it.getString("effort"), it.getString("mode"))
+            },
+            text = json.getString("text"),
+            runtimeMode = NewTaskRuntimeMode.fromWire(json.optText("runtimeMode")),
+            interactionMode = NewTaskInteractionMode.fromWire(json.optText("interactionMode")),
+            attachments = json.getJSONArray("attachments").let { array ->
+                (0 until array.length()).map { index ->
+                    val item = array.getJSONObject(index)
+                    ComposerAttachment(item.getString("id"), item.getString("name"), AttachmentKind.valueOf(item.getString("kind")), item.getString("size"))
+                }
+            },
+            nextAttachmentSeq = json.getInt("nextAttachmentSeq"),
+            pendingNotice = json.optJSONObject("notice")?.let {
+                PendingPromptNotice(
+                    hiddenCharacters = it.getInt("hidden"),
+                    provider = it.optText("provider"),
+                    model = it.optText("model"),
+                    pullRequestUnavailable = if (it.has("pullRequest")) it.getInt("pullRequest") else null,
+                    modelUnavailable = it.getBoolean("modelUnavailable"),
+                )
+            },
+            startResult = json.optJSONObject("started")?.let {
+                NewTaskStartOutcome.Started(GoatThreadRef(it.getString("environmentId"), it.getString("threadId")))
+            },
+        )
+        return draft to json.getLong("order")
+    }
+
+    private companion object {
+        const val PREFIX = "draft:"
+    }
+}
